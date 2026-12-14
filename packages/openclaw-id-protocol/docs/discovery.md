@@ -214,13 +214,19 @@ the Gateway's current seq in decimal (`parseSeqConflictRef`). Discovery delivers
 device of the claw's owner account, in the control lane. The Gateway sends every other event
 through its owner-notification path.
 
-There is no per-redemption success/refusal response to the redeeming browser. A mailbox ACK
-only settles delivery; `redemption_resolved` carries an invite reference, not an outcome.
-Although the generic notice recipient validator permits a device fingerprint for that hint,
-it does not define a redeeming-browser outcome contract. An approved same-account/key replay
-is therefore accepted silently; a refused reused invite is diagnosed in Gateway logs. Clients
-must confirm admission from the current membership snapshot rather than treat mailbox
-submission as a fresh pending request.
+A mailbox ACK settles delivery. If the Gateway verifies the invite proof and the signed-in
+account's verified email differs from the invited address, the ACK includes the original
+message ID in a signed `incorrect_email` query parameter (repeated for each such message).
+The sending browser can check `GET /v1/session/invite-redemptions/{message_id}` with its
+claw-scoped session and device signature until the original message expires. Discovery returns
+`{ "code": "incorrect_email" }` for that sender's refusal and 204 when it has no result for
+that sender. The response contains neither email address. The browser saves a confirmed
+refusal with that submission. An unresolved submission stops waiting at the `expires_at`
+returned by the send.
+
+`redemption_resolved` is an owner notice carrying an invite reference. Approved same-account/key
+replays are accepted silently, and refused reused invites are diagnosed in Gateway logs.
+Clients confirm admission from the current membership snapshot.
 
 The Gateway accepts only `GATEWAY_MAILBOX_KINDS` (`invite_redemption`, `root_statement`,
 `node_redemption`, `member_recovery`, `revocation`, `member_browser_request`) from the mailbox. A browsing-device-signed
@@ -254,6 +260,13 @@ from becoming live again. Approving a new member device retires that account's n
 preserving its rate/replay receipts. Removed accounts lose their notice and receipts; expired notices
 are never projected. Name and email come from the Gateway's canonical member profile, not
 mailbox sender claims. Label and bounded location are untrusted display hints.
+
+If the Gateway processes a browser notice while a mailbox acknowledgment is pending,
+it saves the mailbox message ID and expiry with the notice in the same write. This
+delivery marker is separate from the member's request history. Removing and rejoining
+cannot make a previously delivered notice appear again after a restart. The Gateway
+clears the marker when an acknowledgment covers that message or its deadline passes,
+whichever comes first. The marker is not a wrong-email result.
 
 Only the existing owner-authorized People view exposes the notice. It changes neither the
 membership sequence nor any key or role, and creates no profile. Approval and denial still

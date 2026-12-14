@@ -4,14 +4,22 @@ import {
   formatEd25519PublicKey,
   formatIrohEndpointKey,
   generateEd25519Signer,
+  MAILBOX_TTL_SECONDS,
   OWNER_CAPABILITIES,
   randomBytes,
   ROOT_EPOCH,
   signStatement,
+  verifyDiscoveryRequest,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { applyMailboxMessage, startMailboxReader, type MailboxSink } from "./mailbox-reader.js";
+import { createDiscoveryClient } from "./discovery-client.js";
+import {
+  applyMailboxMessage,
+  createMailboxSink,
+  startMailboxReader,
+  type MailboxSink,
+} from "./mailbox-reader.js";
 import {
   linkedClaw,
   memoryStore,
@@ -41,6 +49,439 @@ describe("mailbox reader callbacks", () => {
   afterEach(() => {
     reader?.stop();
     vi.useRealTimers();
+  });
+
+  async function mailboxFixture() {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const claw = await linkedClaw();
+    const sink = createMailboxSink(claw.authority, claw.clawId);
+    const register = async (expiresIn?: number, accountId = "invited") => {
+      const invite = await ownerInvite(claw, { email: `${accountId}@example.test`, expiresIn });
+      await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+      return invite;
+    };
+    const mail = async (
+      invite: Awaited<ReturnType<typeof ownerInvite>>,
+      accountId: string,
+    ): Promise<MailboxMessage> => {
+      const { message, signer } = await redemptionMail({
+        ...invite,
+        clawId: claw.clawId,
+        accountId,
+        email: `${accountId}@example.test`,
+      });
+      return {
+        ...message,
+        message_id: crypto.randomUUID().replaceAll("-", ""),
+        from: {
+          ...message.from,
+          device_fp: await fingerprint(formatEd25519PublicKey(signer.publicKey)),
+        },
+      };
+    };
+    return { claw, sink, register, mail };
+  }
+
+  it("retries a wrong-email ACK after invite expiry and restart", async () => {
+    const { claw, sink, register, mail } = await mailboxFixture();
+    const before = claw.authority.current()!.discovery;
+    const invite = await register();
+    const intended = await mail(invite, "invited");
+    expect(await applyMailboxMessage(intended, sink)).toMatchObject([{ status: "pending" }]);
+    const reservation = structuredClone(
+      claw.authority.current()?.authority?.invites[invite.inviteId],
+    );
+    const older = await mail(invite, "other");
+    older.expires_at = older.received_at + MAILBOX_TTL_SECONDS;
+    const message = {
+      ...older,
+      message_id: crypto.randomUUID().replaceAll("-", ""),
+      received_at: older.received_at + 60,
+      expires_at: older.expires_at + 60,
+    };
+    vi.setSystemTime((invite.cap.body.expires_at - 2) * 1000);
+    const signer = await generateEd25519Signer();
+    let ack = Promise.withResolvers<Request>();
+    let available = false;
+    const saved = Promise.withResolvers<void>();
+    let deliveries = 0;
+    const options = {
+      clawId: claw.clawId,
+      cursor: null,
+      sink,
+      client: createDiscoveryClient({
+        baseUrl: "https://discovery.example.test",
+        signer,
+        fetchImpl: async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          if (url.pathname.endsWith("/ack")) {
+            ack.resolve(request);
+            return new Response(null, { status: available ? 204 : 503 });
+          }
+          if (url.searchParams.has("after")) {
+            if (url.searchParams.get("wait") === "0") {
+              return Response.json({ messages: [], cursor: "2" });
+            }
+            saved.resolve();
+            return new Promise<Response>(() => {});
+          }
+          deliveries++;
+          return Response.json({
+            messages: [older, message].filter((item) => item.expires_at > Date.now() / 1000),
+            cursor: "2",
+          });
+        },
+      }),
+      onEffects: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    };
+    reader = startMailboxReader(options);
+    const original = await ack.promise;
+    expect(new URL(original.url).searchParams.getAll("incorrect_email")).toEqual([
+      older.message_id,
+      message.message_id,
+    ]);
+    ack = Promise.withResolvers<Request>();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(Date.now() / 1000).toBeGreaterThanOrEqual(invite.cap.body.expires_at);
+    expect(Date.now() / 1000).toBeLessThan(message.expires_at);
+    expect(new URL((await ack.promise).url).searchParams.getAll("incorrect_email")).toEqual([
+      message.message_id,
+    ]);
+    reader.stop();
+    const restored = createOpenClawIdAuthority(claw.store);
+    const record = (await restored.load())!;
+    ack = Promise.withResolvers<Request>();
+    available = true;
+    reader = startMailboxReader({
+      ...options,
+      cursor: record.discovery.mailbox_cursor,
+      sink: createMailboxSink(restored, claw.clawId),
+    });
+    const acknowledgment = await ack.promise;
+    const url = new URL(acknowledgment.url);
+    expect(url.searchParams.getAll("incorrect_email")).toEqual([message.message_id]);
+    const body = new Uint8Array(await acknowledgment.arrayBuffer());
+    expect(JSON.parse(new TextDecoder().decode(body))).toEqual({ cursor: "2" });
+    expect(
+      await verifyDiscoveryRequest(
+        { method: "POST", path: url.pathname + url.search, body },
+        acknowledgment.headers.get("openclaw-signature"),
+        Math.floor(Date.now() / 1000),
+      ),
+    ).toEqual({ ok: true, keyid: formatEd25519PublicKey(signer.publicKey) });
+    await saved.promise;
+    expect(deliveries).toBe(1);
+    expect(record.discovery).toEqual({
+      ...before,
+      pending_mailbox_ack: {
+        cursor: "2",
+        incorrectEmail: [{ id: message.message_id, expiresAt: message.expires_at }],
+      },
+    });
+    expect((await claw.store.read())?.discovery).toEqual({ ...before, mailbox_cursor: "2" });
+    expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
+  });
+
+  const deliveries = [
+    "wrong email",
+    "missing email",
+    "restart near capacity",
+    "last receipt",
+    "overflow",
+    "member rejoined",
+    "unknown",
+  ];
+  it.each(deliveries)(
+    "delivers the intended redemption while the preceding ACK fails: %s",
+    async (scenario) => {
+      const { claw, sink, register, mail } = await mailboxFixture();
+      const invite = await register(10);
+      const unknown = scenario === "unknown";
+      const rejoin = scenario === "member rejoined";
+      const overflow = scenario === "overflow" || rejoin;
+      const other = await mail(
+        unknown ? await ownerInvite(claw, { email: "other@example.test" }) : invite,
+        "other",
+      );
+      const restart = scenario === "restart near capacity";
+      if (scenario === "missing email") {
+        other.from.email = null;
+      }
+      const intended = await mail(invite, "invited");
+      const full = unknown || overflow;
+      const ids = other.from.email && !full ? [other.message_id] : [];
+      const later: MailboxMessage[] = [intended];
+      const member = {
+        op: "add" as const,
+        account_id: "member",
+        role: "viewer",
+        peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+        invite_id: null,
+      };
+      const change = async (target: Parameters<typeof claw.sign>[0]) => {
+        expect(await claw.authority.submit(await claw.sign(target), "tunnel")).toMatchObject({
+          ok: true,
+        });
+      };
+      const checkpoints: unknown[] = [];
+      if (rejoin) {
+        await change(member);
+        claw.authority.onPeopleChanged(() => {
+          const state = claw.authority.current()!;
+          if (
+            state.member_browser_requests?.member?.notice &&
+            !state.authority?.invites[invite.inviteId]?.pending
+          ) {
+            checkpoints.push(state.discovery.pending_mailbox_ack?.processed);
+          }
+        });
+        later.unshift({
+          ...other,
+          received_at: other.received_at + 5,
+          message_id: "f".repeat(32),
+          from: { ...other.from, account_id: member.account_id },
+          payload: {
+            kind: "member_browser_request",
+            action: "request",
+            request_id: "d".repeat(32),
+            member_account_id: member.account_id,
+            label: "New browser",
+            expires_at: other.received_at + 60,
+          },
+        });
+      }
+      if (restart) {
+        later.push(await mail(await register(10, "second"), "second"));
+      }
+      if (restart || scenario === "last receipt" || full) {
+        later.unshift(other);
+        const count = full ? 100 : 99;
+        ids.unshift(
+          ...Array.from({ length: restart ? 98 : count }, (_, i) =>
+            i.toString(16).padStart(32, "0"),
+          ),
+        );
+        await sink.saveCursor(null, {
+          cursor: "1",
+          incorrectEmail: ids.slice(0, count).map((id) => ({ id, expiresAt: other.expires_at })),
+        });
+      }
+      let failed = Promise.withResolvers<void>();
+      const saved = Promise.withResolvers<void>();
+      const ackMail = vi.fn().mockRejectedValue(new Error("unavailable"));
+      const onEffects = vi.fn();
+      const onRefused = vi.fn(async () => {});
+      let owner = claw.authority;
+      const run = () =>
+        startMailboxReader({
+          clawId: claw.clawId,
+          cursor: owner.current()!.discovery.mailbox_cursor,
+          sink: createMailboxSink(owner, claw.clawId),
+          client: {
+            ...createDiscoveryClient({
+              baseUrl: "https://discovery.example.test",
+              signer: claw.device,
+            }),
+            receiveMail: async (_, after, wait) => {
+              if (!after) {
+                return { messages: [other], cursor: "1" };
+              }
+              if (wait !== 0) {
+                saved.resolve();
+                return new Promise<never>(() => {});
+              }
+              if (after === "1") {
+                return { messages: later, cursor: "2" };
+              }
+              throw new Error("read failed");
+            },
+            ackMail,
+          },
+          onEffects,
+          onRefused,
+          log: {
+            info: vi.fn(),
+            warn: (line) => {
+              if (line.includes("unavailable")) {
+                failed.resolve();
+              }
+            },
+          },
+        });
+      reader = run();
+      await failed.promise;
+      failed = Promise.withResolvers<void>();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await failed.promise;
+      const reservation = structuredClone(
+        claw.authority.current()?.authority?.invites[invite.inviteId],
+      );
+      expect(reservation?.pending?.account_id).toBe("invited");
+      expect(claw.authority.current()?.discovery.mailbox_cursor).toBeNull();
+      expect(ackMail).toHaveBeenLastCalledWith(claw.clawId, overflow ? "1" : "2", ids);
+      if (!ids.length) {
+        expect(sink.pendingAck).toBeUndefined();
+      }
+      if (rejoin) {
+        expect(checkpoints).toEqual([[{ id: "f".repeat(32), expiresAt: other.received_at + 60 }]]);
+        reader.stop();
+        await change({ op: "remove", account_id: member.account_id });
+        await change(member);
+        owner = createOpenClawIdAuthority(claw.store);
+        await owner.load();
+      }
+      ackMail.mockResolvedValue(undefined);
+      if (rejoin) {
+        reader = run();
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      await saved.promise;
+      expect(owner.current()?.discovery.mailbox_cursor).toBe("2");
+      expect(owner.current()?.member_browser_requests?.member?.notice).toBeUndefined();
+      expect(ackMail).toHaveBeenLastCalledWith(
+        claw.clawId,
+        "2",
+        overflow ? [other.message_id] : ids,
+      );
+      expect(owner.current()?.discovery.pending_mailbox_ack).toBeUndefined();
+      expect(owner.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
+      if (restart) {
+        expect(onRefused).not.toHaveBeenCalled();
+      } else if (!overflow) {
+        const code = other.from.email ? "incorrect_email" : "audience_mismatch";
+        expect(onRefused).toHaveBeenCalledExactlyOnceWith(
+          other,
+          expect.objectContaining({ code: unknown ? "invite_unknown" : code }),
+        );
+      }
+      expect(onEffects).toHaveBeenCalledTimes(restart ? 2 : 1);
+      expect(onEffects).toHaveBeenCalledWith([
+        { type: "notify_owners", event: "redemption_pending", ref: invite.inviteId },
+      ]);
+    },
+  );
+
+  const stops = ["refusal", "effect", "extended effect"];
+  it.each(stops)("retries after a stop in the %s callback", async (stopAt) => {
+    const { claw, sink, register, mail } = await mailboxFixture();
+    const finalRefusal = stopAt === "refusal";
+    const extended = stopAt === "extended effect";
+    const prior = { id: "a".repeat(32), expiresAt: Math.floor(Date.now() / 1000) + 300 };
+    if (extended) {
+      await sink.saveCursor(null, { cursor: "1", incorrectEmail: [prior] });
+    }
+    const messages = [await mail(await register(extended ? 7 : 2), "other")];
+    if (!finalRefusal) {
+      messages.push(await mail(await register(60), "invited"));
+    }
+    const failed = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<string[]>();
+    const outage = Promise.withResolvers<void>();
+    const recovered: string[] = [];
+    const refusals: string[] = [];
+    const run = (owner: typeof claw.authority) =>
+      startMailboxReader({
+        clawId: claw.clawId,
+        cursor: owner.current()!.discovery.mailbox_cursor,
+        sink: createMailboxSink(owner, claw.clawId),
+        client: createDiscoveryClient({
+          baseUrl: "https://discovery.example.test",
+          signer: claw.device,
+          fetchImpl: async (input, init) => {
+            const req = new Request(input, init);
+            const url = new URL(req.url);
+            if (req.method === "POST") {
+              const ids = url.searchParams.getAll("incorrect_email");
+              if ((await req.json()).cursor === "1") {
+                if (owner === claw.authority) {
+                  return new Response(null, { status: 503 });
+                }
+                recovered.push(...ids);
+              } else {
+                ack.resolve(ids);
+              }
+              return new Response(null, { status: 204 });
+            }
+            const cursor = extended ? "3" : "2";
+            return Response.json({
+              messages: url.searchParams.get("after") === cursor ? [] : messages,
+              cursor,
+            });
+          },
+        }),
+        onEffects: async () => {
+          failed.resolve();
+          throw new Error("effect failed");
+        },
+        onRefused: async (_, result) => {
+          refusals.push(result.code);
+          if (finalRefusal && owner === claw.authority) {
+            reader?.stop();
+            failed.resolve();
+          }
+        },
+        log: {
+          info: vi.fn(),
+          warn: (line) => {
+            if (line.includes("503")) {
+              outage.resolve();
+            }
+          },
+        },
+      });
+    reader = run(claw.authority);
+    if (extended) {
+      await outage.promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    await failed.promise;
+    reader.stop();
+    vi.setSystemTime(Date.now() + 3_000);
+    const restored = createOpenClawIdAuthority(claw.store);
+    const { message_id: id, expires_at: expiresAt } = messages[0]!;
+    expect((await restored.load())!.discovery.pending_mailbox_ack).toEqual({
+      cursor: finalRefusal ? "2" : extended ? "1" : null,
+      incorrectEmail: [...(extended ? [prior] : []), { id, expiresAt }],
+    });
+    reader = run(restored);
+    expect(await ack.promise).toEqual([id]);
+    if (extended) {
+      expect(recovered).toEqual([prior.id, id]);
+    }
+    expect(refusals).toEqual(
+      finalRefusal ? ["incorrect_email"] : ["incorrect_email", "invite_used"],
+    );
+  });
+
+  it("clears the last expired refusal during an outage without advancing the cursor", async () => {
+    vi.useFakeTimers();
+    const claw = await linkedClaw();
+    const sink = createMailboxSink(claw.authority, claw.clawId);
+    const expiresAt = Math.floor(Date.now() / 1000) + 2;
+    await sink.saveCursor("1", {
+      cursor: "2",
+      incorrectEmail: [{ id: "a".repeat(32), expiresAt }],
+    });
+    const failed = Promise.withResolvers<string>();
+    reader = startMailboxReader({
+      clawId: claw.clawId,
+      cursor: "1",
+      sink,
+      client: createDiscoveryClient({
+        baseUrl: "https://discovery.example.test",
+        signer: claw.device,
+        fetchImpl: async () => new Response(null, { status: 503 }),
+      }),
+      onEffects: vi.fn(),
+      log: { info: vi.fn(), warn: failed.resolve },
+    });
+    expect(await failed.promise).toContain("503");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const discovery = (await claw.store.read())!.discovery;
+    expect(discovery.mailbox_cursor).toBe("1");
+    expect(discovery).not.toHaveProperty("pending_mailbox_ack");
   });
 
   it("reports the first read and each recovery as connected, and refusals with their message", async () => {
@@ -82,7 +523,7 @@ describe("mailbox reader callbacks", () => {
       code: "seq_conflict",
       detail: "expected seq 3",
     });
-    expect(client.ackMail).toHaveBeenCalledWith("c1", "2");
+    expect(client.ackMail).toHaveBeenCalledWith("c1", "2", []);
   });
 
   it("quietly accepts an approved browser replay after reload and diagnoses new keys", async () => {
@@ -160,7 +601,7 @@ describe("mailbox reader callbacks", () => {
     );
     expect(write).not.toHaveBeenCalled();
     expect(authority.current()).toBe(before);
-    expect(ackMail).toHaveBeenCalledExactlyOnceWith(claw.clawId, "replayed");
+    expect(ackMail).toHaveBeenCalledExactlyOnceWith(claw.clawId, "replayed", []);
     expect(log.warn).toHaveBeenCalledTimes(1);
     const warning = log.warn.mock.calls[0]?.[0];
     expect(warning).toContain(`invite_id=${invite.inviteId}`);

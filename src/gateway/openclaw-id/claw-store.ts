@@ -16,6 +16,14 @@ export type OpenClawIdAccount = {
   emailVerified?: boolean;
 };
 
+export type MailboxReceipt = { id: string; expiresAt: number };
+
+export type MailboxAck = {
+  cursor: string | null;
+  incorrectEmail: MailboxReceipt[];
+  processed?: MailboxReceipt[];
+};
+
 export type StoredClaw = {
   v: 1;
   claw_id: string;
@@ -43,6 +51,7 @@ export type StoredClaw = {
     publish_pending?: boolean;
     published_snapshot_at?: number;
     mailbox_cursor: string | null;
+    pending_mailbox_ack?: MailboxAck;
   };
 };
 

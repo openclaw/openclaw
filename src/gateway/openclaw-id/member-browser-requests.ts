@@ -5,7 +5,7 @@ import {
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type { MemberBrowserRequestState, StoredClaw } from "./claw-store.js";
+import type { MailboxAck, MemberBrowserRequestState, StoredClaw } from "./claw-store.js";
 
 const REQUESTS_PER_WINDOW = 3;
 
@@ -158,14 +158,22 @@ export function createBrowserRequestHandler(owner: {
   load: () => Promise<StoredClaw | undefined>;
   commit: (record: StoredClaw) => Promise<void>;
 }) {
-  return (message: MailboxMessage): Promise<AuthorityAccepted | AuthorityRefusal> =>
+  return (
+    message: MailboxMessage,
+    pendingAck?: MailboxAck,
+  ): Promise<AuthorityAccepted | AuthorityRefusal> =>
     owner.serialize(async () => {
       const current = await owner.load();
       const next = applyMemberBrowserRequest(current, message, Math.floor(Date.now() / 1000));
       if ("ok" in next) {
         return next;
       }
-      if (next !== current) {
+      if (pendingAck) {
+        await owner.commit({
+          ...next,
+          discovery: { ...next.discovery, pending_mailbox_ack: pendingAck },
+        });
+      } else if (next !== current) {
         await owner.commit(next);
       }
       return { ok: true, status: "applied", events: [] };
