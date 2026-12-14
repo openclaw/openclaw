@@ -200,6 +200,7 @@ describe("mailbox reader callbacks", () => {
     "member rejoined",
     "first browser request",
     "browser cancellation",
+    "root operation",
     "unknown",
   ];
   it.each(deliveries)(
@@ -211,9 +212,14 @@ describe("mailbox reader callbacks", () => {
       const first = scenario === "first browser request";
       const cancel = scenario === "browser cancellation";
       const rejoin = scenario === "member rejoined" || first;
+      const control = scenario === "root operation";
       const savedOverflow = scenario === "restart after overflow";
       const overflow =
-        scenario === "overflow" || scenario === "member rejoined" || cancel || savedOverflow;
+        scenario === "overflow" ||
+        scenario === "member rejoined" ||
+        cancel ||
+        savedOverflow ||
+        control;
       const other = await mail(
         unknown ? await ownerInvite(claw, { email: "other@example.test" }) : invite,
         "other",
@@ -240,6 +246,19 @@ describe("mailbox reader callbacks", () => {
         });
       };
       const checkpoints: unknown[] = [];
+      if (control) {
+        await change(member);
+        later.unshift({
+          ...rootMail,
+          claw_id: claw.clawId,
+          payload: {
+            kind: "root_statement",
+            statements: [
+              await claw.sign({ op: "remove", account_id: member.account_id }, claw.root),
+            ],
+          },
+        });
+      }
       if (rejoin || cancel) {
         await change(member);
         const request = {
@@ -316,7 +335,12 @@ describe("mailbox reader callbacks", () => {
             }),
             receiveMail: async (_, after, wait) => {
               if (!after) {
-                return { messages: [initial], cursor: "1" };
+                return {
+                  messages: control
+                    ? ids.map((message_id) => ({ ...initial, message_id }))
+                    : [initial],
+                  cursor: "1",
+                };
               }
               if (after === "1") {
                 return { messages: later, cursor: "2" };
@@ -358,15 +382,23 @@ describe("mailbox reader callbacks", () => {
       } else if (!ids.length) {
         expect(sink.pendingAck).toBeUndefined();
       }
-      if (rejoin) {
+      if (rejoin || control) {
         reader.stop();
-        await change({ op: "remove", account_id: member.account_id });
-        await change(member);
+        if (rejoin) {
+          await change({ op: "remove", account_id: member.account_id });
+          await change(member);
+        } else {
+          expect(claw.authority.current()?.authority?.members.member).toBeUndefined();
+          expect(onEffects.mock.calls[0]?.[0]).toContainEqual({
+            type: "cancel_runs",
+            account_id: member.account_id,
+          });
+        }
         owner = createOpenClawIdAuthority(claw.store);
         await owner.load();
       }
       ackMail.mockResolvedValue(undefined);
-      if (rejoin) {
+      if (rejoin || control) {
         reader = run();
       }
       await vi.advanceTimersByTimeAsync(10_000);
@@ -384,6 +416,11 @@ describe("mailbox reader callbacks", () => {
       expect(owner.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
       if (restart || first) {
         expect(onRefused).not.toHaveBeenCalled();
+      } else if (control) {
+        expect(onRefused).toHaveBeenCalledExactlyOnceWith(
+          other,
+          expect.objectContaining({ code: "incorrect_email" }),
+        );
       } else if (savedOverflow) {
         expect(onRefused).not.toHaveBeenCalledWith(other, expect.anything());
       } else if (!overflow) {
@@ -393,7 +430,7 @@ describe("mailbox reader callbacks", () => {
           expect.objectContaining({ code: unknown ? "invite_unknown" : code }),
         );
       }
-      expect(onEffects).toHaveBeenCalledTimes(restart || first ? 2 : 1);
+      expect(onEffects).toHaveBeenCalledTimes(restart || first || control ? 2 : 1);
       expect(onEffects).toHaveBeenCalledWith([
         { type: "notify_owners", event: "redemption_pending", ref: invite.inviteId },
       ]);
