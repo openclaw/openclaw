@@ -17,7 +17,9 @@ import {
 import { buildServiceEnvironment } from "../daemon/service-env.js";
 import {
   formatManagedServiceEnvKeys,
+  isProcessLocalServiceEnv,
   normalizeServiceEnvKey,
+  omitProcessLocalServiceEnv,
   readEnvironmentValueSource,
   readManagedServiceEnvKeysFromEnvironment,
   writeManagedServiceEnvKeysToEnvironment,
@@ -35,7 +37,6 @@ import {
 } from "../infra/host-env-security.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { omitSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
 import {
   isPluginIntegrationSecretProviderConfig,
   resolveSecretProviderIntegrationConfig,
@@ -467,6 +468,9 @@ async function buildGatewayInstallEnvironment(params: {
     },
   ): void {
     for (const [rawKey, rawValue] of Object.entries(entries)) {
+      if (isProcessLocalServiceEnv(entries, rawKey, params.platform)) {
+        continue;
+      }
       if (typeof rawValue !== "string" || !rawValue.trim()) {
         if (options.includeRawKeys) {
           // Preserve explicit blank raw keys only when callers need round-trip
@@ -609,8 +613,8 @@ export async function buildGatewayInstallPlan(params: {
   >;
 }): Promise<GatewayInstallPlan> {
   const platform = params.platform ?? process.platform;
-  const env = omitSecretEgressProxyEnvironment(params.env, platform);
-  const existingEnvironment = omitSecretEgressProxyEnvironment(
+  const env = omitProcessLocalServiceEnv(params.env, platform);
+  const existingEnvironment = omitProcessLocalServiceEnv(
     params.existingEnvironment ?? {},
     platform,
   );

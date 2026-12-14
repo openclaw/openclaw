@@ -2,7 +2,6 @@ import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
-import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
 import { resolveGatewayServiceDescription } from "./constants.js";
 import { readServiceHeapExecArgv, resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
 import { isNodeRuntime } from "./runtime-binary.js";
@@ -12,7 +11,10 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { resolveServiceEntrypointIndex } from "./service-layout.js";
-import { readManagedServiceEnvKeysFromEnvironment } from "./service-managed-env.js";
+import {
+  isProcessLocalServiceEnv,
+  readManagedServiceEnvKeysFromEnvironment,
+} from "./service-managed-env.js";
 import { normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand, type GatewayServiceEnv } from "./service-types.js";
 
@@ -163,7 +165,7 @@ export function auditGatewayInstallPreservation(
     }
     if (
       replacement === value ||
-      isSecretEgressProxyEnv(current.environment ?? {}, key, platform) ||
+      isProcessLocalServiceEnv(current.environment ?? {}, key, platform) ||
       managed.has(upper) ||
       upper === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS" ||
       upper === "OPENCLAW_GATEWAY_PORT" ||

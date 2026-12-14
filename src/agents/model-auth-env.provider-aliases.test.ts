@@ -56,6 +56,21 @@ describe("resolveEnvApiKey provider auth aliases", () => {
     setup.mockReset().mockReturnValue(undefined);
   });
 
+  it("keeps an egress owner's opaque credential ahead of a different account", () => {
+    const opaque = "oc-sent-v2.fixture.end";
+    const child = { EXTERNAL_CLOUD_API_KEY: opaque, ALTERNATE_KEY: "other-account" };
+    const options = {
+      ...lookup,
+      candidateMap: { "external-cloud": ["EXTERNAL_CLOUD_API_KEY", "ALTERNATE_KEY"] },
+    };
+    expect(resolveProviderEnvAuthEvidence("cloud-alias", child, options)).toEqual({
+      mode: "api-key",
+      source: "env: EXTERNAL_CLOUD_API_KEY",
+    });
+    expect(resolveEnvApiKey("cloud-alias", child, options)?.apiKey).toBe(opaque);
+    expectNoSetup();
+  });
+
   it("reuses the current scoped metadata snapshot while resolving provider auth aliases", () => {
     expect(resolveEnvApiKey("cloud-alias", env, scope)).toEqual({
       apiKey: "secret",
