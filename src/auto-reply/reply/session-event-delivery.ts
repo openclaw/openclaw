@@ -121,30 +121,34 @@ async function prepareSessionEventDelivery(
   return async (params) => {
     const { payload, ...delivery } = params;
     const destination = { channel, to, accountId, threadId, mirror: false };
+    let record: RouteReplyParams["onFinalDelivery"];
+    let result: Awaited<ReturnType<typeof routeReply>>;
+    const report: NonNullable<RouteReplyParams["onFinalDelivery"]> = (outcome) => {
+      record?.(outcome);
+      record = undefined;
+    };
+    const onFinalDelivery = retained ? report : undefined;
     if (params.replyKind !== "final") {
-      const record = retained?.record(payload, params.replyKind);
-      const result = await routeReply({ ...params, ...destination, onFinalDelivery: record });
-      if (result.suppressed) {
-        record?.({ status: "rejected" });
+      record = retained?.record(payload, params.replyKind);
+      result = await routeReply({ ...params, ...destination, onFinalDelivery });
+    } else {
+      const { createStructuredOutboundPayloadPlan, resolveOutboundPayloadMirrorText } =
+        await import("../../infra/outbound/payloads.js");
+      const [plan] = createStructuredOutboundPayloadPlan([payload]);
+      if (!plan) {
+        return { ok: true, delivered: false, suppressed: true };
       }
-      return result;
-    }
-    const { createStructuredOutboundPayloadPlan, resolveOutboundPayloadMirrorText } =
-      await import("../../infra/outbound/payloads.js");
-    const [plan] = createStructuredOutboundPayloadPlan([payload]);
-    if (!plan) {
-      return { ok: true, delivered: false, suppressed: true };
-    }
-    return routePreparedReply({
-      ...delivery,
-      ...destination,
-      plan,
-      onFinalDelivery: retained?.record(
+      record = retained?.record(
         plan.payload,
         "final",
         resolveOutboundPayloadMirrorText(plan.payload),
-      ),
-    });
+      );
+      result = await routePreparedReply({ ...delivery, ...destination, plan, onFinalDelivery });
+    }
+    if (result.suppressed) {
+      record?.({ status: "rejected" });
+    }
+    return result;
   };
 }
 

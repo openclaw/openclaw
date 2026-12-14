@@ -165,6 +165,30 @@ function remainingStreamText(
         break;
       }
     }
+    if (end === undefined && stream !== undefined && !fallback && source.length) {
+      for (const span of spans) {
+        if (span.owner !== stream) {
+          continue;
+        }
+        for (let pos = Math.max(offset, span.from) + 1; pos < span.end; pos++) {
+          if (!/^\s/u.test(chars[pos] ?? "")) {
+            continue;
+          }
+          const next = matches(source, pos);
+          if (
+            next !== undefined &&
+            (next === span.end || (next < span.end && /^\s/u.test(chars[next] ?? "")))
+          ) {
+            offset = pos;
+            end = next;
+            break;
+          }
+        }
+        if (end !== undefined) {
+          break;
+        }
+      }
+    }
     if (end === undefined) {
       if (fallback && (block.delivery?.status === "rejected" || block.approvedText === "")) {
         limitToMatched = true;

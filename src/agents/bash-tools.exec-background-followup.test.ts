@@ -953,6 +953,7 @@ test.for([
   "empty rewrite",
   "text rewrite",
   "adapter decline",
+  "final decline",
   "media only",
 ] as const)("retains a follow-up through a command exit (%s)", async (mode, { signal }) => {
   const key = "agent:main:retained-command";
@@ -1000,12 +1001,16 @@ test.for([
       },
     );
   }
-  vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
-    ok: false,
-    delivered: false,
-    queueCustody: "released",
-    error: "Channel declined",
-  });
+  vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue(
+    mode === "final decline"
+      ? { ok: true, delivered: false, suppressed: true }
+      : {
+          ok: false,
+          delivered: false,
+          queueCustody: "released",
+          error: "Channel declined",
+        },
+  );
   model.mockImplementationOnce(async (params) => {
     await admitModelTurn(params);
     expect(params.prompt).toContain("WAITER_DONE");
@@ -1067,6 +1072,8 @@ test.for([
   }
   if (mode === "plugin veto") {
     expect(routedReplies.routePreparedReply).not.toHaveBeenCalled();
+    expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
+  } else if (mode === "final decline") {
     expect(reply?.finalParts).toMatchObject([{ delivery: { status: "rejected" } }]);
   } else if (declined) {
     expect(reply?.streamedParts?.[0]?.delivery).toEqual({ status: "rejected" });

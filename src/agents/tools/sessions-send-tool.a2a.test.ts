@@ -260,6 +260,27 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       );
     },
   );
+  it.each(["vetoed", "rewritten", "different message"])(
+    "keeps a %s block separate after inserted text",
+    async (mode) => {
+      const text = "alpha middle beta";
+      const second =
+        mode === "rewritten"
+          ? { ...block("beta", undefined, 5), approvedText: "updated" }
+          : block("beta", rejected, mode === "different message" ? 6 : 5);
+      const calls = await retry(
+        text,
+        [block("alpha", sent, 5), second],
+        [{ text, assistantMessageIndex: 5 }],
+      );
+      expect(calls).toMatchObject([
+        {
+          message:
+            mode === "rewritten" ? "middle updated" : mode === "vetoed" ? "middle" : "middle beta",
+        },
+      ]);
+    },
+  );
   it.each(["confirmed", "vetoed"])("keeps a %s block out of a disjoint caption", async (mode) => {
     const text = "First middle last";
     const calls = await retry(
