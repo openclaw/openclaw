@@ -25,6 +25,7 @@ import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.s
 import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import { startRequesterWaitTypingSafely } from "./subagent-registry-typing.js";
 import { operatorFixture } from "./subagent-registry.completed-followup-authority.test-support.js";
 import { adoptSubagentRunForRequesterTurn, registerSubagentRun } from "./subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
@@ -266,7 +267,9 @@ it.each(["adopted", "yielded"] as const)(
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg = {
         session: { store: state.path("sessions.json") },
-        agents: { defaults: { typingIntervalSeconds: 1, typingMode: "instant" } },
+        agents: {
+          defaults: { typingIntervalSeconds: 1, typingMode: "instant" as "instant" | "never" },
+        },
       } satisfies OpenClawConfig;
       setRuntimeConfigSnapshot(cfg);
       vi.mocked(callGateway).mockResolvedValue({ status: "pending" });
@@ -360,9 +363,22 @@ it.each(["adopted", "yielded"] as const)(
           });
           expect(await claim?.()).toMatchObject({ pendingChildren: [{ runId: "worker" }] });
         }
-        await vi.waitFor(() => expect(sends).toEqual(["-100123"]));
+        await vi.waitFor(() => expect(sends).toEqual(["-100123"]), { timeout: 10_000 });
         await vi.advanceTimersByTimeAsync(3000);
         expect(sends).toHaveLength(4);
+
+        cfg.agents.defaults.typingMode = "never";
+        await vi.advanceTimersByTimeAsync(2000);
+        cfg.agents.defaults.typingMode = "instant";
+        sends.length = 0;
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(sends).toEqual([]);
+        if (trigger === "adopted") {
+          startRequesterWaitTypingSafely({ requesterSessionKey, requesterAgentId: "main" });
+        } else {
+          await createRequesterYieldCallback({ requesterSessionKey, requesterAgentId: "main" })?.();
+        }
+        await vi.waitFor(() => expect(sends).toEqual(["-100123"]), { timeout: 10_000 });
 
         await mutateSubagentRuns(["worker"], (rows) => {
           const row = rows.get("worker")!;

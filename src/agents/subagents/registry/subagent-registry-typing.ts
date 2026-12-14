@@ -176,6 +176,7 @@ export async function startRequesterWaitTyping(params: {
       runId: anchor.runId,
       key,
       isCurrent,
+      onStop: stop,
     });
   } catch {
     stop();

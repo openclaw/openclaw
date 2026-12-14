@@ -165,6 +165,19 @@ it("keeps typing through a transient failure", async () => {
   expect(f.onError).not.toHaveBeenCalled();
   expect(f.clearTyping).not.toHaveBeenCalled();
 });
+it("tells every holder when the loop stops on its own", async () => {
+  f.sendTyping.mockRejectedValue(new Error("Typing unavailable"));
+  const onStop = { a: vi.fn(), b: vi.fn() };
+  f.manager.start({ ...f.params, key: "wait", onStop: onStop.a });
+  f.manager.start({ ...f.params, runId: "other", key: "wait", onStop: onStop.b });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(onStop.a).toHaveBeenCalledOnce();
+  expect(onStop.b).toHaveBeenCalledOnce();
+  f.manager.close();
+  const late = vi.fn();
+  f.manager.start({ ...f.params, onStop: late });
+  expect(late).toHaveBeenCalledOnce();
+});
 it("stops after five failures in a row and reports once", async () => {
   f.sendTyping.mockRejectedValue(new Error("Typing unavailable"));
   expect(() => f.manager.start(f.params)).not.toThrow();

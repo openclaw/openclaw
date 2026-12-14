@@ -7,7 +7,16 @@ import type { GatewayLifecycleTypingParams } from "./server-instance-runtime.typ
 
 const MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 
-type LifecycleTypingHolder = { isCurrent: (cfg: OpenClawConfig) => boolean };
+type LifecycleTypingHolder = {
+  isCurrent: (cfg: OpenClawConfig) => boolean;
+  onStop?: () => void;
+};
+
+function notifyHolderStopped(holder: LifecycleTypingHolder) {
+  try {
+    holder.onStop?.();
+  } catch {}
+}
 
 function isHolderCurrent(holder: LifecycleTypingHolder, cfg: OpenClawConfig) {
   try {
@@ -46,11 +55,12 @@ export function createLifecycleTypingManager(options: {
   };
   return {
     start(params: GatewayLifecycleTypingParams): () => void {
+      const holder: LifecycleTypingHolder = { isCurrent: params.isCurrent, onStop: params.onStop };
       if (closed) {
+        notifyHolderStopped(holder);
         return () => {};
       }
       const key = params.key ?? params.runId;
-      const holder: LifecycleTypingHolder = { isCurrent: params.isCurrent };
       const existing = active.get(key);
       if (existing && !existing.stopped()) {
         existing.holders.add(holder);
@@ -69,13 +79,18 @@ export function createLifecycleTypingManager(options: {
         if (active.get(key)?.stop === stop) {
           active.delete(key);
         }
+        const released = [...holders];
         holders.clear();
         callbacks?.onCleanup?.();
+        for (const entry of released) {
+          notifyHolderStopped(entry);
+        }
       };
       const holdersCurrent = (cfg: OpenClawConfig) => {
         for (const entry of holders) {
           if (!isHolderCurrent(entry, cfg)) {
             holders.delete(entry);
+            notifyHolderStopped(entry);
           }
         }
         return holders.size > 0;
