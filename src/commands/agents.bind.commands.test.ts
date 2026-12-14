@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { defaultRuntime } from "../runtime.js";
 import {
   loadFreshAgentsBindCommandModuleForTest,
@@ -32,7 +33,12 @@ vi.mock("../channels/plugins/bundled.js", () => ({
       meta: { id, label: id, selectionLabel: id, docsPath: `/channels/${id}`, blurb: "Fixture" },
       capabilities: { chatTypes: ["direct"] },
       config: {
-        listAccountIds: () => (id === "whatsapp" ? ["default", "biz"] : []),
+        listAccountIds: (cfg) => {
+          if (id === "telegram") {
+            return Object.keys(cfg.channels?.telegram?.accounts ?? {});
+          }
+          return id === "whatsapp" ? ["default", "biz"] : [];
+        },
         resolveAccount: () => ({}),
       },
       ...(id === "signal"
@@ -103,6 +109,29 @@ describe("agents bind/unbind commands", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
+  it("binds and unbinds the only named account when the channel is selected", async () => {
+    const config: OpenClawConfig = {
+      agents: explicitAgents,
+      channels: { telegram: { defaultAccount: "work", accounts: { work: {} } } },
+    };
+    setConfig(config);
+    await update("bind", { agent: "ops", bind: ["telegram"] });
+    const bound = writeConfigFileMock.mock.calls.at(-1)?.[0];
+    assert.isDefined(bound);
+    expect(
+      resolveAgentRoute({
+        cfg: bound,
+        channel: "telegram",
+        accountId: "work",
+        defaultAgentId: "main",
+      }),
+    ).toMatchObject({ agentId: "ops", matchedBy: "binding.account" });
+
+    setConfig(bound);
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
+  });
+
   it("matches channel case-insensitively for bind conflicts and unbind removal (gh-184636)", async () => {
     const config = {
       agents: explicitAgents,
@@ -119,7 +148,8 @@ describe("agents bind/unbind commands", () => {
       bindings: [{ ...route("telegram", "default", "ops"), match: { channel: "Telegram" } }],
     });
     await update("unbind", { agent: "ops", bind: ["telegram:default"] });
-    const written = writeConfigFileMock.mock.calls.at(-1)?.[0] as OpenClawConfig;
+    const written = writeConfigFileMock.mock.calls.at(-1)?.[0];
+    assert.isDefined(written);
     expect(written.bindings ?? []).toEqual([]);
   });
 

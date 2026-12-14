@@ -15,6 +15,7 @@ import type { AgentRouteBinding } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listPluginContributionIds } from "../plugins/plugin-registry.js";
 import {
+  DEFAULT_ACCOUNT_ID,
   normalizeAccountId,
   normalizeAgentId,
   normalizeOptionalAccountId,
@@ -194,10 +195,15 @@ function buildChannelBinding(params: {
     });
     if (pluginAccountId?.trim()) {
       accountId = pluginAccountId.trim();
-    } else if (plugin && plugin.config.listAccountIds(params.config).length > 1) {
-      accountId = "*";
-    } else if (plugin?.meta.forceAccountBinding) {
-      accountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config });
+    } else if (plugin) {
+      const accountIds = plugin.config.listAccountIds(params.config);
+      if (accountIds.length > 1) {
+        accountId = "*";
+      } else if (plugin.meta.forceAccountBinding) {
+        accountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config, accountIds });
+      } else if (accountIds[0] !== DEFAULT_ACCOUNT_ID) {
+        accountId = accountIds[0];
+      }
     }
   }
   const match: AgentRouteBinding["match"] = { channel: params.channel };
