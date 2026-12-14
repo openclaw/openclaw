@@ -52,7 +52,11 @@ public struct OpenClawChatStatus: Sendable {
     /// A name inside `text` that shortens at its tail when the sentence would not fit on one line, so the
     /// rest of the sentence and the action stay whole.
     public var truncatable: String?
+    public var compactText: String?
     public var tone: Tone
+    public var systemImage: String?
+    /// A provider whose brand mark leads the sentence instead of a symbol, when the status is about that provider.
+    public var providerMark: String?
     public var action: Action?
     public var clearing: Clearing
     public var scope: Scope
@@ -64,7 +68,10 @@ public struct OpenClawChatStatus: Sendable {
         priority: Int,
         text: String,
         truncatable: String? = nil,
+        compactText: String? = nil,
         tone: Tone,
+        systemImage: String? = nil,
+        providerMark: String? = nil,
         action: Action? = nil,
         clearing: Clearing = .byOwner,
         scope: Scope = .chat,
@@ -74,7 +81,10 @@ public struct OpenClawChatStatus: Sendable {
         self.priority = priority
         self.text = text
         self.truncatable = truncatable
+        self.compactText = compactText
         self.tone = tone
+        self.systemImage = systemImage
+        self.providerMark = providerMark
         self.action = action
         self.clearing = clearing
         self.scope = scope
@@ -91,7 +101,8 @@ extension OpenClawChatStatus: Equatable {
     /// Two statuses look and read the same; the action's closure is not part of what shows.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.priority == rhs.priority && lhs.text == rhs.text &&
-            lhs.truncatable == rhs.truncatable && lhs.tone == rhs.tone &&
+            lhs.truncatable == rhs.truncatable && lhs.compactText == rhs.compactText &&
+            lhs.tone == rhs.tone && lhs.systemImage == rhs.systemImage && lhs.providerMark == rhs.providerMark &&
             lhs.action?.title == rhs.action?.title && lhs.clearing == rhs.clearing
     }
 }
@@ -101,6 +112,11 @@ public enum OpenClawChatStatusPriority {
     public static let unreachable = 100
     public static let notConnected = 90
     public static let reconnecting = 70
+    /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
+    /// connection.
+    public static let composerReplacement = 65
+    /// A failed reply left the chat in a state the next message would run into.
+    public static let runBlocked = 50
 }
 
 /// The one owner of what the strip above the composer shows. One per chat view model.

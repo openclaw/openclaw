@@ -92,7 +92,6 @@ it("keeps a same-provider pin strict when an endpoint alias changes its credenti
   }).toThrow(/not configured/u);
 });
 
-// Provider-hook behavior is covered by its owner suites.
 vi.mock("../../plugins/provider-runtime.js", () => ({
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
   resolveProviderDeprecatedAuthProfileIds: () => [],
@@ -304,7 +303,6 @@ it.each([
         ? "Explicit auth order for openai has no usable profiles."
         : "No route-compatible authentication source is configured for openai."
     } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
-    // Chat replies show userMessage; without it the text classifies as a failed sign-in.
     expectAuthError({
       ...codexHarness,
       harnessAuthBootstrap: "harness",

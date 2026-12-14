@@ -1,4 +1,3 @@
-/** One sd-bus connection; callers may expire while waiting, disposal still joins native work. */
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { getServiceInspectionClock } from "./service-inspection-budget.js";
 import { SystemdInspectionTimeout } from "./service-inspection-error.js";
@@ -30,8 +29,6 @@ export function createSystemdPeerQueue() {
             expire();
             return;
           }
-          // Once started, the native call owns its remaining I/O budget. We must
-          // join its actual completion, even when another queued caller expires.
           try {
             resolve(await execute());
           } catch (error) {
@@ -42,8 +39,6 @@ export function createSystemdPeerQueue() {
             );
           }
         });
-        // An ordinary property error is not an identity change. The next query
-        // revalidates the same connection instead of inheriting that rejection.
         tail = work.then(() => {}, reject);
       });
     },

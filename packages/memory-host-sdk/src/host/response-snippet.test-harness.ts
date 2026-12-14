@@ -34,7 +34,6 @@ export async function expectPendingResponseAbort(params: {
         },
         cancel,
       },
-      // A pull must mean a reader is waiting, not background prefetch.
       { highWaterMark: 0 },
     ),
     { status: params.status ?? 200 },

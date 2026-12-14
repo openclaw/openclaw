@@ -51,7 +51,6 @@ export async function readText(filePath: string | undefined): Promise<string | u
     : undefined;
 }
 
-// Config and credentials must retain their exact text when imported.
 export async function readUtf8Text(filePath: string | undefined): Promise<string | undefined> {
   if (!filePath) {
     return undefined;

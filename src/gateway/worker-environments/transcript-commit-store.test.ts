@@ -237,7 +237,6 @@ it.each(
     }
     expect(corrupted).toBe(1);
     replySpy.mockRestore();
-    // An explicit subsequent request observes durable state; the failed call never replayed.
     expect(await store.begin(input)).toEqual(SETTLEMENT[operation].next);
   },
 );

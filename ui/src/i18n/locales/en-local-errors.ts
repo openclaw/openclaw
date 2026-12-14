@@ -24,7 +24,7 @@ const enLocalErrors = {
     permissionDenied:
       "Notifications are blocked. Allow notifications in this site’s browser permissions.",
   },
-  nativeDeviceEditError: "Native settings returned an invalid edit result",
+  nativeDeviceEditError: "OpenClaw couldn’t confirm that the app saved this setting.",
 } satisfies TranslationMap;
 
 export const registerLocalErrorsEnglish = Object.assign(

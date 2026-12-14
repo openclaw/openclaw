@@ -199,7 +199,6 @@ it.skipIf(process.platform !== "linux").each([false, true])(
               .paths;
           });
           expect(paths).toHaveLength(4);
-          // Stands in for a worker pool's cached reader, which only the shared reader close releases.
           using retained = new DatabaseSync(paths[1]!, { readOnly: true });
           unregister = registerAgentDatabaseReaderCloser((candidates) => {
             if (closeFails || !candidates.some((candidate) => candidate.path === paths[1])) {
@@ -585,7 +584,6 @@ describe("Doctor NOCOW recovery identities", () => {
       "PRAGMA user_version = 1; CREATE TABLE preserved (value TEXT NOT NULL); INSERT INTO preserved VALUES ('before migration');",
     );
     await useNativeTools((command) => command === process.execPath);
-    // Only the later-update gate is synthetic; backup, rewrite and retirement stay real.
     vi.spyOn(updateCaptureCleanup, "readCompletedUpdateHistory").mockReturnValue({
       runs: [],
       latestCompletedStartedAt: Date.now() + 86_400_000,
@@ -612,7 +610,6 @@ describe("Doctor NOCOW recovery identities", () => {
       );
       const [manifestPath] = listSessionSqliteMigrationManifestPaths(env);
       const recorded = fs.readFileSync(manifestPath!);
-      // Without schema maintenance the completion is never recorded.
       expect(checkDoctorMigrationBackupsPending(env, [sqlitePath])).toBe("none");
       await maintenance.run(async () => {
         expect(checkDoctorMigrationBackupsPending(env, [sqlitePath])).toBe("work");

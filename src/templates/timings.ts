@@ -9,7 +9,6 @@ const timingContext = new AsyncLocalStorage<{
   sequence: number;
 }>();
 
-/** Correlate measured work without logging prompts, tool contents, credentials or paths. */
 export async function withTemplateAddTimings<T>(
   requestId: string,
   run: () => Promise<T>,

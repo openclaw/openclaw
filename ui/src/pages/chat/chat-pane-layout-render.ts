@@ -44,6 +44,7 @@ import {
   activatePanel,
   sidebarActivePanel,
   sidebarMainPanel,
+  sidebarSidePanels,
   setSidebarExpanded,
   isSidebarSlotVisible,
   reorderPanel,
@@ -127,7 +128,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     } = params;
     const mobileHost = this.mobileHost(savedLayout);
 
-    // What the pane shows. Its controls keep working on the layout as it is saved.
     const sidebarLayout = this.presentSidebarLayout(savedLayout);
     const conversationVisible = isSidebarSlotVisible(sidebarLayout, "conversation");
     const workspace = resolveSessionWorkspace({
@@ -159,7 +159,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           : undefined,
       );
     }
-    // Recovery mutates the composer, so do not mount it in a view-only conversation.
     const recovery =
       chatProps.disabledBanner?.kind === "composer-replacement"
         ? null
@@ -195,8 +194,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         (slot === "conversation" || !mobileHost?.destination.page) &&
         isSidebarSlotVisible(sidebarLayout, slot),
     });
-    // Only a full pane has a Subagents panel of its own. Elsewhere a subagent's
-    // name still opens its session and their count stays text.
     const ownsSubagentsPanel = !catalog && !this.compact;
     const subagentStop =
       chatProps.disabledBanner?.presentation &&
@@ -229,14 +226,17 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           ? { ...chatProps.disabledBanner, stop: subagentStop }
           : chatProps.disabledBanner,
       mobileComposer: Boolean(mobileHost),
-      // Composer extensions build session authority from the row; they mount once it exists.
       sessionAdmitted: Boolean(selectedSession),
       get showNewMessages() {
         return canShowNewMessages && chatProps.showNewMessages;
       },
-      mobileActivities: mobileHost
-        ? this.mobileChatActivities(state, selectedSession, chatProps)
-        : undefined,
+      mobileActivities:
+        mobileHost ||
+        (this.inputRegion === "dock" &&
+          !this.subagentReader &&
+          this.context.assistantDock?.homeOpen)
+          ? this.mobileChatActivities(state, selectedSession, chatProps)
+          : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
       error: conversationVisible ? chatProps.error : null,
@@ -297,15 +297,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const discussionState = this.sessionDiscussion.snapshot.states.get(state.sessionKey.trim());
     const desktopAvailable = isDesktopPanelAvailable(this.context.gateway.snapshot);
     const companionSessionKey = state.sessionKey;
-    // Publish the mutable owner's current fields across the reactive property boundary.
     const companionThread = {
       ...this.sessionCompanionThreads.view(companionSessionKey, currentAgentId),
     };
     const companionPresented = slotPresentation("companion");
-    // Capture the opening before the lazy rail can yield to newer input intent. A sheet
-    // sliding out only keeps painting its content, so reopening it is a new opening.
     this.syncSessionCompanionPresentation(companionPresented.isPresented() && !mobileHost?.exiting);
-    // Another pane can own keyboard focus while this desktop remains visible.
     const desktopPresented = slotPresentation("desktop");
     const desktopAgentId = scopedAgentParamsForSession(state, state.sessionKey).agentId;
     const discoveredDesktopSource = this.activeSessionResources.desktopSource(
@@ -427,7 +423,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       portalPresented: slotPresentation("portal"),
       desktopFocusHref: desktopFocus.href,
       onDesktopFocusTargetChange: (target) => {
-        // A retained callback cannot publish a previous presentation's source or control state.
         const href = buildControlUiFocusPath(target, state.basePath);
         if (
           this.desktopFocus?.key === desktopFocus.key &&
@@ -543,7 +538,13 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         if (slot === "discussion") {
           this.sessionDiscussion.forgetOpenUrl(state.sessionKey.trim());
         }
+        const reviewSource = slot === "detail" ? this.takeReviewReturn(state) : undefined;
         closePanelSlot(slot);
+        if (!mobileHost && sidebarSidePanels(state.sidebarLayout).length === 0) {
+          this.restoreReviewReturn(state, reviewSource, () =>
+            this.headerDetailsRef.value?.focusTrigger(),
+          );
+        }
       },
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
@@ -552,7 +553,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {
-      // Catalog navigation changes selection, not the retained desktop expansion.
       const { expanded, expandedSide } = state.sidebarLayout;
       state.updateSidebarLayout({ ...next, expanded, expandedSide });
     };
@@ -594,8 +594,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           },
         }
       : nativeCallbacks;
-    // Main panel actions share the task toolbar. Content roots stay in the
-    // sidebar region so changing their presentation never reconnects them.
     const paneHeader =
       subagentHeader || this.compact
         ? null

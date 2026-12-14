@@ -368,7 +368,6 @@ it.each<[string, string, object, Record<string, object>]>([
       ...files,
     });
     const options = { previousRecords: { bundle: acceptedRecord(previousDir, "sha512-previous") } };
-    // An unchanged bundle keeps its acceptance; only the added server needs review.
     await createConsent(options).onBeforePluginArtifactCommit(
       makeArtifact(previousDir, "bundle", "update"),
     );

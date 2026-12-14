@@ -334,7 +334,6 @@ describe("session catalog Gateway methods", () => {
     const projectedSessions = [
       expect.objectContaining({
         threadId: "owned-thread",
-        // A provider-supplied source link survives the same streamed and final projection.
         originalUrl: "https://source.example/chat/main/owned",
         createdActor: {
           type: "agent",

@@ -35,7 +35,6 @@ export function resolveThemeBranding(
   };
 }
 
-// Boot needs only the branding exceptions, not the catalog names and descriptions.
 export function builtinThemeBrandingOverrides(theme: ThemeId | "custom") {
   if (theme === "phosphor" || theme === "crt") {
     return {

@@ -526,9 +526,18 @@ extension OpenClawSnapshotUITests {
         let surface = app.otherElements["chat-composer-surface"]
         XCTAssertTrue(surface.exists)
         XCTAssertLessThanOrEqual(progress.frame.maxY, surface.frame.minY)
+        let leading = surface.frame.minX
+        XCTAssertEqual(subagents.frame.minX, leading, accuracy: 1)
         assertMinimumTouchTarget(goal)
         // The old wide bar is gone above the composer.
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Plan, ")).firstMatch.exists)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            self.chatMessageInput(in: app).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(surface.frame.minX, leading, accuracy: 1)
+            XCTAssertEqual(subagents.frame.minX, leading, accuracy: 1)
+        }
     }
 
     func testActivityPillsOpenTheirSheetsAndKeepTheDraft() throws {
@@ -552,8 +561,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
 
         self.activityPill("progress", in: app).tap()
-        XCTAssertTrue(app.otherElements["chat-activity-progress-summary"].waitForExistence(timeout: 5)
-            || app.staticTexts["2 of 5 completed"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["2 of 5 completed"].waitForExistence(timeout: 5))
         app.buttons["Sheet Grabber"].swipeUp()
         XCTAssertTrue(app.staticTexts["Outline each day"].waitForExistence(timeout: 5))
         attachScreenshot(named: "activity-sheet-progress")
@@ -565,7 +573,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 5))
         let tabFrame = tabs.frame
         tabs.buttons["Finished 1"].tap()
-        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-packing"].exists)
+        let packing = app.buttons["chat-activity-child-agent:main:subagent:activity-packing"]
+        XCTAssertTrue(packing.exists)
+        // A finished row says how it ended and how long it ran.
+        XCTAssertTrue(packing.label.contains("Done"))
+        XCTAssertTrue(packing.label.contains("2m 30s"))
         XCTAssertEqual(tabs.frame, tabFrame)
         tabs.buttons["Running 2"].tap()
         attachScreenshot(named: "activity-sheet-subagents")
@@ -616,13 +628,13 @@ extension OpenClawSnapshotUITests {
             app.navigationBars.staticTexts["Task progress"].firstMatch.tap()
         }
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        // The checklist counts the steps; the summary bar carries no count of its own.
-        XCTAssertFalse(app.staticTexts["2 of 5 completed"].exists)
-        // An idle plan shows no spinner; a refresh in progress does.
-        let working = app.descendants(matching: .any)["chat-activity-progress-working"]
-        XCTAssertFalse(working.exists)
+        // The count sits under the title.
+        XCTAssertTrue(app.staticTexts["2 of 5 completed"].exists)
+        // A refresh in progress holds the Refresh button until the plan settles.
+        XCTAssertTrue(refresh.isEnabled)
         refresh.tap()
-        XCTAssertTrue(working.waitForExistence(timeout: 5))
+        let busy = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: refresh)
+        XCTAssertEqual(XCTWaiter.wait(for: [busy], timeout: 5), .completed)
         dismiss.tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
     }
@@ -940,8 +952,14 @@ extension OpenClawSnapshotUITests {
         let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
         XCTAssertTrue(open.waitForExistence(timeout: 8))
         open.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Hide"].waitForExistence(timeout: 5))
+        let hide = app.buttons["Hide"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Hide merged and closed"].exists)
+        let copy = app.buttons["Copy link"]
+        let github = app.buttons["Open on GitHub"]
+        XCTAssertTrue(copy.exists && github.exists)
+        XCTAssertLessThan(hide.frame.maxY, copy.frame.minY)
+        XCTAssertLessThan(copy.frame.midY, github.frame.midY)
     }
 
     func testPullRequestPillsOpenTheirSheet() throws {

@@ -96,7 +96,10 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
 
     private var retryGatewayBootstrapOnUnlock = !UIApplication.shared.isProtectedDataAvailable
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
+    private var shareAuthUpdateLink: UIUpdateLink?
+    private var didScheduleShareAuthCleanup = false
     private var pendingAPNsDeviceToken: Data?
+    private var pendingCompletion: AgentFinishedNotification?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalResolvedPushes: [ApprovalNotificationPrompt] = []
@@ -104,6 +107,10 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     weak var appModel: NodeAppModel? {
         didSet {
             guard let model = resolvedAppModel() else { return }
+            if let completion = self.pendingCompletion {
+                self.pendingCompletion = nil
+                model.handleAgentFinishedTap(completion)
+            }
             if let token = pendingAPNsDeviceToken {
                 self.pendingAPNsDeviceToken = nil
                 Task { @MainActor in
@@ -233,8 +240,30 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         if phase == .background {
+            self.shareAuthUpdateLink?.isEnabled = false
+            self.shareAuthUpdateLink = nil
             self.scheduleBackgroundWakeRefresh(afterSeconds: 120, reason: "scene_background")
+        } else if phase == .active {
+            self.scheduleShareAuthCleanupAfterFrame()
         }
+    }
+
+    private func scheduleShareAuthCleanupAfterFrame() {
+        guard !self.didScheduleShareAuthCleanup, self.shareAuthUpdateLink == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                  .first(where: { $0.activationState == .foregroundActive })
+        else { return }
+        let link = UIUpdateLink(windowScene: scene)
+        self.shareAuthUpdateLink = link
+        link.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+            link.isEnabled = false
+            guard let self, self.shareAuthUpdateLink === link else { return }
+            self.shareAuthUpdateLink = nil
+            self.didScheduleShareAuthCleanup = true
+            Task(priority: .utility) { await GatewayConnectionController.discardLegacyShareDeviceAuth() }
+        }
+        link.requiresContinuousUpdates = true
+        link.isEnabled = true
     }
 
     private func registerBackgroundWakeRefreshTask() {
@@ -392,6 +421,12 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void)
     {
         let userInfo = notification.request.content.userInfo
+        if let completion = AgentFinishedNotification(userInfo: userInfo) {
+            let visible = self.resolvedAppModel()?.chatPresentation.viewModel?.viewedSessionID
+            completionHandler(AgentFinishedNotification.enabled && visible != completion.sessionID
+                ? [.banner, .list, .sound] : [])
+            return
+        }
         if Self.isWatchPromptNotification(userInfo)
             || ApprovalNotificationBridge.parseRequestedPush(userInfo: userInfo) != nil
         {
@@ -406,6 +441,17 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void)
     {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let completion = AgentFinishedNotification(userInfo: response.notification.request.content.userInfo)
+        {
+            if let model = self.resolvedAppModel() {
+                model.handleAgentFinishedTap(completion)
+            } else {
+                self.pendingCompletion = completion
+            }
+            completionHandler()
+            return
+        }
         if let action = Self.parseWatchPromptAction(
             actionIdentifier: response.actionIdentifier,
             userInfo: response.notification.request.content.userInfo)

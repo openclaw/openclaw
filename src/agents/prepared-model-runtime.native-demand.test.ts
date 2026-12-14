@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, beforeEach, expect, it, vi } from "vitest";
@@ -203,7 +202,6 @@ it("serves published models while native discovery outlives the requesting scope
     { sessionId: "catalog-reader", updatedAt: 1 },
   );
   const pick = createPicker(config, { sessionKey, view: "configured" });
-  // Freeze the foreground discovery deadline: returning on timeout is still blocking.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const requests = Array.from({ length: 3 }, () => scope.run(pick));
   try {
@@ -550,7 +548,6 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
   });
   const started = createDeferredCore();
   const hung = createDeferredCore<never[]>();
-  // Discovery runs these in order: one returns, one throws, and the last stays pending.
   const harnesses = [
     { id: "native-fast", plugin: fastPlugin!, load: async () => [] },
     {
@@ -581,7 +578,6 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
   try {
     const served = owner.loadNativeModelCatalog!();
     await started.promise;
-    // Plugins whose callbacks settled, and a plugin the lookup never called, hold nothing.
     for (const plugin of [fastPlugin!, failPlugin!, sibling!]) {
       expect(plugin.retainedWorkCount).toBe(0);
       expect(plugin.ordinaryCallCount).toBe(0);
@@ -589,7 +585,6 @@ it("lets settled and uncalled plugins reload while another native lookup is hung
       await plugin.waitForIdle(new AbortController().signal);
       releaseReservation();
     }
-    // The hung harness keeps its own plugin through its running call, attributed to discovery.
     expect(hangPlugin!.retainedWorkCount).toBe(0);
     expect(hangPlugin!.ordinaryCallCount).toBe(1);
     expect(hangPlugin!.retentionSnapshot().references).toContainEqual(
@@ -689,7 +684,6 @@ describe("native selection authority", () => {
     mocks.configuredAgentIds = ["pro"];
     setProviderCatalog([]);
     if (!standalone) {
-      // Gateway commits start background discovery. Publish the cold owner separately after activation.
       if (cold) {
         mocks.configuredAgentIds = [];
       }
@@ -824,7 +818,6 @@ describe("native selection authority", () => {
     expect(renewed.providerOutcomes).toContainEqual(failure);
     expectCatalogModels(renewed.entries, updatedB);
 
-    // An empty successful result also represents disabled or missing optional apps.
     loadA.mockResolvedValue({ entries: [] });
     const cleared = await owner.loadFullModelCatalog!({ refresh: true });
     expect(cleared.refreshFailed).toBeUndefined();

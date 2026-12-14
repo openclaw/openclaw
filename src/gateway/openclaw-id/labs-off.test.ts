@@ -1,5 +1,3 @@
-// With the Labs switch off, the openclawId.* methods answer nothing about the claw,
-// even to the direct-loopback operator and even when a linked claw record exists.
 import { describe, expect, it } from "vitest";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
@@ -14,7 +12,6 @@ describe.each<[string, GatewayOpenClawIdConfig | undefined]>([
 ])("OpenClaw ID methods with the Labs switch %s", (_label, config) => {
   it("refuses people and every authority action and reports no link", async () => {
     const claw = await linkedClaw();
-    // serviceFor defaults to enabled; an empty block is the absent switch.
     const { service } = serviceFor(claw.authority, config ?? {});
     const call = async (method: string, params: Record<string, unknown> = {}) => {
       let response: { ok: boolean; payload?: Record<string, unknown> } | undefined;

@@ -158,7 +158,6 @@ it("prepares the independent schema before startup and repairs workspace metadat
   for (const dir of ["bin", "artifacts", "runtime"]) {
     mkdirSync(path.join(root, dir));
   }
-  // Replace package operations, but execute the runner's real phase sequence.
   writeExecutable(
     path.join(root, "bin/openclaw"),
     `#!/bin/bash

@@ -1,4 +1,3 @@
-// Covers image probe retry outcomes and diagnostic redaction.
 import { describe, expect, it } from "vitest";
 import { runLiveModelImageProbeWithRetry } from "./test-helpers/live-model-turn-probes.js";
 

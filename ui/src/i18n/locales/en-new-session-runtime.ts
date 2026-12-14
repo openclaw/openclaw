@@ -1,14 +1,13 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Chat and placement recovery need these statuses without the New Session form catalog.
 const enNewSessionRuntime = {
   newSession: {
     requiredWorkerUnavailable:
       "The required device is unavailable. Ask an admin to check the cloud profile, then retry.",
     requiredWorkerChanged:
       "The device requirement changed. Start a new session. Your saved message hasn’t been sent.",
-    placementStartFailed: "Couldn’t start this session. Retry setup. {error}",
+    placementStartFailed: "Check session setup. {error}",
     placementStillStarting:
       "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.",
     placementCompletionUnconfirmed:

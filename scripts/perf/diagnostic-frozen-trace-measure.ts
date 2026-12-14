@@ -1,9 +1,3 @@
-// Diagnostic dispatcher owner benchmark (not whole-Gateway latency).
-// node --import ./scripts/tsx.mjs scripts/perf/diagnostic-frozen-trace-measure.ts
-//   --workload tool|rpc --consumers core|all|none --mode timing|allocation|counts --iterations 5000
-// RPCs copy their captured trace for each of four phases; tools reuse one trace
-// across start/terminal events. Core models run-activity + audit subscriptions;
-// all adds an exporter-shaped subscriber. Payloads are synthetic and bounded.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

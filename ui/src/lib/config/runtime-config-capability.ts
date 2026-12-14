@@ -32,7 +32,6 @@ export type RuntimeConfigCapability = Omit<
     ensureSchemaLoaded: () => Promise<void>;
   };
 
-/** Bootstrap display facts stay eager; editing is activated by the first config operation. */
 export function createRuntimeConfigCapability(
   gateway: RuntimeConfigGateway,
   bootstrap?: {
@@ -90,7 +89,6 @@ export function createRuntimeConfigCapability(
       { ...options, snapshotOwner: displaySnapshotOwner },
       isCurrent,
     );
-    // Claim the read before observers can ask for the missing snapshot again.
     displayRead = result;
     try {
       publish();
@@ -128,7 +126,6 @@ export function createRuntimeConfigCapability(
   const stopBootstrap = bootstrap?.subscribe(publish);
   let canRead = hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null);
   let pluginGeneration = gateway.snapshot.pluginCapabilities?.generation;
-  // The same state holds display snapshots before the editor takes custody.
   const stopGateway = gateway.subscribe((snapshot) => {
     if (state.client !== snapshot.client || (state.connected && snapshot.phase !== "connected")) {
       pendingSchema = null;
@@ -150,7 +147,6 @@ export function createRuntimeConfigCapability(
     pluginGeneration = nextPluginGeneration;
     if (connectionChanged) {
       invalidateConfigConnection(state);
-      // There is no draft yet; do not promote an old connection's display data to an editor base.
       state.configSnapshot = null;
       displayRead = null;
       displayRefresh.cancel();
@@ -208,7 +204,6 @@ export function createRuntimeConfigCapability(
                 return gateway.snapshot;
               },
               subscribe(listener) {
-                // Keep connection updates ahead of consumers registered after this capability.
                 updateEditorConnection = listener;
                 return () => {
                   updateEditorConnection = undefined;
@@ -219,7 +214,6 @@ export function createRuntimeConfigCapability(
             bootstrap,
             displayRead ? currentConfigRead(state)?.settled : undefined,
           );
-          // Hand schema admission to the editor before a load publication can reenter it.
           if (pendingSchema) {
             state.configSchemaLoading = false;
           }
@@ -284,14 +278,11 @@ export function createRuntimeConfigCapability(
       return task(editor);
     }
     const result = invoke((loaded) => {
-      // Hand the module-loading flag to the read before its coalesced publication.
       const inheritedRead = currentConfigRead(state);
       if (!inheritedRead) {
         state.configLoading = false;
         return task(loaded);
       }
-      // Read receipts remain current after settlement. Retire only this module-loading
-      // flag once its task joins the receipt, unless a successor read replaced it.
       return task(loaded).finally(() => {
         if (state.configLoading && currentConfigRead(state) === inheritedRead) {
           state.configLoading = false;
@@ -386,6 +377,9 @@ export function createRuntimeConfigCapability(
       editor?.flushFormChanges(reportFailure) ?? Promise.resolve(false),
     save: (options) =>
       invokeWrite("config.set", (loaded) => loaded.save(options), options?.canDispatch),
+    get retryBlockedByGateway() {
+      return editor?.retryBlockedByGateway ?? false;
+    },
     retry: () => invoke((loaded) => loaded.retry(), false),
     apply: () => invokeWrite("config.apply", (loaded) => loaded.apply()),
     openFile: () =>

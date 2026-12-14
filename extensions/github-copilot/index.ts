@@ -96,9 +96,6 @@ async function resolveInteractiveCopilotStarterModel(params: {
       }),
     };
   } catch {
-    // Interactive auth must not discard a valid durable credential when live
-    // discovery is transiently unavailable. The following model picker can
-    // retry discovery or let the user retain an explicit model selection.
     return {
       notes: [
         "GitHub Copilot authentication succeeded, but no eligible live model could be selected. Choose a model after checking your Copilot plan and organization policy.",
@@ -107,9 +104,6 @@ async function resolveInteractiveCopilotStarterModel(params: {
   }
 }
 
-// Enterprise logins persist the tenant. Switching back to github.com clears a persisted tenant
-// (undefined removes it on merge); github.com otherwise stays absent. Runtime derives service
-// URLs from the host.
 function buildGithubCopilotDomainConfigPatch(
   domain: string,
   previousDomain: string,
@@ -207,8 +201,6 @@ async function runGitHubCopilotNonInteractiveAuth(
       config: configWithDomain,
     });
   } else if (resolved) {
-    // An explicit model does not need starter selection, but a newly supplied
-    // credential must still be validated before it can replace stored auth.
     const { resolveCopilotRuntimeAuth } = await loadGithubCopilotRuntime();
     await resolveCopilotRuntimeAuth({
       githubToken,
@@ -218,9 +210,6 @@ async function runGitHubCopilotNonInteractiveAuth(
     });
   }
 
-  // Validate the credential and its account-visible default before persisting
-  // a newly supplied token. A failed unattended setup must not leave partial
-  // auth state that appears usable on the next run.
   if (resolved) {
     const useTokenRef = ctx.opts.secretInputMode === "ref" && resolved.source === "env";
     await upsertAuthProfileWithLock({
@@ -288,11 +277,6 @@ export default definePluginEntry({
     const dynamicModels = createGithubCopilotDynamicModelHooks();
 
     async function promptForEnterpriseDomain(ctx: ProviderAuthContext): Promise<string> {
-      // COPILOT_GITHUB_DOMAIN is authoritative for every runtime routing path
-      // (token refresh, usage, completions). Honor it here too when it is set so
-      // the persisted config and freshly minted token can never diverge from the
-      // host the runtime actually calls; a typed prompt value could otherwise
-      // silently disagree with the env override.
       const envDomain = ctx.env?.COPILOT_GITHUB_DOMAIN?.trim();
       if (envDomain) {
         const normalizedEnv = normalizeGithubCopilotDomain(envDomain);
@@ -316,9 +300,6 @@ export default definePluginEntry({
             if (trimmed.toLowerCase() === PUBLIC_GITHUB_COPILOT_DOMAIN) {
               return "github.com is the default — use the standard GitHub Copilot login instead of the enterprise (data residency) option.";
             }
-            // GitHub's GHE docs list derived service hosts (api.<tenant>.ghe.com,
-            // copilot-api.<tenant>.ghe.com) that users are likely to paste; point
-            // them at the tenant root instead of the generic hostname message.
             if (trimmed.toLowerCase().endsWith(".ghe.com")) {
               return "Enter your tenant root (for example your-org.ghe.com), not a service host like api.your-org.ghe.com — service endpoints are derived automatically.";
             }
@@ -336,13 +317,6 @@ export default definePluginEntry({
     ): Promise<ProviderAuthResult> {
       const normalizedDomain = normalizeGithubCopilotDomain(domain);
       const isEnterprise = normalizedDomain !== PUBLIC_GITHUB_COPILOT_DOMAIN;
-      // Domain the currently stored profile was actually minted under. This must
-      // come from PERSISTED CONFIG ONLY (never COPILOT_GITHUB_DOMAIN): a
-      // successful login writes its tenant to config (enterprise) or leaves it
-      // absent (github.com), so config reflects the stored token's true tenant.
-      // Reading env here would let an env-selected tenant masquerade as the
-      // previous domain, making domainChanged=false and offering to reuse a
-      // public-minted token instead of forcing a fresh tenant device login.
       const previousDomain = resolveGithubCopilotDomain({ env: {}, config: ctx.config });
       const domainChanged = previousDomain !== normalizedDomain;
       const configPatch = buildGithubCopilotDomainConfigPatch(normalizedDomain, previousDomain);
@@ -362,9 +336,6 @@ export default definePluginEntry({
       const existing = ctx.credentialOnly
         ? null
         : resolveExistingCopilotAuthProfile(ctx.existingProfiles);
-      // Only offer to reuse the stored token when it was minted for the same
-      // domain. A domain switch (either direction) must re-run the device flow so
-      // the token is tenant-scoped to the domain being written to config.
       if (existing && !domainChanged) {
         const runLogin = await ctx.prompter.confirm({
           message: "GitHub Copilot auth already exists. Re-run login?",
@@ -495,7 +466,6 @@ export default definePluginEntry({
           label: "GitHub Enterprise device login (data residency)",
           hint: "Device-code flow against your *.ghe.com tenant",
           kind: "device_code",
-          // COPILOT_GITHUB_DOMAIN=github.com is authoritative, so it signs in to github.com.
           run: async (ctx) => runGitHubCopilotDeviceAuth(ctx, await promptForEnterpriseDomain(ctx)),
           wizard: {
             choiceId: "github-copilot-enterprise",
@@ -552,9 +522,6 @@ export default definePluginEntry({
             config: ctx.config,
           }),
         });
-        // Runtime auth output is sealed and registered for redaction. Configured
-        // headers may hold credentials, so they keep that protection; public
-        // identity headers come from the stream wrappers instead.
         return {
           apiKey: auth.apiKey,
           baseUrl: auth.baseUrl,

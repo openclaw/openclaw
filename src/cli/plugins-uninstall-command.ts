@@ -1,4 +1,3 @@
-// Terminal preview and confirmation for the shared plugin uninstall owner.
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config.js";
@@ -16,7 +15,6 @@ export type PluginUninstallOptions = {
   force?: boolean;
   dryRun?: boolean;
   invalidateRuntimeCache?: boolean;
-  /** Synchronous authority guard at each final plugin/config mutation. */
   beforePersistentApply?: () => void;
 };
 
@@ -28,7 +26,6 @@ export async function runPluginUninstallCommand(
   if (!opts.dryRun) {
     assertConfigWriteAllowedInCurrentMode();
   }
-  // System-agent callers retain their closure-bound owner and outer lease.
   const gateway =
     opts.dryRun || opts.beforePersistentApply ? null : await resolvePluginLifecycleGateway();
   const { preparePluginUninstall, uninstallPluginWithPolicy } =
@@ -64,7 +61,6 @@ export async function runPluginUninstallCommand(
     skipPreview: boolean,
     assertCurrent: () => void,
   ) => {
-    // Keep errors/output inside the plugin lease; the owner emits success inside any package lease.
     const result = await uninstallPluginWithPolicy({
       pluginId: targetPluginId,
       keepFiles,
@@ -115,7 +111,6 @@ export async function runPluginUninstallCommand(
   if (!opts.dryRun) {
     assertConfigWriteAllowedInCurrentMode();
   }
-  // Resolve every request before any removal; child IDs can share one package owner.
   const previews = new Map<string, PreparedPluginUninstall>();
   for (const pluginId of ids) {
     const prepared = await preparePluginUninstall({ pluginId, keepFiles, caller: "cli" });

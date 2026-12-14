@@ -47,10 +47,6 @@ const enModelControls = {
       decisionInherit: "Use global default · {model}",
       decisionUnavailable:
         "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
-      decisionHelp:
-        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
-      decisionAgentHelp:
-        "Use the global decision model, choose an override, or disable decisions for this agent.",
       effort: "Effort",
       fastMode: "Speed",
       speed: "Speed",
@@ -112,7 +108,8 @@ const enModelControls = {
       default: "Default",
       defaultWithMode: "Default ({mode})",
       changePermissionDenied: "You don’t have permission to change this session’s permissions.",
-      updateFailed: "Couldn’t change permissions. Try again.",
+      updateFailed:
+        "Couldn’t confirm the permissions change. Check the selection before trying again.",
       refreshFailed:
         "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
       appliesNextTurn: "Applies from the next turn.",

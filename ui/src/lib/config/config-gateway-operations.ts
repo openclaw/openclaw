@@ -65,8 +65,6 @@ export async function refreshDraft(
     previousRaw !== null &&
     comparableSnapshotRaw(state.configSnapshot) === previousRaw
   ) {
-    // Upgrade/restart may replace the public revision token without changing
-    // the redacted base. A changed or unavailable base must still conflict.
     state.configDraftBaseHash = state.configSnapshot?.hash ?? state.configDraftBaseHash;
     publish();
   }
@@ -76,9 +74,7 @@ export async function refreshDraft(
 export type ConfigPatchOptions = {
   raw: string | Record<string, unknown>;
   note: string;
-  /** Array paths the caller intentionally shrinks; required by the gateway's destructive-array guard. */
   replacePaths?: string[];
-  /** Caller-owned lifecycle/access guard, rechecked at the final dispatch boundary. */
   canDispatch?: () => boolean;
   onValidationRejected?: () => void;
 };
@@ -93,10 +89,8 @@ export type RuntimeConfigExternalMutationResult<T> =
     }
   | {
       ok: false;
-      /** `deferred`: saved, and the Gateway applies it once a busy plugin reload finishes. */
       reason: "conflict" | "deferred" | "error" | "rejected" | "suspended" | "unavailable";
       error: string;
-      /** With `saveStatus`: whether the shared save status shows this failure. */
       reported?: boolean;
     };
 
@@ -104,15 +98,11 @@ export type RuntimeConfigExternalMutationOptions<T = unknown> = {
   waitForWritesResumed?: boolean;
   canDispatch?: () => boolean;
   dispatchError?: string;
-  /** Refresh only responses that changed configuration, such as completed device authorization. */
   shouldRefresh?: (value: T) => boolean;
-  /** Select the persisted receipt for independent config.set/config.patch writes. */
   configWriteAck?: (value: T) => ConfigPatchAck;
-  /** Report this write through the shared save status, as an edit of its own. */
   saveStatus?: ConfigExternalSaveStatus;
 };
 
-/** The owner of the edit answers the status's Retry and Discard. */
 export type ConfigExternalSaveStatus = {
   retry: () => Promise<unknown>;
   discard: () => void;
@@ -144,6 +134,7 @@ export type ConfigWriteCoordinator = {
   waitForPendingWrites: () => Promise<void>;
   flushFormChanges: (reportFailure?: ConfigFieldFailureReporter) => Promise<boolean>;
   save: (options?: { canDispatch?: () => boolean }) => Promise<boolean>;
+  readonly retryBlockedByGateway: boolean;
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
   stageDefaultAgent: (agentId: string) => boolean;
@@ -208,7 +199,6 @@ export async function executeConfigExternalMutation<T>(
   try {
     value = await task(client);
     if (options.saveStatus && isCurrentConfigConnection(state, client, connectionEpoch)) {
-      // Whatever this write changed, the next read says whether it took effect.
       markConfigAwaitingApply(state);
     }
   } catch (error) {
@@ -226,7 +216,6 @@ export async function executeConfigExternalMutation<T>(
       isRecord(error.details) &&
       isDeferredApplication(error.details);
     if (deferred) {
-      // Saved but not applied: applied-revision polling retires the waiting status.
       state.configNeedsApply = true;
     }
     return {
@@ -272,8 +261,6 @@ export async function executeConfigExternalMutation<T>(
       receipt?.noop === true ||
       (!receipt && state.configFormMode === "form" && state.configFormDirty)
     ) {
-      // Refresh-only mutations have no write receipt. Reconcile Form edits
-      // against the admitted source; overlapping changes still conflict.
       const snapshot = state.configSnapshot;
       const config = resolveEditableSnapshotConfig(snapshot);
       if (!config || !snapshot?.hash) {
@@ -371,7 +358,6 @@ export async function loadConfigSchema(state: RuntimeConfigState): Promise<Confi
 export type ConfigSubmission = ConfigSubmittedDraft & {
   operation: "save" | "apply" | "independent";
   ack: ConfigWriteAck | null;
-  /** A terminal Gateway refusal, excluding uncertain publication or transport failure. */
   rejected?: true;
 };
 export type ConfigSubmissionObserver = (submission: ConfigSubmission) => void;
@@ -500,7 +486,6 @@ export async function submitConfigDraft(
   const connectionEpoch = currentConfigConnectionEpoch(state);
   const isCurrent = () => isCurrentConfigConnection(state, client, connectionEpoch);
   const busyKey = mode === "auto" ? null : mode === "apply" ? "configApplying" : "configSaving";
-  // Manual writes claim busy before parsing; autosave leaves editors interactive.
   if (busyKey) {
     state[busyKey] = true;
     state.lastError = null;
@@ -510,7 +495,6 @@ export async function submitConfigDraft(
   let submission: ConfigSubmission | null = null;
   try {
     if (state.configRawOriginalParsePending) {
-      // JSON5 originals load lazily; capture the submitted bytes only afterward.
       await state.configRawOriginalParsePending;
     }
     if (!isCurrent() || !canSubmitDraft()) {
@@ -539,14 +523,12 @@ export async function submitConfigDraft(
       state.lastError = null;
       state.chatError = null;
     }
-    // Dispatch bytes let reconnect recognize a committed write whose ack was lost.
     submission = { ...submitted, ack: null };
     onSubmitted?.(submission);
     const ack = await client.request<ConfigWriteAck>(
       mode === "apply" ? "config.apply" : "config.set",
       { raw, baseHash, ...(mode === "apply" ? { sessionKey: state.applySessionKey } : {}) },
     );
-    // Report before the epoch fence: teardown can flush against this flight's ack.
     onSubmitted?.({ ...submitted, ack });
     if (!isCurrent()) {
       return false;
@@ -557,8 +539,6 @@ export async function submitConfigDraft(
     } else {
       markConfigAwaitingApply(state);
     }
-    // Manual writes refresh resolved values and applied revision truth. Autosave
-    // already has its authoritative hash and must not lock editors with a reload.
     if (mode !== "auto") {
       await loadConfig(state);
       if (!isCurrent()) {
@@ -589,8 +569,6 @@ export async function submitConfigDraft(
         formatConfigDraftMutationError(err, submittedFormRaw),
       );
       const rejected = isDefinitiveConfigMutationRejection(err);
-      // A response can follow persistence without completing runtime apply.
-      // Only a pre-write refusal or confirmed rollback retires the receipt.
       if (submission && state.configRecoveryError === null && rejected) {
         onSubmitted?.({ ...submission, rejected: true });
         reportFailure?.("rejected");
@@ -620,11 +598,6 @@ export async function submitConfigDraft(
   }
 }
 
-/**
- * Teardown flush after an in-flight save: submits the latest draft once,
- * replaying edits on that flight's canonical acknowledgement. Callers skip
- * the flush when no acknowledgement exists.
- */
 export function teardownFlushConfigDraft(
   state: RuntimeConfigState,
   client: GatewayBrowserClient,
@@ -706,7 +679,6 @@ export async function patchConfig(
       raw: ack.noop === true ? currentSnapshot.raw : undefined,
     });
     if (ack.noop !== true) {
-      // The commit is authoritative; polling config.get reconciles applied truth.
       markConfigAwaitingApply(state);
     }
     state.configAutoSaveStatus =
@@ -725,7 +697,6 @@ export async function patchConfig(
     if (isCurrentConfigConnection(state, client, connectionEpoch)) {
       const persisted = persistedConfigReceipt(err);
       if (persisted) {
-        // This negative response confirms persistence, not runtime application.
         onSubmitted({ ...submitted, ack: persisted.ack });
         const adoptedStatus = adoptConfigWriteAck(state, submitted, persisted.ack);
         state.configNeedsApply = true;

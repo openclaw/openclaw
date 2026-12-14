@@ -12,12 +12,11 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     // SAFETY: The snapshot starts absent; typed accounting events supply its later values.
     currentContextSnapshot: undefined as { tokens: number | undefined } | undefined,
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
-    /** One overflow compaction per stretch of failed model calls; a successful call re-arms it. */
     overflowRecoveryAttempted: false,
-    /** One rejected-history compaction per run; a successful call does not re-arm it. */
     rejectedHistoryCompactionAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
+    repetitiveOutputContinueAttempted: false,
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;
@@ -25,7 +24,6 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
       return settledToolEffects === true;
     },
     observeContextAccounting(event: EmbeddedContextAccountingEvent) {
-      // Producer order, not terminal usage copies, determines the current context.
       const tokens = event.kind === "compaction" ? event.tokensAfter : event.contextTokens;
       state.currentContextSnapshot = { tokens };
       if (event.kind === "compaction") {
@@ -33,9 +31,9 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.degenerateOutputRetryAttempted = false;
       }
     },
-    // Retained accounting callbacks must not share the loop's attempt/result closure.
     beginAttempt(signal: AbortSignal | undefined) {
       let acceptsRequestBudget = true;
       const accounting = {

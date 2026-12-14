@@ -9,7 +9,6 @@ import {
 } from "kysely";
 
 const templateFragments = (fragments: TemplateStringsArray, _value: unknown) => fragments;
-// Kysely retains these template arrays by identity; helper calls need no registration.
 export const sqliteStringSetFragments = templateFragments`(SELECT value FROM json_each(${0}))`;
 export const sqliteStringSetEntriesFragments = templateFragments`json_each(${0})`;
 
@@ -37,7 +36,6 @@ function postgresStringArray(node: OperationNode): string | undefined {
   try {
     values = JSON.parse(parameter.value);
   } catch {
-    // SQLite's JSON5 NUL encoding and opaque inputs retain the existing lowering.
     return undefined;
   }
   if (!Array.isArray(values) || !values.every((value) => typeof value === "string")) {
@@ -46,7 +44,6 @@ function postgresStringArray(node: OperationNode): string | undefined {
   return `{${values.map((value) => `"${value.replace(/["\\]/g, "\\$&")}"`).join(",")}}`;
 }
 
-/** Lower only the shared string-set primitive; arbitrary raw SQL stays caller-owned. */
 export class OpenClawPostgresQueryCompiler extends PostgresQueryCompiler {
   protected override visitBinaryOperation(node: BinaryOperationNode): void {
     if (OperatorNode.is(node.operator) && node.operator.operator === "in") {

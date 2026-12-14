@@ -1,4 +1,3 @@
-// Filesystem workers must not load the memory index, database, or embedding runtime.
 export { root } from "../infra/fs-safe.js";
 export { resolveUserPath } from "../utils.js";
 export {

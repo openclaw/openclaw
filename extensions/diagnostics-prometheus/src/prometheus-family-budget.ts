@@ -1,5 +1,3 @@
-// Per-family ceilings count aggregate label sets, not histogram bucket rows.
-// Unused capacity remains available to other families under the hard total cap.
 export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_chat_history_requests_total: 128,
   openclaw_chat_history_response_bytes_total: 128,
@@ -88,6 +86,8 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_run_completed_total: 128,
   openclaw_run_duration_seconds: 128,
   openclaw_secret_egress_requests_total: 128,
+  openclaw_session_actor_replica_entries: 1,
+  openclaw_session_actor_replica_estimated_bytes: 1,
   openclaw_session_event_rows_reset_total: 128,
   openclaw_session_event_rows_retained_bytes: 128,
   openclaw_session_event_rows_retained_entries: 128,
@@ -107,6 +107,10 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_session_stuck_age_seconds: 128,
   openclaw_session_stuck_total: 128,
   openclaw_session_turn_created_total: 128,
+  openclaw_turn_objects_created: 864,
+  openclaw_turn_objects_finalized: 864,
+  openclaw_turn_objects_live: 864,
+  openclaw_turn_objects_live_settled: 864,
   openclaw_sessions_active: 128,
   openclaw_sessions_list_base_misses_total: 128,
   openclaw_sessions_list_baseline_retirements_total: 128,
@@ -116,7 +120,7 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_sessions_list_retained_refs: 128,
   openclaw_sessions_list_retained_views: 128,
   openclaw_skill_used_total: 128,
-  // The reader metric owner retains 256 operation names plus its overflow bucket.
+  openclaw_sqlite_cached_statements: 1,
   openclaw_sqlite_reader_operations_total: 257,
   openclaw_sqlite_reader_read_bytes_total: 257,
   openclaw_talk_audio_bytes: 128,
@@ -146,6 +150,8 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_worker_authority_component_samples_total: 128,
   openclaw_worker_message_unmeasured_total: 128,
   openclaw_worker_messages_total: 128,
+  openclaw_worker_pool_admitted_input_bytes: 128,
+  openclaw_worker_pool_admitted_tasks: 128,
   openclaw_worker_queue_depth: 512,
   openclaw_worker_queue_wait_seconds: 512,
   openclaw_worker_request_phase_seconds: 1024,
@@ -158,5 +164,4 @@ export const PROMETHEUS_FAMILY_LIMITS = {
 
 export type PrometheusMetricName = keyof typeof PROMETHEUS_FAMILY_LIMITS;
 export const MAX_PROMETHEUS_SERIES = 16576;
-// Host-admitted plugin families use the default ceiling.
 export const MAX_PROMETHEUS_FAMILY_SERIES = 128;

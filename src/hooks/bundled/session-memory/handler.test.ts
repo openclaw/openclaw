@@ -15,7 +15,6 @@ import {
 import { captureSessionMemoryTranscript } from "./capture.js";
 import handler, { flushSessionMemoryWritesForTest } from "./handler.js";
 
-// Avoid calling the embedded OpenClaw agent (global command lane); keep this unit test deterministic.
 vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../agents/embedded-agent.js")>()),
   runEmbeddedAgent: vi.fn<typeof runEmbeddedAgent>().mockResolvedValue({

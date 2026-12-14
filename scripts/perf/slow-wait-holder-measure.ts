@@ -1,11 +1,3 @@
-/**
- * Uncontended transaction/pairing diagnostic cost (CPU and collected JS allocations).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/slow-wait-holder-measure.ts
- * Add --source-ref <base-sha> to replay just the changed diagnostic owners from that revision.
- * Run serial A/A then counterbalanced base/candidate passes; each process is <30 seconds.
- * 10k synthetic sessions, 5k transactions per sample, separate allocation pass; no Gateway claim.
- * Acceptance: report absolute per-operation overhead and A/A spread, no speedup claimed.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";

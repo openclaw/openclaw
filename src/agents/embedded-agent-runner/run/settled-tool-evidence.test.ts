@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeEmbeddedRunnerAttempt as makeAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { isIncompleteTerminalAssistantTurn } from "./incomplete-turn-classification.js";
 import {
   resolveSettledToolBatchEvidence,
@@ -290,9 +291,7 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
       });
 
       expect(instruction?.instruction).toContain(CONTINUATION);
-      expect(instruction?.instruction).toContain(
-        "If a tool failed, say so; never claim completion or success.",
-      );
+      expect(instruction?.instruction).toContain(TOOL_FAILURE_INSTRUCTION);
     },
   );
 

@@ -29,7 +29,6 @@ describe("anthropic-vertex ADC reads", () => {
   beforeEach(() => {
     existsSyncMock.mockReset();
     readFileSyncMock.mockReset();
-    // The secret-file fixture owns its contents, independently of unrelated fs imports.
     readFileSyncMock.mockImplementation((pathname) => {
       if (String(pathname) !== "/tmp/vertex-adc.json") {
         throw new Error(`unexpected ADC fixture path: ${String(pathname)}`);

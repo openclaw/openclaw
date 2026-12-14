@@ -7,7 +7,6 @@ import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-autho
 import type { WebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
-/** Consume the attempt owner's capture, not caller-supplied transcript or run IDs. */
 export function readWebchatMcpRequester(run: {
   sessionKey?: string;
 }): WebchatMcpRequester | undefined {
@@ -15,7 +14,6 @@ export function readWebchatMcpRequester(run: {
   return caller?.sessionKey === run.sessionKey ? caller?.webchatMcpRequester : undefined;
 }
 
-/** Only the host's prepared tool-authority scope can supply these admission facts. */
 export function captureRunMcpRequester(params: {
   sessionId: string;
   mcpRequesterProfileId?: string;
@@ -66,10 +64,8 @@ export function captureRunMcpRequester(params: {
         : undefined,
     requesterSenderId: profileId,
     assertCurrent: () => {
-      // Reuse the host's attempt fence for Stop and ownership, never mint a second one.
       params.assertActive();
       if (operatorAuthority?.profileId !== profileId) {
-        // A verified-profile route must never fall back to the backend sender.
         throw new Error("Personal MCP requires the current authenticated requester.");
       }
       const person = participants?.resolve();
@@ -88,7 +84,6 @@ export function captureRunMcpRequester(params: {
   });
 }
 
-/** Profiles use the same durable principal as MCP Apps, not the transport account. */
 export function profileMcpRequesterScope(requester: WebchatMcpRequester) {
   return {
     sessionId: requester.sessionId,

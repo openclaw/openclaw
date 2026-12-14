@@ -422,7 +422,7 @@ extension OpenClawSnapshotUITests {
         ])
         let app = try XCTUnwrap(self.app)
         try self.startNewChatFromSidebar()
-        let model = self.inlineModelChip(in: app)
+        let model = app.buttons["chat-composer-inline-model"]
         self.waitForValue("GPT-5.6", of: model)
         let gauge = app.buttons["chat-composer-inline-effort"]
         let mic = app.buttons["chat-dictation-control"]
@@ -467,6 +467,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(send.frame, fixedFrames[3])
         send.tap()
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         self.waitForValue("Atlas Extended Context Research Preview", of: model)
         checkRow(gaugeExpected: true)
         // The far edge of the advertised 44 pt hit target must open Speed, not dictation.
@@ -769,10 +772,10 @@ extension OpenClawSnapshotUITests {
         let inputBottom = input.frame.maxY
         self.attachScreenshot(named: "send-menu-before-press")
         send.press(forDuration: 0.8)
-        let queueNext = app.buttons["Queue next"].firstMatch
+        let queueNext = app.buttons["Queue Next"].firstMatch
         XCTAssertTrue(queueNext.waitForExistence(timeout: 5))
         self.attachScreenshot(named: "send-menu-open")
-        XCTAssertTrue(queueNext.isHittable, "Queue next must be available in the menu")
+        XCTAssertTrue(queueNext.isHittable, "Queue Next must be available in the menu")
         // UIKit retains an accessibility keyboard even after its keys slide offscreen.
         // A dismissed keyboard also drops the composer to the bottom safe area.
         XCTAssertTrue(keyboard.exists)
@@ -941,6 +944,22 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "system-notices-recollapsed")
     }
 
+    func testRejectedSendKeepsKeyboardAndDraft() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("/")
+        let send = app.buttons["chat-send-message"]
+        self.waitForEnabled(send)
+        send.tap()
+        self.waitForValue("/", of: input)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        input.typeText("more")
+        XCTAssertEqual(input.value as? String, "/more")
+    }
+
     func testKeyboardOpenPreservesTranscriptAndFollowsLiveEdgeAfterSend() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone keyboard proof only")
         self.launchApp(
@@ -1019,9 +1038,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
-        // The transcript remains rendered while typing,
-        // then the sent turn follows the live edge without a manual redraw or scroll.
-        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
         let sentPrompt = app.staticTexts.matching(
             NSPredicate(format: "label == %@", prompt))
             .firstMatch
@@ -1031,9 +1048,8 @@ extension OpenClawSnapshotUITests {
             .firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["chat-working-status"].waitForNonExistence(timeout: 1))
-        let visibleArea = visibleAreaAboveKeyboard()
-        XCTAssertTrue(reply.frame.intersects(visibleArea))
-        XCTAssertLessThanOrEqual(reply.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertTrue(reply.frame.intersects(transcript.frame))
+        XCTAssertLessThanOrEqual(reply.frame.maxY, input.frame.minY + 1)
         self.assertElementHasRenderedContent(reply, named: "reply after send")
         XCTAssertFalse(app.buttons["Jump to latest reply"].exists)
         self.attachScreenshot(named: "keyboard-transcript-visible-after-send")
@@ -1408,6 +1424,28 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "existing-session-latest-output")
     }
 
+    func testChatKeepsFirstScrollWhileModelCatalogLoads() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone reader positioning proof only")
+        let app = self.configuredApp(
+            for: Self.chatScreenshotTarget,
+            appearance: "dark",
+            screenshotMode: true,
+            additionalArguments: ["--openclaw-chat-switch-fixture", "--openclaw-slow-model-catalog-fixture"])
+        self.app = app
+        app.launch()
+        let latest = app.staticTexts["OPENCLAW_SWITCH_A_LATEST"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        XCTAssertTrue(latest.isHittable)
+        let transcript = app.collectionViews.firstMatch
+        transcript.swipeDown()
+        let jump = app.buttons["Jump to latest reply"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 10))
+        XCTAssertFalse(latest.exists && latest.isHittable)
+        self.attachScreenshot(named: "chat-first-scroll")
+        jump.tap()
+        self.assertLatestReplyVisible(latest, in: transcript)
+    }
+
     func testSwitchingChatsOpensAtLatestMessage() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone reader positioning proof only")
         self.launchApp(
@@ -1498,6 +1536,51 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "chat-dark-soft-bottom-edge")
     }
 
+    func testRewindRequiresConfirmationAndCancelKeepsDraft() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let message = app.staticTexts["Great"]
+        let input = self.chatMessageInput(in: app)
+        let confirm = app.buttons["Rewind"]
+        let toast = app.staticTexts["Toast.Text"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("Keep this draft")
+
+        func requestRewind() {
+            message.press(forDuration: 0.8)
+            let rewind = app.buttons["Rewind to Here"]
+            XCTAssertTrue(rewind.waitForExistence(timeout: 3))
+            rewind.tap()
+        }
+
+        requestRewind()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "rewind-request")
+        XCTAssertFalse(toast.exists)
+        // A popover drops its Cancel button. Its Rewind button sits at the edge facing the message,
+        // so a tap on the far side of the message lands outside it.
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            let opensAbove = confirm.frame.midY < message.frame.midY
+            let y = opensAbove ? message.frame.maxY + 48 : message.frame.minY - 48
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 12, dy: y)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(toast.exists)
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+        XCTAssertTrue(app.staticTexts["React to my message with an emoji"].exists)
+
+        requestRewind()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        confirm.tap()
+        XCTAssertTrue(
+            toast.waitForExistence(timeout: 3),
+            "Only confirmation should reach the unsupported demo transport")
+        XCTAssertEqual(toast.label, "Couldn’t go back to this message.")
+    }
+
     func testSavedPromptReactionsAndQuickPalette() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone message reaction proof only")
         let prompt = "Check the release status and prepare the next steps."
@@ -1564,6 +1647,63 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat-message-reactions-", "😂"))
             .firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testUserBubbleKeepsPositionWhenFirstReactionReturns() throws {
+        func assertUnchanged(_ actual: CGRect, _ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.minY, expected.minY, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.width, expected.width, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.height, expected.height, accuracy: 0.01, file: file, line: line)
+        }
+
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let message = app.staticTexts["Great"]
+        let neighbor = app.staticTexts["React to my message with an emoji"]
+        let pill = app.buttons["chat-message-reactions-thanks"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        XCTAssertTrue(neighbor.exists)
+        XCTAssertFalse(pill.exists)
+        let messageFrame = message.frame
+        let neighborFrame = neighbor.frame
+        self.attachScreenshot(named: "user-reaction-empty")
+
+        message.press(forDuration: 0.8)
+        let add = app.buttons["chat-add-reaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        let choice = app.buttons["chat-reaction-choice-😂"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.isHittable)
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+        let firstPillFrame = pill.frame
+        self.attachScreenshot(named: "user-reaction-first")
+        assertUnchanged(pill.frame, firstPillFrame)
+
+        pill.tap()
+        let selected = app.buttons["chat-reaction-😂"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 3))
+        XCTAssertTrue(selected.isSelected)
+        selected.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+
+        message.press(forDuration: 0.8)
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.isHittable)
+        assertUnchanged(pill.frame, firstPillFrame)
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+        self.attachScreenshot(named: "user-reaction-reinserted")
     }
 
     func testFirstAndLastReactionUpdateOnlyTheSelectedReplyPill() throws {
@@ -1797,7 +1937,12 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "document-\(stage)")
         XCTAssertTrue(available, "MANAGED_DOCUMENT_DOWNLOAD_MISSING")
         XCTAssertTrue(download.isEnabled)
+        XCTAssertTrue(download.label.contains("CSV · 18 bytes"), download.label)
         download.tap()
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 10), "The system preview must offer sharing")
+        self.attachScreenshot(named: "document-system-preview")
+        share.tap()
         let saveToFiles = app.descendants(matching: .any)["Save to Files"].firstMatch
         XCTAssertTrue(saveToFiles.waitForExistence(timeout: 10), "Downloaded file must reach the system exporter")
         self.attachScreenshot(named: "document-system-share")
@@ -1818,16 +1963,31 @@ extension OpenClawSnapshotUITests {
         let reloaded = self.relaunchConnectedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")
         let reloadedDownload = reloaded.buttons["chat-file-download"]
         XCTAssertTrue(reloadedDownload.waitForExistence(timeout: 15))
+        let retryURL = fixtureBaseURL.appendingPathComponent("attachment-fail-once")
+        _ = try await URLSession.shared.data(from: retryURL)
+        reloadedDownload.tap()
+        let retry = reloaded.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Couldn’t download · Try again"))
+            .firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(reloaded.alerts.firstMatch.exists)
+        reloadedDownload.tap()
+        XCTAssertTrue(reloaded.buttons["Share"].firstMatch.waitForExistence(timeout: 10))
+        let done = reloaded.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
         let deniedURL = try XCTUnwrap(URL(string: fixtureURL + "/attachment-denied"))
         _ = try await URLSession.shared.data(from: deniedURL)
         reloadedDownload.tap()
-        XCTAssertTrue(reloaded.alerts["Unable to Download File"].waitForExistence(timeout: 10))
+        let unavailable = reloaded.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Unavailable")).firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10))
+        XCTAssertFalse(unavailable.isEnabled)
+        XCTAssertFalse(reloaded.alerts.firstMatch.exists)
         self.attachScreenshot(named: "document-expired")
         let (reloadedStatusData, _) = try await URLSession.shared.data(from: statusURL)
         let reloadedStatus = try XCTUnwrap(JSONSerialization.jsonObject(with: reloadedStatusData) as? [String: Any])
         let reloadedRequests = try XCTUnwrap(reloadedStatus["requests"] as? [[String: Any]])
         let refreshedArtifacts = reloadedRequests.filter { $0["method"] as? String == "artifacts.download" }
-        XCTAssertEqual(refreshedArtifacts.count, 2, "Relaunch must obtain fresh artifact access, not reuse a ticket")
+        XCTAssertEqual(refreshedArtifacts.count, 4, "Each user-initiated download obtains fresh artifact access")
         XCTAssertEqual(refreshedArtifacts.last?["artifactId"] as? String, artifacts.first?["artifactId"] as? String)
         XCTAssertEqual(refreshedArtifacts.last?["sessionKey"] as? String, artifacts.first?["sessionKey"] as? String)
     }

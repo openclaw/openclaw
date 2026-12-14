@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Browser consumers register their fallback without taxing UI startup.
 const enBrowser = {
   browser: {
     sharedWithAgent: "A shared browser for you and {agent}.",
@@ -52,8 +51,7 @@ const enBrowser = {
     errors: {
       pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
-      downloadFailed:
-        "Couldn’t download this file. Try again, or open it in your browser to save it.\n{error}",
+      downloadFailed: "Couldn’t confirm the file was saved. Try again.\n{error}",
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing: "The browser didn’t say where to find the screenshot.",
       screenshotFetchTimedOut: "The screenshot took too long to load.",
@@ -64,9 +62,6 @@ const enBrowser = {
     },
     annotatePrompt: {
       browserTarget: "Browser target: {target}",
-      // introTitled/elementDetail (not intro/element): translated keys never
-      // retranslate on source-wording changes, so the provenance-label rewrite
-      // required fresh key names to propagate to all locales.
       introTitled:
         'I annotated the page at {url} (page-reported title: "{title}") — the attached screenshot shows my markup.',
       introUntitled: "I annotated the page at {url} — the attached screenshot shows my markup.",
@@ -122,7 +117,6 @@ const enBrowser = {
 export const registerBrowserEnglish = Object.assign(
   () => {
     const { errors, annotatePrompt, ...labels } = enBrowser.browser;
-    // Extend the shared objects so existing Browser copy and readers survive.
     Object.assign(en.browser, labels);
     Object.assign(en.browser.errors, errors);
     Object.assign(en.browser.annotatePrompt, annotatePrompt);

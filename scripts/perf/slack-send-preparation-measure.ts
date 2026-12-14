@@ -1,10 +1,3 @@
-// Slack send-owner benchmark with synthetic config (45 plugins) and a mock WebClient.
-// node --import ./scripts/tsx.mjs scripts/perf/slack-send-preparation-measure.ts [--owner saved-send.ts]
-// Add --allocations for a separate sampled-allocation pass; traced timing is diagnostic only.
-// --iterations defaults to 3000. Run base/candidate in counterbalanced fresh processes.
-// Acceptance: identical wireDigest, less CPU/allocated bytes per send, and no material wall/GC rise.
-// This measures real send preparation/receipts, not Gateway load, provider delay, or Slack latency.
-// The send workload uses no Gateway, database, files, live credentials, or network.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -137,8 +130,6 @@ let latestWire: WireRequest | undefined;
 let wireCount = 0;
 let dispatchAt = 0;
 let transportAt = 0;
-// Only chat.postMessage can be reached for these channel-targeted, text/block fixtures.
-// The SDK class has private fields; this synthetic transport intentionally supplies its one used method.
 const client = {
   chat: {
     postMessage: async (payload: WireRequest) => {

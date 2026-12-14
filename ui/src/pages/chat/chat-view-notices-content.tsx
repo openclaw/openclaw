@@ -288,7 +288,6 @@ function renderWorkerRuntimeInstallNotice(
   const body = installing
     ? t("chat.workerRuntimeInstall.installingBody")
     : t("chat.workerRuntimeInstall.transferringBody", progress);
-  // Topbar notices render as compact pills that hide the body, so the title carries progress.
   return (
     <StatusNotice
       class="chat-worker-runtime-install-notice"
@@ -304,8 +303,6 @@ function renderWorkerRuntimeInstallNotice(
   );
 }
 
-// Composer neighbors share the composer's quiet card frame instead of a
-// floating toast surface, whose shadow the scrolling context would clip.
 const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
 
 function ChatErrorNotice(props: {
@@ -347,7 +344,6 @@ function ChatErrorNotice(props: {
       label={t("chat.errorDetails")}
     />
   );
-  // The toast reads its action for presence and rendering; retain one DOM slot.
   const actions = (
     <Show when={props.action}>
       {(action) => <div class="stack chat-error__actions">{action()}</div>}
@@ -547,11 +543,7 @@ export function ChatPlacementStartupNotice(props: {
   onDiscard?: () => void;
 }) {
   const statusError = () => props.status?.error ?? t("newSession.createFailed");
-  const error = () => t("newSession.placementStartFailed", { error: statusError() });
-  const displayStatusError = () => formatWebUiIconErrorText(statusError());
-  const displayError = () => t("newSession.placementStartFailed", { error: displayStatusError() });
-  // History can own the bubble before startup observes its receipt. Keep the
-  // notice actions reachable when transcript deduplication hides the row.
+  const displayError = () => formatWebUiIconErrorText(statusError());
   const hasInlineTurn = () => {
     const initialTurn = props.status?.initialTurn;
     return initialTurn && !findChatSubmissionMessage(props.messages, initialTurn.sendRunId, true);
@@ -590,7 +582,7 @@ export function ChatPlacementStartupNotice(props: {
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
           class={COMPOSER_ERROR_CARD}
-          error={error()}
+          error={statusError()}
           action={
             <Show
               when={props.status?.discardAndReload}

@@ -20,7 +20,6 @@ import {
   PluginRuntimeCloseCompletedError,
 } from "./runtime-close-error.js";
 
-// Registrars and loaders can come from different source/built module copies.
 const inspections = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginRegistryInspectionResources"),
   () => new WeakMap<PluginRegistry, PluginRegistryInspectionResources>(),
@@ -35,9 +34,7 @@ function throwDisposalFailures(failures: Error[]): void {
     for (const failure of failures.flatMap(collectNestedErrorCandidates)) {
       try {
         materializeErrorStack(failure);
-      } catch {
-        // Plugin errors may be frozen; preserve their identity and custody classification.
-      }
+      } catch {}
     }
     const Failure = failures.some(hasRetainedPluginRuntimeCloseError)
       ? AggregateError
@@ -46,13 +43,11 @@ function throwDisposalFailures(failures: Error[]): void {
   }
 }
 
-/** Owns only an explicitly acquired, uncached inspection's registration resources. */
 export class PluginRegistryInspectionResources {
   readonly #rollbackInstances = new Set<object>();
   readonly #source = new PluginRegistrationResourceSource(
     () => this.retire?.(this.#registry, this.#rollbackInstances),
     () => {
-      // Released handles can outlive physical disposal; do not retain their load graphs.
       this.retire = undefined;
       this.#registry = undefined;
       this.#rollbackInstances.clear();
@@ -79,7 +74,6 @@ export class PluginRegistryInspectionResources {
     if (this.#release) {
       throw new Error("Plugin inspection resources have been released");
     }
-    // Projected views can contain borrowed donor records; physical disposal owns the source only.
     this.#registry ??= registry;
     this.#registries.add(registry);
     inspections.set(registry, this);
@@ -104,14 +98,12 @@ export class PluginRegistryInspectionResources {
     this.#source.rollback(pluginId, retire);
   }
 
-  /** Publish same-context retained instances and their registration resources together. */
   adoptRetainedRegistrations(previous: PluginRegistry): void {
     const source = inspections.get(previous);
     const registry = this.#registry;
     if (!source || !registry || source.#release || this.#release) {
       throw new Error("Plugin inspection handoff requires live source and successor registries");
     }
-    // A scoped catalog acquisition can reuse this same physical inspection.
     if (source === this) {
       return;
     }
@@ -126,7 +118,6 @@ export class PluginRegistryInspectionResources {
     adoptPluginRegistryRecords(registry);
   }
 
-  /** Copied callbacks keep their source through this inspection's final disposer. */
   retainDependency(dependency: PluginRegistryInspectionResources): void {
     if (this.#release) {
       throw new Error("Plugin inspection resources have been released");
@@ -137,7 +128,6 @@ export class PluginRegistryInspectionResources {
     }
   }
 
-  /** Adopt executable donor custody before the acquired view can escape to a caller. */
   adoptInvocations(registry: PluginRegistry, donor: PluginRegistry | undefined): void {
     if (this.#release || this.#adoptedInvocations) {
       throw new Error("Plugin inspection invocation adoption is closed");
@@ -153,7 +143,6 @@ export class PluginRegistryInspectionResources {
     );
     const donorSource = donor && getPluginRegistryInspectionResources(donor);
     let physical: { release: () => Promise<void> } | undefined;
-    // Install partial-acquisition custody first; failed adoption is joined by inspection release.
     this.#source.retainDependency(() => ({
       release: async () => {
         this.#adoptedInvocations?.release();
@@ -171,14 +160,12 @@ export class PluginRegistryInspectionResources {
   }
 
   wrapAdoptedValue<T>(value: T): T {
-    // Borrowers can still need adopted values before physical cleanup finishes.
     if (!this.retire) {
       throw new Error("Plugin inspection resources have been released");
     }
     return this.#adoptedInvocations ? this.#adoptedInvocations.wrap(value) : value;
   }
 
-  /** Logical use owns its execution consumers separately from this inspection's physical claims. */
   createInvocationScope(
     registry: PluginRegistry,
     instances: Iterable<PluginInstanceHandle> = collectRegistryInvocationInstances(registry),
@@ -192,12 +179,10 @@ export class PluginRegistryInspectionResources {
     });
   }
 
-  /** Recorded coverage survives retirement; retain() still checks this inspection's lifetime. */
   coversSource(source: PluginRegistryInspectionResources): boolean {
     return source === this || this.#dependencies.has(source);
   }
 
-  /** Retains physical resources without extending this inspection's authority. */
   retain(): { release: () => Promise<void> } {
     if (this.#release) {
       throw new Error("Plugin inspection resources have been released");
@@ -209,7 +194,6 @@ export class PluginRegistryInspectionResources {
 
   release(): Promise<void> {
     if (!this.#release) {
-      // Revocation can call back into release through synchronous abort listeners.
       this.#release = this.#claim.release().then(throwDisposalFailures);
       markPluginRegistriesRetired(this.#registries);
       this.#registries.clear();

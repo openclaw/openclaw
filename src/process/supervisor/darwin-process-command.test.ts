@@ -43,7 +43,6 @@ it.each([
   { argv: ["node", "/app with spaces/openclaw.mjs", "", "doctor"], serviceMarker: undefined },
   { argv: ["openclaw-gateway", "", "", ""], serviceMarker: "" },
   { argv: ["node", "dist/index.js"], serviceMarker: "openclaw" },
-  // Helpers the Gateway starts inherit its marker; only a JS runtime reports it, as on Linux.
   {
     executable: "/opt/homebrew/bin/op",
     argv: ["op", "daemon"],
@@ -170,10 +169,8 @@ it.each([
   { code: "layout-mismatch", image: mdworker, entitled: true, owner: "same", redacted: true },
   { code: "incomplete", image: mdworker, entitled: true, owner: undefined, redacted: true },
   { code: "layout-mismatch", image: mdworker, entitled: false, owner: "same", redacted: false },
-  // Non-UTF-8 argv also fails alignment; an unentitled shell may hold a runtime.
   { code: "layout-mismatch", image: "/bin/sh", entitled: true, owner: "same", redacted: false },
   { code: "layout-mismatch", image: "", entitled: true, owner: "same", redacted: false },
-  // A process that maps the entitled binary below its own image is still itself.
   {
     code: "layout-mismatch",
     image: mdworker,

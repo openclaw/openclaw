@@ -1,4 +1,3 @@
-/** Tests that a sessions_send resume consumes the target session's passive notices. */
 import { afterEach, expect, it } from "vitest";
 import {
   enqueueSystemEventWithReceipt,
@@ -14,7 +13,6 @@ import {
 } from "./agent-command.compaction.test-support.js";
 import type { RuntimeContextFragment } from "./internal-runtime-context.js";
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 afterEach(() => resetSystemEventsForTest());
 
@@ -24,7 +22,6 @@ it.for(["sessions_send", "cli"] as const)(
     const sessionKey = "agent:main:subagent:passive-drain";
     const sessionId = "passive-drain-session";
     const adopted: boolean[] = [];
-    // A long run leaves 20 unpolled exec completions, the passive pool's limit.
     for (let index = 0; index < 20; index++) {
       enqueueSystemEventWithReceipt(
         `Exec completed (${index})`,

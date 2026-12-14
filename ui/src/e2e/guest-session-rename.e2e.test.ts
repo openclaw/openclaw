@@ -117,7 +117,6 @@ suite.define(() => {
         sharingRole: "owner",
       });
 
-      // Replay the committed Gateway row, not model/tool execution or a second rename backend.
       const renamed = {
         ...own,
         label: "Project summary",

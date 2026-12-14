@@ -114,7 +114,6 @@ async function mountRecovery(kind: "draft" | "queue" = "draft") {
       preview,
     ),
   );
-  // Wait for initial durable preparation before measuring later run-owner refreshes.
   await waitForSolid(() => expect(recoveryIo.prepare).toHaveBeenCalled());
   const button = (action: "restore" | "discard") => {
     const label = t(
@@ -223,7 +222,6 @@ it("clears a failed restore on retry and admits one review before Solid flushes"
   const { showConfirmDialog } = await vi.importActual<
     typeof import("../../components/confirm-dialog.ts")
   >("../../components/confirm-dialog.ts");
-  // Exercise the already-loaded modal path that otherwise inherits the action transaction.
   await import("../../components/modal-dialog.tsx");
   recoveryIo.confirm.mockImplementation((options) =>
     dialogs.track(showConfirmDialog({ ...options, signal: cancellation.signal })),

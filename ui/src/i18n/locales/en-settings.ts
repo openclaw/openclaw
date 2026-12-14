@@ -6,7 +6,6 @@ import { registerPreferencesEnglish } from "./en-preferences.ts";
 import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
 import { en } from "./en.ts";
 
-// Settings copy loads with its lazy page or search, not the startup shell.
 const enSettings = {
   languages: {
     en: "English",
@@ -50,6 +49,12 @@ const enSettings = {
     sidebar: {
       hiddenSessionSections: "Hidden session sections",
       showSessionSection: "Show",
+    },
+    modelControls: {
+      decisionHelp:
+        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
+      decisionAgentHelp:
+        "Use the global decision model, choose an override, or disable decisions for this agent.",
     },
   },
   agents: {
@@ -577,6 +582,10 @@ const enSettings = {
     unsupportedArray: "Unsupported array schema. Use Raw mode.",
     add: "Add",
     removeItem: "Remove item",
+    bindingRoute: "Route binding",
+    bindingAcp: "ACP binding",
+    bindingChannel: "{channel} · {kind}",
+    bindingDuplicate: "{label} (row {row})",
     customEntries: "Custom entries",
     addEntry: "Add entry",
     key: "Key",
@@ -1020,7 +1029,8 @@ const enSettings = {
       buildReused: "Reusing the build already in progress",
       capacity:
         "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
-      invalidProject: "Couldn’t build the snapshot. Choose a local Git checkout with a commit.",
+      invalidProject:
+        "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
       invalidProfile:
         "Couldn’t build the snapshot. Choose an available cloud device that supports project preparation, or check its settings.",
       cancelBuild: "Cancel build",
@@ -1068,7 +1078,7 @@ const enSettings = {
     settingsSaved: "Saved. Changes apply without restarting the Gateway.",
     adminRequired: "You need admin access to manage cloud device profiles.",
     reconnectRequired: "Reconnect to manage cloud device profiles.",
-    unavailableAccess: "Cloud devices aren’t available with your current access.",
+    unavailableAccess: "This connection doesn’t support changing cloud device settings.",
     catalogFailed: "Couldn’t load cloud device profiles. Try again. {error}",
     providerFact: "Provider: {provider}",
     backendFact: "Crabbox backend: {backend}",
@@ -1217,6 +1227,33 @@ const enSettings = {
       discover: "Find local models",
     },
     noMatches: "No providers match your search.",
+    pull: {
+      title: "Pull a model",
+      description:
+        "Ask the llmman or Ollama server this Gateway uses to download a model. Nothing downloads until you press Pull.",
+      provider: "Server",
+      providerLlmman: "llmman",
+      providerOllama: "Ollama",
+      model: "Model",
+      modelPlaceholder: "qwen3.8, gemma4:e4b or hf.co/org/model",
+      button: "Pull",
+      cancel: "Cancel",
+      cancelling: "Cancelling…",
+      stopWatching: "Stop watching",
+      stoppingWatch: "Stopping…",
+      preparing: "Starting the download…",
+      progressLabel: "Download progress for {model}",
+      bytes: "{completed} of {total}",
+      succeeded: "{model} was pulled to {provider}. The model lists on this page are refreshed.",
+      failed:
+        "Could not pull {model} ({reason}). Check that the {provider} server is running, reachable and has free disk space, then press Pull again.",
+      cancelled: "Pull of {model} was cancelled.",
+      detached:
+        "Stopped watching {model}. {provider} may still be downloading it; check the {provider} server.",
+      cancelFailed: "Could not cancel the pull: {reason}",
+      stopWatchingFailed: "Could not stop watching the pull: {reason}",
+      unexpectedReply: "The Gateway sent an unexpected reply.",
+    },
     updated: "Updated {time}",
     status: {
       ok: "Signed in",
@@ -1241,6 +1278,9 @@ const enSettings = {
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
     modelsAvailableOne: "{available} of 1 model available",
+    modelAvailabilityUnknown: "1 model · availability unknown",
+    modelsAvailabilityUnknown: "{count} models · availability unknown",
+    modelsAvailabilityPartial: "{count} models · {available} available · {unknown} unknown",
     noStats: "No live usage data reported by this provider.",
     viewUsage: "View usage",
     row: {
@@ -1320,6 +1360,8 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       saved: "API key saved.",
+      outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
+      outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
       checkFailed: "The provider didn’t accept this key. Enter a different one.",
@@ -1409,7 +1451,7 @@ const enSettings = {
       verified: "Added {provider}. Access verified.",
       ready: "Added {provider}. {model} is ready to chat.",
       billingFailed:
-        "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then save again.",
+        "API key saved, but setup reported a billing issue. {reason} Check the provider’s billing or quota, then save again.",
     },
     defaults: {
       title: "Defaults for all agents",
@@ -1619,7 +1661,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
@@ -2069,9 +2110,10 @@ const enSettings = {
     appearance: {
       customTheme: "Custom",
       themeImport: {
-        invalidLink: "Unsupported tweakcn link. Expected a theme share URL.",
-        invalidToken: "Unsupported tweakcn token: {token}",
-        missingToken: "tweakcn theme is missing required token: {token}",
+        invalidLink:
+          "OpenClaw can’t read the theme ID in this link. Copy the theme’s Share link from tweakcn.",
+        invalidToken: "OpenClaw can’t use the theme’s {token} value.",
+        missingToken: "The theme is missing a required value: {token}.",
       },
       intro: "Choose how OpenClaw looks in this browser. Preferences stay here unless noted.",
       languageAndText: "Language and text",
@@ -2106,13 +2148,14 @@ const enSettings = {
         visibilityHint: "Adjust to preview. Esc to dismiss.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
-        profileRequired: "Connect with a personal profile to save a custom image.",
+        profileRequired:
+          "Connect with a personal profile to add, replace, or remove a custom background image.",
         readOnly: "You need permission to edit your profile to upload images.",
         uploading: "Preparing your image…",
         removing: "Removing your image…",
-        saveFailed: "Couldn’t save your background. Check your connection and try again.",
-        unavailable: "Couldn’t load your background image. Choose another image or try again.",
-        invalidFile: "Choose a JPEG, PNG, or WebP image within the upload size limit.",
+        saveFailed: "There was a problem updating your background.",
+        unavailable: "Couldn’t load the background image preview. Reopen Appearance to try again.",
+        invalidFile: "Choose a nonempty JPEG, PNG, or WebP image up to 8 MiB.",
         conflict: "Your background changed elsewhere. Check the current selection and try again.",
         private: "Only your view · saved to your profile.",
       },
@@ -2160,20 +2203,22 @@ const enSettings = {
         pink: "Pink",
         slate: "Slate",
       },
-      importFailed: "Couldn’t import the theme. Check the link and try again.",
+      importFailed: "There was a problem importing the theme.",
       importErrors: {
         empty: "Paste a tweakcn theme link.",
-        invalidUrl: "Enter a complete tweakcn URL.",
+        invalidUrl: "Enter a tweakcn theme link or a theme ID.",
         unsupportedHost: "Use a theme link from tweakcn.com.",
         unsupportedLink: "Use a tweakcn theme share link.",
         responseUrl: "tweakcn returned an unexpected response URL.",
         redirect: "tweakcn redirected to an unexpected URL.",
         http: "tweakcn returned HTTP {status}.",
-        tooLarge: "The theme file is too large.",
+        tooLarge: "This theme file exceeds the 200 KB limit. Try a different theme.",
         unreadable: "tweakcn returned an unreadable theme file.",
-        invalidJson: "tweakcn returned invalid JSON.",
-        invalidTheme: "tweakcn returned an invalid theme file.",
-        timeout: "The request to tweakcn timed out.",
+        invalidJson:
+          "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
+        invalidTheme:
+          "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
+        timeout: "The theme download from tweakcn took too long. Try importing again.",
       },
       importedTheme: "Imported theme",
       import: "Import",
@@ -2261,7 +2306,7 @@ const enSettings = {
       gateway: "Gateway",
       status: "Status",
     },
-    readRestricted: "These settings are managed by Gateway operators.",
+    readRestricted: "These settings require Gateway admin access. Ask an admin for help.",
     readDisconnected: "Reconnect to load these Gateway settings.",
     root: "<root>",
     itemCount: "[{count} item]",
@@ -2291,7 +2336,7 @@ const enSettings = {
     autoSaveConflict: registerSettingsSidebarEnglish.catalog.configView.autoSaveConflict,
     retry: registerSettingsSidebarEnglish.catalog.configView.retry,
     applyChanges: registerSettingsSidebarEnglish.catalog.configView.applyChanges,
-    reloadBlocked: en.configView.reloadBlocked,
+    reloadBlocked: registerSettingsSidebarEnglish.catalog.configView.reloadBlocked,
     rawDraftBlocksApply: registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksApply,
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,
@@ -2383,6 +2428,7 @@ const enSettings = {
     sessionStorage: {
       title: "Session storage",
       description: "Chat counts and disk usage across agent databases.",
+      limits: "Session maintenance limits",
       transcripts: "Chats",
       transcriptCounts: "{hot} uncompressed · {cold} archived",
       database: "Databases",
@@ -2564,15 +2610,15 @@ export const registerSettingsEnglish = Object.assign(
     en.memoryPage = enSettings.memoryPage;
     en.modelProviders = enSettings.modelProviders;
     en.searchPage = enSettings.searchPage;
-    // Extend the shared objects: eager save/update copy and existing readers survive.
     en.cloudWorkersPage = enSettings.cloudWorkersPage;
     Object.assign(en.connection, enSettings.connection);
     Object.assign(en.configPage, enSettings.configPage);
     Object.assign(en.configView, enSettings.configView);
     Object.assign(en.updates, enSettings.updates);
     Object.assign(en.languages, enSettings.languages);
-    const { sidebar, ...chat } = enSettings.chat;
+    const { modelControls, sidebar, ...chat } = enSettings.chat;
     Object.assign(en.chat, chat);
+    Object.assign(en.chat.modelControls, modelControls);
     Object.assign(en.chat.sidebar, sidebar);
   },
   { catalog: enSettings },
