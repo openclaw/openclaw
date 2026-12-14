@@ -476,6 +476,47 @@ describe("maybeRepairPluginRegistryState", () => {
     expect(dangling).toEqual([]);
   });
 
+  it("keeps a valid install record for the same id at another path", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    // The managed package is a JSON5 shadow of `bundled-demo`, so `--fix` removes
+    // its directory. But the persisted `bundled-demo` record points at a valid
+    // linked copy elsewhere; that record and its files must survive, because the
+    // repair only retires the shadow directory, not every record for the id.
+    fs.writeFileSync(
+      path.join(managed.packageDir, "openclaw.plugin.json"),
+      [
+        "// JSON5 manifest with a trailing comma and unquoted key",
+        "{ id: 'bundled-demo', name: 'bundled-demo', configSchema: { type: 'object' }, }",
+      ].join("\n") + "\n",
+    );
+    const linkedDir = path.join(stateDir, "linked", "bundled-demo");
+    fs.mkdirSync(linkedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(linkedDir, "openclaw.plugin.json"),
+      JSON.stringify({ id: "bundled-demo", configSchema: { type: "object" } }),
+    );
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndexWithPathRecord({
+        pluginId: "bundled-demo",
+        installPath: linkedDir,
+        version: "2026.5.4",
+      }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({
+      ...params,
+      prompter: { shouldRepair: true },
+    });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords["bundled-demo"]).toMatchObject({
+      source: "path",
+      installPath: linkedDir,
+    });
+  });
+
   it("reports the supported manual recovery for invalid persisted records", async () => {
     const stateDir = makeTempDir();
     const config: OpenClawConfig = {};

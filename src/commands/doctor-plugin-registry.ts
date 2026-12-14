@@ -403,24 +403,24 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
   const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
     (left, right) => left.localeCompare(right),
   );
-  // The recovery reader is still strict, so it can supply a record keyed by the
-  // npm package name for the same directory when the manifest is JSON5. Drop
-  // every record that points at a directory this repair is about to delete, so
-  // none survives pointing at a missing path. Match on the install path, not
-  // the key, so a record for another installation is never removed.
+  // Retire a record only when it points at a directory this repair deletes, or
+  // when it is keyed by a shadowed manifest id but carries no install path to
+  // prove it points elsewhere. The recovery reader is still strict, so a JSON5
+  // manifest can also yield a record keyed by the npm package name for the same
+  // directory; both are dropped by the path match. A valid record for the same
+  // manifest id at a different path is kept.
   const removedPackageDirs = new Set(
     stale.map((plugin) => normalizeManagedInstallPath(plugin.packageDir)),
   );
+  const shadowedPluginIds = new Set(removedPluginIds);
   for (const [recordId, record] of Object.entries(installRecords)) {
-    if (
-      record.installPath &&
-      removedPackageDirs.has(normalizeManagedInstallPath(record.installPath))
-    ) {
+    const pointsAtRemovedDir =
+      record.installPath !== undefined &&
+      removedPackageDirs.has(normalizeManagedInstallPath(record.installPath));
+    const shadowedWithoutPath = record.installPath === undefined && shadowedPluginIds.has(recordId);
+    if (pointsAtRemovedDir || shadowedWithoutPath) {
       installRecords = removePluginInstallRecordFromRecords(installRecords, recordId);
     }
-  }
-  for (const pluginId of removedPluginIds) {
-    installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
   }
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
@@ -697,12 +697,11 @@ async function inspectOrRepairPluginRegistryState(
     await maybeRepairStaleLocalBundledPluginInstallRecords(params);
   await maybeRepairStaleManagedNpmInstallGenerations(params);
   const repairedPluginOpenClawHostLinks = await maybeRepairPluginOpenClawHostLinks(params);
-  const stalePluginIdsToRemove = [
-    ...new Set([
-      ...(staleManagedNpmBundledPluginRepair?.removedPluginIds ?? []),
-      ...removedStaleLocalBundledPluginIds,
-    ]),
-  ];
+  // Only the local-bundled records are removed by id here. The managed-npm
+  // shadow repair already pruned the records that point at the deleted
+  // directories (and supplied that baseline via `installRecords`); removing by
+  // manifest id again would drop a valid record for the same id at another path.
+  const stalePluginIdsToRemove = [...new Set(removedStaleLocalBundledPluginIds)];
   if (!params.prompter.shouldRepair) {
     if (preflight.action === "migrate") {
       note(
