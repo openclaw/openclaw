@@ -11,6 +11,11 @@ import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  captureGatewayDeviceRevocation,
+  retainGatewayDeviceRevocation,
+} from "../../gateway/device-revocation.js";
+import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
@@ -752,9 +757,17 @@ it("binds an authorized session action through the lazy SDK without enabling ove
     agentId: "work",
     sessionKey: "agent:work:main",
     assertCurrent: vi.fn(),
+    captureOperator: async () => {
+      target.assertCurrent();
+      return captureAmbientGatewayOperatorAuthority({
+        missingBindingError: () => new Error("missing Gateway binding"),
+        retainInherited: true,
+      });
+    },
   };
-  const run = (agentId: string, agents = ["work"], after?: Promise<void>) =>
-    withPluginRuntimeGatewayRequestScope(
+  const run = (agentId: string | undefined, agents = ["work"], after?: Promise<void>) => {
+    const request = captureGatewayDeviceRevocation({}, {}, () => true);
+    return withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
         client: {
@@ -764,6 +777,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
               ...operatorSource,
               rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents },
               modelPolicy: preparePolicy(),
+              retain: () => retainGatewayDeviceRevocation(request.isCurrent)!,
             }),
           },
         },
@@ -775,17 +789,21 @@ it("binds an authorized session action through the lazy SDK without enabling ove
           const start = () => llm.complete({ agentId, messages: [] });
           modelResult = after ? after.then(start) : start();
         });
+        request.release();
         return modelResult;
       },
-    );
+    ).finally(request.release);
+  };
   expect((await run("work")).agentId).toBe("work");
   expect(target.assertCurrent).toHaveBeenCalled();
   await expect(run("other")).rejects.toThrow(/cannot override/);
   await expectDenied(run("work", ["main"]));
-  const settled = Promise.withResolvers<void>();
-  const late = run("work", ["work"], settled.promise);
-  await Promise.resolve();
-  settled.resolve();
-  await expect(late).rejects.toThrow(/cannot override/);
+  for (const agentId of ["work", undefined, "main"]) {
+    const settled = Promise.withResolvers<void>();
+    const late = run(agentId, ["work"], settled.promise);
+    await Promise.resolve();
+    settled.resolve();
+    await expectDenied(late, expect.stringContaining("session action has ended"));
+  }
   expect(mocks.acquire).toHaveBeenCalledTimes(1);
 });

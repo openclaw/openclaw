@@ -1,5 +1,7 @@
 import type { OpenClawConfig } from "../../config/config.js";
+import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLazyRuntimeMethod, createLazyRuntimeSurface } from "../../shared/lazy-runtime.js";
+import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import { captureSessionActionModelTarget } from "./session-action-model-target.js";
 import type { PluginRuntime } from "./types.js";
 
@@ -20,10 +22,20 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
   );
   return {
     acquireLocalService: loadAcquireLocalService,
-    complete: (input) => {
+    complete: async (input) => {
       const params = { ...input };
       const target = captureSessionActionModelTarget(params.agentId);
-      return loadLlm().then((llm) => llm.complete(params, target));
+      if (!target) {
+        return (await loadLlm()).complete(params);
+      }
+      const captured = target.captureOperator().catch((cause: unknown) => {
+        throw createLlmOperatorAuthorizationError(cause);
+      });
+      return runWithAsyncWorkResources(async (onAcquired) => {
+        const { release, ...operator } = await captured;
+        onAcquired({ release: () => release?.() });
+        return (await loadLlm()).complete(params, { ...target, operator });
+      });
     },
   };
 }

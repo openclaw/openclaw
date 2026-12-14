@@ -17,7 +17,7 @@ import type {
 } from "./runtime-llm.types.js";
 import {
   captureSessionActionModelTarget,
-  type SessionActionModelTarget,
+  type CapturedSessionActionModelTarget,
 } from "./session-action-model-target.js";
 
 type CompletionOperatorSource = {
@@ -45,7 +45,10 @@ export function bindLlmOperatorAuthority(
     params: LlmCompleteParams,
     source: CompletionOperatorSource,
   ) => Promise<LlmCompleteResult>,
-): (params: LlmCompleteParams, target?: SessionActionModelTarget) => Promise<LlmCompleteResult> {
+): (
+  params: LlmCompleteParams,
+  target?: CapturedSessionActionModelTarget,
+) => Promise<LlmCompleteResult> {
   return (input, capturedTarget) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
@@ -82,11 +85,15 @@ export function bindLlmOperatorAuthority(
           throw new Error("Plugin LLM completion has conflicting invocation targets.");
         }
       });
-      const capturedOperator = await captureAmbientGatewayOperatorAuthority({
-        missingBindingError: () =>
-          new Error("Plugin model completion requires its current Gateway binding."),
-        retainInherited: true,
-      }).catch((cause: unknown) => {
+      const capturedOperator = await Promise.resolve(
+        capturedTarget?.operator ??
+          selected?.captureOperator() ??
+          captureAmbientGatewayOperatorAuthority({
+            missingBindingError: () =>
+              new Error("Plugin model completion requires its current Gateway binding."),
+            retainInherited: true,
+          }),
+      ).catch((cause: unknown) => {
         throw createLlmOperatorAuthorizationError(cause);
       });
       const resources = new AsyncDisposableStack();
@@ -105,7 +112,6 @@ export function bindLlmOperatorAuthority(
       const assertCurrent = () => {
         withOperatorAuthorization(() => {
           borrowed?.assertCurrent();
-          selected?.assertCurrent();
           capturedOperator.assertInvocationCurrent?.();
         });
       };

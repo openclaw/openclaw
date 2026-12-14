@@ -27,6 +27,7 @@ import {
   listControlUiPluginWidgetKinds,
 } from "../control-ui-plugin-tabs.js";
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
+import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -202,7 +203,19 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             agentId &&
             sessionKey &&
             authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
-              ? { agentId, sessionKey, pluginId, assertCurrent: action.client.assertCurrent }
+              ? {
+                  agentId,
+                  sessionKey,
+                  pluginId,
+                  captureOperator: async () => {
+                    action.client.assertCurrent();
+                    return captureAmbientGatewayOperatorAuthority({
+                      missingBindingError: () =>
+                        new Error("Plugin model completion requires its current Gateway binding."),
+                      retainInherited: true,
+                    });
+                  },
+                }
               : undefined;
           const result = await withSessionActionModelTarget(target, () =>
             registration.action.handler(action),

@@ -55,7 +55,7 @@ describe("plugin host hook registry ownership", () => {
                 const target = captureSessionActionModelTarget("main", pluginId);
                 expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
                 getRuntimeConfig.mockClear();
-                target?.assertCurrent();
+                client?.assertCurrent?.();
                 expect(getRuntimeConfig).not.toHaveBeenCalled();
                 const before = client?.isSharedGateway?.();
                 client?.assertCurrent?.();
