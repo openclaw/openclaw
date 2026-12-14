@@ -6,7 +6,7 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
-import { servingMacosAppCli } from "../daemon/macos-app-cli.js";
+import { macosAppCliDispatch } from "../daemon/macos-app-cli.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
@@ -104,18 +104,13 @@ function isolateGatewayCli(
       cwd: tryProcessCwd(),
       useCache: false,
     });
-    if (!cli || path.dirname(cli) === path.dirname(process.execPath)) {
+    if (!cli) {
       return undefined;
     }
-    const app = servingMacosAppCli(root, cli, process.env);
-    if (!app && !siblingCli) {
+    const dispatch = macosAppCliDispatch(root, existingPathParts, process.env);
+    if (!dispatch && (!siblingCli || path.dirname(cli) === path.dirname(process.execPath))) {
       return undefined;
     }
-    const dispatch = app
-      ? `if [ ! -L "$cli" ] && printf '%s' ${shellEscape(app.script)} | /usr/bin/cmp -s - "$cli"; then
-    OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${shellEscape(process.execPath)} ${shellEscape(app.entry)} "$@"
-  fi`
-      : "";
     const configured = os.tmpdir();
     const tmp = path.isAbsolute(configured)
       ? configured
@@ -132,12 +127,12 @@ function isolateGatewayCli(
     });
     const script = `#!/bin/sh
 cli=${shellEscape(cli)}
-if [ -f "$cli" ] && [ -x "$cli" ]; then
-  ${dispatch}
-  exec "$cli" "$@"
+if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
+  PATH=${shellEscape(fallbackPath)}
+  cli=$(command -v openclaw) || exit 127
 fi
-PATH=${shellEscape(fallbackPath)}
-exec openclaw "$@"
+${dispatch}
+exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
     fs.chmodSync(directory, 0o500);
