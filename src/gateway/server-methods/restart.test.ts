@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +8,8 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTrialPending, resolvePrefix, writeTrial } from "../../update/store.js";
 import { gatewayHandlerRequest, gatewayRequest } from "../request-frame.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -105,6 +109,39 @@ describe("gateway restart handlers", () => {
 
   afterEach(() => {
     resetGatewayWorkAdmission();
+  });
+
+  it("verifies update activation without making ordinary restart depend on trial metadata", async () => {
+    await withOpenClawTestState({ layout: "state-only" }, async () => {
+      const request = async (reason: string, update = false) => {
+        scheduleSafeGatewayRestart.mockClear();
+        const respond = await invokeRestartRequestThroughGateway({ reason });
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+        expect(scheduleSafeGatewayRestart).toHaveBeenCalledOnce();
+        expect(scheduleSafeGatewayRestart.mock.calls[0]?.[0]).toEqual(
+          update
+            ? expect.objectContaining({ deferAutonomousWork: true })
+            : expect.not.objectContaining({ deferAutonomousWork: true }),
+        );
+      };
+      await request("update.run");
+      const trial = await createTrialPending({
+        runId: "prepared-restart",
+        target: "candidate",
+        previous: "previous",
+        version: "2026.12.14",
+      });
+      await fs.writeFile(path.join(resolvePrefix(), "releases", ".trial"), "{not-json");
+      await request("operator restart");
+      scheduleSafeGatewayRestart.mockClear();
+      await expect(invokeRestartRequestThroughGateway({ reason: "update.run" })).rejects.toThrow(
+        "Cannot verify prepared update activation",
+      );
+      expectNoRestart();
+      await writeTrial(trial);
+      await request("operator restart");
+      await request("update.run", true);
+    });
   });
 
   it("refuses stale authority before targeted restart effects", async () => {

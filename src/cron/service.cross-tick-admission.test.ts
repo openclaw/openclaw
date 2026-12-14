@@ -2,7 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as cron from "../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { scheduleGatewayIdleTask } from "../gateway/server-idle-task.js";
 import {
   applyGatewayLaneConcurrency,
   resolveGatewayLaneConcurrency,
@@ -74,85 +73,7 @@ beforeEach(() => {
   mockCronAvailableMemory(0);
 });
 
-it("defers later cron and idle starts during activation without consuming their occurrences", async () => {
-  const t0 = Date.now();
-  const jobs = ["existing", "fleet-health", "autoprize"].map((id, index) =>
-    dueJob(id, t0, t0 + 1_000 + index * 1_000),
-  );
-  const store = await seedJobs(jobs);
-  const release = createDeferred();
-  const starts: string[] = [];
-  const state = cron.createCronRegressionState({
-    storePath: store.storePath,
-    nowMs: () => Date.now(),
-    runIsolatedAgentJob: async ({ job }) => {
-      starts.push(job.id);
-      await release.promise;
-      return { status: "ok" as const };
-    },
-  });
-  const idleClock = clocks.createGatewaySchedulerClock(t0);
-  const scheduler = clocks.createTestGatewayScheduler(idleClock.clock);
-  const maintenance = vi.fn(async () => {});
-  const idle = scheduleGatewayIdleTask({
-    id: "activation-maintenance",
-    scheduler,
-    delayMs: 0,
-    retryDelayMs: 1_000,
-    isClosing: () => false,
-    isBusy: () => false,
-    run: maintenance,
-    log: { warn: vi.fn() },
-    errorMessage: "maintenance failed",
-  });
-  const { wake } = await captureCronSchedulerWakeForTest(() =>
-    startCronScheduler(state, new Set()),
-  );
-  setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
-  try {
-    vi.setSystemTime(t0 + 1_000);
-    await wake(state);
-    await vi.waitFor(() => expect(starts).toEqual(["existing"]));
-    scheduleGatewayRestart({
-      reason: "update.run",
-      updateRunId: "prepared-activation",
-      delayMs: 0,
-      deferAutonomousWork: true,
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    const chat = work.tryBeginGatewayRootWorkAdmission("ws:chat.send");
-    expect(chat).not.toBeNull();
-    chat?.release();
-    vi.setSystemTime(t0 + 3_000);
-    await wake(state);
-    expect(store.receipt(expectDefined(jobs[1], "fleet-health fixture"))).toBeUndefined();
-    expect(store.receipt(expectDefined(jobs[2], "autoprize fixture"))).toBeUndefined();
-    expect(starts).toEqual(["existing"]);
-    await idleClock.wake();
-    expect(maintenance).not.toHaveBeenCalled();
-    pauseScheduling(state);
-    resetGatewayRestartStateForInProcessRestart();
-    await wake(state);
-    expect(store.receipt(expectDefined(jobs[1], "fleet-health fixture"))).toBeUndefined();
-    resumeScheduling(state);
-    await wake(state);
-    await vi.waitFor(() => expect(starts).toEqual(["existing", "fleet-health", "autoprize"]));
-    await wake(state);
-    expect(starts).toHaveLength(3);
-    await idleClock.advanceBy(1_000);
-    expect(maintenance).toHaveBeenCalledOnce();
-  } finally {
-    resetGatewayRestartStateForInProcessRestart();
-    release.resolve();
-    await waitForCronRunQueue(state);
-    stop(state);
-    await state.schedulerDrain;
-    await idle.stop();
-    await scheduler.stop();
-  }
-});
-
-it("runs the next future wake under its own Gateway root while an earlier batch runs", async () => {
+it.each([false, true])("keeps wakes independent (activation=%s)", async (activation) => {
   const t0 = Date.now();
   const clock = clocks.createGatewaySchedulerClock(t0);
   const scheduler = clocks.createTestGatewayScheduler(clock.clock);
@@ -160,22 +81,21 @@ it("runs the next future wake under its own Gateway root while an earlier batch 
   a.job.payload = { kind: "agentTurn", message: a.job.id, timeoutSeconds: 0 };
   const b = blockedJob("timer-b", t0, t0 + 1_500);
   const store = await seedJobs([a.job, b.job]);
-  const run = async ({ job }: { job: CronJob }) => {
+  const run = vi.fn(async ({ job }: { job: CronJob }) => {
     const gate = expectDefined(
       [a, b].find((entry) => entry.job.id === job.id),
-      `unexpected ${job.id}`,
+      "unexpected cron job",
     );
     gate.started.resolve();
     await gate.result.promise;
     return { status: "ok" as const, summary: job.id };
-  };
+  });
   const state = cron.createCronRegressionState({
     scheduler,
     storePath: store.storePath,
     nowMs: clock.clock.now,
     runIsolatedAgentJob: run,
   });
-
   const { wake } = await captureCronSchedulerWakeForTest(() =>
     startCronScheduler(state, new Set()),
   );
@@ -186,19 +106,36 @@ it("runs the next future wake under its own Gateway root while an earlier batch 
     await a.started.promise;
     await tickA;
     expect(store.receipt(b.job)).toBeUndefined();
+    if (activation) {
+      setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
+      scheduleGatewayRestart({ delayMs: 0, deferAutonomousWork: true });
+      await vi.advanceTimersByTimeAsync(0);
+    }
     clock.setTime(t0 + 1_500);
     tickB = wake(state);
+    if (activation) {
+      await tickB;
+      expect(run).toHaveBeenCalledOnce();
+      expect(store.receipt(b.job)).toBeUndefined();
+      pauseScheduling(state);
+      resetGatewayRestartStateForInProcessRestart();
+      await wake(state);
+      expect(store.receipt(b.job)).toBeUndefined();
+      resumeScheduling(state);
+      tickB = wake(state);
+    }
     await b.started.promise;
     await tickB;
-
+    await wake(state);
+    expect(run).toHaveBeenCalledTimes(2);
     expect(store.receipt(b.job)).toBeDefined();
     expect(work.getActiveGatewayRootWorkHolders()).toEqual(["cron:run (2)"]);
-
     a.result.resolve();
     b.result.resolve();
     await waitForCronRunQueue(state);
     expect(work.getActiveGatewayRootWorkCount()).toBe(0);
   } finally {
+    resetGatewayRestartStateForInProcessRestart();
     a.result.resolve();
     b.result.resolve();
     await Promise.all([tickA, tickB]);

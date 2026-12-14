@@ -3,6 +3,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
   GatewayDrainingError,
+  holdGatewayAutonomousWork,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
@@ -39,7 +40,8 @@ function schedule(overrides: Pick<IdleTaskOptions, "run"> & Partial<IdleTaskOpti
   });
 }
 
-it.each(["ordinary", "draining", "error"] as const)("settles %s idle work", async (mode) => {
+const modes = ["ordinary", "draining", "error", "activation"] as const;
+it.each(modes)("settles or defers %s idle work", async (mode) => {
   const error = new GatewayDrainingError("unexpected task failure");
   const run = vi.fn(async () => {
     if (mode === "error") {
@@ -48,12 +50,18 @@ it.each(["ordinary", "draining", "error"] as const)("settles %s idle work", asyn
   });
   const warn = vi.fn();
   const handle = schedule({ run, log: { warn } });
+  const release = mode === "activation" ? holdGatewayAutonomousWork() : undefined;
   if (mode === "draining") {
     markGatewayRestartDraining();
   }
   await clock.advanceBy(10);
   await Promise.resolve();
-  expect(run).toHaveBeenCalledTimes(mode === "draining" ? 0 : 1);
+  expect(run).toHaveBeenCalledTimes(mode === "draining" || mode === "activation" ? 0 : 1);
+  if (release) {
+    release();
+    await clock.advanceBy(5);
+    expect(run).toHaveBeenCalledOnce();
+  }
   expect(warn.mock.calls).toEqual(mode === "error" ? [[`idle task failed: ${String(error)}`]] : []);
   expect(scheduler.nextWakeAtMs).toBeNull();
   await handle.stop();

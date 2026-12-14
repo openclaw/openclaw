@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, expect, it, vi } from "vitest";
 import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { createDueIsolatedJob } from "../../test/helpers/cron/service-regression-fixtures.js";
@@ -45,6 +46,7 @@ import { createCronServiceState, type CronServiceDeps } from "./service/state.js
 import { onTimer } from "./service/timer.test-support.js";
 import * as cronStore from "./store.js";
 import { loadCronStore, saveCronStore } from "./store.js";
+import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
 import { createCronScheduledRunId } from "./store/run-request-id.js";
 import { cronStreamScheduleKey } from "./stream-schedule.js";
 import type { CronJob } from "./types.js";
@@ -168,43 +170,6 @@ function commandJob(id: string, nextRunAtMs = NOW + 60_000): CronJob {
     payload: { kind: "command", argv: ["synthetic", id] },
   };
 }
-
-it("keeps scheduled receipts queued during activation while manual requests finish", async () => {
-  const scheduled = commandJob("parked-scheduled", NOW);
-  const manual = commandJob("interactive-manual");
-  const storePath = await storeJobs([scheduled, manual]);
-  const receiptId = createCronScheduledRunId(storePath, scheduled.id, NOW);
-  await requestStoredRun(storePath, scheduled, receiptId, true);
-  const runCommandJob = vi.fn(async (_request: { job: CronJob }) => ({ status: "ok" as const }));
-  const { cron, state } = service(storePath, { runCommandJob });
-  state.store = await loadCronStore(storePath);
-  const releaseHold = holdGatewayAutonomousWork();
-  try {
-    await drainCronRunQueue(state);
-    const parked = (await loadCronStore(storePath)).jobs.find((job) => job.id === scheduled.id);
-    expect(parked?.state.queuedAtMs).toBe(NOW);
-    expect(parked?.state.runningAtMs).toBeUndefined();
-    expect(runCommandJob).not.toHaveBeenCalled();
-    await expect(cron.run(manual.id, "force")).resolves.toMatchObject({ ok: true, ran: true });
-    expect(runCommandJob).toHaveBeenCalledTimes(1);
-    expect(runCommandJob.mock.calls[0]?.[0]).toMatchObject({ job: { id: manual.id } });
-    expect(readReceipt(receiptId)).toMatchObject({ status: "running" });
-    const stillParked = (await loadCronStore(storePath)).jobs.find(
-      (job) => job.id === scheduled.id,
-    );
-    expect(stillParked?.state.queuedAtMs).toBe(NOW);
-    expect(stillParked?.state.runningAtMs).toBeUndefined();
-    releaseHold();
-    await drainCronRunQueue(state);
-    await waitForCronRunQueue(state);
-    await drainCronRunQueue(state);
-    expect(runCommandJob).toHaveBeenCalledTimes(2);
-    expect(runCommandJob.mock.calls[1]?.[0]).toMatchObject({ job: { id: scheduled.id } });
-  } finally {
-    releaseHold();
-    await stopServices(cron);
-  }
-});
 
 it("finishes cron initialization while missed command jobs await their agents", async ({
   signal,
@@ -683,6 +648,7 @@ it("shares capacity across sibling services for timer, manual, stream, and consu
   const { cron: sibling } = createService();
   sibling.pauseScheduling();
   const pending: Array<Promise<unknown>> = [];
+  let releaseActivation: (() => void) | undefined;
   const stopObserving = observeCronJobCommits(timed.id, (runtime) => {
     if (runtime.queuedAtMs !== undefined) {
       timerRequested.resolve();
@@ -750,12 +716,24 @@ it("shares capacity across sibling services for timer, manual, stream, and consu
     expect(executed).toEqual([]);
     expect(runIsolatedAgentJob).not.toHaveBeenCalled();
 
+    const receipt = expectDefined(
+      inspectActiveCronRunReceipt({ storePath, jobId: timed.id }),
+      "queued timer receipt",
+    );
+    releaseActivation = holdGatewayAutonomousWork();
     release.resolve();
-    await withinTest(Promise.all(pending), signal);
+    await withinTest(Promise.all(pending.filter((run) => run !== tick)), signal);
     if (!manualAck.ok || !("runId" in manualAck)) {
       throw new Error("Expected the accepted manual request ID");
     }
     expect(await cron.waitForManualRun(manualAck.runId, 60_000, signal)).toBe(true);
+    expect(executed.map((job) => job.id).toSorted()).toEqual([exit.id, manual.id].toSorted());
+    expect(inspectActiveCronRunReceipt({ storePath, jobId: timed.id })).toEqual(receipt);
+    expect(
+      (await loadCronStore(storePath)).jobs.find((job) => job.id === timed.id)?.state.queuedAtMs,
+    ).toBe(NOW + 10_000);
+    releaseActivation();
+    await withinTest(Promise.all(pending), signal);
     expect(peakActive).toBe(8);
     expect(executed.map((job) => job.id).toSorted()).toEqual(
       [exit.id, manual.id, timed.id].toSorted(),
@@ -770,6 +748,7 @@ it("shares capacity across sibling services for timer, manual, stream, and consu
     const persistedExit = (await loadCronStore(storePath)).jobs.find((job) => job.id === exit.id);
     expect(persistedExit).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
   } finally {
+    releaseActivation?.();
     release.resolve();
     stopObserving();
     await Promise.allSettled(pending);

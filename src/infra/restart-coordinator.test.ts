@@ -126,7 +126,12 @@ it.each(["admission", "mutation"] as const)(
 );
 
 it.each([
-  { status: "deferred", active: 1, skipDeferral: false, coalesced: false },
+  {
+    status: "deferred",
+    active: 1,
+    skipDeferral: false,
+    coalesced: false,
+  },
   { status: "coalesced", active: 0, skipDeferral: false, coalesced: true },
   { status: "scheduled", active: 1, skipDeferral: true, coalesced: false },
 ])("reports $status for safe restart requests", ({ status, active, skipDeferral, coalesced }) => {
@@ -139,6 +144,7 @@ it.each([
   const result = scheduleSafeGatewayRestart({
     reason: coalesced ? undefined : "test.safe",
     skipDeferral,
+    deferAutonomousWork: true,
   });
   expect(result).toMatchObject({ status, preflight: { safe: active === 0 } });
   if (!active) {
@@ -151,6 +157,7 @@ it.each([
   expect(scheduleGatewayRestart).toHaveBeenCalledWith({
     delayMs: 0,
     reason: coalesced ? "gateway.restart.safe" : "test.safe",
+    deferAutonomousWork: true,
     ...(skipDeferral ? { preservePendingEmitHooksOnDeferralBypass: true, skipDeferral: true } : {}),
   });
 });

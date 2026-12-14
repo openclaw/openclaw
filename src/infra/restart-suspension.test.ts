@@ -124,34 +124,17 @@ describe("prepared activation autonomous admission", () => {
     expect(tryBeginGatewayAutonomousRootWorkAdmission("maintenance")).toBeNull();
   });
 
-  it.each(["reset", "revoked", "failed"] as const)(
-    "releases a terminal activation hold after %s",
-    async (finish) => {
-      let current = true;
-      scheduleGatewayRestart({
-        delayMs: finish === "reset" ? 5_000 : 0,
-        deferAutonomousWork: true,
-        emitHooks: {
-          assertCurrent: () => {
-            if (!current) {
-              throw new Error("revoked");
-            }
-          },
-          ...(finish === "failed" ? { emitRestart: () => ({ status: "failed" as const }) } : {}),
-        },
-      });
-      expect(isGatewayAutonomousWorkHeld()).toBe(true);
-      if (finish === "reset") {
-        resetGatewayRestartStateForInProcessRestart();
-      }
-      if (finish === "revoked") {
-        current = false;
-      }
-      await advanceRestart(0, 0);
-      expect(isGatewayAutonomousWorkHeld()).toBe(false);
-      expect(isGatewayWorkAdmissionClosed()).toBe(false);
-    },
-  );
+  it("releases a terminal failed-emission hold", async () => {
+    scheduleGatewayRestart({
+      delayMs: 0,
+      deferAutonomousWork: true,
+      emitHooks: { emitRestart: () => ({ status: "failed" as const }) },
+    });
+    expect(isGatewayAutonomousWorkHeld()).toBe(true);
+    await advanceRestart(0, 0);
+    expect(isGatewayAutonomousWorkHeld()).toBe(false);
+    expect(isGatewayWorkAdmissionClosed()).toBe(false);
+  });
 
   it("releases the hold when optional notification preparation fails but restart proceeds", async () => {
     scheduleGatewayRestart({
@@ -427,15 +410,16 @@ describe("scheduled restart requester authority", () => {
       const { entered, release, beforeEmit } = blockedPreparation(stage === "failed-preparation");
       const afterEmitRejected = vi.fn(async () => {});
       setPreRestartDeferralCheck(() => pending);
-      scheduleRequest(
-        "requester-a",
-        {
+      scheduleGatewayRestart({
+        sessionKey: "requester-a",
+        delayMs: stage === "timer" ? 1_000 : 0,
+        deferAutonomousWork: true,
+        emitHooks: {
           assertCurrent: currentAuthority(() => current),
           beforeEmit,
           afterEmitRejected,
         },
-        stage === "timer" ? 1_000 : 0,
-      );
+      });
       if (stage !== "timer") {
         await vi.advanceTimersByTimeAsync(0);
       }
@@ -447,6 +431,7 @@ describe("scheduled restart requester authority", () => {
       release.resolve();
       await advanceRestart(1_000, 0);
       expect(isGatewayWorkAdmissionClosed()).toBe(false);
+      expect(isGatewayAutonomousWorkHeld()).toBe(false);
       expect(beforeEmit).toHaveBeenCalledTimes(stage.includes("preparation") ? 1 : 0);
       expect(afterEmitRejected).toHaveBeenCalledTimes(stage === "preparation" ? 1 : 0);
       scheduleGatewayRestart({ delayMs: 0 });
@@ -697,7 +682,8 @@ describe("scheduled restart during gateway suspension", () => {
     if (suspended) {
       expect(prepareSuspension()).toMatchObject({ status: "ready" });
     }
-    scheduleGatewayRestart({ delayMs: suspended ? 0 : 1_000 });
+    scheduleGatewayRestart({ delayMs: suspended ? 0 : 1_000, deferAutonomousWork: true });
+    expect(isGatewayAutonomousWorkHeld()).toBe(true);
     if (suspended) {
       await advanceRestart(0, 0);
       resetGatewaySuspendCoordinatorForLifecycleRestart();
@@ -708,6 +694,7 @@ describe("scheduled restart during gateway suspension", () => {
     resetGatewayRestartStateForInProcessRestart();
     await advanceRestart(suspended ? 0 : 1_000, 0);
     expect(isGatewayWorkAdmissionClosed()).toBe(false);
+    expect(isGatewayAutonomousWorkHeld()).toBe(false);
   });
 
   it("rejects prepared hooks that finish after a transient reset", async () => {
