@@ -422,7 +422,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.connectionGeneration += 1;
       if (state.chatInputRecall?.pending) {
         if (pairingOwnerChanged || snapshot.client?.offlineRecoveryRetired) {
-          state.chatInputRecall.pending = undefined;
+          state.resetChatInputHistoryNavigation();
         } else {
           state.chatInputRecall.pending.request = undefined;
         }

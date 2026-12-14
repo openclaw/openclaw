@@ -617,6 +617,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           ? {
               error: chatProps.error,
               errorDetail: chatProps.errorDetail,
+              onRetryError: chatProps.onRetryError,
               onDismissError: chatProps.onDismissError,
             }
           : undefined,

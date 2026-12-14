@@ -448,9 +448,7 @@ describe("chat pane connection lifecycle", () => {
       }
       if (action === "edited" || action === "other error" || action === "other owner") {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
-        if (action === "other error") {
-          expect(state.lastError).toBe("Another request failed");
-        }
+        expect(state.lastError).toBe(action === "other error" ? "Another request failed" : null);
         expect(load).toHaveBeenCalledTimes(1);
         return;
       }
