@@ -107,9 +107,11 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
         ) ?? resolveChannelStreamingBlockEnabled(turnConfig.channels?.line);
       const disableBlockStreaming =
         typeof blockStreaming === "boolean" ? !blockStreaming : undefined;
+      const { pendingGroupHistory } = deliveryControl;
       const replyOptions =
-        turnAbortSignal || skillFilter || disableBlockStreaming !== undefined
+        turnAbortSignal || skillFilter || disableBlockStreaming !== undefined || pendingGroupHistory
           ? {
+              ...(pendingGroupHistory ? { pendingGroupHistory } : {}),
               ...(turnAbortSignal ? { abortSignal: turnAbortSignal } : {}),
               ...(skillFilter ? { skillFilter } : {}),
               ...(disableBlockStreaming !== undefined ? { disableBlockStreaming } : {}),

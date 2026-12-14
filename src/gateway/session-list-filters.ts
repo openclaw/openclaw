@@ -128,6 +128,7 @@ export type SessionListFilterParams = {
     entries: (profileId: string) => Iterable<SessionEntryPair>;
   };
   profilePass?: { kind: "facets" } | { kind: "rows"; id: string | undefined };
+  collectPeopleCandidates?: boolean;
 };
 
 export function resolveIndexedSessionListProfile(
@@ -763,7 +764,7 @@ export function filterSessionEntries(
   }
 
   const facet =
-    opts.includePeople && !facetsOnly && !profileRows
+    opts.includePeople && !facetsOnly && !profileRows && !params.collectPeopleCandidates
       ? projectSessionPeopleFacet(people, selectedProfileId)
       : undefined;
   if (activityPulse && pulsePeople) {
