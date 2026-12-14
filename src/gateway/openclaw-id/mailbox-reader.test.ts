@@ -317,7 +317,8 @@ describe("mailbox reader callbacks", () => {
       }
       if (restart || scenario === "last receipt" || full) {
         if (oneSlot) {
-          later.push(other);
+          const another = await ownerInvite(claw, { email: "unregistered@example.test" });
+          later.push(await mail(another, "other"), other);
         } else {
           later.unshift(other);
         }
@@ -441,7 +442,15 @@ describe("mailbox reader callbacks", () => {
       if (restart || first) {
         expect(onRefused).not.toHaveBeenCalled();
       } else if (control) {
-        expect(onRefused).toHaveBeenCalledExactlyOnceWith(
+        if (oneSlot) {
+          expect(onRefused).toHaveBeenNthCalledWith(
+            1,
+            later.at(-2),
+            expect.objectContaining({ code: "invite_unknown" }),
+          );
+        }
+        expect(onRefused).toHaveBeenCalledTimes(oneSlot ? 2 : 1);
+        expect(onRefused).toHaveBeenLastCalledWith(
           other,
           expect.objectContaining({ code: "incorrect_email" }),
         );

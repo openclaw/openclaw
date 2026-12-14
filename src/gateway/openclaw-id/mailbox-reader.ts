@@ -45,12 +45,19 @@ export function createMailboxSink(owner: OpenClawIdAuthority, clawId: string): M
         return false;
       }
       const current = owner.current();
-      const id = message.payload.redemption?.body?.invite_id;
-      const audience =
-        current?.claw_id === clawId && isRandomId(id)
-          ? current.authority?.invites[id]?.cap.audience
-          : undefined;
-      return !audience || (audience.kind === "email" && audience.value !== message.from.email);
+      if (current?.claw_id !== clawId || !current.authority) {
+        return true;
+      }
+      const body = message.payload.redemption?.body;
+      const cap = isRandomId(body?.invite_id)
+        ? current.authority.invites[body.invite_id]?.cap
+        : undefined;
+      return (
+        cap?.audience.kind === "email" &&
+        cap.audience.value !== message.from.email &&
+        body.account_id === message.from.account_id &&
+        cap.expires_at > Date.now() / 1000
+      );
     },
     submit: (statement) => owner.submit(statement, "mailbox"),
     redeem: (redemption, sender) => owner.redeem(redemption, sender),
