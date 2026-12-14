@@ -77,12 +77,15 @@ async function measure(writers: number, prefix: string) {
   }));
   const latencies: number[] = [];
   const first = createDeferredCore();
+  let burstMs = 0;
   const start = performance.now();
   const appends = siblings.map(async (scope) => {
     for (const message of messages) {
       const before = performance.now();
       await appendTranscriptMessage(scope, { message });
-      latencies.push(performance.now() - before);
+      const finished = performance.now();
+      latencies.push(finished - before);
+      burstMs = finished - start;
       first.resolve();
     }
   });
@@ -102,7 +105,6 @@ async function measure(writers: number, prefix: string) {
     const endMs = performance.now() - before;
     const completed = latencies.length;
     await burst;
-    const burstMs = performance.now() - start;
     assert.equal(latencies.length, writers * messages.length);
     const entry = loadSessionEntry(target);
     assert.equal(entry?.status, "done");
