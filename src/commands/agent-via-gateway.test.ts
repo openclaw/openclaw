@@ -1116,6 +1116,17 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
 });
 
+it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+  mockConfig(testStore.store, {
+    agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
+  });
+  mockGatewaySuccessReply();
+  await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  expectUncalled(callGateway, agentCommand);
+  await runText({ agent: "SUPPORT" });
+  expect(gatewayParams().agentId).toBe("support");
+});
+
 it.each([
   [
     "malformed agent session key",
