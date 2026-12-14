@@ -741,7 +741,6 @@ ${check.run}
       },
       steps,
     };
-    // A failed prerequisite skips the app build, but must still admit both checks.
     const build = row.build ?? "skipped";
     if (row.producer) {
       expect(evaluateWorkflowExpression(ciStep("ios-build", "Build iOS app").if, context)).toBe(

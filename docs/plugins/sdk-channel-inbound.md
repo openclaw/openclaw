@@ -186,6 +186,33 @@ For plaintext context, `buildHistoryContext(...)` and
 also accept `historyKind: "recent"`. Their default `"pending"` framing is
 unchanged; use these helpers instead of inventing command-sensitive markers.
 
+For pending channel history, call `createChannelHistoryWindow(...).capture(...)`
+when assembling context, before asynchronous work. The factory return type
+guarantees `capture`; the existing `ChannelHistoryWindow` type still accepts
+implementations of the original five methods. Capture returns a snapshot of
+recording handles, each exposing its current row as `entry`. Filter those handles
+alongside any channel-specific context selection, then pass them as
+`history.capturedEntries` to the turn finalizer, or as `capturedEntries` to the
+window's `clear(...)` at the channel's existing settlement boundary. A handle
+keeps its recording identity when deferred media replaces its row; recording the
+same caller object again creates a separate identity. Only captured recordings
+are removed, so later messages remain available to the next turn. Do not recreate
+handles from copied `InboundHistory` projections or read the live map again at
+settlement. Calling `capture(...)` enables recording-aware handling for the
+whole current window, including pending media. That handling stays attached to
+its pending callbacks after a full clear or a new window. Callers that never
+capture retain the legacy media-recording behavior. Use captured handles with
+`clear(...)` to remove particular recordings. Within a capture-managed window,
+a raw array edit cannot distinguish occurrences that contain the same caller
+object. If a helper observes fewer identical occurrences, old captures and
+deferred media callbacks are not applied to those ambiguous survivors. Raw
+edits that restore the same sequence cannot be detected; use the recording
+helpers when reusing caller objects.
+An empty capture consumes nothing;
+omitting the field retains the legacy whole-window clear for older plugins and
+intentional window replacement. This does not change when success, failure, or
+delivery causes a channel to consume history.
+
 ## Agent group dispatch
 
 The shared inbound dispatcher coordinates qualified `broadcast` entries before
