@@ -354,8 +354,7 @@ internal fun OpenClawWearApp(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  // Screen-off stops the activity, and ON_STOP suspends Talk unless the user keeps it in the
-  // background; hold the screen while the mic is live.
+  // Screen-off stops the activity, and ON_STOP suspends Talk; hold the screen while the mic is live.
   val realtimeLive = state.realtimeTalk.active || state.realtimeCapturing
   DisposableEffect(view, realtimeLive) {
     view.keepScreenOn = realtimeLive
@@ -578,7 +577,6 @@ internal fun OpenClawWearApp(
           backgroundTalk = enabled
           settingsStore.writeBackgroundTalk(enabled)
           viewModel.backgroundTalkChanged(enabled)
-          // Background Talk needs its notification: that is where the call is ended without the app.
           if (enabled && !notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
           }

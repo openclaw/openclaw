@@ -558,8 +558,6 @@ internal class WearViewModel(
     }
     app.backgroundTalk.attach(endBackgroundTalk)
     viewModelScope.launch {
-      // The microphone service lives exactly as long as a Talk attempt, however that attempt ends.
-      // Attempts only begin from a resumed tap, so the service always starts from the foreground.
       mutableState
         .map { it.talkBusy || it.realtimeTalk.active || it.realtimeCapturing }
         .distinctUntilChanged()
@@ -712,7 +710,6 @@ internal class WearViewModel(
     if (!retain) endRealtimeTalk()
   }
 
-  // The Controls toggle is a visible-app moment, so a running call may still take the service.
   fun backgroundTalkChanged(enabled: Boolean) {
     if (!enabled) {
       app.backgroundTalk.stopMicrophoneService()
