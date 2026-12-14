@@ -116,6 +116,7 @@ describe("direct embedded retry lifecycle", () => {
           itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
         });
       });
+      const retryReasons: unknown[] = [];
       const config = session.runParams.config;
       const result = await run({
         ...session.runParams,
@@ -123,6 +124,14 @@ describe("direct embedded retry lifecycle", () => {
         model,
         prompt,
         agentHarnessRuntimeOverride: "openclaw",
+        onAgentEvent: async ({ stream, data }) => {
+          if (stream === "run_status" && data.phase === "retrying") {
+            retryReasons.push(data.reason);
+            if (mode === "finish") {
+              throw new Error("Retry status delivery failed");
+            }
+          }
+        },
         config: {
           ...config,
           agents: {
@@ -139,6 +148,7 @@ describe("direct embedded retry lifecycle", () => {
           },
         },
       });
+      expect(retryReasons).toEqual(mode === "default" ? [] : ["openclaw_repetitive_output"]);
       expect(attempts).toBe(mode === "default" ? 1 : 2);
       if (mode === "finish") {
         expect(result.meta.error).toBeUndefined();

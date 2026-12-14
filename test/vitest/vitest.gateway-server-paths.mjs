@@ -682,6 +682,7 @@ export const gatewayMethodsIsolatedTestFiles = [
   "src/gateway/server-methods/users-role.worker.test.ts",
   "src/gateway/server-methods/usage.test.ts",
   "src/gateway/server-methods/usage.sessions-usage.test.ts",
+  "src/gateway/server-methods/usage.row-attribution.test.ts",
 ];
 
 export const gatewayMethodsTestInclude = [
@@ -689,6 +690,7 @@ export const gatewayMethodsTestInclude = [
   ...gatewayPluginTestFiles,
 ];
 export const gatewayServerIsolatedTestFiles = [
+  "src/gateway/control-ui-session-pr-prepared-read.retention.test.ts",
   "src/gateway/operator-admission.table.test.ts",
   "src/gateway/cli-context-usage.gateway.integration.test.ts",
   "src/gateway/gateway.prompt-cache.test.ts",

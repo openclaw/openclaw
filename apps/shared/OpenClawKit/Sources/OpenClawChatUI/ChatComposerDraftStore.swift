@@ -331,10 +331,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                         updated_at = excluded.updated_at
                     """,
                     arguments: [gatewayID, key, merged, Int64(bitPattern: revision), Date().timeIntervalSince1970])
-                let moved = try Self.appendComposerDraftAttachments(attachments, db, gatewayID: gatewayID, key: key)
                 try db.execute(
                     sql: "DELETE FROM outbox_commands WHERE gateway_id = ? AND client_uuid = ?",
                     arguments: [gatewayID, id])
+                let moved = try Self.appendComposerDraftAttachments(attachments, db, gatewayID: gatewayID, key: key)
                 try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
                 return .moved(attachments: moved)
             }

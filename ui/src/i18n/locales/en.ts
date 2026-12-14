@@ -257,6 +257,7 @@ type EnglishCatalog = TranslationMap & {
       | "movePermissionDenied"
       | "createPermissionDenied"
       | "actionRequiresOwnership"
+      | "archivedSessionNameInUse"
       | "draftCleanupFailed"
       | "createdBy"
       | "ownedBy"
@@ -677,6 +678,7 @@ const startupEnglish = {
     movePermissionDenied: "You don’t have permission to move this session.",
     createPermissionDenied: "You don’t have permission to create a session.",
     actionRequiresOwnership: "Only the session creator or an admin can make this change.",
+    archivedSessionNameInUse: "An archived session uses this name. Look in Sessions → Archived.",
     draftCleanupFailed: "Session deleted; browser draft remains. Clear site data.",
     createdBy: "Created by {name}",
     ownedBy: "Owned by {name}",
@@ -1691,6 +1693,8 @@ const startupEnglish = {
       threads: "Sessions",
       pinned: "Pinned",
       otherSessions: "Other",
+      multiAgent: "Multi-agent",
+      agentSessions: "Sessions for {agent}",
       groups: "Groups",
       coding: "Coding",
       catalogViewOptions: "View options",
