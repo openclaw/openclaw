@@ -312,10 +312,12 @@ it("keeps the saved Access invitation across live changes and reconnect without 
     },
   ]) {
     failRefresh = true;
+    button(container, "Copy link")!.focus();
     invalidate();
     emit({ activityOnly: true });
     flush();
     expect(button(container, "Copy link")).toBeUndefined();
+    expect(document.activeElement).toBe(button(container, "Invite someone"));
     await vi.waitFor(() => expect(button(container, "Update list")).toBeDefined());
     expect(container.querySelector(".ocid-access__url")).toBeNull();
     expect(button(container, "Retry")).toBeUndefined();

@@ -588,7 +588,7 @@ export function createOpenClawIdService(params: {
       ? registration
       : refusal(
           "invite_publication_pending",
-          "The invitation was saved, but the sign-in service has not accepted it yet. Retry to make the same link ready. If it stays pending, ask the Gateway operator to check or upgrade the configured OpenClaw ID issuer.",
+          "The invitation was saved, but the sign-in service has not accepted it yet. If it stays pending, ask the Gateway operator to check or upgrade the configured OpenClaw ID issuer.",
         );
   };
 

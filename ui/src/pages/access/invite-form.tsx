@@ -93,6 +93,11 @@ export function InviteForm(props: {
       );
     }
   };
+  const restoreCopyFocus = (element: HTMLElement) => () => {
+    if (element.contains(document.activeElement)) {
+      inviteAgain.focus();
+    }
+  };
   const canCopy = (invite: CreatedInvite) =>
     invite.publication === "ready" && props.isCurrent(invite);
   const copy = async (invite: CreatedInvite) => {
@@ -297,7 +302,7 @@ export function InviteForm(props: {
                   }
                 >
                   <div class="ocid-access__link">
-                    <div class="ocid-access__link-copy" ref={elementRef(link.restoreOnRemoval)}>
+                    <div class="ocid-access__link-copy" ref={elementRef(restoreCopyFocus)}>
                       <code class="ocid-access__url" title={made.url}>
                         {made.url}
                       </code>
