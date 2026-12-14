@@ -421,6 +421,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
         expect(capabilities("gemini-4-live")?.supportsAgentConsult).toBeUndefined();
         expect(capabilities("models/gemini-4-live-translate")).toMatchObject({
           supportsAgentConsult: false,
+          supportsPromptedSpeech: false,
           supportsToolCalls: false,
           supportsVideoFrames: false,
           supportsSessionResumption: false,

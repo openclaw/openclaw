@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   calculateMulawRms,
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
+import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CallRecord } from "../types.js";
 import { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
@@ -27,6 +29,7 @@ export function createRealtimeCallPlayback(params: {
   callSid: string;
   adapter: StreamFrameAdapter;
   harness: RealtimeVoiceSessionHarness;
+  capabilities?: InternalRealtimeVoiceProviderCapabilities;
   initialGreetingInstructions?: string;
   hostOwnsOpening: boolean;
   holdOpeningMaxMs?: number;
@@ -57,7 +60,10 @@ export function createRealtimeCallPlayback(params: {
   };
   const pendingMarkAcks = new Map<string, () => void>();
   const audioPacer = new RealtimeAudioPacer({
-    onPlaybackReset: () => pendingMarkAcks.clear(),
+    onPlaybackReset: () => {
+      pendingMarkAcks.clear();
+      hostSpeech.onPlaybackReset();
+    },
     onAudioSent: (audio) => {
       if (calculateMulawRms(audio) >= 0.035) {
         hostSpeech.noteAudibleOutput();
@@ -93,13 +99,25 @@ export function createRealtimeCallPlayback(params: {
           resolve: () => void;
           reject: (error: Error) => void;
           checkIn?: RealtimeCallCheckInDelivery;
+          playbackMark?: string;
         }
       | undefined;
     let quietTimer: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    const waitsForResponse = () => {
+      const bridge = params.getSession()?.bridge;
+      return (
+        Boolean(pending?.checkIn) &&
+        bridge?.outputAudioMode !== "continuous" &&
+        bridge?.announcesResponseStart !== false
+      );
+    };
     const finish = (error?: Error) => {
       const current = pending;
       pending = undefined;
+      if (current?.playbackMark) {
+        pendingMarkAcks.delete(current.playbackMark);
+      }
       clearTimeout(quietTimer);
       clearTimeout(deadline);
       if (error) {
@@ -110,6 +128,28 @@ export function createRealtimeCallPlayback(params: {
       if (current) {
         activity.noteSpeech();
       }
+    };
+    const completePlayback = (definitive: boolean) => {
+      const current = pending;
+      if (!current?.checkIn || current.playbackMark) {
+        return;
+      }
+      const markName = `openclaw-host-speech-${randomUUID()}`;
+      current.playbackMark = markName;
+      pendingMarkAcks.set(markName, () => {
+        if (pending !== current || current.playbackMark !== markName) {
+          return;
+        }
+        current.playbackMark = undefined;
+        if (!current.checkIn?.audible) {
+          return;
+        }
+        if (definitive) {
+          params.idleState.checkIn = "awaiting-answer";
+        }
+        finish();
+      });
+      audioPacer.sendMark(markName);
     };
     return {
       isActive: () => Boolean(pending),
@@ -171,13 +211,38 @@ export function createRealtimeCallPlayback(params: {
           clearTimeout(deadline);
           deadline = undefined;
         }
-        clearTimeout(quietTimer);
-        quietTimer = setTimeout(() => {
-          if (pending?.checkIn) {
-            params.idleState.checkIn = "awaiting-answer";
+        if (!waitsForResponse()) {
+          const current = pending;
+          if (current.playbackMark) {
+            pendingMarkAcks.delete(current.playbackMark);
+            current.playbackMark = undefined;
           }
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(() => {
+            if (pending !== current) {
+              return;
+            }
+            if (current.checkIn) {
+              completePlayback(false);
+            } else {
+              finish();
+            }
+          }, 1_500).unref();
+        }
+      },
+      onPlaybackReset() {
+        if (pending?.checkIn) {
           finish();
-        }, 1_500).unref();
+        }
+      },
+      onResponseDone(error?: Error) {
+        if (error) {
+          finish(error);
+          return;
+        }
+        if (waitsForResponse()) {
+          completePlayback(true);
+        }
       },
       close() {
         closed = true;
@@ -201,10 +266,10 @@ export function createRealtimeCallPlayback(params: {
   const activity = createRealtimeCallActivityController({
     idleHangupMs,
     isPaused: () => outboundGreeting.isBlocked() || hostSpeech.isActive(),
-    checkIn: {
-      state: params.idleState,
-      speak: hostSpeech.speak,
-    },
+    checkIn:
+      params.capabilities?.supportsPromptedSpeech === false
+        ? undefined
+        : { state: params.idleState, speak: hostSpeech.speak },
     onCallerSpeech: hostSpeech.noteCallerSpeech,
     onIdle: () => {
       console.warn(

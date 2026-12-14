@@ -223,11 +223,12 @@ end after 30 seconds of speech inactivity, including silent pickups and silence
 after voicemail greetings. Inbound calls have no default speech-idle timeout.
 Hold music is not speech, so choose a value that fits the expected hold time.
 
-For an inbound call, or an outbound call with recognized caller speech, the first
-speech-idle timeout asks "Hello? Are you still there?" in the language of the
-call. The caller then has a full configured interval after the question finishes
+For models that can speak on request, an inbound call or an outbound call with
+recognized caller speech asks "Hello? Are you still there?" in the language of the
+call at the first speech-idle timeout. The caller then has a full configured interval after the question finishes
 playing to answer. If the question produces no audio, the existing 45-second
-host-speech deadline ends the call instead of waiting indefinitely.
+host-speech deadline ends the call instead of waiting indefinitely. Audio-only
+translation models end at the configured idle timeout without a check-in.
 
 Recognized caller speech allows another check-in after the next silence, every
 time: a caller who answers and goes quiet again later is asked again. Only an

@@ -767,6 +767,7 @@ export class RealtimeCallHandler {
         callSid,
         adapter,
         harness,
+        capabilities: capabilities ?? realtimeProvider.capabilities,
         initialGreetingInstructions,
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
@@ -1182,7 +1183,11 @@ export class RealtimeCallHandler {
       },
       onResponseDone: (outcome) => {
         audioController.finishGreeting();
+        if (outcome.status === "completed") {
+          hostSpeech.onResponseDone();
+        }
         if (outcome.status === "failed" || outcome.status === "incomplete") {
+          hostSpeech.onResponseDone(new Error(outcome.message));
           console.warn(`[voice-call] realtime response ${outcome.status}: ${outcome.message}`);
         }
       },

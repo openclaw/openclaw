@@ -294,7 +294,9 @@ export function createRealtimeCallActivityController(params: {
         ? setTimeout(handleIdle, params.idleHangupMs).unref()
         : setTimeout(
             params.onIdle,
-            Math.max(0, delivery.startedAt + REALTIME_HOST_SPEECH_TIMEOUT_MS - Date.now()),
+            delivery.audible
+              ? params.idleHangupMs
+              : Math.max(0, delivery.startedAt + REALTIME_HOST_SPEECH_TIMEOUT_MS - Date.now()),
           ).unref();
   };
   return {
