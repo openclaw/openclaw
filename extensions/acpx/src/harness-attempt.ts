@@ -1366,12 +1366,12 @@ export async function runAcpHarnessAttempt(params: {
     const takeBackendError = (mayRetry: boolean) => {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
-      const failure = AGY_BACKEND_ERROR.exec(body);
-      if (!notice || (!failure && body !== AGY_VERIFICATION_REQUIRED)) {
+      const backend = AGY_BACKEND_ERROR.exec(body);
+      if (!notice || (!backend && body !== AGY_VERIFICATION_REQUIRED)) {
         return undefined;
       }
       text = text.slice(0, notice.index).trimEnd();
-      if (!failure) {
+      if (!backend) {
         return {
           retry: false,
           error: new Error(
@@ -1385,7 +1385,7 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const [, code, httpStatus, message] = failure;
+      const [, code, httpStatus, message] = backend;
       const status = Number(httpStatus);
       return {
         retry:

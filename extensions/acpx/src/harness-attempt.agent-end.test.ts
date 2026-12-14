@@ -2354,7 +2354,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         runtime,
         [process.execPath, ownerAgentScript, directory, "--model-controls", ...flags],
       );
-      const [session] = (await fs.readdir(directory)).filter((name) => name.endsWith(".json"));
+      const session = (await fs.readdir(directory)).find((name) => name.endsWith(".json"));
       outcome = {
         result,
         history: JSON.parse(await fs.readFile(path.join(directory, session!), "utf8")).history,
@@ -2425,7 +2425,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     const abort = new AbortController();
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-        params.onPromptStarted?.();
+        await params.onPromptStarted?.({ authoritative: true });
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
