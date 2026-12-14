@@ -108,6 +108,11 @@ it.each([false, true])("probes pre-handshake IPC failures (broken: %s)", (broken
   expect(failure).toEqual(
     broken ? expect.objectContaining({ code: "NODE_RUNTIME_UNAVAILABLE" }) : undefined,
   );
+  expect(spawnSync).toHaveBeenLastCalledWith(
+    execPath,
+    ["--version"],
+    expect.objectContaining({ windowsHide: true }),
+  );
   expect(readChildRuntimeViability({ execPath }).available).toBe(!broken);
 });
 
