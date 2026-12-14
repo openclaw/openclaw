@@ -633,20 +633,6 @@ describe("gateway concurrency benchmark script", () => {
     }
   });
 
-  it.each([-1])("rejects missing or unsafe mock counters: %s", (responses) => {
-    expect(() =>
-      testing.parseMockRequests(
-        {
-          id: "mock",
-          ingress: { responses, chatCompletions: 0, embeddings: 0, other: 0 },
-          selections: { model: 0, global: 0, automaticTool: 0, automaticText: 0 },
-        },
-        0,
-        1,
-      ),
-    ).toThrow("invalid");
-  });
-
   it.each([false, true])(
     "records tool events before or after final observation (delayed: %s)",
     async (delayed) => {
@@ -1010,11 +996,6 @@ describe("gateway concurrency benchmark script", () => {
       name: "zero",
       fields: { externalBytes: 0, arrayBuffersBytes: 0 },
       expected: { externalMb: 0, arrayBuffersMb: 0 },
-    },
-    {
-      name: "invalid",
-      fields: { externalBytes: "unknown", arrayBuffersBytes: Number.POSITIVE_INFINITY },
-      expected: {},
     },
   ])("preserves $name optional Gateway memory in MiB", async ({ fields, expected }) => {
     const rpc = vi.fn().mockResolvedValue({

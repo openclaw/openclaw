@@ -8,6 +8,8 @@ import {
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveIsNixMode } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isRootFileMissingFailure } from "../infra/boundary-file-read.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
@@ -95,7 +97,7 @@ function currentUid(): number | null {
   return process.getuid();
 }
 
-type CandidateBlockIssue = Pick<PluginDiagnostic, "source" | "message">;
+type CandidateBlockIssue = Omit<PluginDiagnostic, "level" | "pluginId">;
 
 function checkSourceEscapesRoot(params: {
   source: string;
@@ -132,7 +134,14 @@ function checkPathStatAndPermissions(params: {
       continue;
     }
     seen.add(normalized);
-    let stat = pluginCacheStatSync(targetPath);
+    let stat;
+    try {
+      stat = pluginCacheStatSync(targetPath, true);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+        return pluginPathFailureDiagnostic(targetPath, params.origin, error);
+      }
+    }
     if (!stat) {
       return {
         source: targetPath,
@@ -140,7 +149,11 @@ function checkPathStatAndPermissions(params: {
       };
     }
     let modeBits = stat.mode & 0o777;
-    if ((modeBits & 0o002) !== 0 && params.origin === "bundled") {
+    if (
+      (modeBits & 0o002) !== 0 &&
+      params.origin === "bundled" &&
+      getPluginCache().discoveryPermissionPolicy === "repair"
+    ) {
       try {
         fs.chmodSync(targetPath, modeBits & ~0o022);
         const repairedStat = refreshPluginCacheStat(targetPath);
@@ -250,16 +263,29 @@ function prepareInstalledPluginPaths(
   for (const [installOwner, record] of Object.entries(installRecords ?? {})) {
     const installPath = resolveRecordPath(record.installPath);
     const sourcePath = resolveRecordPath(record.sourcePath);
+    // Archived sources may be unavailable; only the selected location owns discovery.
+    const resolved = installPath ?? sourcePath;
+    const present = new Set<string>();
     for (const recordedPath of [installPath, sourcePath]) {
-      if (recordedPath && pluginCacheExistsSync(recordedPath)) {
+      if (!recordedPath) {
+        continue;
+      }
+      try {
+        if (!pluginCacheStatSync(recordedPath, recordedPath === resolved)) {
+          continue;
+        }
+        present.add(recordedPath);
         const key = resolveManagedPluginDirKey(recordedPath);
         if (key) {
           managedPluginDirs.add(key);
         }
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+          diagnostics.push(pluginPathFailureDiagnostic(recordedPath, "global", error));
+        }
       }
     }
-    const resolved = installPath ?? sourcePath;
-    if (!resolved || !pluginCacheExistsSync(resolved)) {
+    if (!resolved || !present.has(resolved)) {
       continue;
     }
     const pathKey = pluginCacheRealpathSync(resolved) ?? path.resolve(resolved);
@@ -314,18 +340,32 @@ function isManagedPluginDir(params: {
   return params.managedPluginDirs.has(key);
 }
 
-function readPackageManifest(
-  dir: string,
-  rejectHardlinks = true,
-  rootRealPath?: string,
-): PackageManifest | null {
+function readPackageManifest(params: {
+  dir: string;
+  rejectHardlinks: boolean;
+  rootRealPath?: string;
+  origin: PluginOrigin;
+  diagnostics: PluginDiagnostic[];
+}): PackageManifest | null {
   const file = readPluginCacheFile({
-    rootDir: dir,
-    ...(rootRealPath !== undefined ? { rootRealPath } : {}),
+    rootDir: params.dir,
+    ...(params.rootRealPath !== undefined ? { rootRealPath: params.rootRealPath } : {}),
     relativePath: "package.json",
-    rejectHardlinks,
+    rejectHardlinks: params.rejectHardlinks,
   });
   if (!file.ok) {
+    if (
+      !(file.failure.reason === "path" && !file.failure.error) &&
+      !isRootFileMissingFailure(file.failure)
+    ) {
+      params.diagnostics.push(
+        pluginPathFailureDiagnostic(
+          path.join(params.dir, "package.json"),
+          params.origin,
+          file.failure.error ?? file.failure,
+        ),
+      );
+    }
     return null;
   }
   const parsed = parsePluginCacheJson(file);
@@ -418,8 +458,11 @@ function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-function readChildDirectoryNames(dir: string | undefined): Set<string> {
-  if (!dir || !pluginCacheExistsSync(dir)) {
+function readChildDirectoryNames(
+  dir: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Set<string> {
+  if (!dir) {
     return new Set();
   }
   try {
@@ -430,19 +473,30 @@ function readChildDirectoryNames(dir: string | undefined): Set<string> {
           .map((entry) => entry.name),
       ),
     );
-  } catch {
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+      diagnostics.push(pluginPathFailureDiagnostic(dir, "bundled", error));
+    }
     return new Set();
   }
 }
 
-function readBundledDistOptOutDirectoryNames(sourceExtensionsDir: string | undefined): Set<string> {
+function readBundledDistOptOutDirectoryNames(
+  sourceExtensionsDir: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Set<string> {
   const names = new Set<string>();
   if (!sourceExtensionsDir) {
     return names;
   }
-  for (const name of readChildDirectoryNames(sourceExtensionsDir)) {
+  for (const name of readChildDirectoryNames(sourceExtensionsDir, diagnostics)) {
     const packageManifest = getPackageManifestMetadata(
-      readPackageManifest(path.join(sourceExtensionsDir, name), false) ?? undefined,
+      readPackageManifest({
+        dir: path.join(sourceExtensionsDir, name),
+        rejectHardlinks: false,
+        origin: "bundled",
+        diagnostics,
+      }) ?? undefined,
     );
     if (packageManifest?.build?.bundledDist === false) {
       names.add(name);
@@ -455,6 +509,68 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   const result: PluginDiscoveryResult = { candidates: [], diagnostics: [] };
   const { candidates, diagnostics } = result;
   const attemptedSources = new Map<string, PluginCandidate | undefined>();
+
+  function collectResourceDeclarations(params: {
+    dir: string;
+    rootRealPath?: string;
+    origin: PluginOrigin;
+    pluginIdHint?: string;
+  }) {
+    const manifest = loadPluginManifest(
+      params.dir,
+      shouldRejectHardlinkedPluginFiles({ origin: params.origin, rootDir: params.dir, env }),
+      params.rootRealPath,
+    );
+    if (!manifest.ok) {
+      // Ordinary backup validates declarations only for registry-admitted candidates.
+      // Retention still reports them when a missing runtime prevents admission.
+      if (
+        manifest.diagnosticCode &&
+        (manifest.diagnosticCode !== "backup-resource-declaration-invalid" ||
+          getPluginCache().discoveryPermissionPolicy === "preserve")
+      ) {
+        diagnostics.push({
+          level: "error",
+          code: manifest.diagnosticCode,
+          pluginId: params.pluginIdHint ?? path.basename(params.dir),
+          message: manifest.error,
+          source: manifest.manifestPath,
+        });
+      }
+      return manifest;
+    }
+    if (manifest.manifest.backupResources?.length) {
+      // Retention cannot depend on whether an executable entry is installed.
+      // Its fresh read-only scan must also preserve unsafe metadata for refusal.
+      const issue =
+        getPluginCache().discoveryPermissionPolicy === "preserve"
+          ? checkPathStatAndPermissions({
+              source: manifest.manifestPath,
+              rootDir: params.rootRealPath ?? params.dir,
+              origin: params.origin,
+              uid: currentUid(),
+            })
+          : null;
+      if (issue) {
+        diagnostics.push({
+          ...issue,
+          level: "error",
+          code: "plugin-manifest-inspection-failed",
+          pluginId: manifest.manifest.id,
+          message: `Cannot inspect plugin resource declaration: ${issue.message}`,
+        });
+      } else {
+        (result.resourceDeclarations ??= []).push({
+          pluginId: manifest.manifest.id,
+          rootDir: params.dir,
+          manifestPath: manifest.manifestPath,
+          origin: params.origin,
+          resources: manifest.manifest.backupResources,
+        });
+      }
+    }
+    return manifest;
+  }
 
   function addCandidate(params: {
     idHint: string;
@@ -565,9 +681,23 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rootDir: dir,
       env,
     });
-    const manifest = readPackageManifest(dir, rejectHardlinks, rootRealPath);
+    const manifest = readPackageManifest({
+      dir,
+      rejectHardlinks,
+      rootRealPath,
+      origin: params.origin,
+      diagnostics,
+    });
     const packageMetadata = getPackageManifestMetadata(manifest ?? undefined);
-    const manifestResult = loadPluginManifest(dir, rejectHardlinks, rootRealPath);
+    const manifestResult = collectResourceDeclarations({
+      dir,
+      rootRealPath,
+      origin: params.origin,
+      pluginIdHint:
+        normalizeOptionalString(packageMetadata?.plugin?.id) ??
+        normalizeOptionalString(packageMetadata?.channel?.id) ??
+        derivePackagePluginIdHint(manifest?.name),
+    });
     const candidateManifest = manifestResult.ok ? manifestResult : undefined;
     const manifestId = candidateManifest?.manifest.id;
     const pluginIdHint =
@@ -679,9 +809,24 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       }
     }
 
-    const indexFile = [...DEFAULT_PLUGIN_ENTRY_CANDIDATES]
-      .map((candidate) => path.join(dir, candidate))
-      .find((candidate) => pluginCacheExistsSync(candidate));
+    let indexFile: string | undefined;
+    for (const candidate of DEFAULT_PLUGIN_ENTRY_CANDIDATES) {
+      const source = path.join(dir, candidate);
+      try {
+        if (pluginCacheStatSync(source, true)) {
+          indexFile = source;
+          break;
+        }
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+          continue;
+        }
+        diagnostics.push(pluginPathFailureDiagnostic(source, params.origin, error));
+        // Cleanup needs the incomplete-inspection fact, while ordinary discovery
+        // can still load a later implicit entry through the usual safety checks.
+        continue;
+      }
+    }
     if (indexFile && isExtensionFile(indexFile)) {
       addPackageCandidate({ source: indexFile, idHint: manifestId ?? path.basename(dir) });
       return true;
@@ -696,30 +841,32 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       skipDirectories?: Set<string>;
     },
   ) {
-    if (!pluginCacheExistsSync(params.dir)) {
-      return;
-    }
     let entries: PluginDirectoryEntry[];
     try {
       entries = readPluginCacheDirectory(params.dir).toSorted((left, right) =>
         left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
       );
     } catch (err) {
-      diagnostics.push(
-        params.origin === "config"
-          ? pluginPathFailureDiagnostic(params.dir, params.origin, err)
-          : {
-              level: "warn",
-              message: `failed to read extensions dir: ${params.dir} (${String(err)})`,
-              source: params.dir,
-            },
-      );
+      if (
+        params.origin === "config" ||
+        (!hasErrnoCode(err, "ENOENT") && !hasErrnoCode(err, "ENOTDIR"))
+      ) {
+        diagnostics.push(pluginPathFailureDiagnostic(params.dir, params.origin, err));
+      }
       return;
     }
 
     for (const entry of entries) {
       const fullPath = path.join(params.dir, entry.name);
-      const type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath) : entry;
+      let type;
+      try {
+        type = entry.isSymbolicLink() ? pluginCacheStatSync(fullPath, true) : entry;
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+          diagnostics.push(pluginPathFailureDiagnostic(fullPath, params.origin, error));
+        }
+        continue;
+      }
       const entryType = type?.isFile() ? "file" : type?.isDirectory() ? "directory" : null;
       if (entryType === "file") {
         const shouldScanFile = params.scanFiles ?? params.origin === "bundled";
@@ -780,7 +927,24 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     },
   ) {
     const resolved = resolveUserPath(params.rawPath, env);
+    const firstDiagnostic = diagnostics.length;
     const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics);
+    const missing = diagnostics
+      .slice(firstDiagnostic)
+      .some((diagnostic) => diagnostic.code === "configured-plugin-path-unavailable");
+    if ((stat?.isFile() || missing) && isExtensionFile(resolved)) {
+      const dir = path.dirname(resolved);
+      const origin =
+        (params.origin === "config" || params.origin === "global") &&
+        isHostBundledPluginRoot(dir, env)
+          ? "bundled"
+          : params.origin;
+      collectResourceDeclarations({
+        dir,
+        rootRealPath: pluginCacheRealpathSync(dir) ?? undefined,
+        origin,
+      });
+    }
     if (!stat) {
       return;
     }
@@ -997,6 +1161,7 @@ function discoverSharedPluginRoots(params: {
       const sourceCheckoutExtensionsDir = resolveBundledSourceCheckoutExtensionsDir(roots.stock);
       const bundledDistOptOutDirectories = readBundledDistOptOutDirectoryNames(
         sourceCheckoutExtensionsDir,
+        result.diagnostics,
       );
       if (sourceCheckoutExtensionsDir) {
         for (const dirName of bundledDistOptOutDirectories) {
@@ -1021,7 +1186,7 @@ function discoverSharedPluginRoots(params: {
         discoverInDirectory({
           dir: sourceCheckoutExtensionsDir,
           origin: "bundled",
-          skipDirectories: readChildDirectoryNames(roots.stock),
+          skipDirectories: readChildDirectoryNames(roots.stock, result.diagnostics),
         });
       }
       if (params.rootScope !== "bundled") {
@@ -1054,6 +1219,7 @@ function discoverSharedPluginRoots(params: {
       usesWorkspace: workspaceCandidates.has(candidate),
     })),
     diagnostics: result.diagnostics,
+    resourceDeclarations: result.resourceDeclarations,
   };
   cache.set(key, shared);
   return shared;
@@ -1119,6 +1285,9 @@ export function discoverOpenClawPlugins(params: {
     result.candidates.push({ ...candidate, ...(usesWorkspace ? { workspaceDir } : {}) });
   }
   result.diagnostics.push(...shared.diagnostics);
+  if (shared.resourceDeclarations?.length) {
+    (result.resourceDeclarations ??= []).push(...shared.resourceDeclarations);
+  }
   scanner.finish();
   addMissingRequiredPluginDiagnostics(result, { env });
   cache.set(key, result);

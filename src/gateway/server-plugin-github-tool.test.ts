@@ -241,16 +241,12 @@ async function createFixture(allow?: string[], throughSearch = false) {
     );
   return {
     config,
-    context,
     client,
     scope,
     host,
-    captured,
     registry,
     record,
     assemble,
-    tool,
-    tools,
     fetcher,
     read,
     search,

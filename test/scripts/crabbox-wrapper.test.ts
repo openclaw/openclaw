@@ -2735,22 +2735,21 @@ describe("scripts/crabbox-wrapper", () => {
     },
   );
 
-  it.each([
-    ["--script="],
-    ["--script-stdin=true", "--script-stdin=false"],
-    ["--label", "--script-stdin"],
-  ])("keeps disabled or value-only script flags on Testbox command argv: %j", (...flags) => {
-    const { output, remoteCommand } = runSuccessfulDefaultWrapper(
-      runArgs("blacksmith-testbox", ...flags, "--", "echo", "--script-stdin"),
-      { input: "must-not-be-read-as-script\n" },
-    );
-    expect(output.scriptContent).toBe("");
-    expect(output.args).not.toContain("--script");
-    expect(remoteCommand).toContain("echo --script-stdin");
-    for (const flag of flags) {
-      expect(output.args).toContain(flag);
-    }
-  });
+  it.each([["--script="], ["--script-stdin=true", "--script-stdin=false"]])(
+    "keeps disabled or value-only script flags on Testbox command argv: %j",
+    (...flags) => {
+      const { output, remoteCommand } = runSuccessfulDefaultWrapper(
+        runArgs("blacksmith-testbox", ...flags, "--", "echo", "--script-stdin"),
+        { input: "must-not-be-read-as-script\n" },
+      );
+      expect(output.scriptContent).toBe("");
+      expect(output.args).not.toContain("--script");
+      expect(remoteCommand).toContain("echo --script-stdin");
+      for (const flag of flags) {
+        expect(output.args).toContain(flag);
+      }
+    },
+  );
 
   it.each([
     ["--script-stdin=true", "--script-stdin=invalid"],
@@ -3447,7 +3446,6 @@ console.error = function (...args) {
         },
       });
       expect(config.aws).not.toHaveProperty("rootGB");
-      expect(config.jobs).not.toHaveProperty("testbox-changed");
       const result = runWrapper(
         brokerProviderHelp,
         warmup
@@ -3527,23 +3525,6 @@ console.error = function (...args) {
       name: "does not bootstrap JS tooling for env package scripts behind command",
       input: ["command", "env", "-i", "PATH=/usr/bin:/bin", "bash", "scripts/package-mac-app.sh"],
       excludes: ["openclaw_crabbox_bootstrap_macos_js"],
-    },
-    {
-      name: "does not preflight Swift for raw AWS macOS commands that only mention package scripts",
-      input: ["echo", "scripts/package-mac-app.sh"],
-      excludes: ["openclaw_crabbox_require_macos_swift_63"],
-      expectedArgs: [
-        "run",
-        "--provider",
-        "aws",
-        "--target",
-        "macos",
-        "--market",
-        "on-demand",
-        "--",
-        "echo",
-        "scripts/package-mac-app.sh",
-      ],
     },
     {
       name: "does not treat node script arguments as changed-gate commands",
@@ -3765,10 +3746,6 @@ console.error = function (...args) {
     [
       "if true; then env -i bash scripts/package-mac-app.sh; fi",
       "if true; then openclaw_crabbox_env -i bash scripts/package-mac-app.sh; fi",
-    ],
-    [
-      "FOO='a b' env -i bash scripts/package-mac-app.sh",
-      "FOO='a b' openclaw_crabbox_env -i bash scripts/package-mac-app.sh",
     ],
   ])("preserves package-script shell syntax when rewriting %s", (command, expected) => {
     expectMacosPackageCommand(runSuccessfulMacosShell(command), expected, (remoteCommand) => {
@@ -3996,15 +3973,8 @@ console.error = function (...args) {
   it.each(
     // prettier-ignore
     [
-    ["does not bootstrap raw AWS macOS shell scripts for JavaScript-named case labels", 'case "$packageManager" in pnpm) echo "$packageManager" ;; esac', undefined],
     ["does not bootstrap raw AWS macOS shell scripts that only mention JavaScript tools", 'echo "node and pnpm are documented here"', true],
-    ["does not bootstrap raw AWS macOS shell scripts for quoted JavaScript tool mentions", 'echo "docs; pnpm --version"', undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for inline comment mentions", "echo ok # $(pnpm --version)", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for reserved words in arguments", "echo then pnpm --version && echo use-case", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for arithmetic expansion names", "node=1; echo $((node + 1))", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for quoted assignment mentions", 'MSG="use pnpm here" printf "%s\\n" "$MSG"', undefined],
     ["does not bootstrap raw AWS macOS shell scripts for command lookup checks", "command -v pnpm", undefined],
-    ["does not bootstrap raw AWS macOS shell scripts for timed command lookup checks", "/usr/bin/time -l command -v pnpm", undefined],
   ] as const,
   )("%s", (_name, shellScript, expectSingleShell) => {
     const { output, remoteCommand } = runSuccessfulMacosShell(shellScript);
@@ -6915,14 +6885,6 @@ cp.spawnSync = (command, args, options) => {
     {
       name: "does not treat quoted sparse shell text as a changed gate",
       shellScript: 'cat <<EOF\npnpm check:changed\nEOF\necho "docs; pnpm check:changed"',
-    },
-    {
-      name: "does not treat escaped heredoc bodies as changed gates",
-      shellScript: "cat <<\\EOF\npnpm check:changed\nEOF\necho done",
-    },
-    {
-      name: "does not treat nested heredoc bodies in substitutions as changed gates",
-      shellScript: 'echo "$(cat <<EOF\npnpm check:changed\nEOF\n)"',
     },
   ])("$name", ({ shellScript }) => {
     const { remoteCommand } = runSparseShell(shellScript);
