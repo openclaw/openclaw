@@ -1,6 +1,5 @@
 import {
   readConfigFileSnapshot,
-  readSourceConfigBestEffort,
   resolveConfigPath,
   resolveOAuthDir,
   resolveStateDir,
@@ -11,16 +10,20 @@ import type { RuntimeEnv } from "../runtime.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { buildCleanupPlan } from "./cleanup-utils.js";
 
-function buildCleanupPlanForConfig(cfg: OpenClawConfig) {
+function buildCleanupPlanForConfig(cfg: OpenClawConfig, includedPaths: readonly string[] = []) {
   const stateDir = resolveStateDir();
   const configPath = resolveConfigPath();
   const oauthDir = resolveOAuthDir();
   const plan = buildCleanupPlan({ cfg, stateDir, configPath, oauthDir });
-  return { cfg, stateDir, configPath, oauthDir, ...plan };
+  return { cfg, stateDir, configPath, oauthDir, includedPaths, ...plan };
 }
 
 export async function resolveCleanupPlanForDryRun() {
-  return buildCleanupPlanForConfig(await readSourceConfigBestEffort());
+  const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
+  return buildCleanupPlanForConfig(
+    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+    snapshot.includedPaths,
+  );
 }
 
 export async function resolveCleanupPlanForRemoval(runtime: RuntimeEnv) {
@@ -40,5 +43,5 @@ export async function resolveCleanupPlanForRemoval(runtime: RuntimeEnv) {
     );
     return undefined;
   }
-  return buildCleanupPlanForConfig(snapshot.runtimeConfig);
+  return buildCleanupPlanForConfig(snapshot.runtimeConfig, snapshot.includedPaths);
 }

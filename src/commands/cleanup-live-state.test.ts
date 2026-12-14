@@ -14,6 +14,7 @@ import {
   readWorkspaceStateSnapshot,
 } from "../agents/workspace-state-store.js";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
@@ -394,6 +395,84 @@ it.each(["nested-state", "agent-subtree", "registered-external", "configured-ses
       expect(loadSessionEntry(session)).toMatchObject(entry);
       await closeOpenClawAgentDatabaseByPathAsync(storePath, agentId);
     }
+  },
+);
+
+it.for(["include", "include-link", "relative-link", "absolute-link"] as const)(
+  "retains configuration traversal dependencies during workspace-only uninstall (%s)",
+  async (layout, context) => {
+    const state = await makeState();
+    const configDir = path.dirname(state.configPath);
+    const workspace = path.join(configDir, "workspace");
+    const safeWorkspace = state.path("safe-workspace");
+    await fs.mkdir(workspace);
+    await fs.mkdir(safeWorkspace);
+    const marker = path.join(workspace, "MEMORY.md");
+    await fs.writeFile(marker, "retained project notes");
+    const sourcePath = path.join(
+      layout === "include" ? workspace : configDir,
+      "agent-settings.json5",
+    );
+    const writeSource = (selectedWorkspace: string) =>
+      fs.writeFile(
+        sourcePath,
+        JSON.stringify({ agents: { entries: { main: { workspace: selectedWorkspace } } } }),
+      );
+    await writeSource(workspace);
+    const include = path.join(workspace, "agent-settings.json5");
+    try {
+      if (layout === "include" || layout === "include-link") {
+        if (layout === "include-link") {
+          await fs.symlink(sourcePath, include, "file");
+        }
+        await state.writeConfig({ $include: "workspace/agent-settings.json5" });
+      } else {
+        await fs.unlink(state.configPath);
+        const rawTarget = `workspace/../${path.basename(sourcePath)}`;
+        await fs.symlink(
+          layout === "absolute-link" ? `${configDir}/${rawTarget}` : rawTarget,
+          state.configPath,
+          "file",
+        );
+      }
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+      ) {
+        context.skip();
+        return;
+      }
+      throw error;
+    }
+    const session = {
+      agentId: "main",
+      sessionKey: "agent:main:config-retained",
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    };
+    const entry = { sessionId: "retained-session", updatedAt: Date.now() };
+    await replaceSessionEntry(session, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
+    const before = await readFiles([state.configPath, sourcePath, marker]);
+    expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
+    for (const dryRun of [true, false]) {
+      const runtime = quietRuntime();
+      await expect(
+        uninstallCommand(runtime, { workspace: true, dryRun, yes: true, nonInteractive: true }),
+      ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining("retained OpenClaw state"),
+      );
+      expect(await readFiles([state.configPath, sourcePath, marker])).toEqual(before);
+      expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
+      expect(loadSessionEntry(session)).toMatchObject(entry);
+    }
+
+    await writeSource(safeWorkspace);
+    await uninstallWorkspaces();
+    await expect(fs.lstat(safeWorkspace)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
+    expect(loadSessionEntry(session)).toMatchObject(entry);
   },
 );
 

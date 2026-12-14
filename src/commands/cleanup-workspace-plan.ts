@@ -16,6 +16,7 @@ import { shortenHomeInString } from "../utils.js";
 export type RetainedWorkspaceState = {
   stateDir: string;
   configPath: string;
+  includedPaths?: readonly string[];
   oauthDir: string;
   cfg: OpenClawConfig;
 };
@@ -23,13 +24,17 @@ export type RetainedWorkspaceState = {
 async function resolvePath(target: string): Promise<string> {
   const resolved = await realpathViaExistingPrefix(target);
   if (!resolved) {
-    throw new Error(`Cannot verify ${shortenHomeInString(target)} before workspace removal.`);
+    throw new Error(
+      `Cannot verify ${shortenHomeInString(target)} before workspace removal. Restore access or repair its links, then retry.`,
+    );
   }
   return resolved;
 }
 
 async function capturePath(target: string) {
-  const requested = path.resolve(target);
+  // Raw link targets can require a directory before traversing "..". Keep that
+  // spelling until the dependency walk has protected each traversed entry.
+  const requested = path.isAbsolute(target) ? target : path.resolve(target);
   const parent = await resolvePath(path.dirname(requested));
   const entry = path.join(parent, path.basename(requested));
   const stat = await fs.lstat(entry, { bigint: true }).catch((error: unknown) => {
@@ -90,6 +95,7 @@ async function retainedPaths(state: RetainedWorkspaceState) {
   return [
     { target: state.stateDir, subtree: false },
     { target: state.configPath, subtree: false },
+    ...(state.includedPaths ?? []).map((target) => ({ target, subtree: false })),
     ...[
       state.oauthDir,
       path.dirname(resolveOpenClawStateSqlitePath(env)),
@@ -116,7 +122,7 @@ export async function prepareWorkspaceRemoval(
   const pending = await retainedPaths(retainedState);
   const visited = new Set<string>();
   for (const { target, subtree } of pending) {
-    const key = `${subtree}:${path.resolve(target)}`;
+    const key = `${subtree}:${target}`;
     if (visited.has(key)) {
       continue;
     }
@@ -135,8 +141,11 @@ export async function prepareWorkspaceRemoval(
       protectedEntries.add(dependency.entry);
       retainedIdentities.set(dependency.requested, dependency);
       if (dependency.stat?.isSymbolicLink()) {
+        const linkTarget = await fs.readlink(dependency.entry);
         pending.push({
-          target: path.resolve(path.dirname(dependency.entry), await fs.readlink(dependency.entry)),
+          target: path.isAbsolute(linkTarget)
+            ? linkTarget
+            : `${path.dirname(dependency.entry)}${path.sep}${linkTarget}`,
           subtree: false,
         });
       }

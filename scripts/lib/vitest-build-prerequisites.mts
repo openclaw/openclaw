@@ -49,6 +49,12 @@ const runtimeConsumers: readonly {
   compiledWorkerAlternative?: boolean;
 }[] = [
   {
+    file: "test/uninstall-retained-state.e2e.test.ts",
+    configs: ["test/vitest/vitest.e2e.config.ts"],
+    mode: "runtime",
+    dir: "",
+  },
+  {
     file: "src/process/exec.windows.integration.test.ts",
     configs: ["test/vitest/vitest.process.config.ts"],
     mode: "runtime",
