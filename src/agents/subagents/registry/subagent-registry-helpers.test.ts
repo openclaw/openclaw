@@ -26,11 +26,11 @@ function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
   });
 }
 
-it("preserves the zero-jitter retry schedule through attempt 10", () => {
+it("preserves the minimum jittered retry schedule through attempt 10", () => {
   const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
 
   expect(Array.from({ length: 10 }, (_, index) => resolveAnnounceRetryDelayMs(index + 1))).toEqual([
-    15_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000, 300_000, 300_000, 300_000,
+    15_000, 30_000, 60_000, 120_000, 240_000, 250_000, 250_000, 250_000, 250_000, 250_000,
   ]);
   randomSpy.mockRestore();
 });
