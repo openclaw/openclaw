@@ -71,8 +71,8 @@ async function ownWriter() {
       runTaskkill: spawnSync,
       forceKillDelayMs: graceMs,
       drainTimeoutMs: graceMs,
-      onProcessGroupSignal: (signal) => {
-        if (signal !== "SIGKILL") {
+      onProcessGroupSignal: (deliveredSignal) => {
+        if (deliveredSignal !== "SIGKILL") {
           signaledGroup = root.pid;
         }
       },
