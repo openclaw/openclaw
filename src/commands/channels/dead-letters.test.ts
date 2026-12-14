@@ -21,7 +21,8 @@ vi.mock("../../plugins/channel-plugin-ids.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/channel-plugin-ids.js")>()),
   resolveDiscoverableScopedChannelPluginIds: vi.fn(() => []),
 }));
-vi.mock("../channel-setup/plugin-install.js", () => ({
+vi.mock("../channel-setup/plugin-install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../channel-setup/plugin-install.js")>()),
   loadChannelSetupPluginRegistrySnapshotForChannel: vi.fn(),
 }));
 
