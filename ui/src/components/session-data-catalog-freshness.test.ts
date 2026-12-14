@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationGatewaySnapshot } from "../app/context.ts";
 import {
@@ -14,6 +15,10 @@ import {
 } from "../test-helpers/gateway-client.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
+import {
+  refreshSessionCatalogsLive,
+  SessionCatalogLiveState,
+} from "./app-sidebar-session-catalog-live.ts";
 import "./app-sidebar.tsx";
 import { loadMoreSessionCatalog } from "./session-data-catalog.ts";
 import type { SessionCatalogDataOwner } from "./session-data-catalog.ts";
@@ -160,6 +165,61 @@ it("replays an expanded window when a fresh host arrives after the aggregate res
   });
   await vi.advanceTimersByTimeAsync(0);
   expectRows(owner, ["new-head", "new-deep"]);
+});
+
+it("matches the first observed fresh host with linear ID reads even without expanded pages", async () => {
+  const entries = Array.from({ length: 32 }, (_, index) => ({
+    id: `host-${index}`,
+    rows: [`row-${index}`],
+  }));
+  const observed = freshHosts(
+    ...entries,
+    { id: "host-0", rows: ["second"] },
+    { id: "withdrawn", rows: [] },
+    { id: "withdrawn", rows: ["stale"] },
+  ).catalogs;
+  const hosts = observed[0]!.hosts;
+  let reads = 0;
+  for (const host of hosts) {
+    const id = host.hostId;
+    Object.defineProperty(host, "hostId", {
+      get() {
+        reads += 1;
+        return id;
+      },
+    });
+  }
+  const root = freshHosts(...entries.toReversed());
+  const request = createGatewayRequestMock().mockResolvedValueOnce(root);
+  const client = createTestGatewayClient(request);
+  let result: SessionCatalog[] = [];
+  await refreshSessionCatalogsLive({
+    live: new SessionCatalogLiveState(),
+    client,
+    agentId: "main",
+    generation: 1,
+    currentGeneration: () => 1,
+    currentClient: () => client,
+    catalogs: () => observed,
+    pageDepths: new Map(),
+    connected: () => false,
+    withdrawPrevious: vi.fn(),
+    applyFinal: (catalogs) => {
+      result = catalogs;
+    },
+    continueRefresh: async () => {},
+    applyError: (error) => {
+      throw error;
+    },
+    refresh: async () => {},
+  });
+  // Allow the merge, page replay and reconciliation passes, but not a scan per host.
+  expect(reads).toBeLessThanOrEqual(8 * hosts.length);
+  expect(request).toHaveBeenCalledTimes(1);
+  const finalHosts = result[0]!.hosts;
+  expect(finalHosts.map((host) => host.hostId)).toEqual(entries.toReversed().map(({ id }) => id));
+  expect(finalHosts[0]).toBe(root.catalogs[0]!.hosts[0]);
+  expect(finalHosts.at(-1)).toBe(hosts[entries.length]);
 });
 
 it("keeps a progressive host published while a sibling expanded page is still pending", async () => {
