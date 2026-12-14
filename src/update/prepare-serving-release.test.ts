@@ -418,10 +418,14 @@ describe("preparing the selected Git release", () => {
         json: true,
         storedChannel: "dev",
       } as const;
-      await runReleaseUpdateCli({ ...options, sha: "a".repeat(40) });
-      const [missing] = await listUpdateRunsAsync();
-      expect(missing?.reason).toBe("no-target");
-      expect(missing?.before.version).toBeUndefined();
+      await fixture.git("tag", "-a", "older", "-m", "release", fixture.servingSha);
+      const tag = (await fixture.git("rev-parse", "refs/tags/older")).stdout.trim();
+      for (const sha of ["a".repeat(40), tag]) {
+        await runReleaseUpdateCli({ ...options, sha });
+        const [rejected] = await listUpdateRunsAsync();
+        expect(rejected?.reason).toBe("no-target");
+        expect(rejected?.before.version).toBeUndefined();
+      }
       await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
       expect((await listUpdateRunsAsync())[0]).toMatchObject({
         reason: "downgrade-confirmation-required",

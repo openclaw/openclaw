@@ -310,6 +310,9 @@ export async function resolveTarget(params: {
     throw new Error("No Git release is available for this channel.");
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  if (params.sha && isFullGitObjectId(params.sha) && upstream !== params.sha.toLowerCase()) {
+    throw new Error("The requested SHA must identify a Git commit.");
+  }
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     const main = await git(
       ["rev-parse", "--verify", "--quiet", `refs/heads/${DEV_BRANCH}^{commit}`],
