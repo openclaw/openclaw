@@ -1,12 +1,12 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
+import { resolveTelegramTargetChatType } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
-import { recordTopicCreation } from "./topic-name-cache.js";
+import { recordTopicCreation, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
@@ -123,7 +123,7 @@ export async function createForumTopicTelegram(
   return withTelegramApiContext(
     { ...opts, assertPlatformSendAuthorized },
     async (context): Promise<TelegramCreateForumTopicResult> => {
-      const { cfg, account, api, ownerAgentId } = context;
+      const { cfg, account, api } = context;
       const { chatId: normalizedChatId, request: requestWithDiag } = await prepareTelegramOutbound({
         to: chatId,
         context,
@@ -156,7 +156,11 @@ export async function createForumTopicTelegram(
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
-        resolveStorePath(cfg.session?.store, { agentId: ownerAgentId }),
+        resolveTelegramTopicNameCacheScope({
+          cfg,
+          accountId: account.accountId,
+          direct: resolveTelegramTargetChatType(normalizedChatId) === "direct",
+        }),
       ).catch((err: unknown) => {
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });

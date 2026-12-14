@@ -33,6 +33,7 @@ import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runt
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   apiCalls,
+  apiResponses,
   chat,
   commandMessage,
   createBot,
@@ -44,8 +45,10 @@ import {
   photo,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
+import { telegramPlugin } from "./channel.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
+import { getTopicName, resolveTelegramDirectTopicNameCacheScope } from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -406,6 +409,41 @@ describe("Telegram recorded session destinations", () => {
     );
     expect(entry(sessionKey)).toBeUndefined();
     expect(harness.replySpy).not.toHaveBeenCalled();
+  });
+
+  it("uses the bot-created private topic title on the first ordinary message", async () => {
+    cfg.channels!.telegram!.actions = { createForumTopic: true };
+    cfg.channels!.telegram!.accounts = { default: {}, alerts: {} };
+    const bot = await createBot(false, true, cfg, true, "alerts");
+    apiResponses.set("createForumTopic", {
+      ok: true,
+      result: { message_thread_id: 77, name: "Weekly planning", icon_color: 7322096 },
+    });
+    await telegramPlugin.actions!.handleAction!({
+      channel: "telegram",
+      action: "topic-create",
+      accountId: "alerts",
+      params: { chatId: String(chat.id), name: "Planning" },
+      cfg,
+      conversationReadOrigin: "direct-operator",
+    });
+    resetTelegramTopicNameCacheForTest();
+    await receive(bot, {
+      ...commandMessage("Review the schedule"),
+      chat,
+      message_thread_id: 77,
+      is_topic_message: true,
+    });
+    const key = "agent:main:telegram:alerts:direct:42001:thread:42001:77";
+    expect(entry(key)?.topicName).toBe("Weekly planning");
+    expect(await getTopicName(chat.id, 77, storePath)).toBeUndefined();
+    expect(
+      await getTopicName(
+        chat.id,
+        77,
+        resolveTelegramDirectTopicNameCacheScope(storePath, "default"),
+      ),
+    ).toBeUndefined();
   });
 
   it("titles a private topic session with its auto label, which Telegram never echoes", async () => {
