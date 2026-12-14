@@ -104,7 +104,8 @@ export async function reviewTemplateScript(
   const target = await root(workspace, options);
   const reviewToken = digestTemplateValue([agentId, workspace, receipt.integrity, file]);
   if (await target.exists(path)) {
-    if ((await target.stat(path)).isDirectory) {
+    const stat = await target.stat(path);
+    if (!stat.isFile || stat.size !== buffer.byteLength) {
       return { conflict: true };
     }
     const existing = await target.read(path);

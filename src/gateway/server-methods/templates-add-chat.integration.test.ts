@@ -233,9 +233,10 @@ it.each(["chat", "reviewed"])("keeps optional scripts off during %s Add", async 
     await fs.mkdir(target, { recursive: true });
     expect((await request())[1]).toMatchObject({ conflict: true });
     await fs.rmdir(target);
-    await fs.writeFile(target, "my own script");
-    expect.soft((await request())[1] ?? {}).toMatchObject({ conflict: true });
-    expect(await fs.readFile(target, "utf8")).toBe("my own script");
+    const different = Buffer.alloc(bytes.length, 65);
+    await fs.writeFile(target, different);
+    expect((await request())[1]).toMatchObject({ conflict: true });
+    expect(await fs.readFile(target)).toEqual(different);
     await fs.unlink(target);
     await resetSessionEntryLifecycle({
       agentId: chatAdd.agentId,
@@ -259,8 +260,15 @@ it.each(["chat", "reviewed"])("keeps optional scripts off during %s Add", async 
     expect((await request(preview.reviewToken))[0]).toBe(false);
     expect(await exists(target)).toBe(false);
     await fs.writeFile(cached, bytes);
+    const oversized = Buffer.alloc(2 * 1024 * 1024, 65);
+    await fs.writeFile(target, oversized);
+    expect.soft((await request())[1]).toMatchObject({ conflict: true });
+    expect.soft((await request(preview.reviewToken))[1]).toMatchObject({ conflict: true });
+    expect((await fs.readFile(target)).equals(oversized)).toBe(true);
+    await fs.unlink(target);
     expect((await request(preview.reviewToken))[1]).toMatchObject({ enabled: true });
     expect(await fs.readFile(target)).toEqual(bytes);
+    expect((await request())[1]).toMatchObject({ enabled: true });
   });
 });
 
