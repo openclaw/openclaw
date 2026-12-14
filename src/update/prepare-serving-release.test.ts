@@ -809,10 +809,14 @@ describe("preparing the selected Git release", () => {
       const previous = path.resolve(fixture.prefix, trial.previous);
       expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(previous);
       if (nested) {
-        expect(trial.previous.split(path.sep)).toEqual(["releases", expect.any(String), "openclaw"]);
-        expect(await fs.realpath(path.join(fixture.prefix, "lib", "node_modules", "openclaw"))).toBe(
-          previous,
-        );
+        expect(trial.previous.split(path.sep)).toEqual([
+          "releases",
+          expect.any(String),
+          "openclaw",
+        ]);
+        expect(
+          await fs.realpath(path.join(fixture.prefix, "lib", "node_modules", "openclaw")),
+        ).toBe(previous);
         for (const [release, sha] of [
           [previous, fixture.servingSha],
           [path.resolve(fixture.prefix, trial.target), fixture.targetSha],

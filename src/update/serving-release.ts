@@ -83,10 +83,7 @@ export async function captureServingRelease(params: {
   const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = params.nestedSlot ?? gitReleaseSlot(params.prefix);
   const selected = readPackageReleaseSlotSync(slot);
-  if (!selected && !rollbackRoot) {
-    if (params.nestedSlot) {
-      throw new Error("The selected release changed while the update was starting.");
-    }
+  if (!selected && !rollbackRoot && !params.nestedSlot) {
     if (trial !== null) {
       throw new Error(
         "The release trial has no valid selected release. Repair its selection before updating.",

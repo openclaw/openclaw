@@ -20,7 +20,10 @@ import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import { createGitReleaseDirs } from "../infra/git-release.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
-import { packageReleaseLinkTarget, switchPackageReleaseLink } from "../infra/package-release-slot.js";
+import {
+  packageReleaseLinkTarget,
+  switchPackageReleaseLink,
+} from "../infra/package-release-slot.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
