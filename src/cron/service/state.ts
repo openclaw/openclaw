@@ -203,7 +203,7 @@ export type CronServiceDeps = {
   discardDeferredSessionEvents?: (
     jobId: string,
     keepOverflowFor?: CronStoredJob | "already-cleared",
-  ) => Promise<ReadonlySet<string> | void>;
+  ) => Promise<{ overflow: ReadonlySet<string>; discardOnEdit: string[] } | void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;

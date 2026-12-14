@@ -232,6 +232,7 @@ export function createJob(
   const initialState = { ...input.state } as Partial<CronJobState>;
   delete initialState.scheduleActivatedAtMs;
   delete initialState.oneShotEnded;
+  delete initialState.unreadNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
@@ -480,6 +481,7 @@ export function applyJobPatch(
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
+    delete statePatch.unreadNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;

@@ -23,6 +23,7 @@ const CRON_STATE_TIMESTAMP_FIELDS = [
   "startupCatchupAtMs",
   "pacedNextRunAtMs",
   "forcePreservedNextRunAtMs",
+  "unreadNoticeThroughMs",
   "queuedAtMs",
   "runningAtMs",
   "lastRunAtMs",

@@ -10,6 +10,7 @@ import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { withPluginStateWorkerReceipt } from "../../plugin-state/plugin-state-publication.js";
+import { deletePluginStateEntry } from "../../plugin-state/plugin-state-store.kernel.js";
 import { replacePluginStateNamespace } from "../../plugin-state/plugin-state-store.replacement.worker.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -35,6 +36,7 @@ import {
 import { retireCronRunTriggerStateInDatabase } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
 import type {
+  CronDeferredNoticeDiscard,
   CronStreamMutationAdmissionFacts,
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
@@ -53,6 +55,15 @@ import { projectCronJobStateThroughStorageCodec } from "./state-codec.js";
 import type { CronAdmittedStoreTransactionHooks } from "./transaction-hooks.types.js";
 
 type MutationInput = CronRuntimeWorkerOperations["cron.mutateJobs"]["input"];
+
+function discardDeferredNotices(database: OpenClawStateDatabase, input: CronDeferredNoticeDiscard) {
+  if (!input.keys) {
+    return replacePluginStateNamespace(database, { ...input, entries: [] });
+  }
+  for (const key of input.keys) {
+    deletePluginStateEntry(database.db, { ...input, key });
+  }
+}
 
 function retireCronMutationTriggerState(
   db: EngineConnection,
@@ -89,6 +100,9 @@ function applyCronReceiptMutation(
   const mutation = input.receiptMutation;
   if (!mutation) {
     return;
+  }
+  if (mutation.discardDeferredNotices) {
+    delete changes.nextById.get(mutation.jobId)?.state.unreadNoticeThroughMs;
   }
   if (mutation.scheduleChanged) {
     const nextJob = changes.nextById.get(mutation.jobId);
@@ -322,7 +336,7 @@ export function mutateCronJobsInWorker(
             withPluginStateWorkerReceipt(
               db,
               undefined,
-              () => replacePluginStateNamespace(database, { ...discard, entries: [] }),
+              () => discardDeferredNotices(database, discard),
               () => approvalFacts ?? {},
             );
           } else if (approvalFacts) {

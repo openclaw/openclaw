@@ -31,6 +31,7 @@ describe("toPublicCronJob", () => {
       startupCatchupAtMs: 2_000,
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
+      unreadNoticeThroughMs: 1_500,
       runningScheduleChangeId: "pending-run-edit",
       failureAlertIncident: { signature: "internal-incident", scope: "run" as const },
       lastFailureNotificationId: "internal-notification",

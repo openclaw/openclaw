@@ -218,6 +218,7 @@ export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
     hasNoticeOverflow?: true;
+    unreadNoticeThroughMs?: number;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;
@@ -287,6 +288,7 @@ export type CronJobState = Omit<
   startupCatchupAtMs?: number;
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
+  unreadNoticeThroughMs?: number;
   pluginCommandRuns?: number;
   pluginCommandBinding?: PluginCommandScheduleBinding;
   queuedAtMs?: number;
@@ -410,6 +412,7 @@ type CronJobStateInput = Partial<
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
     | "oneShotEnded"
+    | "unreadNoticeThroughMs"
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"

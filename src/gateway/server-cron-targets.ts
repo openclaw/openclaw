@@ -298,7 +298,18 @@ export function createGatewayCronTargetResolver(
     const store = inbox(key);
     const isDue = (atMs: number) => atMs <= (job.state.runningAtMs ?? -1);
     const restore = async () => {
-      const saved = await store.entries();
+      const entries = await store.entries();
+      const retryThrough =
+        !incoming && !isJobEnabled(job) ? job.state.unreadNoticeThroughMs : undefined;
+      const saved =
+        retryThrough === undefined
+          ? entries
+          : entries.filter(
+              ({ key: id, value }) =>
+                value.notBeforeRunAtMs <= retryThrough &&
+                value.overflowForJobCreatedAtMs === undefined &&
+                waitingForRun(job, key, id, value),
+            );
       if (!incoming && !saved.some(({ value }) => isDue(value.notBeforeRunAtMs))) {
         return undefined;
       }
@@ -1004,7 +1015,11 @@ export function createGatewayCronTargetResolver(
       }
     },
     restoreDeferredSessionEvents: async (job: CronStoredJob) =>
-      job.state.runningAtMs !== undefined && isJobEnabled(job)
+      job.state.runningAtMs !== undefined &&
+      (isJobEnabled(job) ||
+        (job.state.oneShotEnded &&
+          job.state.lastRunStatus === "error" &&
+          job.state.unreadNoticeThroughMs !== undefined))
         ? restoreAndEnqueueNotices(job)
         : undefined,
     async releaseDeferredSessionEvents() {
@@ -1062,20 +1077,20 @@ export function createGatewayCronTargetResolver(
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
-        const recovered = new Set<string>();
+        const overflow = new Set<string>();
+        const discardOnEdit: string[] = [];
         if (!keepOverflowFor) {
           await inbox(key).clear();
         } else if (keepOverflowFor !== "already-cleared") {
           const store = inbox(key);
           const stale: string[] = [];
           for (const { key: id, value } of await store.entries()) {
-            if (
-              value.overflowForJobCreatedAtMs === keepOverflowFor.createdAtMs &&
-              waitingForRun(keepOverflowFor, key, id, value)
-            ) {
-              recovered.add(id);
-            } else {
+            if (!waitingForRun(keepOverflowFor, key, id, value)) {
               stale.push(id);
+            } else if (value.overflowForJobCreatedAtMs === keepOverflowFor.createdAtMs) {
+              overflow.add(id);
+            } else {
+              discardOnEdit.push(id);
             }
           }
           if (stale.length) {
@@ -1084,7 +1099,7 @@ export function createGatewayCronTargetResolver(
         }
         releaseRequesters(key);
         adopted.delete(key);
-        return recovered;
+        return { overflow, discardOnEdit };
       });
     },
     enqueueSessionEvent,

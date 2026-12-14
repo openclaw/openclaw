@@ -191,6 +191,7 @@ export async function executeJobCore(
       });
       if (target?.agentId && target.sessionKey) {
         const { runningAtMs } = job.state;
+        const marker = options?.activeJobMarker;
         settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
         const { automationEndsAfterSuccess, prepareAutomationSystemEvents } =
           await import("../../infra/system-events.js");
@@ -201,6 +202,11 @@ export async function executeJobCore(
             resolveSystemEventQueueKey(target.sessionKey, target.agentId),
             job,
             runningAtMs,
+            marker?.unreadNoticeThroughMs !== undefined
+              ? () => {
+                  delete marker.unreadNoticeThroughMs;
+                }
+              : undefined,
           ),
         };
         const { overflowIds } = sessionPreparation.notices;

@@ -37,9 +37,10 @@ async function requestManualCronRun(
     if (!preflight.ok || "reason" in preflight) {
       return preflight;
     }
-    const retainedNoticeIds = !preflight.job.enabled
+    const pending = !preflight.job.enabled
       ? await state.deps.discardDeferredSessionEvents?.(id, preflight.job)
       : undefined;
+    const retainedNoticeIds = pending?.overflow;
     if (retainedNoticeIds?.size) {
       await state.deps.rescheduleDeferredSessionEvents?.(
         id,

@@ -726,6 +726,12 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
+  if (scheduleOwnership === "current" && job.schedule.kind === "at") {
+    job.state.unreadNoticeThroughMs =
+      result.status === "error" && !result.interruptedByRestart
+        ? result.unreadNoticeThroughMs
+        : undefined;
+  }
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
   if (opts.request) {
