@@ -81,7 +81,7 @@ const reserveResponses: OutputReservation = (model, options) =>
 
 type TransportDispatch = {
   reserveOutput?: OutputReservation;
-  create?: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
+  create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
   cachePrewarm?: true;
 };
 
@@ -125,7 +125,6 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
       reserveOutput: reserveGenerateContent,
     },
   ],
-  ["google-vertex", { reserveOutput: reserveGenerateContent }],
 ]);
 
 export async function resolveRequestOutputTokens(
@@ -139,7 +138,7 @@ function createSupportedTransportStreamFn(
   model: Model,
   ctx?: ProviderTransportStreamContext,
 ): StreamFn | undefined {
-  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create?.(model, ctx);
+  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
 }
 
 export function resolvePromptCachePrewarmRefusal(

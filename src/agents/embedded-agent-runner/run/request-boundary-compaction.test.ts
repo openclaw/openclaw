@@ -531,7 +531,6 @@ describe("warm text compaction at the request boundary", () => {
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
     ["google-generative-ai", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
-    ["google-vertex", "gemini-2.5-pro", 1_200, undefined, undefined, 1],
     ["ollama", "local", 1_200, 3_000, 1_024, 1],
     ["ollama", "local", 3_000, 1_200, 1_024, 0, { ...pluginStream, nativeLimit: 3_000 }],
     ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
@@ -543,7 +542,6 @@ describe("warm text compaction at the request boundary", () => {
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, undefined, 1],
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0],
     ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 1, pluginStream],
-    ["google-vertex", "gemini-2.5-pro", 3_000, 1_200, 1_024, 1],
   ] as const)(
     "reserves the reply on %s/%s (%i to %s, thinking budget %s) case %#",
     async (
@@ -571,7 +569,7 @@ describe("warm text compaction at the request boundary", () => {
           api,
           id,
           provider: streamStrategy ?? model.provider,
-          compactionOutputTokens: nativeLimit,
+          compactionOutputTokens: streamStrategy ? nativeLimit : undefined,
           params: { maxTokens: nativeLimit },
           reasoning: true,
           maxTokens: limit,
