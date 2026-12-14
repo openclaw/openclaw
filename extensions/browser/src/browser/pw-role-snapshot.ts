@@ -317,7 +317,6 @@ export async function redactAiSnapshotFieldValues(
   aiSnapshot: string,
   describeRef: (ref: string) => Promise<FieldDescriptor | null>,
   sensitive = new SensitiveSnapshotValues(),
-  observeUnreferencedPasswords?: () => Promise<void>,
 ): Promise<string> {
   const lines = aiSnapshot.split("\n");
   const fields: Array<{
@@ -363,9 +362,6 @@ export async function redactAiSnapshotFieldValues(
         values,
       });
     }
-  }
-  if (fields.some(({ ref }) => !ref)) {
-    await observeUnreferencedPasswords?.();
   }
   await Promise.all(
     fields.map(async ({ ref, fieldRole, nameToken, values }) => {

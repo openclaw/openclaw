@@ -96,11 +96,38 @@ export async function snapshotRoleViaPlaywright(opts: {
       deadlineMs: captureDeadline,
       run: async (assertCurrent) => {
         const sensitive = new SensitiveSnapshotValues();
-        const snapshot = await redactAiSnapshotFieldValues(
-          await page.ariaSnapshot({
-            mode: "ai",
-            timeout: ariaSnapshotTimeout,
+        const raw = await page.ariaSnapshot({ mode: "ai", timeout: ariaSnapshotTimeout });
+        assertCurrent();
+        // A password can lack a ref or appear only as a button name after reveal.
+        // Observe these inputs independently of how Playwright serialized them.
+        const marker = SNAPSHOT_FIELD_POLICY.passwordMarker;
+        await Promise.all(
+          page.frames().map(async (frame) => {
+            const values = await frame
+              .locator(`input[type="password" i]:visible, input[${marker}]:visible`)
+              .evaluateAll((inputs, attribute) => {
+                const found: string[] = [];
+                for (const input of inputs) {
+                  if (Element.prototype.closest.call(input, '[aria-hidden="true"]')) {
+                    continue;
+                  }
+                  if (!Element.prototype.hasAttribute.call(input, attribute)) {
+                    Element.prototype.setAttribute.call(input, attribute, "");
+                  }
+                  const value = Reflect.get(HTMLInputElement.prototype, "value", input);
+                  if (typeof value === "string" && value) {
+                    found.push(value);
+                  }
+                }
+                return found;
+              }, marker);
+            for (const value of values) {
+              sensitive.add(value);
+            }
           }),
+        );
+        const snapshot = await redactAiSnapshotFieldValues(
+          raw,
           async (ref) => {
             return await page
               .locator(`aria-ref=${ref}`)
@@ -110,28 +137,6 @@ export async function snapshotRoleViaPlaywright(opts: {
               .catch(() => null);
           },
           sensitive,
-          async () => {
-            // AI snapshots can omit the ref of a visible, non-actionable field.
-            // Remember password controls without fetching any extra values.
-            await Promise.all(
-              page.frames().map((frame) =>
-                frame.locator('input[type="password" i]:visible').evaluateAll((inputs, marker) => {
-                  for (const input of inputs) {
-                    try {
-                      if (
-                        !Element.prototype.closest.call(input, '[aria-hidden="true"]') &&
-                        !Element.prototype.hasAttribute.call(input, marker)
-                      ) {
-                        Element.prototype.setAttribute.call(input, marker, "");
-                      }
-                    } catch {
-                      // Continue with other controls if this one is no longer accessible.
-                    }
-                  }
-                }, SNAPSHOT_FIELD_POLICY.passwordMarker),
-              ),
-            );
-          },
         );
         const built = buildRoleSnapshotFromAiSnapshot(snapshot, opts.options);
         if (opts.options === undefined) {

@@ -477,6 +477,22 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const revealed = await capture();
           expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
           expect(revealed.snapshot).toContain("visible@example.test");
+          if (refsMode === "aria") {
+            const input = page.locator("input[type=text]");
+            await input.evaluate((node) => {
+              Element.prototype.setAttribute.call(node, "style", "pointer-events:none");
+            });
+            const withoutRef = await capture();
+            await input.evaluate((node) => {
+              node.removeAttribute("style");
+              Element.prototype.setAttribute.call(node, "aria-label", "SECRET-PIN");
+            });
+            const mergedName = await capture();
+            for (const result of [withoutRef, mergedName]) {
+              expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
+              expect(result.snapshot).toContain("visible@example.test");
+            }
+          }
         }
       });
     }, 30_000);
