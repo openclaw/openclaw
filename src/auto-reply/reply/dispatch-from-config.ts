@@ -184,7 +184,7 @@ async function dispatchReplyFromConfigInner(
       }
       if (inboundDedupeClaim.status === "claimed") {
         if (errorState.turnAdoptionState?.adopted || errorState.inboundDedupeReplayUnsafe) {
-          inboundDedupeClaim.commit();
+          errorState.commitInboundDedupeIfClaimed();
         } else {
           inboundDedupeClaim.release();
         }
