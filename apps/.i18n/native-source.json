@@ -1691,6 +1691,7 @@
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ec1394b01feca8dc","source":"Waiting for Apple"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.55202cfc6c16b9d3","source":"Waiting for OpenClaw"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivityPillRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.2735d7cfada74890","source":"Chat activity"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivityPillRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.9e6d5011ddd00cc4","source":"Copy link"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatActivityPillRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.a0b3f1a7bd8fbc19","source":"Open on GitHub"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.fcb86891a74d1cc1","source":"Audio playback is unavailable"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.360bb260020bb3b0","source":"Audio position"},
