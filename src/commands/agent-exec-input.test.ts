@@ -3,6 +3,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { ToolsSchema } from "../config/zod-schema.agent-runtime.js";
 import { buildExecRunConfig, resolveAgentExecPrompt } from "./agent-exec-input.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -48,7 +49,35 @@ describe("agent exec run config layering", () => {
     expect(config.env?.shellEnv?.enabled).toBe(false);
     expect(config.tools?.profile).toBe("coding");
     expect(config.tools?.fs?.workspaceOnly).toBe(true);
+    expect(config.tools?.exec?.mode).toBe("full");
     expect(config.tools?.exec?.host).toBeUndefined();
+  });
+
+  it.each([
+    {},
+    { host: "gateway" },
+    { security: "deny" },
+    { security: "allowlist" },
+    { security: "full" },
+    ...(["off", "on-miss", "always"] as const).flatMap((ask) => [
+      { ask },
+      { security: "allowlist" as const, ask },
+    ]),
+    ...(["deny", "allowlist", "ask", "auto", "full"] as const).map((mode) => ({ mode })),
+  ] as const)("preserves exec policy %j", (exec) => {
+    const config = buildExecRunConfig({ base: { tools: { exec } }, cwd: "/run/here" });
+    const expected = "security" in exec || "ask" in exec ? exec : { mode: "full", ...exec };
+    expect(config.tools?.exec).toEqual(expected);
+  });
+
+  it.each([
+    ...["mode", "security", "ask"].flatMap((key) =>
+      ["", " ", "yes"].map((value) => ({ [key]: value })),
+    ),
+    { mode: "full", ask: "always" },
+    { mode: "full", security: "deny" },
+  ])("rejects invalid policy %j", (exec) => {
+    expect(ToolsSchema.safeParse({ exec }).success).toBe(false);
   });
 
   it("inherits configured capabilities while pinning workspace and state to the invocation", () => {
@@ -82,6 +111,7 @@ describe("agent exec run config layering", () => {
     expect(config.agents?.defaults?.sandbox?.mode).toBe("all");
     expect(config.env?.shellEnv?.enabled).toBe(true);
     expect(config.tools?.profile).toBe("full");
+    expect(config.tools?.exec?.mode).toBe("full");
     expect(config.tools?.exec?.host).toBeUndefined();
     expect(config.models?.providers?.custom?.baseUrl).toBe("https://example.invalid");
     expect(config.tools?.codeMode).toEqual({ enabled: true, maxOutputBytes: 4096 });
