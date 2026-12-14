@@ -124,6 +124,26 @@ it("keeps a fallback turn whole on later turns when the user steered after a too
   expect(sticky.messages.slice(fallback.messages.length)).toEqual(next.slice(-2));
 });
 
+it("keeps a late attachment in its admitted turn on the switched model's later turns", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // The attachment resolves after admission and is recorded as its own user row.
+  const pending = [
+    Object.assign(userTurn(`PENDING: review this ${"spec ".repeat(1_500)}`), {
+      idempotencyKey: "k-1",
+    }),
+    Object.assign(userTurn("[attachment]"), {
+      idempotencyKey: "k-1:late-media",
+      __openclaw: { lateMedia: true },
+    }),
+  ];
+  const first = viewOf([...history, ...pending], B, history.length)!;
+  expect(first.messages.slice(-2)).toEqual(pending);
+  const next = [...history, ...pending, reply(B, "reviewed"), userTurn("thanks")];
+  const later = viewOf(next, B, next.length - 1)!;
+  expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(later.messages.slice(first.messages.length)).toEqual(next.slice(-2));
+});
+
 it("prices every switch view from what it sends, after a held summary is gone too", () => {
   // Each reply measured a request far larger than any view sends.
   const measured = (text: string) => {

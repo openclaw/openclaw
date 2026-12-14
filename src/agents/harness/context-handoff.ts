@@ -182,6 +182,13 @@ export function mayUseSwitchView(
   return hasOtherRouteAnswer(messages, route, createSwitchAnswerPredicate(messages, recorded), 0);
 }
 
+// An attachment that resolved after admission is recorded as its own user row; it continues the
+// admission it belongs to and never opens a request or a turn.
+function isLateMedia(message: AgentMessage): boolean {
+  const meta: unknown = Reflect.get(message, "__openclaw");
+  return typeof meta === "object" && meta !== null && Reflect.get(meta, "lateMedia") === true;
+}
+
 function admissionKey(message: AgentMessage | undefined): string | undefined {
   const key = message?.role === "user" ? Reflect.get(message, "idempotencyKey") : undefined;
   return typeof key === "string" && key ? key : undefined;
@@ -204,7 +211,7 @@ function recordedRequests(
   const requests = new Map<string, RecordedRequest>();
   let key: string | undefined;
   recorded.forEach((message, index) => {
-    if (message.role === "user" && !isSteeredTurnInput(message)) {
+    if (message.role === "user" && !isSteeredTurnInput(message) && !isLateMedia(message)) {
       key = admissionKey(message);
     }
     const route = messageRoute(message);
@@ -593,6 +600,7 @@ export function selectSwitchView(params: {
       (message.role === "user" &&
         (previous?.role !== "user" || (key !== undefined && key !== admissionKey(previous))) &&
         !isSteeredTurnInput(message) &&
+        !isLateMedia(message) &&
         !insidePair(index));
     if (opens) {
       // A recorded request keeps the route, mixing and timing its replies had, silent ones
