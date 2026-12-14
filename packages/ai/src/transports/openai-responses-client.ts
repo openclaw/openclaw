@@ -6,6 +6,7 @@ import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
+import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
@@ -165,6 +166,7 @@ function createResponsesTransportExecutor(config: {
           options,
           websocketSessionPolicy?.headers,
         );
+        const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options);
         const websocketHeaders = websocketMode
           ? buildOpenAIClientHeaders(
               model,
@@ -172,7 +174,7 @@ function createResponsesTransportExecutor(config: {
               options?.headers,
               websocketTurnHeaders,
               options?.sessionId,
-              options?.cacheRetention,
+              cacheRetention,
             )
           : undefined;
         const httpHeaders = buildOpenAIClientHeaders(
@@ -181,7 +183,7 @@ function createResponsesTransportExecutor(config: {
           options?.headers,
           httpTurnHeaders,
           options?.sessionId,
-          options?.cacheRetention,
+          cacheRetention,
         );
         const fetchOverride = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {

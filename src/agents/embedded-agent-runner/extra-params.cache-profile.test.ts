@@ -1,9 +1,16 @@
 import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  streamOpenAIResponses,
+  streamSimpleOpenAIResponses,
+} from "../../../packages/ai/src/providers/openai-responses.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../../packages/ai/src/transports/openai-responses-client.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import type { SdkResponse } from "../../../packages/ai/src/transports/openai-responses-sdk.test-support.js";
+import { completedResponse } from "../../../packages/ai/src/transports/openai-stream-cases.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { CacheRetention, Model } from "../../llm/types.js";
+import type { CacheRetention, Model, StreamOptions } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import {
   attachModelProviderRuntimePluginHandle,
@@ -12,13 +19,25 @@ import {
 import type { ProviderPlugin } from "../../plugins/types.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { PreparedModelProfile } from "../model-profile.types.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import {
-  applyExtraParamsToAgent,
-  resolveExtraParams,
-  resolvePreparedExtraParams,
-} from "./extra-params.js";
+import { applyExtraParamsToAgent, resolvePreparedExtraParams } from "./extra-params.js";
 import { parseCacheRetention } from "./prompt-cache-retention.js";
+
+const wire = vi.hoisted(() => ({
+  outcomes: [] as Array<Error | SdkResponse>,
+  requests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
+  headers: [] as Array<Record<string, string>>,
+}));
+// mock-isolation: capture Responses SDK requests without provider network calls.
+vi.mock("openai", async () => {
+  const { createResponsesSdkMock } =
+    await import("../../../packages/ai/src/transports/openai-responses-sdk.test-support.js");
+  return createResponsesSdkMock(wire, {
+    onConstruct: (options) => wire.headers.push(options.defaultHeaders ?? {}),
+  });
+});
 
 const openaiModel = makeProviderModelFixture({
   id: "fixture-model",
@@ -27,7 +46,11 @@ const openaiModel = makeProviderModelFixture({
   baseUrl: "https://api.openai.com/v1",
 });
 
-function cacheProfile(retention?: CacheRetention, runtime = "embedded"): PreparedModelProfile {
+function cacheProfile(
+  retention?: CacheRetention,
+  runtime = "embedded",
+  model: Model = openaiModel,
+): PreparedModelProfile {
   return prepareOpenClawModelProfiles(
     {
       schemaVersion: 2,
@@ -48,7 +71,13 @@ function cacheProfile(retention?: CacheRetention, runtime = "embedded"): Prepare
       bindings: [],
     },
     { fallbackProfileId: "fixture/cache" },
-  )({ providerId: "openai", canonicalModelId: "fixture-model", runtime, task: "chat" });
+  )({
+    providerId: model.provider,
+    canonicalModelId: model.id,
+    wireModelId: model.id,
+    runtime,
+    task: "chat",
+  });
 }
 
 function prepare(
@@ -187,59 +216,270 @@ describe("post-review cache origin", () => {
   });
 });
 
-describe("typed cache profile preference", () => {
-  it.each(["none", "short", "long"] as const)(
-    "exposes %s without flattening it into explicit parameters",
-    (retention) => {
-      let observed: CacheRetention | undefined;
-      const result = resolveExtraParams({
-        cfg: {},
-        provider: "openai",
-        modelId: "fixture-model",
-        modelProfile: cacheProfile(retention),
-        profilePolicy: {
-          prepareModelProfileExtraParams({ defaults, extraParams }) {
-            observed = defaults?.cache?.retention;
-            return extraParams;
-          },
-        },
-      });
-      expect(observed).toBe(retention);
-      expect(result).toBeUndefined();
+function preparedAgent(
+  retention?: CacheRetention,
+  stream?: StreamFn,
+  planOverrides?: Partial<Parameters<typeof buildAgentRuntimePlan>[0]>,
+) {
+  const model = makeProviderModelFixture({
+    ...openaiModel,
+    id: "gpt-6.1-sol",
+    compat: { sendSessionIdHeader: true },
+  });
+  const modelProfile = cacheProfile(retention, "embedded", model);
+  const { handle } = prepare({ model, modelProfile });
+  const plan = buildAgentRuntimePlan({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    config: handle.config,
+    workspaceDir: "/tmp/cache-profile-fixture",
+    providerRuntimeHandle: {
+      ...handle,
+      modelId: model.id,
+      prepared: true,
+      workspaceDir: "/tmp/cache-profile-fixture",
+    },
+    modelProfile,
+    ...planOverrides,
+  });
+  const agent = { streamFn: stream ?? createOpenAIResponsesTransportStreamFn() };
+  const attached = attachModelProviderRuntimePluginHandle(model, handle);
+  applyExtraParamsToAgent(
+    agent,
+    handle.config,
+    model.provider,
+    model.id,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    attached,
+    undefined,
+    undefined,
+    {
+      preparedExtraParams: plan.transport.extraParams,
+      cachePreference: plan.transport.cachePreference,
     },
   );
-  it("keeps explicit configuration separate from the profile preference", () => {
-    let observed: CacheRetention | undefined;
-    const result = resolveExtraParams({
-      cfg: { agents: { defaults: { params: { cacheRetention: "none" } } } },
-      provider: "openai",
-      modelId: "fixture-model",
-      modelProfile: cacheProfile("long"),
-      profilePolicy: {
-        prepareModelProfileExtraParams({ defaults, extraParams }) {
-          observed = defaults?.cache?.retention;
-          return extraParams;
-        },
-      },
-    });
-    expect(observed).toBe("long");
-    expect(result).toEqual({ cacheRetention: "none" });
+  return { plan, agent, model: attached, modelProfile };
+}
+
+function completeWire() {
+  wire.outcomes.push({
+    data: (async function* () {
+      yield completedResponse("resp_cache", []);
+    })(),
+    response: new Response(null, { status: 200 }),
   });
-  it("preserves absent preferences", () => {
-    let observed: CacheRetention | undefined;
-    const result = resolveExtraParams({
-      cfg: {},
-      provider: "openai",
-      modelId: "fixture-model",
-      modelProfile: cacheProfile(),
-      profilePolicy: {
-        prepareModelProfileExtraParams({ defaults, extraParams }) {
-          observed = defaults?.cache?.retention;
-          return extraParams;
-        },
-      },
-    });
-    expect(observed).toBeUndefined();
-    expect(result).toBeUndefined();
+}
+
+describe("prepared cache runtime consumer", () => {
+  beforeEach(() => {
+    wire.outcomes.length = 0;
+    wire.requests.length = 0;
+    wire.requestBodies.length = 0;
+    wire.headers.length = 0;
   });
+  it.each(["none", "short", "long"] as const)(
+    "keeps %s and its real origin outside explicit extra params",
+    (retention) => {
+      const { plan, modelProfile } = preparedAgent(retention);
+      expect(plan.transport.cachePreference).toEqual({
+        retention,
+        origin: modelProfile.resolved.origins["/behavior/chat/defaults/cache/retention"],
+      });
+      expect(Object.isFrozen(plan.transport.cachePreference)).toBe(true);
+      expect(Object.isFrozen(plan.transport.cachePreference?.origin)).toBe(true);
+      expect(plan.transport.cachePreference).toBe(plan.transport.cachePreference);
+      expect(plan.transport.extraParams).not.toHaveProperty("cacheRetention");
+    },
+  );
+  it.each(["managed", "direct", "simple"] as const)(
+    "serializes the prepared long default through %s Responses",
+    async (route) => {
+      const stream: StreamFn | undefined =
+        route === "managed"
+          ? undefined
+          : (model, context, options) => {
+              const requestModel: Model<"openai-responses"> = { ...model, api: "openai-responses" };
+              return (route === "direct" ? streamOpenAIResponses : streamSimpleOpenAIResponses)(
+                requestModel,
+                context,
+                options,
+              );
+            };
+      const { agent, model } = preparedAgent("long", stream);
+      completeWire();
+      const result = await (
+        await agent.streamFn(
+          model,
+          { messages: [] },
+          { apiKey: "fixture-key", sessionId: "cache-session" },
+        )
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(wire.requests[0]).toMatchObject({
+        prompt_cache_key: "cache-session",
+        prompt_cache_options: { ttl: "30m" },
+        store: true,
+      });
+      expect(wire.requests[0]).not.toHaveProperty("cacheRetentionDefault");
+      expect(wire.requestBodies).toHaveLength(1);
+      expect(JSON.parse(new TextDecoder().decode(wire.requestBodies[0]))).toMatchObject({
+        prompt_cache_options: { ttl: "30m" },
+      });
+    },
+  );
+  it("preserves custom delegation, late explicit options, and changed-route absence", async () => {
+    const seen: Array<StreamOptions | undefined> = [];
+    const custom = vi.fn<StreamFn>((_model, _context, options) => {
+      seen.push(options);
+      return createAssistantMessageEventStream();
+    });
+    const { agent, model } = preparedAgent("long", custom);
+    const explicit = { cacheRetention: "none", promptCacheTtl: "12h" } as const;
+    await agent.streamFn(model, { messages: [] }, explicit);
+    await agent.streamFn({ ...model, id: "different-model" }, { messages: [] }, explicit);
+    expect(custom).toHaveBeenCalledTimes(2);
+    expect(seen[0]).toMatchObject({ ...explicit, cacheRetentionDefault: "long" });
+    expect(seen[1]).toMatchObject(explicit);
+    expect(seen[1]).not.toHaveProperty("cacheRetentionDefault");
+    expect(explicit).not.toHaveProperty("cacheRetentionDefault");
+  });
+  it("omits the preference when the profile has no cache leaf", () => {
+    expect(preparedAgent().plan.transport.cachePreference).toBeUndefined();
+  });
+});
+
+describe("prepared cache applicability and precedence", () => {
+  it("uses the prepared transport profile while prompt selection remains deferred", () => {
+    const { modelProfile } = preparedAgent("long");
+    const { plan } = preparedAgent("long", undefined, {
+      modelProfile: undefined,
+      preparedModelProfile: { modelProfile, policy: undefined },
+    });
+    expect(plan.modelProfile).toBeUndefined();
+    expect(plan.transport.cachePreference?.retention).toBe("long");
+  });
+  it.each(["codex", "claude"])(
+    "does not project an embedded transport preference for %s",
+    (harnessRuntime) => {
+      expect(
+        preparedAgent("long", undefined, { harnessRuntime }).plan.transport.cachePreference,
+      ).toBeUndefined();
+    },
+  );
+  it.each(["provider", "model", "task", "runtime"] as const)(
+    "rejects a prepared profile with another %s",
+    (mismatch) => {
+      const { modelProfile } = preparedAgent("long");
+      const context = {
+        ...modelProfile.resolved.context,
+        ...(mismatch === "provider" ? { providerId: "other" } : {}),
+        ...(mismatch === "model" ? { canonicalModelId: "other" } : {}),
+        ...(mismatch === "task" ? { task: "speech-synthesis" as const } : {}),
+        ...(mismatch === "runtime" ? { runtime: "codex" } : {}),
+      };
+      const profile = { ...modelProfile, resolved: { ...modelProfile.resolved, context } };
+      expect(
+        preparedAgent("long", undefined, { modelProfile: profile }).plan.transport.cachePreference,
+      ).toBeUndefined();
+    },
+  );
+  it("does not invent missing leaf origin", () => {
+    const { modelProfile } = preparedAgent("long");
+    const profile = { ...modelProfile, resolved: { ...modelProfile.resolved, origins: {} } };
+    expect(
+      preparedAgent("long", undefined, { modelProfile: profile }).plan.transport.cachePreference,
+    ).toEqual({ retention: "long" });
+  });
+  it.each([
+    {
+      name: "prepared TTL",
+      preference: "none",
+      prepared: { promptCacheTtl: "12h" },
+      late: {},
+      ttl: "12h",
+      key: true,
+    },
+    {
+      name: "late TTL",
+      preference: "none",
+      prepared: {},
+      late: { promptCacheTtl: "12h" },
+      ttl: "12h",
+      key: true,
+    },
+    {
+      name: "late none",
+      preference: "long",
+      prepared: { cacheRetention: "long" },
+      late: { cacheRetention: "none", promptCacheTtl: "12h" },
+      ttl: undefined,
+      key: false,
+    },
+    {
+      name: "late short",
+      preference: "long",
+      prepared: { cacheRetention: "long" },
+      late: { cacheRetention: "short" },
+      ttl: undefined,
+      key: true,
+    },
+    {
+      name: "untranslated legacy long",
+      preference: "none",
+      prepared: { cacheControlTtl: "1h" },
+      late: {},
+      ttl: undefined,
+      key: false,
+    },
+    {
+      name: "untranslated legacy short",
+      preference: "none",
+      prepared: { cacheControlTtl: "5m" },
+      late: {},
+      ttl: undefined,
+      key: false,
+    },
+    {
+      name: "invalid explicit retention",
+      preference: "none",
+      prepared: { cacheRetention: "invalid" },
+      late: {},
+      ttl: undefined,
+      key: true,
+    },
+    {
+      name: "invalid explicit TTL",
+      preference: "none",
+      prepared: { promptCacheTtl: "invalid" },
+      late: {},
+      ttl: undefined,
+      key: true,
+    },
+  ] as const)(
+    "keeps $name above a prepared preference",
+    async ({ preference, prepared, late, ttl, key }) => {
+      wire.requests.length = 0;
+      wire.requestBodies.length = 0;
+      wire.headers.length = 0;
+      const { agent, model } = preparedAgent(preference, undefined, {
+        extraParamsOverride: prepared,
+      });
+      completeWire();
+      const result = await (
+        await agent.streamFn(
+          model,
+          { messages: [] },
+          { apiKey: "fixture-key", sessionId: "cache-session", ...late },
+        )
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(wire.requests[0]?.prompt_cache_key).toBe(key ? "cache-session" : undefined);
+      expect(wire.requests[0]?.prompt_cache_options).toEqual(ttl ? { ttl } : undefined);
+      expect(wire.headers[0]?.session_id).toBe(key ? "cache-session" : undefined);
+    },
+  );
 });

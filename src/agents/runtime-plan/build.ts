@@ -148,6 +148,32 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
             policy: profilePolicy,
             previous: params.preparedModelProfile,
           }).modelProfile);
+  let cachePreference: AgentRuntimePlan["transport"]["cachePreference"];
+  const resolveTransportCachePreference = () => {
+    if (harness !== "openclaw" && harness !== "embedded") {
+      return undefined;
+    }
+    const resolved = resolveTransportProfile()?.resolved;
+    const context = resolved?.context;
+    if (
+      context?.runtime !== "embedded" ||
+      context.task !== "chat" ||
+      context.providerId !== params.provider ||
+      context.canonicalModelId !== params.modelId ||
+      (context.wireModelId !== undefined && context.wireModelId !== params.model?.id)
+    ) {
+      return undefined;
+    }
+    const retention = resolved?.common?.behavior?.chat?.defaults?.cache?.retention;
+    if (retention !== "none" && retention !== "short" && retention !== "long") {
+      return undefined;
+    }
+    const origin = resolved?.origins["/behavior/chat/defaults/cache/retention"];
+    return (cachePreference ??= Object.freeze({
+      retention,
+      ...(origin ? { origin: Object.freeze({ ...origin }) } : {}),
+    }));
+  };
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
     : resolveTransportProfile();
@@ -325,6 +351,9 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     }),
     outcome: { classifyRunResult: classifyEmbeddedAgentRunResultForModelFallback },
     transport: {
+      get cachePreference() {
+        return resolveTransportCachePreference();
+      },
       get extraParams() {
         return (memoizedTransportExtraParams ??= resolveTransportExtraParams());
       },

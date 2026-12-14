@@ -456,6 +456,46 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     },
   );
 
+  it.each(["none", "short", "long"] as const)(
+    "keeps cache default %s consistent in WebSocket payload and headers",
+    async (cacheRetentionDefault) => {
+      transport.responseBatches.push(reply("resp_default", "ok"));
+      const result = await run(history(user("hello", 1)), {
+        cacheRetentionDefault,
+        model: { ...model, compat: { sendSessionIdHeader: true } },
+      });
+      expect(result.stopReason).toBe("stop");
+      expect(transport.wsRequests[0]?.prompt_cache_key).toBe(
+        cacheRetentionDefault === "none" ? undefined : "session-1",
+      );
+      expect(transport.wsRequests[0]?.prompt_cache_options).toEqual(
+        cacheRetentionDefault === "long" ? { ttl: "30m" } : undefined,
+      );
+      expect(transport.wsOptions[0]?.headers?.session_id).toBe(
+        cacheRetentionDefault === "none" ? undefined : "session-1",
+      );
+      expect(transport.wsOptions[0]?.headers?.["x-provider-route"]).toBe("route-a");
+    },
+  );
+  it("preserves explicit TTL over default none through WebSocket-to-HTTP recovery", async () => {
+    transport.handshakeMessages.push({
+      type: "error",
+      error: new Error("fixture handshake failure"),
+    });
+    transport.sdkOutcomes.push(sdkCompletion("resp_recovered_default"));
+    const result = await run(history(user("hello", 1)), {
+      cacheRetentionDefault: "none",
+      promptCacheTtl: "12h",
+      model: { ...model, compat: { sendSessionIdHeader: true } },
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(transport.sdkRequests[0]).toMatchObject({
+      prompt_cache_key: "session-1",
+      prompt_cache_options: { ttl: "12h" },
+    });
+    expect(transport.wsOptions[0]?.headers?.session_id).toBe("session-1");
+  });
+
   it("preserves nonconflicting turn headers with an explicit OpenCode session", async () => {
     transport.responseBatches.push(reply("resp_accepted", "ok"));
 

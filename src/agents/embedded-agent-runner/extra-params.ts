@@ -50,7 +50,7 @@ import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
-import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
+import type { AgentRuntimePlan, AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
@@ -285,10 +285,16 @@ function createStreamFnWithExtraParams(
   baseStreamFn: StreamFn | undefined,
   extraParams: Record<string, unknown> | undefined,
   provider: string,
+  cachePreference?: AgentRuntimePlan["transport"]["cachePreference"],
+  model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
-  if (!extraParams || Object.keys(extraParams).length === 0) {
+  if ((!extraParams || Object.keys(extraParams).length === 0) && !cachePreference) {
     return undefined;
   }
+  extraParams ??= {};
+  const selectedRoute = model
+    ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
+    : undefined;
 
   if (
     Object.hasOwn(extraParams, "cacheRetention") &&
@@ -372,13 +378,32 @@ function createStreamFnWithExtraParams(
   const underlying = requireBaseStreamFn(baseStreamFn);
   return (callModel, context, options) => {
     const cacheRetention = resolveModelCacheRetention(callModel);
-    if (Object.keys(streamParams).length === 0 && !cacheRetention) {
+    const cacheRetentionDefault =
+      cachePreference &&
+      !(
+        Object.hasOwn(extraParams, "cacheRetention") &&
+        parseCacheRetention(extraParams.cacheRetention) === undefined
+      ) &&
+      !(
+        extraParams.promptCacheTtl !== undefined &&
+        extraParams.promptCacheTtl !== "30m" &&
+        extraParams.promptCacheTtl !== "12h"
+      ) &&
+      selectedRoute &&
+      callModel.provider === selectedRoute.provider &&
+      callModel.id === selectedRoute.id &&
+      callModel.api === selectedRoute.api &&
+      callModel.baseUrl === selectedRoute.baseUrl
+        ? cachePreference.retention
+        : undefined;
+    if (Object.keys(streamParams).length === 0 && !cacheRetention && !cacheRetentionDefault) {
       return underlying(callModel, context, options);
     }
     const effectiveCacheRetention = options?.cacheRetention ?? cacheRetention;
     const promptCacheTtl = options?.promptCacheTtl ?? streamParams.promptCacheTtl;
     return underlying(callModel, context, {
       ...streamParams,
+      ...(cacheRetentionDefault ? { cacheRetentionDefault } : {}),
       ...options,
       ...(effectiveCacheRetention ? { cacheRetention: effectiveCacheRetention } : {}),
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
@@ -522,6 +547,7 @@ export function applyExtraParamsToAgent(
   resolvedTransport?: AgentRuntimeTransport,
   options?: {
     preparedExtraParams?: Record<string, unknown>;
+    cachePreference?: AgentRuntimePlan["transport"]["cachePreference"];
     transportConfig?: OpenClawConfig;
     modelCallUrgency?: ModelCallUrgency;
     fallbackActive?: boolean;
@@ -601,7 +627,13 @@ export function applyExtraParamsToAgent(
   ) {
     log.warn('ignoring invalid repetitionGuard param; expected "standard" or "aggressive"');
   }
-  const wrappedStreamFn = createStreamFnWithExtraParams(agent.streamFn, streamParams, provider);
+  const wrappedStreamFn = createStreamFnWithExtraParams(
+    agent.streamFn,
+    streamParams,
+    provider,
+    options?.cachePreference,
+    model,
+  );
 
   if (wrappedStreamFn) {
     agent.streamFn = wrappedStreamFn;

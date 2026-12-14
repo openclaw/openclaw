@@ -71,6 +71,7 @@ export interface StreamOptions {
   apiKey?: string;
   transport?: Transport;
   cacheRetention?: CacheRetention;
+  cacheRetentionDefault?: CacheRetention;
   promptCacheTtl?: "30m" | "12h";
   cachePrewarm?: true;
   sessionId?: string;

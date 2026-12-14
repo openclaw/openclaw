@@ -170,6 +170,7 @@ async function run(
   options: {
     sessionId?: string;
     cacheRetention?: "none" | "short";
+    cacheRetentionDefault?: "none" | "short" | "long";
     onPayload: (payload: Record<string, unknown>) => Record<string, unknown>;
     signal?: AbortSignal;
     reasoningEffort?: "low" | "medium" | "high";
@@ -184,6 +185,7 @@ async function run(
     sessionId: options.sessionId ?? "session-1",
     [PROVIDER_STATE_SCOPE]: claimConversationProviderState(options.sessionId ?? "session-1"),
     cacheRetention: options.cacheRetention,
+    cacheRetentionDefault: options.cacheRetentionDefault,
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
     asyncToolExecution: options.asyncToolExecution,
@@ -305,6 +307,53 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[2]?.input).toHaveProperty("0.content.0.text", "hook edit");
     expect(sseState.requests[0]?.input).toHaveProperty("0.content.0.text", text);
   });
+
+  it.each(["none", "long"] as const)(
+    "retains default %s across stored HTTP continuations",
+    async (cacheRetentionDefault) => {
+      const requestModel = { ...model, compat: { sendSessionIdHeader: true } };
+      const firstUser = userMessage("first question", 1);
+      const streamFn = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "test-key",
+        sessionId: "default-continuation",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("default-continuation"),
+        transport: "sse" as const,
+        cacheRetentionDefault,
+        onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
+      };
+      sseState.outcomes.push(
+        sdkCompletion("resp_default_1", "first answer"),
+        sdkCompletion("resp_default_2", "second answer"),
+      );
+      const first = await (
+        await streamFn(requestModel, { messages: [firstUser] }, options)
+      ).result();
+      const second = await (
+        await streamFn(
+          requestModel,
+          { messages: [firstUser, first, userMessage("next", 2)] },
+          options,
+        )
+      ).result();
+      expect([first.stopReason, second.stopReason]).toEqual(["stop", "stop"]);
+      expect(sseState.requests[1]?.previous_response_id).toBe("resp_default_1");
+      for (const request of sseState.requests) {
+        expect(request.prompt_cache_key).toBe(
+          cacheRetentionDefault === "none" ? undefined : "default-continuation",
+        );
+        expect(request.prompt_cache_options).toEqual(
+          cacheRetentionDefault === "long" ? { ttl: "30m" } : undefined,
+        );
+      }
+      expect(sseState.clientHeaders.map((headers) => headers.session_id)).toEqual(
+        cacheRetentionDefault === "none"
+          ? [undefined, undefined]
+          : ["default-continuation", "default-continuation"],
+      );
+      expect(options).not.toHaveProperty("cacheRetention");
+    },
+  );
 
   it.each(["short"] as const)(
     "continues stateful SSE turns with %s retention and matching affinity",
@@ -1561,9 +1610,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[1]?.input).toHaveLength(3);
   });
 
-  it.each([{ transport: "websocket-cached", reset: "expiry" }] as const)(
-    "preserves effort controls through $transport $reset and transcript reload",
-    async ({ transport }) => {
+  it.each([
+    { transport: "websocket-cached", reset: "expiry", cacheRetentionDefault: undefined },
+    { transport: "websocket-cached", reset: "expiry", cacheRetentionDefault: "long" },
+  ] as const)(
+    "preserves effort controls through $transport $reset and transcript reload with $cacheRetentionDefault cache default",
+    async ({ transport, cacheRetentionDefault }) => {
       vi.useFakeTimers();
       sseState.outcomes.push(
         sdkCompletion("resp_1", "first answer"),
@@ -1571,7 +1623,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         sdkCompletion("resp_3", "third answer"),
       );
       const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
-      const options = { onPayload, transport };
+      const options = { onPayload, transport, cacheRetentionDefault };
       const messages: Context["messages"] = [userMessage("first question", 1)];
       const first = await run({ messages }, options, astra);
       messages.push(first, userMessage("second question", 2));
