@@ -49,6 +49,7 @@ import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 type KillBinding = {
@@ -199,7 +200,7 @@ export async function withSubagentKillScope<T>(
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-        (!detachRequester || candidate.requesterTurnRunId === snapshot.requesterTurnRunId) &&
+        (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
         ownsRoot?.(candidate) !== false &&
         (!controller ||
