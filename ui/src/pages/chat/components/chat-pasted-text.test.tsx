@@ -28,7 +28,13 @@ function pendingFetch() {
 function mountPaste(initial: ComponentProps<typeof ChatPastedText>) {
   const view = mountSolid(ChatPastedText, initial);
   document.body.append(view.container);
-  onTestFinished(view.dispose);
+  onTestFinished(() => {
+    try {
+      view.dispose();
+    } finally {
+      view.container.remove();
+    }
+  });
   return view;
 }
 

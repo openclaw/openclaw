@@ -8,9 +8,11 @@ describe("derivePastedTextExcerpt", () => {
     observer.observe(document, { childList: true, subtree: true });
     try {
       expect(derivePastedTextExcerpt("<p data-paste-preview-sentinel>Preview</p>")).toBe("Preview");
-      const inserted = observer.takeRecords().flatMap(({ addedNodes }) => Array.from(addedNodes));
+      const changed = observer
+        .takeRecords()
+        .flatMap(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes]);
       expect(
-        inserted.some(
+        changed.some(
           (node) =>
             node instanceof Element && (node.matches(sentinel) || node.querySelector(sentinel)),
         ),
