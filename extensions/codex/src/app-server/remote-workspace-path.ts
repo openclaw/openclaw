@@ -1,4 +1,14 @@
 import path from "node:path";
+import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
+
+export function instructionPathKey(value: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(value)) {
+    return path.posix.normalize(value);
+  }
+  return normalizeWindowsPathForComparison(
+    value.replace(/^([\\/]{2})\.(?=[\\/](?:[a-z]:|UNC)[\\/])/iu, "$1?"),
+  );
+}
 
 type CodexRemoteWorkspacePathParams = {
   value: string;
