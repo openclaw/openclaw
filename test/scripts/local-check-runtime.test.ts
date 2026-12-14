@@ -488,9 +488,20 @@ it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
   "uses the lower capacity threshold for a serial test graph",
   () => {
     const config = ["-p", "test/tsconfig/tsconfig.extensions.test.json"];
-    const host = { logicalCpuCount: 16, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
+    const host = { logicalCpuCount: 8, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
     expect(applyLocalTsgoPolicy(config, {}, host, "test").args).not.toContain("--singleThreaded");
     expect(applyLocalTsgoPolicy(config, {}, host).args).toContain("--singleThreaded");
+    for (const resources of [
+      { ...host, logicalCpuCount: 7 },
+      { ...host, memoryCapacityBytes: 24 * GIB - 1 },
+    ]) {
+      expect(applyLocalTsgoPolicy(config, {}, resources, "test").args).toContain(
+        "--singleThreaded",
+      );
+    }
+    expect(
+      applyLocalTsgoPolicy(config, { OPENCLAW_TYPECHECKER: "tsgo" }, host, "test").args,
+    ).toContain("--singleThreaded");
     expect(
       applyLocalTsgoPolicy(config, {}, { ...host, memoryCapacityBytes: null }, "test").args,
     ).toContain("--singleThreaded");

@@ -101,6 +101,7 @@ import {
 import type { AutoMigrateLegacyStateParams } from "./state-migrations.doctor.types.js";
 import {
   detectLegacyExecApprovals,
+  detectStartupLegacyExecApprovals,
   migrateLegacyExecApprovals,
 } from "./state-migrations.exec-approvals.js";
 import { readSessionStoreJson5 } from "./state-migrations.fs.js";
@@ -235,6 +236,7 @@ type LegacyStateDetectionParams = {
   pluginSessionStoreAgentIds?: readonly string[];
   sessionStoreOwnership?: SessionStoreOwnership;
   doctorOnlyStateMigrations?: boolean;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   pluginPlanning?: "enabled" | "deferred";
   artifactPreservingReadOnly?: boolean;
   legacySessionSurfaces: PreparedLegacySessionSurfaces;
@@ -461,7 +463,10 @@ async function detectLegacyStateMigrationsInReadSnapshot(
     env,
     doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
   });
-  const execApprovals = detectDoctorOwnedState(detectLegacyExecApprovals);
+  const execApprovals =
+    params.doctorOnlyStateMigrations && params.invocationPurpose === "startup"
+      ? await detectStartupLegacyExecApprovals({ stateDir, env })
+      : detectDoctorOwnedState(detectLegacyExecApprovals);
   const mcpOauth = detectDoctorOwnedState(detectLegacyMcpOAuthStores);
   const meetingTranscripts = await detectLegacyMeetingTranscripts({
     stateDir,
@@ -2327,6 +2332,7 @@ async function executeLegacyStateMigrations(
           cfg: params.cfg,
           sourceConfigBeforeMigrations: params.sourceConfigBeforeMigrations,
           mode,
+          invocationPurpose,
           pluginDoctorConfig: params.pluginDoctorConfig,
           ...(mode === "doctor" ? { pluginSessionStoreAgentIds } : {}),
           sessionStoreOwnership,
@@ -2440,7 +2446,7 @@ async function executeLegacyStateMigrations(
   let stateSchemaStep = createStateSchemaMigrationStep({
     stateDir,
     env,
-    mode,
+    mode: invocationPurpose === "startup" ? "automatic" : mode,
     requiredness: "conditional",
     integrityCheck: params.integrityCheck,
   });
@@ -2560,7 +2566,10 @@ async function executeLegacyStateMigrations(
       env,
     });
   }
-  const preparationPreludeSteps = [configMachineStateStep, agentTargetDiscoveryStep];
+  const preparationPreludeSteps =
+    mode === "doctor" && invocationPurpose === "startup"
+      ? [configMachineStateStep]
+      : [configMachineStateStep, agentTargetDiscoveryStep];
   const preparationPreludeSources: MigrationMessages[] = [];
   const preludeReceipts: LegacyStateMigrationStepReceipt[] = [];
   for (const [index, step] of preparationPreludeSteps.entries()) {
