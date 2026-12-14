@@ -104,6 +104,36 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   function expectNoSend() {
     expect(gatewayCalls.find((call) => call.method === "send")).toBeUndefined();
   }
+  it.each(["confirmed", "unsent", "unrelated"])(
+    "reconciles a %s stream with approved text",
+    async (mode) => {
+      const unrelated = mode === "unrelated";
+      const text = unrelated ? "Finished" : "Original revised";
+      await runFlow({
+        ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+        reply: {
+          ...visibleReply(text),
+          streamedParts: unrelated
+            ? [
+                { sourceText: "Checking", mediaUrls: [], delivery: { status: "rejected" } },
+                { sourceText: text, mediaUrls: [] },
+              ]
+            : [
+                {
+                  sourceText: "Original",
+                  approvedText: text,
+                  mediaUrls: [file],
+                  delivery: mode === "confirmed" ? sent : undefined,
+                },
+              ],
+          finalParts: unrelated ? [] : [{ text, mediaUrls: [file] }],
+        },
+      });
+      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject(
+        mode === "confirmed" ? [] : [{ params: { message: text } }],
+      );
+    },
+  );
   it("passes threadId through to gateway send for Telegram forum topics", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),

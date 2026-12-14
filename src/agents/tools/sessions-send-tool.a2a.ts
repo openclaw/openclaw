@@ -85,6 +85,7 @@ function remainingStreamText(
   const spans = texts.map((text) => text.match(/\s*\S/gu) ?? []);
   const chars: string[] = spans.flat();
   let offset = 0;
+  let limitToMatched = streamedOnly;
   for (const block of blocks) {
     if (start !== undefined && (block.assistantMessageIndex ?? -1) < start) {
       continue;
@@ -93,20 +94,28 @@ function remainingStreamText(
       typeof block.sourceText === "string"
         ? block.sourceText.replace(/\s+/gu, "")
         : block.sourceText;
-    const end = offset + (typeof source === "string" ? Array.from(source).length : source.length);
-    const candidate = chars.slice(offset, end).join("").replace(/\s+/gu, "");
-    if (
-      typeof source === "string" ? candidate !== source : sha256Hex(candidate) !== source.digest
-    ) {
+    const approved = approvedCaption(block);
+    const matches = (value: typeof source) => {
+      const end = offset + (typeof value === "string" ? Array.from(value).length : value.length);
+      const candidate = chars.slice(offset, end).join("").replace(/\s+/gu, "");
+      return (
+        typeof value === "string" ? candidate === value : sha256Hex(candidate) === value.digest
+      )
+        ? end
+        : undefined;
+    };
+    const sourceEnd = matches(source);
+    const approvedEnd = approved ? matches(approved.replace(/\s+/gu, "")) : undefined;
+    const end = sourceEnd === undefined ? approvedEnd : Math.max(sourceEnd, approvedEnd ?? 0);
+    if (end === undefined) {
       if (fallback && (block.delivery?.status === "rejected" || block.approvedText === "")) {
-        return { missing: texts.map(() => ""), matched };
+        limitToMatched = true;
       }
       continue;
     }
     if (end > offset) {
       matched.add(block);
     }
-    const approved = approvedCaption(block);
     if (replyPartOutcome(block.delivery, target)) {
       chars.fill("", offset, end);
     } else if (end > offset && approved !== undefined) {
@@ -121,7 +130,7 @@ function remainingStreamText(
     const from = position;
     position += span.length;
     return chars
-      .slice(from, streamedOnly ? offset : position)
+      .slice(from, limitToMatched ? offset : position)
       .join("")
       .trim();
   });
