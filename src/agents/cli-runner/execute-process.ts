@@ -403,6 +403,7 @@ export async function executeCliProcess(params: {
       result = await executePluginOwnedProcess({
         context,
         execute: (request) => {
+          request.abortSignal?.throwIfAborted();
           onLaunch?.();
           return execute(request);
         },

@@ -470,7 +470,9 @@ async function runCliAgentWithLifecycleInternal(
               if (info.phase === "process_spawned" || info.phase === "before_agent_reply") {
                 startLifecycle();
               }
-              params.runParams.onExecutionPhase?.(info);
+              if (lifecycleStarted) {
+                params.runParams.onExecutionPhase?.(info);
+              }
             },
           }
         : {}),
