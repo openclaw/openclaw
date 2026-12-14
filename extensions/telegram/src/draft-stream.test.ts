@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +10,16 @@ import {
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./rich-message.js";
+
+function floodError(description: string) {
+  const retryAfter = Number(/retry after (\d+)/.exec(description)?.[1]);
+  return new GrammyError(
+    `Call to 'sendMessage' failed! (429: ${description})`,
+    { ok: false, error_code: 429, description, parameters: { retry_after: retryAfter } },
+    "sendMessage",
+    {},
+  );
+}
 
 function createForumDraftStream(api: ReturnType<typeof createMockDraftApi>) {
   return createDraftStream(api, { thread: { id: 99, scope: "forum" } });
@@ -444,11 +455,8 @@ describe("createTelegramDraftStream", () => {
       vi.setSystemTime(60_000);
       const api = createMockDraftApi();
       api.sendMessage.mockRejectedValueOnce(
-        Object.assign(
-          new Error(
-            "429: Too Many Requests: retry after 6 (group budget wait; replaceable update not sent)",
-          ),
-          { error_code: 429, parameters: { retry_after: 6 } },
+        floodError(
+          "Too Many Requests: retry after 6 (group budget wait; replaceable update not sent)",
         ),
       );
       const stream = createDraftStream(api, { chatId: -100123 });
@@ -461,6 +469,24 @@ describe("createTelegramDraftStream", () => {
       expect(api.sendMessage).toHaveBeenCalledTimes(2);
       expect(api.sendMessage).toHaveBeenLastCalledWith(-100123, "Thinking about the request", {});
       expect(stream.messageId()).toBe(17);
+    });
+  });
+
+  it("waits for a newer update after Telegram itself rejects a preview with 429", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.sendMessage.mockRejectedValueOnce(floodError("Too Many Requests: retry after 2"));
+      const stream = createDraftStream(api, { chatId: 123 });
+
+      stream.update("Thinking about the request");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+
+      stream.update("Thinking about the request again");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+      expect(api.sendMessage).toHaveBeenLastCalledWith(123, "Thinking about the request again", {});
     });
   });
 

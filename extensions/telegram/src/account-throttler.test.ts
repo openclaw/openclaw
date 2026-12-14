@@ -8,6 +8,7 @@ import {
   releaseAccountThrottler,
   runAuthorizedTelegramRequest,
   runReplaceableTelegramRequest,
+  TelegramPreviewTurn,
 } from "./account-throttler.js";
 import { asTelegramClientFetch } from "./client-fetch.js";
 import { resetTelegramAccountThrottlersForTest } from "./runtime.test-support.js";
@@ -428,6 +429,33 @@ it("keeps a waiting topic first in line while previews yield to a pending reply"
   clearInterval(busy);
   const previews = sent.filter(({ method }) => method === "editMessageText");
   expect(previews.map(({ text }) => text).slice(0, 2)).toEqual(["topic 5", "quiet topic"]);
+});
+
+it("frees a topic's preview turn when its last waiting stream ends", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("preview-turn-release", () => response(success));
+  const preview = (messageId: number, topic: number, turn: TelegramPreviewTurn) =>
+    runReplaceableTelegramRequest(
+      () => api.editMessageText(-100123, messageId, `topic ${topic}`),
+      { message_thread_id: topic },
+      turn,
+    ).catch((err: unknown) => err);
+  const answer = new TelegramPreviewTurn();
+  const reasoning = new TelegramPreviewTurn();
+  const first = preview(1, 5, new TelegramPreviewTurn());
+  await tick(10);
+  await first;
+  await tick(1_000);
+  await expect(preview(2, 9, answer)).resolves.toBeInstanceOf(GrammyError);
+  await expect(preview(3, 9, reasoning)).resolves.toBeInstanceOf(GrammyError);
+  answer.release();
+  await tick(3_000);
+  await expect(preview(4, 7, new TelegramPreviewTurn())).resolves.toBeInstanceOf(GrammyError);
+  reasoning.release();
+  const live = preview(4, 7, new TelegramPreviewTurn());
+  await tick(10);
+  await expect(live).resolves.toBe(true);
+  expect(sent.map(({ text }) => text)).toEqual(["topic 5", "topic 7"]);
 });
 
 it("sends a preview's fallback call without waiting for the next preview turn", async () => {

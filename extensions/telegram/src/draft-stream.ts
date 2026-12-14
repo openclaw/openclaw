@@ -8,10 +8,12 @@ import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import {
+  TelegramPreviewTurn,
   resolveTelegramGroupPreviewIntervalMs,
   runAuthorizedTelegramRequest,
   runReplaceableTelegramRequest,
 } from "./account-throttler.js";
+import { isTelegramSkippedUpdateError } from "./api-logging.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramNativeQuoteCandidate } from "./bot/native-quote.js";
 import {
@@ -142,6 +144,12 @@ export function createTelegramDraftStream(params: {
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  const previewTurn = new TelegramPreviewTurn();
+  const endPreviewWork = () => {
+    clearTimeout(previewRetryTimer);
+    previewRetryTimer = undefined;
+    previewTurn.release();
+  };
   const retrySkippedPreview = (err: unknown) => {
     if (previewRetryTimer) {
       return;
@@ -150,6 +158,7 @@ export function createTelegramDraftStream(params: {
       () => {
         previewRetryTimer = undefined;
         if (streamState.stopped || streamState.final) {
+          previewTurn.release();
           return;
         }
         loop.flush().catch((retryErr: unknown) => {
@@ -165,7 +174,9 @@ export function createTelegramDraftStream(params: {
     run: () => Promise<T>,
   ): Promise<T> =>
     runAuthorizedTelegramRequest(assertCurrent, () =>
-      streamState.final ? run() : runReplaceableTelegramRequest(run, threadParams ?? {}),
+      streamState.final
+        ? run()
+        : runReplaceableTelegramRequest(run, threadParams ?? {}, previewTurn),
     );
   const scheduleProviderMessageObservation = (message: Message | undefined) => {
     if (!message) {
@@ -332,7 +343,9 @@ export function createTelegramDraftStream(params: {
       }
       lastSentPreviewKey = previousSentPreviewKey;
       if (!streamState.final && isTelegramRateLimitError(err)) {
-        retrySkippedPreview(err);
+        if (isTelegramSkippedUpdateError(err)) {
+          retrySkippedPreview(err);
+        }
         return false;
       }
       const retryable =
@@ -511,6 +524,7 @@ export function createTelegramDraftStream(params: {
 
   const stop = async () => {
     streamState.final = true;
+    endPreviewWork();
     loop.resetThrottleWindow();
     await loop.waitForInFlight();
     throwTerminalDeliveryError();
@@ -638,6 +652,7 @@ export function createTelegramDraftStream(params: {
   };
 
   const clear = async () => {
+    endPreviewWork();
     retireSupersededPreviews();
     const visibleSince = streamVisibleSinceMs;
     const messageId = await takeMessageIdAfterStop({
@@ -704,6 +719,7 @@ export function createTelegramDraftStream(params: {
     clear,
     stop,
     discard: async () => {
+      endPreviewWork();
       await stopForClear();
       observeCurrentProviderMessage();
       await Promise.all(pendingProviderObservations);
