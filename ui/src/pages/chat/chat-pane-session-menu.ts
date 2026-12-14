@@ -58,6 +58,10 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     );
   }
 
+  protected canForkHeaderSession(row: GatewaySessionRow): boolean {
+    return this.state !== undefined && !this.state.sessionsLoading && !row.modelSelectionLocked;
+  }
+
   canArchiveHeaderSession(row: GatewaySessionRow): boolean {
     return (
       !row.archived &&
@@ -173,7 +177,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   ): Promise<ChatCommandDispatchResult> {
     const state = this.state;
     const row = state && selectedChatSessionRow(state);
-    if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
+    if (!row || !this.canForkHeaderSession(row)) {
       this.publishHeaderError(t("common.refresh"));
       return "failed";
     }

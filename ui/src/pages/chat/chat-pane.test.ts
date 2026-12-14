@@ -363,6 +363,22 @@ describe("chat pane header state", () => {
   ): GatewaySessionRow => ({ key, kind: "direct", updatedAt: 0, ...extra });
   const workspaceSession = sessionRow();
 
+  it("offers a background move only while the running chat can be forked", () => {
+    const { pane, state } = createTestChatPane();
+    const row = sessionRow(state.sessionKey, { sessionId: "source" });
+    state.currentSessionId = row.sessionId;
+    state.chatRunId = "workflow";
+    state.workflowSkillRun = { sessionKey: row.key, runId: "workflow" };
+    const move = () => getPaneTestRuntime(pane).render().sessionChat!.onMoveToBackground;
+    state.sessionsResult = sessionsResult([row]);
+    expect(move()).toBeTypeOf("function");
+    state.sessionsResult = sessionsResult([{ ...row, modelSelectionLocked: true }]);
+    expect(move()).toBeUndefined();
+    state.sessionsResult = sessionsResult([row]);
+    state.sessionsLoading = true;
+    expect(move()).toBeUndefined();
+  });
+
   it.each([false, true])("scopes a move error (replaced=%s)", async (replaced) => {
     const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
     state.currentSessionId = "source";

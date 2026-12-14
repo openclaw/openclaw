@@ -109,6 +109,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       workflowRun &&
       !incognito &&
       selectedSession &&
+      this.canForkHeaderSession(selectedSession) &&
       !selectedSession.spawnedBy &&
       !selectedSession.channel &&
       selectedSession.createdVia !== "channel" &&
