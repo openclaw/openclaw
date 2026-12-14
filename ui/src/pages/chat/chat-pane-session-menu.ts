@@ -203,6 +203,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       const result = await runHeaderSessionMutation(this, action, captured, admission);
       return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
     } catch (error) {
+      if (action.kind === "fork") {
+        throw error;
+      }
       if (this.isHeaderSessionActionCurrent(scope, owner)) {
         this.publishHeaderError(error, owner);
       }
