@@ -30,6 +30,7 @@ import {
   getExpansionStateVersion,
   setExpansionState,
 } from "../chat-thread.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
@@ -102,6 +103,62 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 describe("chat transcript invalidation", () => {
   beforeEach(installTranscriptDomMocks);
   afterEach(resetTranscriptTestDom);
+
+  it("keeps loaded rows idle until Find filters them or the conversation changes", async () => {
+    const props = threadProps("pane-empty-find-work", "agent:main:empty-find-work", [
+      msg("user", "Ordinary question"),
+      msg("assistant", "A **formatted** answer", 2_000),
+    ]);
+    const { transcript, container, rerender } = updatingThread(props);
+    const search = getTranscriptState(props.paneId).search;
+    const syncRows = transcript.renderSession(props.sessionKey, (session) =>
+      vi.spyOn(session, "syncMessageRows"),
+    );
+    try {
+      rerender();
+      transcript.start();
+      await waitForSolid(() => expect(required(container, "strong").textContent).toBe("formatted"));
+      await flushDeferredRowPrune();
+      const formatted = required(container, "strong");
+      syncRows.mockClear();
+
+      search.toggle();
+      await flushDeferredRowPrune();
+      expect(required(container, "strong")).toBe(formatted);
+      expect(syncRows).not.toHaveBeenCalled();
+
+      search.close();
+      await flushDeferredRowPrune();
+      expect(required(container, "strong")).toBe(formatted);
+      expect(syncRows).not.toHaveBeenCalled();
+
+      search.toggle();
+      await flushDeferredRowPrune();
+      props.messages = [...props.messages, msg("assistant", "A new result", 3_000)];
+      rerender();
+      await waitForSolid(() => expect(container.textContent).toContain("A new result"));
+      expect(syncRows).toHaveBeenCalled();
+      expect(required(container, ".chat-transcript-announcement").textContent).toBe("");
+      search.setQuery(compileTranscriptSearch("new result"));
+      await flushDeferredRowPrune();
+      expect(container.textContent).not.toContain("Ordinary question");
+      expect(container.textContent).not.toContain("formatted");
+      search.setQuery(compileTranscriptSearch(""));
+      await waitForSolid(() => expect(required(container, "strong").textContent).toBe("formatted"));
+      search.close();
+      props.messages = [...props.messages, msg("assistant", "Another reply", 4_000)];
+      rerender();
+      await waitForSolid(() =>
+        expect(required(container, ".chat-transcript-announcement").textContent).toBe(
+          "Another reply",
+        ),
+      );
+    } finally {
+      search.reset();
+      render(null, container);
+      transcript.dispose();
+    }
+  });
 
   it.each(["ready", "delayed"])(
     "updates settled avatars when only the theme hat changes with a %s palette",

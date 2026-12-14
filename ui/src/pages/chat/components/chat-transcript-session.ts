@@ -63,7 +63,6 @@ export type ChatTranscriptSession = {
   readonly messageElements: TranscriptMessageElements;
   readonly contentElement: HTMLDivElement | null;
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
-  readonly liveAnnouncementText: string;
   readonly canFollowEnd: boolean;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(
@@ -80,6 +79,8 @@ export type ChatTranscriptSession = {
     messageRowsByKey: ReadonlyMap<string, string>,
     source?: TranscriptProjectionSource,
   ): void;
+  syncSearchOpen(open: boolean): void;
+  readAnnouncement(searchOpen: boolean, announce: boolean): string;
   activeMessageId(messageIds: readonly string[]): string | null;
   revealMessage(target: TranscriptMessageTarget): boolean;
   handleFocusIn(event: FocusEvent): void;

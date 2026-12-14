@@ -350,7 +350,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  get liveAnnouncementText() {
+  readAnnouncement(searchOpen: boolean, announce: boolean): string {
+    this.entryAnimations.setEnabled(
+      !searchOpen && announce && !this.offsetState.pendingScrollOffset,
+    );
+    if (searchOpen) {
+      this.#announcement.text = "";
+    }
     return this.#announcement.text;
   }
 
@@ -676,6 +682,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   ): void {
     this.#messageReveal.candidate = { byId: messageRowKeysById, byKey: messageRowsByKey };
     this.searchReturn.project(messageRowsByKey, source, this.scrollElement, this.canFollowEnd);
+  }
+
+  syncSearchOpen(open: boolean): void {
+    this.searchReturn.syncOpen(open, this.scrollElement, this.canFollowEnd);
   }
 
   activeMessageId(messageIds: readonly string[]): string | null {

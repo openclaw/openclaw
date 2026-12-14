@@ -39,7 +39,8 @@ export class ChatMessageEntryAnimations {
   }
 
   sync(entries: ReadonlyMap<string, string | null>, enabled: boolean): void {
-    if (entries === this.committed && enabled === this.enabled) {
+    if (entries === this.committed) {
+      this.setEnabled(enabled);
       return;
     }
     const keys = [...entries.keys()];
@@ -108,6 +109,13 @@ export class ChatMessageEntryAnimations {
     }
     this.committed = entries;
     this.enabled = enabled;
+  }
+
+  setEnabled(enabled: boolean): void {
+    if (this.enabled !== enabled) {
+      this.pending.clear();
+      this.enabled = enabled;
+    }
   }
 
   refFor = (key: string): ((element?: Element) => void) | undefined => this.refs.get(key);

@@ -1,4 +1,4 @@
-import { merge } from "solid-js";
+import { merge, untrack } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
@@ -76,6 +76,7 @@ export function projectChatTranscript(
   transcript: ChatTranscriptSession,
   search = getTranscriptState(props.paneId).search.snapshot,
   projectAutomations?: AutomationProjection,
+  searchOpen = () => search.open,
 ) {
   const state = getTranscriptState(props.paneId);
   const { actions, dependencies: actionDependencies } = createTranscriptActions(
@@ -277,7 +278,7 @@ export function projectChatTranscript(
     !yieldWaitReasons?.length &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
-    (!props.historyPagination?.hasMore || search.open);
+    (!props.historyPagination?.hasMore || searchOpen());
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
   transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
   const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
@@ -732,14 +733,16 @@ export function projectChatTranscript(
       noSearchHistoryRows && (transcriptItems.length === 0 || liveReplyMissesSearch()),
     isLoading,
     showLoadingSkeleton,
-    searchOpen: search.open,
     renderRows: (header: TranscriptHeader | null = null) => {
       transcript.layout.ready = !props.loading;
       return transcript.render(
         transcriptRows,
         renderRow,
         latestTranscriptAnnouncement(collapsedItems, liveItem),
-        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
+        props.announceTranscript !== false &&
+          !untrack(searchOpen) &&
+          !props.loading &&
+          !props.restoring,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

@@ -80,6 +80,20 @@ export class TranscriptSearchReturn {
     }
   }
 
+  syncOpen(open: boolean, element: HTMLDivElement | null, following: boolean): void {
+    const source = this.#source;
+    if (!source || source.search?.query || Boolean(source.search) === open) {
+      return;
+    }
+    const next = { ...source, search: open ? { query: "", empty: false } : null };
+    if (!open && this.#searchPlacement) {
+      this.#source = next;
+      this.#searchReturn = null;
+      return;
+    }
+    this.project(this.messageKeys, next, element, following);
+  }
+
   get hasPrepend(): boolean {
     return Boolean(
       this.firstMessageKey &&
