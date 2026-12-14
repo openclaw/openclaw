@@ -80,9 +80,12 @@ const consumptionColumns = new WeakMap<SqliteSchemaFacts, boolean>();
 
 export function hasPendingInputConsumptionColumn(db: EngineConnection): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db);
-  if (!schema) {
-    return tableHasColumn(db, SESSION_PENDING_INPUTS_TABLE, "consumed_event_id");
-  }
+  return schema
+    ? admittedSchemaHasPendingInputConsumptionColumn(schema)
+    : tableHasColumn(db, SESSION_PENDING_INPUTS_TABLE, "consumed_event_id");
+}
+
+export function admittedSchemaHasPendingInputConsumptionColumn(schema: SqliteSchemaFacts): boolean {
   const retained = consumptionColumns.get(schema);
   if (retained !== undefined) {
     return retained;
