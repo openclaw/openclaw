@@ -2,6 +2,7 @@
 // New upgrades never create a work tree or a plan.
 import fs from "node:fs";
 import path from "node:path";
+import { hasErrnoCode } from "../infra/errno.js";
 import { UPGRADE_WORK_PREFIX } from "./state-upgrade-receipts.js";
 
 type UpgradeOp = {
@@ -82,8 +83,13 @@ function inspectHistoricalPlanWorkDir(workDir: string): HistoricalPlanInspection
 }
 
 export function inspectPendingHistoricalUpgradePlanHold(stateDir: string): string | undefined {
-  if (!fs.existsSync(stateDir)) {
-    return undefined;
+  try {
+    fs.lstatSync(stateDir);
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    return `HOLD: Cannot inspect ${stateDir} for historical interrupted state upgrade plans (${error instanceof Error ? error.message : String(error)}). Activation stays stopped; see ${MANUAL_OFFLINE_RECOVERY_DOC}.`;
   }
   let entries: string[];
   try {

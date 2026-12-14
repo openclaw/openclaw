@@ -9,7 +9,10 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import { UPGRADE_WORK_PREFIX } from "../state/state-upgrade-receipts.js";
 import { checkRelease } from "./check-release.js";
+import { preflight } from "./preflight.js";
 
 let root: string;
 let configPath: string;
@@ -137,5 +140,108 @@ it.each(["state", "agent"] as const)(
       ),
     });
     expect(await fs.readFile(file)).toEqual(before);
+  },
+);
+
+it("refuses with named HOLD across checkRelease, preflightStateUpgrade, and update preflight when a historical upgrade plan is pending (bytes unchanged)", async () => {
+  const stateDb = path.join(root, "state", "openclaw.sqlite");
+  const db = openNodeSqliteDatabase(stateDb);
+  db.exec("PRAGMA journal_mode = DELETE");
+  db.exec("PRAGMA user_version = 39");
+  db.exec("CREATE TABLE markers (value TEXT); INSERT INTO markers VALUES ('original');");
+  db.close();
+
+  const workDir = path.join(root, `${UPGRADE_WORK_PREFIX}2026.11.10-preflight`);
+  await fs.mkdir(workDir, { recursive: true });
+  const planPath = path.join(workDir, "plan.json");
+  await fs.writeFile(
+    planPath,
+    JSON.stringify({
+      appVersion: "2026.11.10",
+      ops: [{ live: stateDb, next: path.join(workDir, "openclaw.sqlite"), kind: "replace" }],
+    }),
+  );
+
+  const stateBefore = await fs.readFile(stateDb);
+  const planBefore = await fs.readFile(planPath);
+
+  const checkResult = await checkRelease({ env, configPath });
+  expect(checkResult).toMatchObject({
+    ok: false,
+    reason: expect.stringMatching(/HOLD:.*2026\.11\.10/u),
+  });
+
+  await expect(preflightStateUpgrade(env, {})).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
+
+  const prefix = path.join(root, "install-prefix");
+  await fs.mkdir(prefix, { recursive: true });
+  const preflightResult = await preflight({
+    target: {
+      kind: "package",
+      spec: "openclaw@2026.12.1",
+      version: "2026.12.1",
+      engines: { node: ">=20.0.0" },
+    },
+    runningRoot: prefix,
+    prefix,
+    env,
+  });
+  expect(preflightResult).toMatchObject({
+    ok: false,
+    reason: "historical-upgrade-plan-hold",
+    message: expect.stringMatching(/HOLD:.*2026\.11\.10/u),
+  });
+
+  expect(await fs.readFile(stateDb)).toEqual(stateBefore);
+  expect(await fs.readFile(planPath)).toEqual(planBefore);
+});
+
+it.runIf(
+  process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0,
+)(
+  "fails closed with named HOLD across checkRelease, preflightStateUpgrade, and update preflight when stateDir parent is not searchable (EACCES)",
+  async () => {
+    const lockedParent = path.join(root, "locked-parent");
+    const lockedStateDir = path.join(lockedParent, "state-root");
+    const workDir = path.join(lockedStateDir, `${UPGRADE_WORK_PREFIX}2026.11.10-eacces`);
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.writeFile(
+      path.join(workDir, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+    const lockedEnv: NodeJS.ProcessEnv = {
+      ...env,
+      OPENCLAW_STATE_DIR: lockedStateDir,
+    };
+    const prefix = path.join(root, "install-prefix-eacces");
+    await fs.mkdir(prefix, { recursive: true });
+
+    await fs.chmod(lockedParent, 0o000);
+    try {
+      expect(await checkRelease({ env: lockedEnv, configPath })).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/HOLD:.*Cannot inspect/u),
+      });
+      await expect(preflightStateUpgrade(lockedEnv, {})).rejects.toThrow(/HOLD:.*Cannot inspect/u);
+      expect(
+        await preflight({
+          target: {
+            kind: "package",
+            spec: "openclaw@2026.12.1",
+            version: "2026.12.1",
+            engines: { node: ">=20.0.0" },
+          },
+          runningRoot: prefix,
+          prefix,
+          env: lockedEnv,
+        }),
+      ).toMatchObject({
+        ok: false,
+        reason: "historical-upgrade-plan-hold",
+        message: expect.stringMatching(/HOLD:.*Cannot inspect/u),
+      });
+    } finally {
+      await fs.chmod(lockedParent, 0o700);
+    }
   },
 );

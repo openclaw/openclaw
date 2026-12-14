@@ -39,6 +39,7 @@ import { withDeferredDebugProxyCapture } from "../proxy-capture/runtime-deferral
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
+import { inspectPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import {
   createDoctorHealthFindingBuffer,
   recordDoctorHealthWarnings,
@@ -57,6 +58,10 @@ export async function runDoctorHealthFlow(
 ) {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(resolveStateDir(process.env));
+  if (historicalHold) {
+    throw new Error(historicalHold);
+  }
   const writeAuthority = delegatedAuthority && createDoctorWriteAuthority(delegatedAuthority);
   using custody = await retainUpdateDoctorProcesses(
     writeAuthority?.assertCurrent,

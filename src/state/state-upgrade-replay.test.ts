@@ -175,4 +175,70 @@ it("points historical HOLD messages at an existing docs file and verified headin
   // Unreadable/malformed plan HOLD message
   fs.writeFileSync(planPath, "{ invalid json");
   assertDocAnchorExists(inspectPendingHistoricalUpgradePlanHold(stateDir));
+
+  // Recovery doc clearly distinguishes offline archive activation from stopped-set-image undo
+  // and preserves whole families including shared sidecars and configured/registered agent paths.
+  const docAbsPath = path.join(process.cwd(), "docs/cli/doctor/sqlite-maintenance.md");
+  const markdown = fs.readFileSync(docAbsPath, "utf8");
+  const sectionStart = markdown.indexOf("## Historical upgrade plan recovery");
+  expect(sectionStart).toBeGreaterThan(-1);
+  const section = markdown.slice(sectionStart);
+  expect(section).toMatch(/openclaw backup restore\b[^\n]*--target\b/u);
+  expect(section).toMatch(/staging/iu);
+  expect(section).toMatch(/offline activation/iu);
+  expect(section).toMatch(/stopped-set[- ]image undo/iu);
+  expect(section).toMatch(/agentDir|configured\/registered/iu);
 });
+
+it.runIf(
+  process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0,
+)(
+  "refuses with named HOLD on EACCES when stateDir or its parent directory is not searchable (never treats as absent)",
+  async () => {
+    const outer = dirs.make("state-upgrade-replay-eacces-");
+    const lockedParent = path.join(outer, "locked-parent");
+    const stateDir = path.join(lockedParent, "state-root");
+    const workDir = path.join(stateDir, `${UPGRADE_WORK_PREFIX}2026.11.10-eacces`);
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(workDir, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(outer, "openclaw.json"),
+    };
+
+    // Proven ENOENT under a searchable parent -> no HOLD.
+    expect(
+      inspectPendingHistoricalUpgradePlanHold(path.join(outer, "genuinely-missing")),
+    ).toBeUndefined();
+
+    // Non-searchable parent directory -> EACCES must fail closed with named HOLD.
+    fs.chmodSync(lockedParent, 0o000);
+    try {
+      expect(inspectPendingHistoricalUpgradePlanHold(stateDir)).toMatch(/HOLD:.*Cannot inspect/u);
+      await expect(
+        replayInterruptedStateUpgrade(env, stateDir, { info: () => {} }),
+      ).rejects.toThrow(/HOLD:.*Cannot inspect/u);
+      let guarded = false;
+      await expect(
+        upgradeStateOnGatewayStart(env, () => {
+          guarded = true;
+          return true;
+        }),
+      ).rejects.toThrow(/HOLD:.*Cannot inspect/u);
+      expect(guarded).toBe(false);
+    } finally {
+      fs.chmodSync(lockedParent, 0o700);
+    }
+
+    // Non-readable stateDir itself -> EACCES must also fail closed with named HOLD.
+    fs.chmodSync(stateDir, 0o000);
+    try {
+      expect(inspectPendingHistoricalUpgradePlanHold(stateDir)).toMatch(/HOLD:.*Cannot inspect/u);
+    } finally {
+      fs.chmodSync(stateDir, 0o700);
+    }
+  },
+);

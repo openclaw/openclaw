@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { resolveStateDir } from "../config/paths.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { clearOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.js";
 import {
@@ -9,11 +10,16 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "../state/openclaw-state-ownership.js";
+import { inspectPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import { compactDoctorSqliteFile } from "./doctor-sqlite-compact.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
 export async function runDoctorStateSqliteCompact(options: { env?: NodeJS.ProcessEnv } = {}) {
   const env = options.env ?? process.env;
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(resolveStateDir(env));
+  if (historicalHold) {
+    throw new Error(historicalHold);
+  }
   const sqlitePath = resolveOpenClawStateSqlitePath(env);
   const stat = fs.lstatSync(sqlitePath, { throwIfNoEntry: false });
   if (!stat) {
