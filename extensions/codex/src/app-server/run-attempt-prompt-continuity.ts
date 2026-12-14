@@ -107,12 +107,12 @@ export function selectCodexStaleBindingDelta(
 ) {
   const cutoff = Date.parse(binding.historyCoveredThrough ?? "");
   const nativeThreadPrefix = `codex-app-server:${binding.threadId}:`;
-  // A missed tool call arrives with its result. Results pair with the calls of the assistant row
-  // before them, once each, so a covered call reusing an id keeps its result out.
-  let openCallIds = new Set<string>();
+  // A missed tool call arrives with its result, even one recorded after later calls. Each result
+  // is taken once, so a covered call reusing a consumed id keeps its result out.
+  const pendingCallIds = new Set<string>();
   return messages.filter((message) => {
     if (message.role === "toolResult") {
-      return options.toolResults && openCallIds.delete(message.toolCallId);
+      return options.toolResults && pendingCallIds.delete(message.toolCallId);
     }
     if (
       message.role !== "user" &&
@@ -137,12 +137,12 @@ export function selectCodexStaleBindingDelta(
       !mirrorIdentity?.startsWith(nativeThreadPrefix) &&
       Number.isFinite(timestamp) &&
       timestamp > (Number.isFinite(cutoff) ? cutoff : 0);
-    if (message.role === "assistant") {
-      openCallIds = new Set(
-        missed
-          ? message.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []))
-          : [],
-      );
+    if (missed && message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          pendingCallIds.add(part.id);
+        }
+      }
     }
     return missed;
   });
