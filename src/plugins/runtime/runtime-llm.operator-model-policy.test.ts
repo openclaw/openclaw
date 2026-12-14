@@ -796,7 +796,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   };
   expect((await run("work")).agentId).toBe("work");
   expect(target.assertCurrent).toHaveBeenCalled();
-  await expect(run("other")).rejects.toThrow(/cannot override/);
+  await expectDenied(run("other"));
   await expectDenied(run("work", ["main"]));
   for (const agentId of ["work", undefined, "main"]) {
     const settled = Promise.withResolvers<void>();
