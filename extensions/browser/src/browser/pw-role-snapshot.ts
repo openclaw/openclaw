@@ -383,7 +383,7 @@ export async function redactAiSnapshotFieldValues(
       if (field ? !isSensitiveFieldDescriptor(field) : !fieldRole) {
         return;
       }
-      const matches = field ? sensitive : new SensitiveSnapshotValues();
+      const matches = field ? sensitive : new SensitiveSnapshotValues(sensitive);
       if (!field) {
         localNames.set(lineIndex, matches);
       }

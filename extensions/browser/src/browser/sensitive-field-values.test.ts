@@ -46,6 +46,37 @@ it("preserves separate numbers around a split code and ignores longer digit runs
   expect(mask(["Order 9123", "4567"])).toEqual(["Order 9123", "4567"]);
 });
 
+it("masks unchecked labels and fragments after a million comparisons per snapshot", () => {
+  const sensitive = new SensitiveSnapshotValues();
+  const labels = Array.from({ length: 1_000 }, (_, index) => {
+    sensitive.add(String(100_000 + index));
+    return `Delivery 2026 for customer ${400_000 + index}`;
+  });
+  expect(labels.map((label) => sensitive.redact(label))).toEqual(labels);
+  expect(sensitive.redact("Continue")).toBe(REDACTED_FIELD_VALUE);
+  expect(sensitive.redactLabel("More details", 5)).toBe(REDACTED_FIELD_VALUE);
+  const parts = ["Step 2", "100", "999", "Continue"];
+  sensitive.matchText(parts, (index) => {
+    parts[index] = REDACTED_FIELD_VALUE;
+  });
+  expect(parts).toEqual(Array(4).fill(REDACTED_FIELD_VALUE));
+
+  const next = new SensitiveSnapshotValues();
+  next.add("100999");
+  expect(next.redact("Continue")).toBe("Continue");
+  expect(next.redact("Step 2 100 999")).toBe(REDACTED_FIELD_VALUE);
+});
+
+it("masks the whole fragment group when overlapping numeric searches exhaust the budget", () => {
+  const sensitive = new SensitiveSnapshotValues();
+  sensitive.add("111111");
+  const parts = ["1".repeat(10_000), "Continue"];
+  sensitive.matchText(parts, (index) => {
+    parts[index] = REDACTED_FIELD_VALUE;
+  });
+  expect(parts).toEqual([REDACTED_FIELD_VALUE, REDACTED_FIELD_VALUE]);
+});
+
 describe("redactSensitiveAXNodeValues", () => {
   it("masks credential, payment, and undescribable field values with their text descendants", async () => {
     const elements: Record<number, string[]> = {

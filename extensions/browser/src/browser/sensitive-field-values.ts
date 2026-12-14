@@ -91,6 +91,16 @@ export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotFields
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
   private missingValue = false;
+  private readonly budget: { remaining: number };
+
+  constructor(capture?: SensitiveSnapshotValues) {
+    this.budget = capture?.budget ?? { remaining: 1_000_000 };
+  }
+
+  private spendComparisons(count: number): boolean {
+    this.budget.remaining -= count;
+    return this.budget.remaining >= 0;
+  }
 
   addField(node: SnapshotValueNode, field: FieldDescriptor | null) {
     const rendered = node.value;
@@ -114,7 +124,7 @@ export class SensitiveSnapshotValues {
       this.add(live);
       this.add(rendered);
     } else if (rendered) {
-      const local = new SensitiveSnapshotValues();
+      const local = new SensitiveSnapshotValues(this);
       local.add(rendered);
       if (node.name) {
         node.name = local.redact(node.name);
@@ -159,15 +169,29 @@ export class SensitiveSnapshotValues {
       return words.join("");
     });
     const text = compact.join("");
+    const searchCost = Math.max(parts.length, Math.ceil(text.length / 64));
     const matched = new Set<number>();
     for (const needle of this.values) {
-      const numeric = /^\d+$/.test(needle);
       let first = 0;
       let offset = 0;
-      for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
+      let from = 0;
+      while (first < compact.length) {
+        if (!this.spendComparisons(searchCost)) {
+          if (mask) {
+            for (let index = 0; index < parts.length; index++) {
+              mask(index);
+            }
+          }
+          return true;
+        }
+        const start = text.indexOf(needle, from);
+        if (start < 0) {
+          break;
+        }
+        from = start + 1;
         const end = start + needle.length;
         if (
-          numeric &&
+          /^\d+$/.test(needle) &&
           ((!boundaries.has(start) && /\d/.test(text.charAt(start - 1))) ||
             (!boundaries.has(end) && /\d/.test(text.charAt(end))))
         ) {
@@ -195,11 +219,11 @@ export class SensitiveSnapshotValues {
     if (text.length > limit) {
       const sample = normalizeSnapshotText(text.slice(0, limit + 1)).replaceAll(" ", "");
       for (const value of this.values) {
-        for (
-          let start = Math.max(0, sample.length - value.length + 1);
-          start < sample.length - 1;
-          start++
-        ) {
+        const first = Math.max(0, sample.length - value.length + 1);
+        if (!this.spendComparisons(Math.max(1, sample.length - 1 - first))) {
+          return REDACTED_FIELD_VALUE;
+        }
+        for (let start = first; start < sample.length - 1; start++) {
           if (value.startsWith(sample.slice(start))) {
             return REDACTED_FIELD_VALUE;
           }
@@ -217,7 +241,9 @@ export class SensitiveSnapshotValues {
     if (!text || !this.needsRedaction) {
       return text;
     }
-    return this.missingValue || this.matchText([text]) ? REDACTED_FIELD_VALUE : text;
+    return this.missingValue || this.budget.remaining <= 0 || this.matchText([text])
+      ? REDACTED_FIELD_VALUE
+      : text;
   }
 }
 
