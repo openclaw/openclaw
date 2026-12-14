@@ -190,12 +190,9 @@ export async function dispatchChatSlashCommand(
       : undefined;
   let runtimeOwnsRequest = false;
   try {
-    const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
-      await Promise.all([
-        retryControlUiImport(() => import("./chat-command-dispatch.runtime.ts")),
-        retryControlUiImport(() => import("../../i18n/locales/en-chat-command-results.ts")),
-      ]);
-    registerChatCommandResultsEnglish();
+    const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-dispatch.runtime.ts"),
+    );
     if (!isCurrent() || request?.signal.aborted) {
       return "cancelled";
     }

@@ -1,5 +1,6 @@
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -27,6 +28,8 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
+
+registerChatCommandResultsEnglish();
 
 function isChatCommandModelCacheOwnerCurrent(
   host: ChatCommandHost,
@@ -185,7 +188,13 @@ export async function dispatchCapturedChatSlashCommand(
     !getChatPendingInputs(host)?.page.items.some((input) => input.runId === pendingRunId)
   ) {
     const message = buildLocalUserMessage(
-      { text: args, attachments, runId: pendingRunId, createdAt: Date.now() },
+      {
+        text: args,
+        attachments,
+        runId: pendingRunId,
+        pending: { id: pendingRunId, state: "sending" },
+        createdAt: Date.now(),
+      },
       "available",
     );
     if (message) {

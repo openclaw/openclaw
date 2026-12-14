@@ -33,6 +33,7 @@ import {
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
 
@@ -545,7 +546,7 @@ function retirePendingUserEntries(
         entry.pending &&
         entry.identity?.role === "user" &&
         !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) &&
-        entry.identity.id === null &&
+        (entry.identity.id === null || isPendingSendMessage(entry.message)) &&
         entry.identity.sequence === null &&
         acceptedRunIds.has(entry.pendingRunId ?? "")
       ),

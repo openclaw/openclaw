@@ -64,11 +64,9 @@ suite.define(() => {
       await gateway.resolveDeferred("chat.send", { runId: requestRunId, status: "started" });
       if (command === "steer") {
         const correction = page.getByText(message, { exact: true });
-        await correction
-          .or(page.getByText("Steering…", { exact: true }))
-          .first()
-          .waitFor();
-        expect(await correction.count()).toBe(1);
+        await correction.waitFor();
+        const status = page.locator(".chat-group.user", { has: correction }).getByRole("status");
+        await expect.poll(() => status.allTextContents()).toEqual(["Sending…"]);
         await gateway.setMethodResponse("chat.history", {
           ...history,
           messages: history.historyMessages,
@@ -93,7 +91,7 @@ suite.define(() => {
           reason: "agent.input.steering",
           updatedAt: Date.now(),
         });
-        await page.getByText(requested, { exact: true }).waitFor();
+        await expect.poll(() => status.allTextContents()).toEqual([requested]);
         expect(await correction.count()).toBe(1);
         expect(await page.getByText("Steering…", { exact: true }).count()).toBe(0);
       }
