@@ -525,7 +525,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       });
       const capturedHistory =
         isGroup && historyKey && historyLimit > 0
-          ? [...(groupHistories.get(historyKey) ?? [])]
+          ? channelHistory.capture({ historyKey, limit: historyLimit })
           : [];
       const combinedBody =
         isGroup && historyKey

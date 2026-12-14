@@ -74,9 +74,9 @@ describe("createChannelHistoryWindow", () => {
     record("first");
     history.clear({ ...options, capturedEntries: [] });
     expect(read()).toEqual(["first"]);
-    const first = [...historyMap.get("room")!];
+    const first = history.capture(options);
     record("second");
-    const overlapping = [...historyMap.get("room")!];
+    const overlapping = history.capture(options);
     record("fresh");
     history.clear({ ...options, capturedEntries: first });
     expect(read()).toEqual(["second", "fresh"]);

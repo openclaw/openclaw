@@ -817,7 +817,10 @@ export async function buildIMessageInboundContext(params: {
 
   const capturedHistory =
     decision.isGroup && decision.historyKey && params.historyLimit > 0
-      ? [...(params.groupHistories.get(decision.historyKey) ?? [])]
+      ? createChannelHistoryWindow({ historyMap: params.groupHistories }).capture({
+          historyKey: decision.historyKey,
+          limit: params.historyLimit,
+        })
       : [];
   let combinedBody = body;
   if (!decision.isGroup && params.dmHistory?.body) {

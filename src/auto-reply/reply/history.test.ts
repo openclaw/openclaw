@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   buildChannelPendingHistoryContext,
+  captureChannelHistoryEntries,
   clearChannelHistoryIfEnabled,
   normalizeHistoryMediaEntries,
   recordPendingHistoryEntryWithMedia,
@@ -140,7 +141,11 @@ describe("history media recording", () => {
         entry: original,
         media: () => media.promise,
       });
-      let capturedEntries = [...historyMap.get("room")!];
+      let capturedEntries = captureChannelHistoryEntries({
+        historyMap,
+        historyKey: "room",
+        limit: 5,
+      });
       const fresh = { sender: "Bob", body: "fresh" };
       historyMap.get("room")!.push(fresh);
       const clear = () =>
@@ -152,13 +157,64 @@ describe("history media recording", () => {
       await pending;
       if (timing !== "before") {
         if (timing === "after recapture") {
-          capturedEntries = historyMap.get("room")!.slice(0, 1);
+          capturedEntries = captureChannelHistoryEntries({
+            historyMap,
+            historyKey: "room",
+            limit: 5,
+          }).slice(0, 1);
         }
         expect(historyMap.get("room")![0]?.media).toHaveLength(1);
         clear();
       }
       expect(historyMap.get("room")).toEqual([fresh]);
       expect(original).toEqual(entry);
+    },
+  );
+
+  it.each([
+    { timing: "before enrichment", evict: false },
+    { timing: "after enrichment", evict: false },
+    { timing: "before enrichment and reuse", evict: false },
+    { timing: "before enrichment and eviction", evict: true },
+  ])(
+    "keeps later recordings of a reused entry when captured $timing",
+    async ({ timing, evict }) => {
+      const historyMap = new Map<string, HistoryEntry[]>();
+      const original = { sender: "Alice", body: "first" };
+      const options = { historyMap, historyKey: "room", limit: evict ? 1 : 5 };
+      const media = createDeferred<HistoryEntry["media"]>();
+      const pending = recordPendingHistoryEntryWithMedia({
+        ...options,
+        entry: original,
+        media: () => media.promise,
+      });
+      let capturedEntries = captureChannelHistoryEntries(options);
+      const settleFirstAfterReuse = evict || timing === "before enrichment and reuse";
+      if (!settleFirstAfterReuse) {
+        media.resolve([{ path: "/tmp/first.png", kind: "image" }]);
+        await pending;
+      }
+      if (timing === "after enrichment") {
+        capturedEntries = captureChannelHistoryEntries(options);
+      }
+      original.body = "fresh";
+      await recordPendingHistoryEntryWithMedia({
+        ...options,
+        entry: original,
+        media: async () => (evict ? [] : [{ path: "/tmp/fresh.png", kind: "image" }]),
+      });
+      if (settleFirstAfterReuse) {
+        media.resolve([{ path: "/tmp/first.png", kind: "image" }]);
+        await pending;
+      }
+      clearChannelHistoryIfEnabled({ ...options, capturedEntries });
+      expect(historyMap.get("room")).toEqual([
+        expect.objectContaining({ sender: "Alice", body: "fresh" }),
+      ]);
+      expect(historyMap.get("room")![0]?.media?.map((item) => item.path)).toEqual(
+        evict ? undefined : ["/tmp/fresh.png"],
+      );
+      expect(original).toEqual({ sender: "Alice", body: "fresh" });
     },
   );
 });

@@ -42,8 +42,7 @@ export async function resolveSignalGroupHistoryContext(params: {
 }) {
   const { deps, entry, groupId, fromLabel, envelopeOptions } = params;
   const history = createChannelHistoryWindow({ historyMap: deps.groupHistories });
-  const capturedHistory =
-    deps.historyLimit > 0 ? [...(deps.groupHistories.get(groupId) ?? [])] : [];
+  const capturedHistory = history.capture({ historyKey: groupId, limit: deps.historyLimit });
   const body = history.buildPendingContext({
     historyKey: groupId,
     limit: deps.historyLimit,
@@ -65,7 +64,12 @@ export async function resolveSignalGroupHistoryContext(params: {
     historyKey: groupId,
     limit: deps.historyLimit,
   });
-  const images = await fetchSignalHistoryImages(deps, entry, groupId, capturedHistory);
+  const images = await fetchSignalHistoryImages(
+    deps,
+    entry,
+    groupId,
+    capturedHistory.map((recording) => recording.entry),
+  );
   return { body, inboundHistory, capturedHistory, media: [...(entry.media ?? []), ...images] };
 }
 

@@ -343,7 +343,12 @@ describe("channel turn finalize", () => {
     "keeps fresh history for the next context after %s",
     async (outcome) => {
       const history = pendingHistory();
-      const capturedEntries = [...history.historyMap.get("room")!];
+      const capturedEntries = createChannelHistoryWindow({
+        historyMap: history.historyMap,
+      }).capture({
+        historyKey: "room",
+        limit: 50,
+      });
       const entered = createDeferred();
       const release = createDeferred();
       const error = new Error(outcome);

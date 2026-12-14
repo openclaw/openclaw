@@ -892,7 +892,12 @@ export async function handleFeishuMessage(params: {
     let combinedBody = body;
     const historyKey = groupHistoryKey;
     const capturedHistory =
-      isGroup && historyKey && historyLimit > 0 ? [...(chatHistories?.get(historyKey) ?? [])] : [];
+      isGroup && historyKey && chatHistories
+        ? createChannelHistoryWindow({ historyMap: chatHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
 
     if (isGroup && historyKey && chatHistories) {
       const channelHistory = createChannelHistoryWindow({ historyMap: chatHistories });

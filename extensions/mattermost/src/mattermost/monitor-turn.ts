@@ -13,6 +13,7 @@ import {
   listMessageReceiptPlatformIds,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
+import type { HistoryEntryRecording } from "openclaw/plugin-sdk/reply-history";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import type { MattermostPost } from "./client.js";
 import { createMattermostDraftStream } from "./draft-stream.js";
@@ -43,7 +44,7 @@ type MattermostInboundTurnParams = {
   historyKey: string | null;
   historyLimit: number;
   channelHistories: Map<string, HistoryEntry[]>;
-  capturedHistory: readonly HistoryEntry[];
+  capturedHistory: readonly HistoryEntryRecording[];
   pinnedMainDmOwner: string | null;
   botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;

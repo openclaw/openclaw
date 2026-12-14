@@ -3,6 +3,10 @@ import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-i
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  createChannelHistoryWindow,
+  type HistoryEntryRecording,
+} from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
 import {
@@ -31,7 +35,10 @@ export async function recoverDiscordChannelHistory(params: {
   isCurrent: () => boolean;
   mode: ContextVisibilityMode;
   isSenderAllowed: Parameters<typeof filterDiscordHistoryEntriesForContext>[0]["isSenderAllowed"];
-}): Promise<{ entries: DiscordHistoryEntry[]; capturedEntries: DiscordHistoryEntry[] }> {
+}): Promise<{
+  entries: DiscordHistoryEntry[];
+  capturedEntries: HistoryEntryRecording<DiscordHistoryEntry>[];
+}> {
   const { ctx, isCurrent } = params;
   if (ctx.historyLimit <= 0 || !isCurrent()) {
     return { entries: [], capturedEntries: [] };
@@ -45,7 +52,9 @@ export async function recoverDiscordChannelHistory(params: {
   const triggerTimestamp = parseDateStringTimestampMs(ctx.message.timestamp);
   const guildId = ctx.data.guild?.id ?? ctx.data.guild_id;
   const cachedMedia = new Map(
-    (ctx.guildHistories.get(ctx.messageChannelId) ?? []).map((entry) => [entry.messageId, entry]),
+    createChannelHistoryWindow({ historyMap: ctx.guildHistories })
+      .capture({ historyKey: ctx.messageChannelId, limit: ctx.historyLimit })
+      .map((recording) => [recording.entry.messageId, { entry: recording.entry, recording }]),
   );
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
   const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
@@ -147,7 +156,7 @@ export async function recoverDiscordChannelHistory(params: {
           memberRoleIds: member?.roles ?? [],
         });
         const mediaIds = resolveDiscordHistoryMediaIds(message);
-        const cached = cachedMedia.get(row.id);
+        const cached = cachedMedia.get(row.id)?.entry;
         const media =
           mediaIds.length > 0 &&
           cached?.mediaIds?.length === mediaIds.length &&
@@ -192,7 +201,7 @@ export async function recoverDiscordChannelHistory(params: {
       entries: selectedEntries,
       capturedEntries: selectedEntries.flatMap((entry) => {
         const cached = cachedMedia.get(entry.messageId);
-        return cached ? [cached] : [];
+        return cached ? [cached.recording] : [];
       }),
     };
   } catch (error) {

@@ -1,5 +1,5 @@
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
-import type { HistoryEntry, HistoryMediaEntry } from "./history.types.js";
+import type { HistoryEntry, HistoryEntryRecording, HistoryMediaEntry } from "./history.types.js";
 
 export const HISTORY_CONTEXT_MARKER = "[Chat messages since your last reply - for context]";
 export const RECENT_HISTORY_CONTEXT_MARKER = "[Recent chat messages - for context]";
@@ -44,10 +44,13 @@ export function recordChannelHistoryEntryIfEnabled<T extends HistoryEntry>(param
     return [];
   }
   const history = historyMap.get(historyKey) ?? [];
+  const recordings = historyRecordings.has(history) ? getHistoryRecordings(history) : undefined;
   history.push(entry);
+  recordings?.push({ entry });
   const overflowCount = history.length - params.limit;
   if (overflowCount > 0) {
     history.splice(0, overflowCount);
+    recordings?.splice(0, overflowCount);
   }
   historyMap.delete(historyKey);
   historyMap.set(historyKey, history);
@@ -64,7 +67,39 @@ export const recordPendingHistoryEntryIfEnabled = recordChannelHistoryEntryIfEna
 type MaybePromise<T> = T | Promise<T>;
 
 const DEFAULT_HISTORY_MEDIA_LIMIT = 4;
-const historyEntrySources = new WeakMap<HistoryEntry, HistoryEntry>();
+const historyRecordings = new WeakMap<HistoryEntry[], { entry: HistoryEntry }[]>();
+
+function getHistoryRecordings<T extends HistoryEntry>(history: T[]): { entry: T }[] {
+  const previous = historyRecordings.get(history) as { entry: T }[] | undefined;
+  if (
+    previous?.length === history.length &&
+    previous.every((recording, index) => recording.entry === history[index])
+  ) {
+    return previous;
+  }
+  const available = new Map<T, { entry: T }[]>();
+  for (let index = (previous?.length ?? 0) - 1; index >= 0; index--) {
+    const recording = previous![index]!;
+    const matches = available.get(recording.entry) ?? [];
+    matches.push(recording);
+    available.set(recording.entry, matches);
+  }
+  const recordings = history.map((entry) => available.get(entry)?.pop() ?? { entry });
+  historyRecordings.set(history, recordings);
+  return recordings;
+}
+
+export function captureChannelHistoryEntries<T extends HistoryEntry>(params: {
+  historyMap: Map<string, T[]>;
+  historyKey: string;
+  limit: number;
+}): HistoryEntryRecording<T>[] {
+  if (!(params.limit > 0)) {
+    return [];
+  }
+  const history = params.historyMap.get(params.historyKey);
+  return history ? getHistoryRecordings(history).slice() : [];
+}
 
 function isLocalHistoryMediaPath(path: string): boolean {
   return /^[a-z]:[\\/]/i.test(path) || !/^[a-z][a-z0-9+.-]*:/i.test(path);
@@ -133,11 +168,9 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
   if (params.shouldRecord && !params.shouldRecord()) {
     return [];
   }
-  const recordedEntry = params.entry;
   const history =
-    typeof params.media === "function"
-      ? recordChannelHistoryEntryIfEnabled(params)
-      : undefined;
+    typeof params.media === "function" ? recordChannelHistoryEntryIfEnabled(params) : undefined;
+  const recording = history ? getHistoryRecordings(history).at(-1) : undefined;
   const resolvedMedia = typeof params.media === "function" ? await params.media() : params.media;
   if (params.shouldRecord && !params.shouldRecord()) {
     return history ?? [];
@@ -149,10 +182,11 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
   });
   if (history) {
     const currentHistory = params.historyMap.get(params.historyKey);
-    const entryIndex = currentHistory?.indexOf(recordedEntry) ?? -1;
-    if (media.length > 0 && currentHistory && entryIndex >= 0) {
-      const enrichedEntry = { ...recordedEntry, media };
-      historyEntrySources.set(enrichedEntry, historyEntrySources.get(recordedEntry) ?? recordedEntry);
+    const entryIndex =
+      currentHistory && recording ? getHistoryRecordings(currentHistory).indexOf(recording) : -1;
+    if (media.length > 0 && currentHistory && recording && entryIndex >= 0) {
+      const enrichedEntry = { ...recording.entry, media };
+      recording.entry = enrichedEntry;
       currentHistory[entryIndex] = enrichedEntry;
     }
     return history;
@@ -263,7 +297,7 @@ export function clearChannelHistoryIfEnabled(params: {
   historyMap: Map<string, HistoryEntry[]>;
   historyKey: string;
   limit: number;
-  capturedEntries?: readonly HistoryEntry[];
+  capturedEntries?: readonly HistoryEntryRecording[];
 }): void {
   if (!(params.limit > 0)) {
     return;
@@ -276,14 +310,11 @@ export function clearChannelHistoryIfEnabled(params: {
   if (!params.capturedEntries.length || !history?.length) {
     return;
   }
-  const captured = new Set<HistoryEntry>();
-  for (const entry of params.capturedEntries) {
-    captured.add(historyEntrySources.get(entry) ?? entry);
-  }
-  params.historyMap.set(
-    params.historyKey,
-    history.filter((entry) => !captured.has(historyEntrySources.get(entry) ?? entry)),
-  );
+  const captured = new Set(params.capturedEntries);
+  const remaining = getHistoryRecordings(history).filter((recording) => !captured.has(recording));
+  const remainingHistory = remaining.map((recording) => recording.entry);
+  historyRecordings.set(remainingHistory, remaining);
+  params.historyMap.set(params.historyKey, remainingHistory);
 }
 
 /**

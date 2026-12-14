@@ -1,4 +1,8 @@
-export type { HistoryEntry, HistoryMediaEntry } from "../auto-reply/reply/history.types.js";
+export type {
+  HistoryEntry,
+  HistoryEntryRecording,
+  HistoryMediaEntry,
+} from "../auto-reply/reply/history.types.js";
 export {
   createChannelHistoryWindow,
   type ChannelHistoryWindow,

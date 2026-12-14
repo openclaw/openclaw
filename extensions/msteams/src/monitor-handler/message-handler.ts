@@ -376,7 +376,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const historyKey = isRoomish ? facts.historyKey : undefined;
     const capturedHistory =
       isRoomish && historyKey && historyLimit > 0
-        ? [...(conversationHistories.get(historyKey) ?? [])]
+        ? createChannelHistoryWindow({ historyMap: conversationHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
         : [];
     if (isRoomish && historyKey) {
       const channelHistory = createChannelHistoryWindow({ historyMap: conversationHistories });

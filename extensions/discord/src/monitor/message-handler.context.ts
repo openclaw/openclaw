@@ -16,6 +16,7 @@ import {
   buildInboundHistoryFromEntries,
   createChannelHistoryWindow,
   normalizeHistoryMediaEntries,
+  type HistoryEntryRecording,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
@@ -202,7 +203,7 @@ export async function buildDiscordMessageProcessContext(params: {
   const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
-  let capturedHistory: DiscordHistoryEntry[] = [];
+  let capturedHistory: HistoryEntryRecording<DiscordHistoryEntry>[] = [];
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
@@ -248,7 +249,10 @@ export async function buildDiscordMessageProcessContext(params: {
           mode: contextVisibilityMode,
           isSenderAllowed: isSupplementalContextSenderAllowed,
         }).slice(-historyLimit);
-        capturedHistory = visibleChannelHistory;
+        const selectedHistory = new Set(visibleChannelHistory);
+        capturedHistory = channelHistory
+          .capture({ historyKey: messageChannelId, limit: historyLimit })
+          .filter((recording) => selectedHistory.has(recording.entry));
       }
       if (!isHistoryCurrent()) {
         return null;
@@ -594,7 +598,9 @@ export async function buildDiscordMessageProcessContext(params: {
       limit: historyLimit,
       entry: roomEventEntry,
     });
-    capturedHistory.push(roomEventEntry);
+    capturedHistory.push(
+      ...channelHistory.capture({ historyKey: messageChannelId, limit: historyLimit }).slice(-1),
+    );
   }
 
   return {
