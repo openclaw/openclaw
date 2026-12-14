@@ -110,7 +110,7 @@ private actor VoiceWakeCommandBarrier {
         #expect(manager.statusText == "Voice Wake isn’t supported on Simulator")
     }
 
-    @Test @MainActor func `a sent command is not sent again within one recognition generation`() async throws {
+    @Test @MainActor func `command deduplication belongs to one recognition generation`() async throws {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         defer { manager.stop() }
         manager.triggerWords = ["openclaw"]
@@ -189,6 +189,8 @@ private actor VoiceWakeCommandBarrier {
             "/ Claude / what time is it",
             "/ Hey, computer / ask Claude to summarize my mail",
             "/ Clyde / ~Claude play music",
+            "/ Claude what / ~what's the time",
+            "/ claude / ~Claude set a timer",
             "/ Claude.",
             "/ / / what is the weather",
             "/ Claude.",
@@ -197,9 +199,13 @@ private actor VoiceWakeCommandBarrier {
             speech.say(script)
             try await Task.sleep(for: .milliseconds(50))
         }
+        speech.revise(["Claude"])
+        speech.say("/ / what is the date")
+        try await Task.sleep(for: .milliseconds(50))
 
         #expect(deliveries == [
-            "what time is it", "what time is it", "ask Claude to summarize my mail", "what is the weather",
+            "what time is it", "what time is it", "ask Claude to summarize my mail", "set a timer",
+            "what is the weather", "what is the date",
         ])
         #expect(manager._test_recognitionGeneration() == generation)
     }
@@ -228,10 +234,19 @@ private actor VoiceWakeCommandBarrier {
         speech.revise(["Claude"])
         speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
         try await Task.sleep(for: .milliseconds(50))
-        speech.revise(["Claude", "turn", "the", "lights", "off"], gap: 0.5)
-        try await Task.sleep(for: .milliseconds(50))
+        for words in [
+            ["Claude", "turn", "the", "lights", "off"],
+            ["Claude,", "turn", "the", "lights", "off."],
+            ["Claude", "play"],
+            ["Claude", "play", "music"],
+        ] {
+            speech.revise(words, gap: 0.5)
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
-        #expect(deliveries == ["turn on the lights", "play music", "what time is it", "turn the lights off"])
+        #expect(deliveries == [
+            "turn on the lights", "play music", "what time is it", "turn the lights off", "play", "play music",
+        ])
     }
 
     @Test @MainActor func `the pause check leaves the command to a timed result that is still coming`() async throws {
@@ -241,18 +256,21 @@ private actor VoiceWakeCommandBarrier {
         var deliveries: [String] = []
         manager.configure { deliveries.append($0) }
 
-        for (restart, wait, gap) in [(true, 50, 0.3), (false, 800, 0.5), (true, 50, 0.3), (false, 50, 0.5)] {
+        let runs: [(Bool, Int, Double?)] = [
+            (true, 50, 0.3), (false, 800, 0.5), (true, 50, 0.3), (false, 50, 0.5), (false, 800, nil), (true, 50, nil),
+        ]
+        for (restart, wait, gap) in runs {
             if restart { manager.stop() }
             manager.isEnabled = true
             manager.isListening = true
             let speech = SpokenPartials(manager)
             speech.say("Claude / what time is it")
             try await Task.sleep(for: .milliseconds(wait))
-            speech.revise(["Claude", "what", "time", "is", "it"], gap: gap)
+            if let gap { speech.revise(["Claude", "what", "time", "is", "it"], gap: gap) }
         }
         try await Task.sleep(for: .milliseconds(50))
 
-        #expect(deliveries == ["what time is it", "what time is it"])
+        #expect(deliveries == Array(repeating: "what time is it", count: 4))
         #expect(manager.statusText == "Listening")
     }
 

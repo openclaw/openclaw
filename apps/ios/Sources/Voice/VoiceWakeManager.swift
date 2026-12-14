@@ -40,9 +40,9 @@ final class VoiceWakeManager {
     private var isStarting: Bool = false
     private var audioSessionIsActive = false
 
-    private var recentWords: [(text: String, arrival: TimeInterval)] = []
+    private var lastDispatched: (generation: UInt64, command: String)?
+    private var recentWords: [(text: String, slotArrival: TimeInterval, textArrival: TimeInterval)] = []
     private var sentSegmentCount = 0
-    private var lastResultTimed = false
     private var recognitionOmitsTimings = false
     private var onCommand: (@MainActor @Sendable (String) async throws -> Void)?
     private var userDefaultsObserver: NSObjectProtocol?
@@ -282,7 +282,6 @@ final class VoiceWakeManager {
         self.recognitionGeneration &+= 1
         self.recentWords = []
         self.sentSegmentCount = 0
-        self.lastResultTimed = false
     }
 
     private func tearDownRecognitionPipeline() {
@@ -352,46 +351,64 @@ final class VoiceWakeManager {
 
         guard let transcript else { return }
         self.pauseCheckTask?.cancel()
-        let timed = segments.contains { $0.start > 0 || $0.duration > 0 }
-        var kept = zip(segments, self.recentWords).prefix { $0.text == $1.text }.count
-        if self.lastResultTimed, !timed || kept < self.sentSegmentCount {
-            kept = 0
-        }
-        self.lastResultTimed = timed
-        self.recognitionOmitsTimings = self.recognitionOmitsTimings && !timed
-        self.sentSegmentCount = min(self.sentSegmentCount, kept)
-        self.recentWords = Array(self.recentWords.prefix(kept)) +
-            segments.dropFirst(kept).map { (text: $0.text, arrival: arrival) }
-        let unsent = Array(segments.dropFirst(self.sentSegmentCount))
-        if let cmd = WakeWordGate.match(
-            transcript: transcript,
-            segments: unsent,
-            config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
-        {
-            self.sentSegmentCount = segments.count
-            self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
-        } else if !timed, !unsent.isEmpty {
+        if segments.allSatisfy({ $0.start == 0 && $0.duration == 0 }) {
             self.schedulePauseCheck(
                 transcript: transcript,
                 segments: segments,
+                arrival: arrival,
                 recognitionGeneration: recognitionGeneration)
+            return
         }
+        self.recognitionOmitsTimings = false
+        self.recentWords = []
+        self.sentSegmentCount = 0
+        guard let cmd = WakeWordGate.match(
+            transcript: transcript,
+            segments: segments,
+            config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
+        else { return }
+
+        if self.lastDispatched?.generation == recognitionGeneration,
+           self.lastDispatched?.command == cmd { return }
+        self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
+    }
+
+    private static func spokenWord(_ text: String) -> String {
+        text.trimmingCharacters(in: .punctuationCharacters).lowercased()
     }
 
     private func schedulePauseCheck(
         transcript: String,
         segments: [WakeWordSegment],
+        arrival: TimeInterval,
         recognitionGeneration: UInt64)
     {
-        let arrivals = self.recentWords.map(\.arrival)
+        var kept = zip(segments, self.recentWords).prefix { Self.spokenWord($0.text) == Self.spokenWord($1.text) }
+            .count
+        if kept < self.sentSegmentCount {
+            kept = 0
+            self.recentWords = []
+            self.sentSegmentCount = 0
+        }
+        let slots = self.recentWords.map(\.slotArrival)
+        self.recentWords = Array(self.recentWords.prefix(kept)) +
+            segments.enumerated().dropFirst(kept).map { index, segment in
+                (text: segment.text, slotArrival: index < slots.count ? slots[index] : arrival, textArrival: arrival)
+            }
+        guard segments.count > self.sentSegmentCount else { return }
+        let words = self.recentWords
         let wait = self.recognitionOmitsTimings ? self.silenceWindow : self.silenceWindow + self.timedResultGrace
         self.pauseCheckTask = Task { @MainActor [weak self] in
             guard let self else { return }
             try? await Task.sleep(for: .seconds(wait))
             guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
             self.recognitionOmitsTimings = true
-            let unsent = zip(segments, arrivals).dropFirst(self.sentSegmentCount).map { segment, arrival in
-                WakeWordSegment(text: segment.text, start: arrival, duration: 0, range: segment.range)
+            let unsent = zip(segments, words).dropFirst(self.sentSegmentCount).map { segment, word in
+                WakeWordSegment(
+                    text: segment.text,
+                    start: word.slotArrival,
+                    duration: word.textArrival - word.slotArrival,
+                    range: segment.range)
             }
             guard let match = WakeWordGate.match(
                 transcript: transcript,
@@ -407,6 +424,7 @@ final class VoiceWakeManager {
     }
 
     private func dispatch(_ cmd: String, recognitionGeneration: UInt64) {
+        self.lastDispatched = (recognitionGeneration, cmd)
         self.lastTriggeredCommand = cmd
         self.statusText = String(localized: "Triggered")
 
