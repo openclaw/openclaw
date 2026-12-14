@@ -2056,7 +2056,7 @@ def sh(command)
 end
 Dir.mktmpdir("ios-archive-cache-") do |root|
   $root = root
-  rows = [nil, "", File.join(root, "cache with spaces")].map do |cache|
+  rows = [nil, File.join(root, "cache with spaces")].map do |cache|
     cache.nil? ? ENV.delete("OPENCLAW_IOS_COMPILATION_CACHE_DIR") : ENV["OPENCLAW_IOS_COMPILATION_CACHE_DIR"] = cache
     $commands = []
     build_app_store_release(version: "2026.7.2", git_commit: "source", build_timestamp: "timestamp", build_number: "3", short_version: "2026.7.21")

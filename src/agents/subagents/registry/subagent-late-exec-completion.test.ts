@@ -5,7 +5,11 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  withinTest,
+  withTestTimeout,
+} from "../../../../test/helpers/promise.js";
 import {
   captureCompletedLateExecResult,
   runAgentTurnWithOutcome,
@@ -18,6 +22,7 @@ import {
   updateSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
@@ -42,7 +47,8 @@ import { adoptSessionControllerSource } from "../../../sessions/session-controll
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
-import { ensureGatewayOwnerProfile } from "../../../state/user-profiles.js";
+import { setUserProfileRole } from "../../../state/user-profile-writes.worker.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../../state/user-profiles.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import * as output from "../announce/subagent-announce-output.js";
 import * as announceRuntime from "../announce/subagent-announce.runtime.js";
@@ -73,15 +79,34 @@ describe("late command completion", () => {
   ): command is { type: "subagents.persistChanges"; input: SubagentRegistryWrite } =>
     command.type === "subagents.persistChanges";
 
-  async function setup(consumed = true) {
-    const person = ensureGatewayOwnerProfile("Synthetic late-result requester");
+  async function setup(consumed = true, roleBound = false) {
+    const person = roleBound
+      ? ensureProfileForEmail("late-result-role@example.test")
+      : ensureGatewayOwnerProfile("Synthetic late-result requester");
+    const config: OpenClawConfig = roleBound
+      ? {
+          gateway: {
+            roles: {
+              default: "reader",
+              definitions: {
+                writer: { scopes: ["operator.write"], agents: "*", sessions: { others: "none" } },
+                reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+              },
+            },
+          },
+        }
+      : {};
+    if (roleBound) {
+      setUserProfileRole(person.id, "writer");
+    }
     const context = createContext();
     context.resolveGatewayContext = () => context;
     const requester = await createOperatorRecoveryFixture({
       stateDir: fixture.stateDir,
       profileId: person.id,
       context,
-      config: {},
+      config,
+      scopes: roleBound ? ["operator.write"] : ["operator.admin"],
       device: pairedOperator(),
     });
     await updateSessionEntry(requester.target, () => ({ updatedAt: Date.now() }));
@@ -397,66 +422,87 @@ describe("late command completion", () => {
     },
   );
 
-  it("keeps a correction through policy outage but retires a removed channel owner", async () => {
-    const f = await setup();
-    const sender = { channelId: "discord", accountId: "default", senderId: "123456789012345678" };
-    const config = { commands: { ownerAllowFrom: [`discord:${sender.senderId}`] } };
-    f.requester.setConfig(config);
-    const principal = expectDefined(
-      decideChannelOwnerPrincipal(config, sender),
-      "listed channel owner",
-    );
-    const original = captureChannelOperatorRunAuthority({
-      ...principal,
-      getRuntimeConfig: f.context.getRuntimeConfig,
-    });
-    const source = expectDefined(
-      captureQueuedOperatorRecoverySource(original),
-      "saved owner source",
-    );
-    expect(source.kind).toBe("channel-owner");
-    const accepted = await recovery.restoreGatewayQueuedOperatorRecovery({
-      source,
-      context: f.context,
-      assertCurrent() {},
-    });
-    accepted.release();
-    await addSubagentRunForTests({ ...f.current(), requesterOperatorSource: source });
-    await f.bind("C1");
-    await f.childState("C1", "done");
-    vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
-      text: "Confirmed task result",
-      turnTainted: true,
-    });
-    const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
-    await f.finish("C1");
-    const getConfig = f.context.getRuntimeConfig;
-    let unavailable = true;
-    f.context.getRuntimeConfig = () => {
-      if (unavailable) {
-        throw new GatewayOperatorAccessUnavailableError();
+  it.each(["owner-removed", "role-denies"] as const)(
+    "keeps a correction through policy outage but retires %s",
+    async (refusal) => {
+      const f = await setup(true, refusal === "role-denies");
+      let source = f.run.requesterOperatorSource;
+      let removeAccess = () => {
+        setUserProfileRole(f.person.id, "reader");
+      };
+      let restoreAccess = () => {
+        setUserProfileRole(f.person.id, "writer");
+      };
+      if (refusal === "owner-removed") {
+        const sender = {
+          channelId: "discord",
+          accountId: "default",
+          senderId: "123456789012345678",
+        };
+        const config = { commands: { ownerAllowFrom: [`discord:${sender.senderId}`] } };
+        f.requester.setConfig(config);
+        const principal = expectDefined(
+          decideChannelOwnerPrincipal(config, sender),
+          "listed channel owner",
+        );
+        const original = captureChannelOperatorRunAuthority({
+          ...principal,
+          getRuntimeConfig: f.context.getRuntimeConfig,
+        });
+        source = expectDefined(captureQueuedOperatorRecoverySource(original), "saved owner source");
+        expect(source.kind).toBe("channel-owner");
+        removeAccess = () => {
+          f.requester.setConfig({ commands: { ownerAllowFrom: [] } });
+        };
+        restoreAccess = () => {
+          f.requester.setConfig(config);
+        };
       }
-      return getConfig();
-    };
-    await f.deliver();
-    expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Confirmed task result");
-    expect(f.persisted().lateExecCompletion?.settled).not.toBe(true);
-    expect(dispatch).not.toHaveBeenCalled();
-    unavailable = false;
-    f.requester.setConfig({ commands: { ownerAllowFrom: [] } });
-    await expect(
-      recovery.restoreGatewayQueuedOperatorRecovery({
+      const accepted = await recovery.restoreGatewayQueuedOperatorRecovery({
         source,
         context: f.context,
         assertCurrent() {},
-      }),
-    ).rejects.toMatchObject({ refusal: "owner-removed" });
-    await f.deliver();
-    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(f.persisted().execution).toEqual(f.original.execution);
-    expect(f.persisted().delivery).toEqual(f.original.delivery);
-  });
+      });
+      accepted.release();
+      await addSubagentRunForTests({ ...f.current(), requesterOperatorSource: source });
+      await f.bind("C1");
+      await f.childState("C1", "done");
+      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
+        text: "Confirmed task result",
+        turnTainted: true,
+      });
+      const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
+      await f.finish("C1");
+      const getConfig = f.context.getRuntimeConfig;
+      let unavailable = true;
+      f.context.getRuntimeConfig = () => {
+        if (unavailable) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        return getConfig();
+      };
+      await f.deliver();
+      expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Confirmed task result");
+      expect(f.persisted().lateExecCompletion?.settled).not.toBe(true);
+      expect(dispatch).not.toHaveBeenCalled();
+      unavailable = false;
+      removeAccess();
+      await expect(
+        recovery.restoreGatewayQueuedOperatorRecovery({
+          source,
+          context: f.context,
+          assertCurrent() {},
+        }),
+      ).rejects.toMatchObject({ refusal });
+      await f.deliver();
+      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+      restoreAccess();
+      await f.deliver();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(f.persisted().execution).toEqual(f.original.execution);
+      expect(f.persisted().delivery).toEqual(f.original.delivery);
+    },
+  );
 
   it("parent Stop retires a correction held by temporary admission failure", async () => {
     const f = await setup();
@@ -550,10 +596,22 @@ describe("late command completion", () => {
     },
   );
 
-  it.for(["retry", "unknown", "stop", "deadline"] as const)(
+  it.for([
+    "retry",
+    "unknown",
+    "stop",
+    "deadline",
+    "link-retry",
+    "link-unknown",
+    "link-unknown-deadline",
+  ] as const)(
     "owns first correction persistence through the execution runner (%s)",
     async (mode, { signal }) => {
       const f = await setup();
+      const expiresDuringReadback = mode === "link-unknown-deadline";
+      const linking = mode === "link-retry" || mode === "link-unknown" || expiresDuringReadback;
+      const unknown = mode === "unknown" || mode === "link-unknown" || expiresDuringReadback;
+      let readbackUnavailable = expiresDuringReadback;
       const target = {
         agentId: "main",
         storePath: f.requester.target.storePath,
@@ -579,7 +637,12 @@ describe("late command completion", () => {
         }
         const row = command.input.values.find(
           (value) =>
-            value.run_id === f.run.runId && value.payload_json.includes('"pendingMessage":'),
+            value.run_id === f.run.runId &&
+            (linking
+              ? rowToSubagentRunRecord(value)?.lateExecCompletion?.runId === "C1" &&
+                !rowToSubagentRunRecord(value)?.lateExecCompletion?.pendingMessage &&
+                !rowToSubagentRunRecord(value)?.lateExecCompletion?.settled
+              : value.payload_json.includes('"pendingMessage":')),
         );
         if (!row) {
           return false;
@@ -590,7 +653,7 @@ describe("late command completion", () => {
       };
       const persistence = await import("./subagent-registry-persistence.js");
       const restore = persistence.restoreSubagentRunsFromDisk;
-      if (mode === "unknown") {
+      if (unknown) {
         const runWorker = stateWorker.runOpenClawStateWorkerOperation;
         vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementation(
           (context, operation, options) =>
@@ -612,6 +675,9 @@ describe("late command completion", () => {
         vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
           retrying.resolve();
           await release.promise;
+          if (readbackUnavailable) {
+            throw new Error("Registry readback unavailable across the correction deadline");
+          }
           return restore(params);
         });
       } else {
@@ -732,11 +798,24 @@ describe("late command completion", () => {
             ),
             signal,
           );
+          if (linking) {
+            expect(execute).not.toHaveBeenCalled();
+          }
           expect(event.onTerminal).not.toHaveBeenCalled();
           expect(event.onFailed).not.toHaveBeenCalled();
+          if (expiresDuringReadback) {
+            const clock = vi
+              .spyOn(Date, "now")
+              .mockReturnValue(original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
+            restoreClock = () => clock.mockRestore();
+          }
         }
         release.resolve();
-        await expect(running).resolves.toBe(result);
+        await expect(
+          expiresDuringReadback
+            ? withTestTimeout(running, 3000, "Link reconciliation outlived its correction deadline")
+            : running,
+        ).resolves.toBe(result);
         expect(execute).toHaveBeenCalledOnce();
         expect(event.onFailed).not.toHaveBeenCalled();
         expect(event.onTerminal).toHaveBeenCalledWith(
@@ -749,18 +828,36 @@ describe("late command completion", () => {
         if (mode === "deadline") {
           await f.deliver();
         }
-        if (mode === "stop" || mode === "deadline") {
+        if (expiresDuringReadback) {
+          await expect(
+            persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "fenced" })),
+          ).rejects.toMatchObject({ outcome: "committed" });
+          readbackUnavailable = false;
+          await restore({ runs: subagentRuns });
+          const dispatch = vi
+            .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+            .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+          await f.deliver();
+          expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(payloads).toHaveLength(1);
+          await expect(
+            persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "reconciled" })),
+          ).resolves.toBe("reconciled");
+        } else if (mode === "stop" || mode === "deadline") {
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
           expect(payloads).toHaveLength(1);
         } else {
-          expect(payloads).toHaveLength(mode === "unknown" ? 1 : 2);
+          expect(payloads).toHaveLength(unknown ? 1 : 2);
           expect(payloads.every((value) => value === payloads[0])).toBe(true);
           expect(decoded[0]).toMatchObject({
-            lateExecCompletion: {
-              runId: "C1",
-              pendingMessage: expect.stringContaining(fullReport),
-              turnTainted: true,
-            },
+            lateExecCompletion: linking
+              ? { runId: "C1" }
+              : {
+                  runId: "C1",
+                  pendingMessage: expect.stringContaining(fullReport),
+                  turnTainted: true,
+                },
           });
           const frozen = f.persisted().lateExecCompletion;
           expect(frozen).toMatchObject({
@@ -785,10 +882,11 @@ describe("late command completion", () => {
         expect(f.persisted().execution).toEqual(original.execution);
         expect(f.persisted().delivery).toEqual(original.delivery);
       } finally {
+        readbackUnavailable = false;
         release.resolve();
         await Promise.allSettled([running]);
         restoreClock?.();
-        if (mode === "unknown") {
+        if (unknown) {
           await restore({ runs: subagentRuns });
         }
       }

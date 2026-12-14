@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
-import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../../src/shared/assistant-error-format.js";
 import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../helpers/promise.js";
 import {
@@ -320,7 +319,7 @@ describe("session input lifecycle", () => {
     },
   );
   it(
-    "fails an over-window turn once when its one compaction commits nothing",
+    "fails an oversized request once when compaction returns no valid checkpoint",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
@@ -346,7 +345,7 @@ describe("session input lifecycle", () => {
 
       expect(await session.wait(run.runId)).toMatchObject({
         status: "error",
-        error: CONTEXT_OVERFLOW_ERROR_MESSAGE,
+        error: expect.stringContaining("OpenClaw couldn't finish this reply."),
       });
       expect(session.chatStates(run.runId).filter((state) => state === "error")).toHaveLength(1);
       expect(gateway.model.summaryRequests - summaryRequests).toBe(4);

@@ -135,43 +135,126 @@ export async function bindLateExecCompletion(params: {
   if (!source || !permitsLateExecCompletion(source) || !source.childSessionIdentity?.sessionId) {
     return undefined;
   }
+  const context = captureOpenClawStateWorkerContext();
+  const startedLinkingAt = Date.now();
+  const linkExpired = () =>
+    Date.now() >=
+    (getCurrentSubagentRunOwner(subagentRuns, source)?.execution.endedAt ??
+      source.execution.endedAt ??
+      startedLinkingAt) +
+      SESSION_DELIVERY_DEADLINE_MS;
   let child: TranscriptLease | undefined;
   try {
-    child = await acquireTranscriptLease(params.child, {
-      sessionId: source.childSessionIdentity.sessionId,
-      lifecycleRevision: source.childSessionIdentity.lifecycleRevision,
-    });
-    const lease = child;
-    const bound = await updateLateExecCompletion(
-      source,
-      (current) => {
-        const correction = current.lateExecCompletion;
-        if (
-          correction?.pendingMessage ||
-          correction?.settled ||
-          [correction?.runId, ...(correction?.previousRunIds ?? [])].includes(
-            params.continuationRunId,
-          ) ||
-          !permitsLateExecCompletion(current)
-        ) {
-          return correction;
+    let bound: Awaited<ReturnType<typeof updateLateExecCompletion>>;
+    let reconcileLink = false;
+    let reportedLinkFailure = false;
+    for (;;) {
+      params.assertCurrent();
+      assertSubagentRegistryWriteSourceCurrent(context);
+      if (linkExpired()) {
+        return undefined;
+      }
+      let writing = false;
+      try {
+        if (reconcileLink) {
+          await restoreSubagentRunsFromDisk({
+            runs: subagentRuns,
+            context,
+            assertCurrent: () => {
+              params.assertCurrent();
+              assertSubagentRegistryWriteSourceCurrent(context);
+            },
+          });
+          reconcileLink = false;
         }
-        return {
-          runId: params.continuationRunId,
-          ...(correction
-            ? { previousRunIds: [...(correction.previousRunIds ?? []), correction.runId] }
-            : {}),
-        };
-      },
-      () => {
-        params.assertCurrent();
+        const current = getCurrentSubagentRunOwner(subagentRuns, source);
+        if (
+          !current ||
+          !permitsLateExecCompletion(current) ||
+          current.lateExecCompletion?.settled ||
+          Date.now() >=
+            (current.execution.endedAt ?? startedLinkingAt) + SESSION_DELIVERY_DEADLINE_MS
+        ) {
+          return undefined;
+        }
+        child ??= await acquireTranscriptLease(params.child, {
+          sessionId: source.childSessionIdentity.sessionId,
+          lifecycleRevision: source.childSessionIdentity.lifecycleRevision,
+        });
+        const lease = child;
         lease.assertCurrent();
-      },
-    );
+        params.assertCurrent();
+        if (linkExpired()) {
+          return undefined;
+        }
+        if (
+          current.lateExecCompletion &&
+          [
+            current.lateExecCompletion.runId,
+            ...(current.lateExecCompletion.previousRunIds ?? []),
+          ].includes(params.continuationRunId)
+        ) {
+          bound = current;
+          break;
+        }
+        writing = true;
+        bound = await updateLateExecCompletion(
+          source,
+          (entry) => {
+            const correction = entry.lateExecCompletion;
+            if (
+              correction?.pendingMessage ||
+              correction?.settled ||
+              [correction?.runId, ...(correction?.previousRunIds ?? [])].includes(
+                params.continuationRunId,
+              ) ||
+              !permitsLateExecCompletion(entry) ||
+              Date.now() >=
+                (entry.execution.endedAt ?? startedLinkingAt) + SESSION_DELIVERY_DEADLINE_MS
+            ) {
+              return correction;
+            }
+            return {
+              runId: params.continuationRunId,
+              ...(correction
+                ? { previousRunIds: [...(correction.previousRunIds ?? []), correction.runId] }
+                : {}),
+            };
+          },
+          () => {
+            params.assertCurrent();
+            assertSubagentRegistryWriteSourceCurrent(context);
+            lease.assertCurrent();
+          },
+        );
+        break;
+      } catch (error) {
+        params.assertCurrent();
+        assertSubagentRegistryWriteSourceCurrent(context);
+        if (
+          linkExpired() ||
+          isDefiniteRecoveryRefusal(error) ||
+          isSessionDeliveryGenerationRevokedError(error)
+        ) {
+          return undefined;
+        }
+        reconcileLink ||=
+          hasSqliteWorkerOutcomeUnknown(error) ||
+          (writing &&
+            !(error instanceof SubagentRegistryWriteError && error.outcome === "not-committed"));
+        if (!reportedLinkFailure) {
+          reportedLinkFailure = true;
+          subagentRegistryLog.warn("late task continuation link is pending; retaining admission", {
+            runId: source.runId,
+            error,
+          });
+        }
+      }
+      await delay(GATEWAY_ADMISSION_RETRY_DELAY_MS);
+    }
     if (!bound?.lateExecCompletion || bound.lateExecCompletion.settled) {
       return undefined;
     }
-    const context = captureOpenClawStateWorkerContext();
     const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
     return async () => {
       const deadline =
