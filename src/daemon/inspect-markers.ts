@@ -16,7 +16,7 @@ import {
 } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
-import { splitShellArgs } from "../utils/shell-argv.js";
+import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
@@ -43,14 +43,16 @@ function classifyGatewayCommand(
   environment?: unknown,
 ): "maintenance" | "unknown" | { marker: Marker | null } {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
+  let compound = false;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
     });
     const inner = command ? splitShellArgs(command) : null;
-    if (!inner) {
+    if (!command || !inner) {
       return "unknown";
     }
+    compound = hasTopLevelShellControlOperator(command);
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
     }
@@ -66,6 +68,12 @@ function classifyGatewayCommand(
   if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
     return "unknown";
   }
+  if (compound) {
+    return { marker: null };
+  }
+  if (isHelpOrVersionInvocation(argv)) {
+    return "maintenance";
+  }
   const subcommand = resolveGatewayCommandPath(argv)?.[1];
   const entry = args[entryIndex]!;
   const usesPath = entryIndex === 0 && !entry.includes("/") && process.platform !== "win32";
@@ -74,13 +82,7 @@ function classifyGatewayCommand(
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
       : entry;
   const marker = detectGatewayEntrypointMarker(script, environment);
-  if (
-    marker &&
-    (isHelpOrVersionInvocation(argv) || (subcommand !== undefined && subcommand !== "run"))
-  ) {
-    return "maintenance";
-  }
-  return { marker };
+  return marker && subcommand !== undefined && subcommand !== "run" ? "maintenance" : { marker };
 }
 
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {

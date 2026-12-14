@@ -317,7 +317,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
       legacyMetadata,
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
-  await writeCommand("help", "/opt/openclaw/bin/clawdbot gateway --help");
+  await writeCommand("help", "node ./gone/clawdbot/dist/entry.js gateway --help");
   await write(path.join(home, "current/openclaw/package.json"), "{");
   await writeCommand(
     "clawdbot-upgraded",
@@ -551,7 +551,7 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   for (const [label, args] of [
     [
       "org.example.shell",
-      ["/bin/sh", "-c", "NODE_ENV=production exec /usr/bin/openclaw --profile rescue gateway run"],
+      ["/bin/sh", "-c", "clawdbot gateway run || exec openclaw --profile rescue gateway run"],
     ],
     [
       "org.example.env",
