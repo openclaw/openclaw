@@ -3456,6 +3456,7 @@ NATIVE
       ln -s "$PWD/linked" "$GIT_DIR"; ln -s "$release" "$slot"
       echo dist/ >> source/.git/info/exclude
       mkdir -p linked/dist "$prefix/releases/prepared/openclaw/dist" .local/bin saved
+      touch "$prefix/releases/prepared/openclaw/dist/index.js"
       echo 'only the installer shell uses this config' > "$HOME/.openclaw/openclaw.json"
       touch "$HOME/settings/gateway.json"
       mkdir -p "$HOME/operator-tmp" "$HOME/allow-includes"
@@ -3570,7 +3571,8 @@ CLI
       cp git-launcher.mjs "$prefix/openclaw-launcher.mjs"
       ln -sfn "$PWD/linked" "$GIT_DIR"
       ln -sfn "$release" "$slot"
-      printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw"}' "$release" > "$prefix/releases/.trial"
+      ln -s "$release" "$prefix/openclaw"
+      printf '{"pending":true,"attempts":0,"previous":"%s","target":"%s/releases/prepared/openclaw"}' "$release" "$prefix" > "$prefix/releases/.trial"
       rm prepared
       main > legacy.log || { cat legacy.log; exit 1; }
       test ! -f prepared
@@ -3603,6 +3605,7 @@ CLI
       mv matching-profile.json service-env.json
       rm "$release/src/update/git-reinstall.ts"
       mkdir -p "$release/dist"
+      touch "$release/dist/index.js"
       cp linked/dist/entry.js "$release/dist/entry.js"
       printf '{"commit":"%s"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
       rm prepared "$prefix/releases/.trial"
@@ -3645,6 +3648,16 @@ CLI
       prepare_stopped_git_gateway node "$PWD/linked"
       printf '{"pending":false,"attempts":1,"previous":"%s","target":"%s","buildId":"selected-build"}' "$HOME/former-package" "$release" > "$prefix/releases/.trial"
       cp "$prefix/releases/.trial" saved-trial
+      for mode in legacy modern; do
+        if [[ "$mode" == modern ]]; then cp "$project/src/update/git-reinstall.ts" "$release/src/update/"; fi
+        rm "$prefix/openclaw"
+        if prepare_stopped_git_gateway node "$PWD/linked"; then echo "$mode accepted nested-only release"; fi
+        ln -s "$release" "$prefix/openclaw"
+        mv "$release/dist/index.js" gateway-entry
+        if prepare_stopped_git_gateway node "$PWD/linked"; then echo "$mode accepted missing entry"; fi
+        mv gateway-entry "$release/dist/index.js"
+      done
+      rm "$release/src/update/git-reinstall.ts"
       prepare_stopped_git_gateway node "$PWD/linked" || { echo "refused selected legacy build"; exit 1; }
       cp "$project/src/update/git-reinstall.ts" "$release/src/update/"
       prepare_stopped_git_gateway node "$PWD/linked" || { echo "refused selected build with update helper"; exit 1; }
@@ -3652,8 +3665,12 @@ CLI
       cmp saved-trial "$prefix/releases/.trial"
       sed 's/selected-build/stale-build/' saved-trial > "$prefix/releases/.trial"
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
+      git -C source worktree move "$release" "$prefix/releases/previous/openclaw"
+      release="$prefix/releases/previous/openclaw"
+      slot="$prefix/openclaw"
+      ln -sfn "$release" "$slot"
       node -e 'const s=require("./status.json");s.service.command.workingDirectory=process.argv[1];s.service.command.programArguments[1]="./openclaw-launcher.mjs";s.service.layout={entrypoint:process.argv[1]+"/openclaw-launcher.mjs"};require("fs").writeFileSync("status.json",JSON.stringify(s))' "$prefix"
-      printf '{"pending":true,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
+      printf '{"pending":true,"previous":"%s","target":"%s/releases/prepared/openclaw","buildId":"requested-build"}' "$release" "$prefix" > "$prefix/releases/.trial"
       cp status.json relative-status.json
       node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[2]+"/dist/index.js"};require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release" "$slot"
       cp "$prefix/releases/.trial" pending-before
@@ -3686,6 +3703,7 @@ CLI
       test ! -e maintenance
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
     expect(result.stdout).not.toContain("accepted incompatible pending trial");
   });
 
