@@ -539,6 +539,7 @@
     "native.android.4580522d689b458a": "原生 Talk：当前配置下 Gateway 中继不可用；将使用设备语音识别和已配置的 Talk 语音。",
     "native.android.45bec804a626b06c": "已关联",
     "native.android.45c6f55256b33df9": "连接到此 Gateway 的消息平台。",
+    "native.android.45d5127f5d98a9ad": "请选择一个智能体会话以启动语音对话。",
     "native.android.45f04c306ee1c618": "events",
     "native.android.4608f3640e7fca6f": "提供商目录",
     "native.android.4687112738251d73": "无法打开设置指南。",

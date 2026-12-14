@@ -166,7 +166,6 @@ it.each([
     vi.spyOn(os, "tmpdir").mockReturnValue(root);
     const buildRoot = scenario === "default" ? mocks.repo : client;
     if (scenario === "dirty-client") {
-      // The candidate has no such file: mixed-root hashing cannot read it.
       writeFileSync(path.join(client, "stable-only.txt"), "untracked stable content");
     }
     const counters = new Map<string, number>();

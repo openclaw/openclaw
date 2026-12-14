@@ -186,7 +186,6 @@ void runtime.createAttachedBrowserToolRuntime({ cdpUrl: 42 });
       const filename = path.join(sourceRoot, "src/plugin-sdk/facade-runtime.ts");
       const source = fs.readFileSync(filename, "utf8");
       const parse = createStandaloneSourceParser();
-      // Check the real loader declarations without importing the unrelated plugin registry graph.
       const contents = parse(source, { sourceType: "module" })
         .body.filter(
           (node) =>
