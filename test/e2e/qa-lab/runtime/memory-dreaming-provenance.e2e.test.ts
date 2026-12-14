@@ -259,11 +259,7 @@ describe("memory provenance through a real Gateway", () => {
       const observerPath = path.join(progressObserverDir, "observer.mjs");
       await fs.writeFile(
         observerPath,
-        `import { createRequire } from "node:module";
-const root = ${JSON.stringify(pathToFileURL(path.join(repoRoot, "package.json")).href)};
-const { tsImport } = createRequire(root)("tsx/esm/api");
-const { onInternalDiagnosticEvent } = await tsImport(
-  ${JSON.stringify(pathToFileURL(path.join(repoRoot, "src/infra/diagnostic-events.ts")).href)}, root);
+        `import { onInternalDiagnosticEvent } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "dist/plugin-sdk/diagnostic-runtime.js")).href)};
 const runs = new Map();
 onInternalDiagnosticEvent((event) => {
   if (!event.reason?.startsWith("before_agent_reply:dreaming:") || !event.sessionKey?.includes(":cron:")) return;
