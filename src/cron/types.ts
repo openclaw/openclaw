@@ -285,6 +285,7 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
+  restartRetryConsumed?: true;
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   pluginCommandRuns?: number;
@@ -414,6 +415,7 @@ type CronJobStateInput = Partial<
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
+    | "restartRetryConsumed"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"
