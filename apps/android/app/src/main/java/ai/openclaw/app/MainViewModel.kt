@@ -911,7 +911,6 @@ class MainViewModel internal constructor(
           },
         operation = operation,
         replaceAuth = replacesSavedAuth,
-        setupTlsFingerprint = config.tlsFingerprintSha256,
         persistProxyAuth =
           if (plan.proxyAuthAction == GatewayProxyAuthAction.Keep) {
             null
@@ -933,6 +932,7 @@ class MainViewModel internal constructor(
             token = config.token,
             bootstrapToken = config.bootstrapToken,
             password = config.password,
+            setupTlsFingerprint = config.tlsFingerprintSha256,
           )
         }
         prefs.gatewayRegistry.upsert(

@@ -43,6 +43,7 @@ import javax.net.ssl.X509TrustManager
 data class GatewayTlsParams(
   val expectedFingerprint: String?,
   val requireSystemTrust: Boolean = false,
+  val expectedFromSetupCode: Boolean = false,
 )
 
 internal const val GATEWAY_TLS_FINGERPRINT_MISMATCH = "TLS_FINGERPRINT_MISMATCH"

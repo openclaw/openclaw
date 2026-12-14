@@ -56,12 +56,14 @@ data class GatewayCredentials(
   val token: String? = null,
   val bootstrapToken: String? = null,
   val password: String? = null,
+  val setupTlsFingerprint: String? = null,
 ) {
   internal fun normalized(): GatewayCredentials =
     copy(
       token = token?.trim()?.takeIf { it.isNotEmpty() },
       bootstrapToken = bootstrapToken?.trim()?.takeIf { it.isNotEmpty() },
       password = password?.trim()?.takeIf { it.isNotEmpty() },
+      setupTlsFingerprint = setupTlsFingerprint?.trim()?.takeIf { it.isNotEmpty() },
     )
 }
 
@@ -491,7 +493,8 @@ class SecurePrefs(
     token: String? = null,
     bootstrapToken: String? = null,
     password: String? = null,
-  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password))
+    setupTlsFingerprint: String? = null,
+  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -521,6 +524,19 @@ class SecurePrefs(
           }
         }
       }
+    }
+  }
+
+  internal fun promoteGatewaySetupTlsFingerprint(
+    stableId: String,
+    fingerprint: String,
+  ) {
+    gatewayRegistry
+    synchronized(gatewayCredentialLock) {
+      val credentials = loadGatewayCredentials(stableId)
+      if (credentials.setupTlsFingerprint != fingerprint) return
+      plainPrefs.edit(commit = true) { putString("gateway.tls.$stableId", fingerprint) }
+      commitSecureStrings(mapOf(gatewayCredentialsKey(stableId) to json.encodeToString(credentials.copy(setupTlsFingerprint = null))))
     }
   }
 
@@ -554,13 +570,10 @@ class SecurePrefs(
       val locked =
         record == null ||
           record.forgetPending ||
-          hasEstablishedGateway(stableId)
+          gatewayRegistry.entries.value.any { it.stableId == stableId.trim() && it.lastConnectedAtMs > 0L } ||
+          hasGatewayDeviceTokens(stableId)
       GatewayProxyPrincipal(record?.username, locked)
     }
-
-  internal fun hasEstablishedGateway(stableId: String): Boolean =
-    gatewayRegistry.entries.value.any { it.stableId == stableId.trim() && it.lastConnectedAtMs > 0L } ||
-      hasGatewayDeviceTokens(stableId)
 
   internal fun saveGatewayProxyCredentials(
     endpoint: GatewayEndpoint,
@@ -662,16 +675,11 @@ class SecurePrefs(
   fun loadGatewayTlsFingerprint(stableId: String): String? = plainPrefs.getString("gateway.tls.$stableId", null)?.trim()?.takeIf { it.isNotEmpty() }
 
   /** Persists the gateway TLS fingerprint captured through TOFU or explicit trust. */
-  @Suppress("UseKtx")
   fun saveGatewayTlsFingerprint(
     stableId: String,
     fingerprint: String,
-    synchronously: Boolean = false,
-  ): Boolean {
-    val edit = plainPrefs.edit().putString("gateway.tls.$stableId", fingerprint.trim())
-    if (synchronously) return edit.commit()
-    edit.apply()
-    return true
+  ) {
+    plainPrefs.edit { putString("gateway.tls.$stableId", fingerprint.trim()) }
   }
 
   fun clearGatewayTlsFingerprint(stableId: String) {

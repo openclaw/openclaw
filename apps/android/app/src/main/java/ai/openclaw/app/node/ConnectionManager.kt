@@ -161,16 +161,15 @@ class ConnectionManager internal constructor(
       userAgent = buildUserAgent(),
     )
 
-  fun resolveTlsParams(
-    endpoint: GatewayEndpoint,
-    setupTlsFingerprint: String? = null,
-  ): GatewayTlsParams? {
-    val expected = setupTlsFingerprint ?: prefs.loadGatewayTlsFingerprint(endpoint.stableId)
-    val tls = resolveTlsParamsForEndpoint(endpoint, storedFingerprint = expected, manualTlsEnabled = manualTls(endpoint))
-    return if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
-      GatewayTlsParams(expectedFingerprint = expected, requireSystemTrust = true)
-    } else {
-      tls
-    }
+  fun resolveTlsParams(endpoint: GatewayEndpoint): GatewayTlsParams? {
+    val setup = prefs.loadGatewayCredentials(endpoint.stableId).setupTlsFingerprint
+    val expected = setup ?: prefs.loadGatewayTlsFingerprint(endpoint.stableId)
+    val tls =
+      if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
+        GatewayTlsParams(expectedFingerprint = expected, requireSystemTrust = true)
+      } else {
+        resolveTlsParamsForEndpoint(endpoint, storedFingerprint = expected, manualTlsEnabled = manualTls(endpoint))
+      }
+    return if (setup != null) tls?.copy(expectedFromSetupCode = true) else tls
   }
 }

@@ -2481,7 +2481,7 @@ class GatewaySession(
                   ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
                 }
 
-                !target.tls?.expectedFingerprint.isNullOrBlank() &&
+                target.tls?.expectedFromSetupCode == true &&
                   generateSequence<Throwable>(err) { it.cause }.any {
                     it is CertificateException && it.message == GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE
                   } -> {
