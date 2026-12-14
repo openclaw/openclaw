@@ -47,7 +47,7 @@ export function hasExecApprovalPayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.execApproval);
 }
 
-export function hasExecApprovalUnavailablePayload(payload: ReplyPayload): boolean {
+function hasExecApprovalUnavailablePayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.execApprovalUnavailable);
 }
 
