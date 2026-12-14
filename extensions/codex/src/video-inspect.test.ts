@@ -140,7 +140,7 @@ it("only adds the audio for this call to the final Codex reply", async () => {
   const second = await callTool(bridge, tool.name, args, "second");
   expect(first.success).toBe(true);
   expect(JSON.stringify(first)).not.toContain(audio.toString("base64"));
-  expect(JSON.stringify(first)).toContain("truncated");
+  expect(JSON.stringify(first)).toContain("shorter than requested");
   expect(JSON.stringify(second)).toContain("No audio samples");
   expect(
     withVideoAudio(toCodexDynamicToolProtocolResponse(second)).contentItems.some(
@@ -150,7 +150,10 @@ it("only adds the audio for this call to the final Codex reply", async () => {
   const protocol = toCodexDynamicToolProtocolResponse(first);
   const delivered = withVideoAudio(protocol);
   expect(JSON.stringify(delivered)).not.toContain("Audio withheld");
-  expect(JSON.stringify(delivered)).toContain("Audio attached");
+  expect(JSON.stringify(delivered)).toContain(
+    "Audio attached. Requested offset: 2s. Decoded WAV duration: 1s.",
+  );
+  expect(JSON.stringify(delivered)).not.toContain("Source track starts");
   expect(delivered.contentItems.at(-1)).toEqual({
     type: "inputAudio",
     audioUrl: "data:audio/wav;base64," + audio.toString("base64"),

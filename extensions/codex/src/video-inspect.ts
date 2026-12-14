@@ -84,9 +84,12 @@ export function createVideoInspectTool(context: OpenClawPluginToolContext<2>): A
       const details = { start, duration, audioSeconds, frameTimes: frames.map((f) => f.time) };
       const coverage = [`Requested ${start}-${start + duration}s.`];
       if (audio) {
-        coverage.push(withheld, `Source track starts at ${start}s, length ${audioSeconds}s.`);
+        coverage.push(
+          withheld,
+          `Requested offset: ${start}s. Decoded WAV duration: ${audioSeconds}s.`,
+        );
         if (audioSeconds < duration - 0.01) {
-          coverage.push("Audio is truncated.");
+          coverage.push("Decoded audio is shorter than requested.");
         }
       } else {
         coverage.push("No audio samples available.");
