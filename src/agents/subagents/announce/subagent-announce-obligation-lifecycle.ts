@@ -12,6 +12,7 @@ type AnnounceObligation = {
   readonly reported: boolean;
   report: (delivery: SubagentAnnounceDeliveryResult) => Promise<void>;
   consume(): void;
+  suppressUnproven(): void;
 };
 
 type DetachedCompletionLifecycle<Completion> = {
@@ -77,6 +78,10 @@ export function createSubagentAnnounceObligation<Completion>(
     },
     consume() {
       outcome = resolveAnnounceCleanupOutcome(outcome, { delivered: true, handedOff: false });
+      reported = true;
+    },
+    suppressUnproven() {
+      outcome = "requester_unproven";
       reported = true;
     },
   };

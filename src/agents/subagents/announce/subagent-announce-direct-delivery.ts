@@ -4,7 +4,7 @@ import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
-import { ExpectedExistingSessionChangedError } from "../../../gateway/server-methods/agent-expected-session.js";
+import { isExpectedExistingSessionChangedError } from "../../../gateway/server-methods/agent-expected-session.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -547,7 +547,7 @@ async function sendSubagentAnnounceDirectlyBound(
       if (err instanceof SourceOwnerChangedError) {
         return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
-      if (params.expectedRequesterTarget && err instanceof ExpectedExistingSessionChangedError) {
+      if (params.expectedRequesterTarget && isExpectedExistingSessionChangedError(err)) {
         return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
       }
       if (hasAnnounceSendEvidence(err)) {

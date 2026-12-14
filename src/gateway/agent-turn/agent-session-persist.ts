@@ -317,7 +317,9 @@ export async function persistAgentSessionPhase(
         return undefined;
       }
       if (err instanceof ExpectedExistingSessionChangedError) {
-        mutationError = errorShape(ErrorCodes.UNAVAILABLE, err.message);
+        mutationError = errorShape(ErrorCodes.UNAVAILABLE, err.message, {
+          details: err.details,
+        });
       }
       if (mutationError) {
         params.respond(false, undefined, mutationError);

@@ -8,6 +8,7 @@ import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-
 import { prepareSubagentRunsSnapshotForRunIds } from "../../agents/subagents/registry/subagent-registry-state.js";
 import { isSpawnSubagentAdmissionCancelledError } from "../../agents/subagents/spawn/subagent-spawn-contract.js";
 import { spawnSubagentDirect } from "../../agents/subagents/spawn/subagent-spawn.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import {
   emitContinuationDelegateFireSpan,
   emitContinuationDisabledSpan,
@@ -185,8 +186,71 @@ export async function dispatchToolDelegates(
         `[continuation:delegate-admission-evidence-unavailable] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} error=${formatErrorMessage(err)}`,
       ),
   });
+  const readSubagentRunDurableWithRetry = async (runId: string) => {
+    const cached = subagentRuns.get(runId);
+    if (cached) {
+      return cached;
+    }
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [runId]);
+      const readResult = preparedRun.consume((runs) => runs.get(runId));
+      if (readResult.ready) {
+        return readResult.value;
+      }
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    throw new Error(
+      `Subagent run snapshot was not ready for ${runId}; refusing delegate dispatch recovery write.`,
+    );
+  };
+  const liveOwnerEntryForRecovery = params.persistBeforeTerminalCommit
+    ? ownerSession.load()
+    : undefined;
+  const acceptedRunCache = new Map<
+    string,
+    Awaited<ReturnType<typeof readSubagentRunDurableWithRetry>>
+  >();
+  const unprovenAcceptedDelegates: ClaimedDelegate[] = [];
+  const provableAcceptedDelegates: ClaimedDelegate[] = [];
+  for (const claimedAccepted of acceptedDelegates) {
+    const admittedEvidence =
+      claimedAccepted.evidence?.kind === "admitted" ? claimedAccepted.evidence : undefined;
+    const acceptedRunId =
+      admittedEvidence?.runId ?? claimedAccepted.delegate.spawnAttempt?.childRunId;
+    if (!params.persistBeforeTerminalCommit) {
+      provableAcceptedDelegates.push(claimedAccepted);
+      continue;
+    }
+    const acceptedRun = acceptedRunId
+      ? await readSubagentRunDurableWithRetry(acceptedRunId)
+      : undefined;
+    if (acceptedRunId) {
+      acceptedRunCache.set(acceptedRunId, acceptedRun);
+    }
+    const matchesCurrentRequester = Boolean(
+      liveOwnerEntryForRecovery &&
+      acceptedRun?.completionRequesterSessionId &&
+      acceptedRun.completionRequesterLifecycleRevision &&
+      isSameSessionOccurrence(liveOwnerEntryForRecovery, {
+        sessionId: acceptedRun.completionRequesterSessionId,
+        lifecycleRevision: acceptedRun.completionRequesterLifecycleRevision,
+      }),
+    );
+    if (!matchesCurrentRequester) {
+      unprovenAcceptedDelegates.push(claimedAccepted);
+    } else {
+      provableAcceptedDelegates.push(claimedAccepted);
+    }
+  }
+  for (const { delegate } of unprovenAcceptedDelegates) {
+    log.warn(
+      `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding accepted recovery claim without requester write or fold payment`,
+    );
+  }
   const delegateSlotsAvailable = Math.max(0, maxDelegatesPerTurn - acceptedDelegates.length);
-  const delegatesWithinLimit: ClaimedDelegate[] = acceptedDelegates.concat(
+  const delegatesWithinLimit: ClaimedDelegate[] = provableAcceptedDelegates.concat(
     pendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
   );
   const delegatesOverLimit = pendingDelegates.slice(delegateSlotsAvailable);
@@ -205,7 +269,7 @@ export async function dispatchToolDelegates(
   let dispatched = 0,
     rejected = delegatesOverLimit.length + provableInterruptedDelegates.length;
   let currentChainCount = chainState.currentChainCount;
-  const foldBearingDelegates = acceptedDelegates
+  const foldBearingDelegates = provableAcceptedDelegates
     .map(({ delegate }) => delegate)
     .concat(
       provableInterruptedDelegates.map(({ delegate }) => delegate),
@@ -399,27 +463,10 @@ export async function dispatchToolDelegates(
         : currentChainCount + 1;
     const tokens = delegate.persistedChainState?.accumulatedChainTokens ?? currentAccumulatedTokens;
     const acceptedRunId = admitted?.runId ?? delegate.spawnAttempt?.childRunId;
-    const readSubagentRunDurableWithRetry = async (runId: string) => {
-      const cached = subagentRuns.get(runId);
-      if (cached) {
-        return cached;
-      }
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [runId]);
-        const readResult = preparedRun.consume((runs) => runs.get(runId));
-        if (readResult.ready) {
-          return readResult.value;
-        }
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-      }
-      throw new Error(
-        `Subagent run snapshot was not ready for ${runId}; refusing delegate dispatch recovery write.`,
-      );
-    };
     const acceptedRunForDelegate = acceptedRunId
-      ? await readSubagentRunDurableWithRetry(acceptedRunId)
+      ? acceptedRunCache.has(acceptedRunId)
+        ? acceptedRunCache.get(acceptedRunId)
+        : await readSubagentRunDurableWithRetry(acceptedRunId)
       : undefined;
     const acceptedRunChainId =
       acceptedRunForDelegate?.completionRequesterContinuationChainId ??

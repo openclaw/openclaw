@@ -625,7 +625,7 @@ async function runSubagentAnnounceFlowBound(
     if (continuation.requesterIdentityUnproven) {
       shouldDeleteChildSession = false;
       params.onRequesterIdentityUnproven?.();
-      return "delivered";
+      return "requester_unproven";
     }
     if (suppressPostCompletionAnnounce || continuation.skipAnnounceDelivery) {
       return "delivered";
@@ -770,7 +770,7 @@ async function runSubagentAnnounceFlowBound(
           if (!latestMatches) {
             shouldDeleteChildSession = false;
             params.onRequesterIdentityUnproven?.();
-            obligation.consume();
+            obligation.suppressUnproven();
             return;
           }
         }
@@ -820,7 +820,7 @@ async function runSubagentAnnounceFlowBound(
         if (delivery.reason === "requester_incarnation_mismatch") {
           shouldDeleteChildSession = false;
           params.onRequesterIdentityUnproven?.();
-          obligation.consume();
+          obligation.suppressUnproven();
           return;
         }
         await reportDeliveryResult(delivery);

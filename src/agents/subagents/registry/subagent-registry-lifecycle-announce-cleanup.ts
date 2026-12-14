@@ -417,10 +417,11 @@ export const startSubagentAnnounceCleanupFlow = (
         }
       });
     }
+    const identityUnproven = requesterIdentityUnproven || announceOutcome === "requester_unproven";
     await finalizeSubagentCleanup(
       context,
       entry,
-      requesterIdentityUnproven ? "keep" : cleanup,
+      identityUnproven ? "keep" : cleanup,
       resolveAnnounceCleanupOutcome(announceOutcome, {
         delivered: shouldCreditPriorDelivery,
         handedOff,
@@ -430,7 +431,7 @@ export const startSubagentAnnounceCleanupFlow = (
       {
         continuationElectionResolved,
         durableBracketDecision,
-        ...(requesterIdentityUnproven ? { skipRequesterDelivery: true } : {}),
+        ...(identityUnproven ? { skipRequesterDelivery: true } : {}),
       },
     );
   };

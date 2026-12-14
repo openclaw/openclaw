@@ -17,6 +17,7 @@ import {
   createAgentDatabaseAdmissionErrorShape,
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
+import { ExpectedExistingSessionChangedError } from "./server-methods/agent-expected-session.js";
 
 /** Preserve typed refusals while allowing each surface's existing error message. */
 export function errorShapeFromError(
@@ -27,6 +28,8 @@ export function errorShapeFromError(
   const { message, ...metadata } = opts ?? {};
   if (error instanceof ConfigReadOnlyError) {
     metadata.details = { code: error.code };
+  } else if (error instanceof ExpectedExistingSessionChangedError) {
+    metadata.details = error.details;
   }
   const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(error);
   const candidates = collectNestedErrorCandidates(error);

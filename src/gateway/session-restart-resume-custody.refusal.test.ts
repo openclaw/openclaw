@@ -2478,3 +2478,118 @@ it("closes A13 ledger findings: A1 never steers expectedRequesterTarget completi
       a5PaidCohorts: 0,
     });
   }));
+
+it("closes A14 ledger findings: holds surviving-child legacy 23-token scalar on later revision with zero writes and classifies wrapped GatewayClientRequestError mismatch with requester_unproven outcome", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const imp = (p) => import(pathToFileURL(path.join(process.cwd(), p)).href);
+         const { setRuntimeConfigSnapshot } = await imp("src/config/runtime-snapshot.ts");
+         const cfg = {
+           gateway: { mode: "local" },
+           agents: { defaults: { continuation: { enabled: true } } },
+         };
+         setRuntimeConfigSnapshot(cfg);
+         const { resolveSessionStorePathCore } = await imp("src/config/sessions/paths.ts");
+         const { replaceSessionEntrySync, loadSessionEntry } = await imp("src/config/sessions/session-accessor.sqlite-entry.ts");
+         const { recoverPendingContinuationDelegates } = await imp("src/auto-reply/continuation/delegate-dispatch-recovery.ts");
+         const { enqueuePendingDelegate, consumePendingDelegates } = await imp("src/auto-reply/continuation/delegate-store.ts");
+         const { getDelegateRecord } = await imp("src/auto-reply/continuation/delegate-flow-store.ts");
+         const { listContinuationFoldCohorts } = await imp("src/auto-reply/continuation/custody/custody-store.js");
+         const { subagentRuns } = await imp("src/agents/subagents/registry/subagent-registry-memory.ts");
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+         // (A1) Wrapped GatewayClientRequestError preserves ExpectedExistingSessionChangedError machine-readable reason
+         // AND planAnnounceCleanup maps "requester_unproven" to "not_required".
+         const expectedSess = await imp("src/gateway/server-methods/agent-expected-session.ts");
+         const { errorShapeFromError } = await imp("src/gateway/error-shape.ts");
+         const { unwrapGatewayMethodDispatchResponse } = await imp("src/gateway/server-in-process-dispatch.ts");
+         const { ErrorCodes } = await imp("packages/gateway-protocol/src/index.ts");
+         const { planAnnounceCleanup } = await imp("src/agents/subagents/announce/subagent-announce-obligation.ts");
+         const origErr = new expectedSess.ExpectedExistingSessionChangedError("Session changed");
+         const shape = errorShapeFromError(ErrorCodes.INVALID_REQUEST, origErr);
+         let wrappedDetected = false;
+         try {
+           unwrapGatewayMethodDispatchResponse("agent", { ok: false, error: shape });
+         } catch (wrapped) {
+           wrappedDetected =
+             typeof expectedSess.isExpectedExistingSessionChangedError === "function" &&
+             expectedSess.isExpectedExistingSessionChangedError(wrapped);
+         }
+         const unprovenAction = planAnnounceCleanup({
+           expectsCompletionMessage: true,
+           skipRequesterDelivery: false,
+           outcome: "requester_unproven",
+           delivered: false,
+         });
+
+         // (A1/A2/A3/A5) Surviving accepted child + 23-token legacy scalar on predecessor delegate:
+         // later requester revision MUST stay at 41 tokens, 0 receipts, unchanged updatedAt, 0 paid cohorts.
+         const a5Key = "agent:main:dashboard:a14-surviving-child-scalar";
+         const childKey = "agent:main:subagent:a14-surviving-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a14-fleet", lifecycleRevision: "rev-a14-1", updatedAt: 1000,
+           continuationChainId: "chain-a14-fleet", continuationChainCount: 1, continuationChainTokens: 30,
+         });
+         await enqueuePendingDelegate(a5Key, { task: "hop-2-a14-scalar", createdAt: 1000, chainTokensFold: 23 });
+         const claimed = await consumePendingDelegates(a5Key);
+         const childRunId = claimed[0].spawnAttempt.childRunId;
+         subagentRuns.set(childRunId, {
+           runId: childRunId,
+           childSessionKey: childKey,
+           childAgentId: "main",
+           requesterSessionKey: a5Key,
+           requesterDisplayKey: a5Key,
+           completionRequesterSessionId: "sess-a14-fleet",
+           completionRequesterLifecycleRevision: "rev-a14-1",
+           task: "[continuation:chain-hop:2] hop-2-a14-scalar",
+           cleanup: "keep",
+           createdAt: 1001,
+           execution: { status: "running", startedAt: 1001 },
+         });
+         // Advance requester to rev-a14-2 with count 2, 41 tokens, 0 receipts.
+         const laterUpdatedAt = 1797270000000;
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: a5Key }, {
+           sessionId: "sess-a14-fleet", lifecycleRevision: "rev-a14-2", updatedAt: laterUpdatedAt,
+           continuationChainId: "chain-a14-fleet", continuationChainCount: 2,
+           continuationChainStartedAt: 1797269900000, continuationChainTokens: 41,
+         });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         await recoverPendingContinuationDelegates({ cfg, sessionKeys: [a5Key] });
+         const a5After = loadSessionEntry({ sessionKey: a5Key, storePath, readConsistency: "latest" });
+         const a5Record = await getDelegateRecord(claimed[0].flowId);
+         const cohorts = await listContinuationFoldCohorts({ ownerSessionKey: a5Key, states: ["paid", "held", "unpaid", "paying"] });
+         const paidCohorts = cohorts.filter((c) => c.state === "paid");
+
+         console.log("A14_RESULT=" + JSON.stringify({
+           wrappedDetected,
+           unprovenAction,
+           a5TokensAfter: a5After?.continuationChainTokens ?? null,
+           a5ReceiptsCount: a5After?.continuationChainFoldReceipts?.length ?? 0,
+           a5UpdatedAtUnchanged: a5After?.updatedAt === laterUpdatedAt,
+           a5ClaimStatus: a5Record?.status ?? null,
+           a5PreservedScalar: a5Record ? JSON.parse(a5Record.stateJson).chainTokensFold : null,
+           a5PaidCohorts: paidCohorts.length,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("A14_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("A14_RESULT=".length))).toEqual({
+      wrappedDetected: true,
+      unprovenAction: "not_required",
+      a5TokensAfter: 41,
+      a5ReceiptsCount: 0,
+      a5UpdatedAtUnchanged: true,
+      a5ClaimStatus: "running",
+      a5PreservedScalar: 23,
+      a5PaidCohorts: 0,
+    });
+  }));

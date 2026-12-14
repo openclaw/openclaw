@@ -255,6 +255,7 @@ export type SubagentAnnounceFlowOutcome =
   | "delivered"
   | "session_queued"
   | "requester_waiting"
+  | "requester_unproven"
   | "election_unresolved"
   | "undelivered";
 
@@ -283,8 +284,8 @@ export function resolveAnnounceCleanupOutcome(
   outcome: SubagentAnnounceFlowOutcome,
   facts: { delivered: boolean; handedOff: boolean },
 ): SubagentAnnounceFlowOutcome {
-  if (outcome === "election_unresolved") {
-    return "election_unresolved";
+  if (outcome === "election_unresolved" || outcome === "requester_unproven") {
+    return outcome;
   }
   return facts.delivered ? "delivered" : facts.handedOff ? "requester_waiting" : outcome;
 }
@@ -311,7 +312,11 @@ export function planAnnounceCleanup(params: {
   if (params.outcome === "election_unresolved") {
     return "retry_election";
   }
-  if (params.expectsCompletionMessage === false || params.skipRequesterDelivery) {
+  if (
+    params.outcome === "requester_unproven" ||
+    params.expectsCompletionMessage === false ||
+    params.skipRequesterDelivery
+  ) {
     return "not_required";
   }
   if (params.outcome === "delivered") {
