@@ -9,7 +9,6 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 import {
-  automationRow,
   cronJob,
   cronList,
   cronSidebarFeatureMethods,
@@ -95,8 +94,14 @@ suite.define(() => {
         configRevision: "garden-ended",
         state: { oneShotEnded: true, lastRunAtMs: startedAt, lastRunStatus: "error" as const },
       };
-      await suite.withPage(
-        { ...createControlUiE2eContextOptions(), viewport, colorScheme: "light" },
+      const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR ? suite.artifactDir : undefined;
+      const video = await suite.withPage(
+        {
+          ...createControlUiE2eContextOptions(),
+          viewport,
+          colorScheme: "light",
+          recordVideo: artifactDir ? { dir: artifactDir + "/raw", size: viewport } : undefined,
+        },
         async ({ page }) => {
           await page.clock.setFixedTime(startedAt + 60_000);
           const gateway = await installMockGateway(page, {
@@ -132,28 +137,40 @@ suite.define(() => {
           await expect.poll(() => history.textContent()).toContain(failureReason);
           expect(await header.textContent()).toContain("No next run scheduled");
           const afterReload = (await recovery.count()) ? await recovery.textContent() : "";
-          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          if (artifactDir) {
             const surface = afterReload ? recovery : header;
             const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
               animations: "disabled",
             });
-            writeFileSync(suite.artifactDir + `/ended-one-shot-${name}.png`, frame.png);
+            writeFileSync(artifactDir + `/ended-one-shot-${name}.png`, frame.png);
           }
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBeLessThanOrEqual(viewport.width);
 
-          const sidebar = page.locator(".sidebar-automations");
-          if (name === "narrow" && !(await sidebar.isVisible())) {
-            await navigationDrawerToggle(page).click();
+          const drawerToggle = navigationDrawerToggle(page);
+          if (name === "narrow") {
+            if ((await drawerToggle.getAttribute("aria-expanded")) !== "true") {
+              await drawerToggle.click();
+            }
+            await page.getByRole("dialog", { name: "Navigation" }).waitFor();
           }
-          const row = await automationRow(page, job.id);
-          const sidebarLabel = await row.textContent();
-          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          const sidebar = page.locator(".sidebar-automations");
+          const historyGroup = sidebar.getByRole("button", { name: "History", exact: true });
+          if ((await historyGroup.getAttribute("aria-expanded")) !== "true") {
+            await historyGroup.click();
+          }
+          const row = sidebar.locator(
+            `a.sidebar-automations__row[href$="?job=${encodeURIComponent(job.id)}"]`,
+          );
+          await row.waitFor({ state: "visible" });
+          const byline = row.locator(".sidebar-automations__byline");
+          const sidebarLabel = await byline.textContent();
+          if (artifactDir) {
             const frame = await takeControlUiScreenshotFrame(page, row, [row], {
               animations: "disabled",
             });
-            writeFileSync(suite.artifactDir + `/sidebar-${name}.png`, frame.png);
+            writeFileSync(artifactDir + `/sidebar-${name}.png`, frame.png);
           }
           expect(beforeRun).toContain(recoveryInstruction);
           expect(afterReload).toContain(recoveryInstruction);
@@ -178,13 +195,31 @@ suite.define(() => {
           await expect
             .poll(async () => (await gateway.getRequests("cron.list")).length)
             .toBeGreaterThan(inventoryReads);
+          await expect.poll(() => byline.textContent()).not.toContain(recoveryLabel);
+          expect(await row.textContent()).toContain(job.name);
+          if (name === "narrow") {
+            await page.keyboard.press("Escape");
+            await expect.poll(() => drawerToggle.getAttribute("aria-expanded")).toBe("false");
+            await expect
+              .poll(() => drawerToggle.evaluate((element) => element === document.activeElement))
+              .toBe(true);
+          }
           await expect.poll(() => recovery.count()).toBe(0);
-          await expect.poll(() => row.textContent()).not.toContain(recoveryLabel);
           expect(await history.textContent()).toContain(failureReason);
           expect(await gateway.getRequests("cron.run")).toHaveLength(0);
           expect(await gateway.getRequests("cron.update")).toHaveLength(0);
+          if (artifactDir) {
+            const frame = await takeControlUiScreenshotFrame(page, history, [history], {
+              animations: "disabled",
+            });
+            writeFileSync(artifactDir + `/inventory-cleared-${name}.png`, frame.png);
+          }
+          return page.video();
         },
       );
+      if (artifactDir && video) {
+        await video.saveAs(artifactDir + `/reload-${name}.webm`);
+      }
     },
   );
 
