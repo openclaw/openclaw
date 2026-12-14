@@ -488,7 +488,7 @@ describe("AgentSession loop correctness", () => {
         resourceLoader: await createResourceLoader(),
       });
       const originalEntries = sessionManager.getEntries();
-      await (
+      const run =
         scenario === "manual retry"
           ? session.compact()
           : session[agentSessionAutomaticCompaction](undefined, undefined, {
@@ -497,8 +497,12 @@ describe("AgentSession loop correctness", () => {
                   session.abortCompaction();
                 }
               },
-            })
-      ).catch(() => undefined);
+            });
+      if (scenario === "cancelled") {
+        await expect(run).rejects.toThrow();
+      } else {
+        await run;
+      }
       const added = sessionManager.getEntries().slice(originalEntries.length);
       expect(added.filter((entry) => entry.type === "custom")).toEqual(
         scenario === "unmetered"
