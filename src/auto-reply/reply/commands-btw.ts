@@ -193,7 +193,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       return rejectQuestion(
         error instanceof SideQuestionUnavailableError
           ? error.message
-          : "⚠️ Couldn't answer that side question. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+          : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
       );
     }
   },

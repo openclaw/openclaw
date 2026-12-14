@@ -55,6 +55,27 @@ describe("createSideForkBlockDelivery", () => {
     expect(await blocks.settle()).toEqual({ deliveredAsBlocks: true, undeliveredText: "two" });
   });
 
+  it("holds later blocks back after a block was not sent so the rest arrives in order", async () => {
+    const onBlockReply = vi.fn(async (payload: { text?: string }) => {
+      if (payload.text === "two") {
+        setBlockReplyDelivery(Promise.resolve({ outcome: "failed-before-deliver" }));
+      }
+    });
+    const blocks = createSideForkBlockDelivery({
+      question: "q",
+      opts: { onBlockReply },
+      blockReplyChunking,
+    });
+    await blocks.runInput.onBlockReply?.({ text: "one" });
+    await blocks.runInput.onBlockReply?.({ text: "two" });
+    await blocks.runInput.onBlockReply?.({ text: "three" });
+    expect(onBlockReply.mock.calls.map(([payload]) => payload.text)).toEqual(["one", "two"]);
+    expect(await blocks.settle()).toEqual({
+      deliveredAsBlocks: true,
+      undeliveredText: "two\n\nthree",
+    });
+  });
+
   it("does not resend blocks the channel holds in custody", async () => {
     const onBlockReply = vi
       .fn()

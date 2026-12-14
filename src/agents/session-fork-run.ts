@@ -137,6 +137,11 @@ type SessionForkTurn = {
   model?: { provider: string; model: string };
 };
 
+/** The session has no saved message to fork from yet. */
+export class SessionForkNoContextError extends Error {
+  override name = "SessionForkNoContextError";
+}
+
 export async function readSessionForkTurn(
   source: TranscriptEntryAnchor,
   signal?: AbortSignal,
@@ -874,7 +879,7 @@ export async function forkSessionLatestTurn<T>(
       .findLast((entry) => entry.type === "message")?.id;
   assertCurrent();
   if (!entryId) {
-    throw new Error(`No active session context for "${session.key}".`);
+    throw new SessionForkNoContextError(`No active session context for "${session.key}".`);
   }
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
   assertCurrent();

@@ -10,8 +10,9 @@ const log = createSubsystemLogger("agents/side-fork");
 
 /**
  * Streams a side answer to the channel in blocks when the channel asked for block replies. Blocks
- * go out in order. Blocks the channel confirmed or holds in custody are never resent; the caller
- * sends only the blocks that were not sent, or the full text when no block reached the channel.
+ * go out in order. Blocks the channel confirmed or holds in custody are never resent. After the first
+ * block that was not sent, later blocks are held back so the caller can send the rest in order, or
+ * the full text when no block reached the channel.
  */
 export function createSideForkBlockDelivery(
   params: Pick<
@@ -37,6 +38,10 @@ export function createSideForkBlockDelivery(
             }
             sentBlocks += 1;
             chain = chain.then(async () => {
+              if (unsent.length > 0) {
+                unsent.push(text);
+                return;
+              }
               const receipt = await deliverBlockReply(() =>
                 sendBlock({ text, btw: { question: params.question } }),
               ).catch((error: unknown) => {

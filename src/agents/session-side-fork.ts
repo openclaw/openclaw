@@ -36,7 +36,7 @@ import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
-import { forkSessionLatestTurn } from "./session-fork-run.js";
+import { forkSessionLatestTurn, SessionForkNoContextError } from "./session-fork-run.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-compat.js";
@@ -204,9 +204,17 @@ export async function runSessionSideFork(
           ...(await blocks.settle()),
         };
       },
+    }).catch((error: unknown) => {
+      throw error instanceof SessionForkNoContextError
+        ? new SideQuestionUnavailableError(
+            "/btw can't answer yet: nothing in this chat is saved. Wait until your first message is saved, then ask again.",
+          )
+        : error;
     });
     if (forked.status !== "settled") {
-      throw new Error("This chat's tool policy does not allow a session fork.");
+      throw new SideQuestionUnavailableError(
+        "/btw can't answer in this chat: its tool policy does not allow a session fork. Ask your question in the chat without /btw.",
+      );
     }
     await recordSideForkUsage(
       params,

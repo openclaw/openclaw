@@ -45,6 +45,7 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
 }));
 
 const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
+const { SessionForkNoContextError } = await import("./session-fork-run.js");
 
 const sideQuestion = (cfg: OpenClawConfig = {}) =>
   runSessionSideFork({
@@ -53,6 +54,7 @@ const sideQuestion = (cfg: OpenClawConfig = {}) =>
     tools: [],
     cfg,
     agentId: "main",
+    agentDir: "/tmp/btw-in-progress/agent",
     provider: "fixture",
     model: "model",
     question: "what is it doing?",
@@ -90,6 +92,16 @@ describe("runSessionSideFork", () => {
     await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
     await expect(failure).resolves.toMatchObject({
       message: "The side question produced no answer. Try asking again.",
+    });
+  });
+  it("tells the user to wait for the first saved message when the chat has nothing saved", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockRejectedValue(new SessionForkNoContextError("No active session context."));
+
+    const failure = sideQuestion().catch((error: unknown) => error);
+    await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
+    await expect(failure).resolves.toMatchObject({
+      message: expect.stringContaining("Wait until your first message is saved"),
     });
   });
 });
