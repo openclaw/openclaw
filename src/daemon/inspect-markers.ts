@@ -75,6 +75,7 @@ function classifyGatewayCommand(
   const compound = hasTopLevelShellControlOperator(command);
   const stages = compound ? splitTopLevelStages(command) : [command];
   let result: GatewayCommand = "unknown";
+  let unresolved = false;
   let cwd = directory;
   for (const [index, stage] of stages.entries()) {
     const { words: inner, unsupported } = parseShellWords(stage, Infinity);
@@ -93,13 +94,14 @@ function classifyGatewayCommand(
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
+    unresolved ||= job === "unknown";
     if (typeof job === "object") {
       result = { marker: null };
     } else if (index === 0) {
       result = job;
     }
   }
-  return result;
+  return unresolved && typeof result === "object" ? "unknown" : result;
 }
 
 function classifyGatewayArgv(
@@ -165,7 +167,7 @@ function detectGatewayEntrypointMarker(script: string, environment?: unknown): M
       .basename(candidate)
       .toLowerCase()
       .replace(/\.(?:mjs|bat|cmd|exe)$/u, "");
-    if (launcher === "openclaw" || launcher === "clawdbot") {
+    if (launcher === "openclaw" || (launcher === "clawdbot" && candidate === entry)) {
       return launcher;
     }
   }

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { pathEntryExists } from "../infra/path-existence.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
@@ -303,6 +303,32 @@ async function scanWindowsStartupEntries(
   return services;
 }
 
+async function hasOtherSystemdDefinition(unitPath: string, dirs: string[]) {
+  const label = path.basename(unitPath);
+  const dropIns = [`${label}.d`, label.replace(/-[^-]+\.service$/u, "-.service.d"), "service.d"];
+  const conflicts = await Promise.all(
+    dirs.map(async (dir) => {
+      const entries = await fs.readdir(dir).catch(ignoreMissingPath);
+      if (!entries) {
+        return false;
+      }
+      if (path.join(dir, label) !== unitPath && entries.includes(label)) {
+        return true;
+      }
+      for (const name of dropIns) {
+        if (entries.includes(name)) {
+          const files = await fs.readdir(path.join(dir, name));
+          if (files.some((file) => !file.startsWith(".") && file.endsWith(".conf"))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }),
+  );
+  return conflicts.some(Boolean);
+}
+
 async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
@@ -396,7 +422,17 @@ async function scanGatewayServices(
                 undefined,
                 command.workingDirectory || home,
               );
-              svc.marker = marker === "maintenance" ? undefined : (marker ?? undefined);
+              if (marker === "maintenance") {
+                push({
+                  ...svc,
+                  marker: undefined,
+                  legacy: false,
+                  extra: false,
+                  managedGateway: svc.label === `${resolveSystemdServiceName(env)}.service`,
+                });
+                continue;
+              }
+              svc.marker = marker ?? undefined;
               svc.legacy =
                 marker === "clawdbot" &&
                 command.sourcePath === svc.sourcePath &&
@@ -405,17 +441,10 @@ async function scanGatewayServices(
             } else {
               const dirs =
                 loadDirs ?? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.());
-              const names = [
-                `${svc.label}.d`,
-                svc.label.replace(/-[^-]+\.service$/u, "-.service.d"),
-                "service.d",
-              ];
-              const overrides = await Promise.all(
-                dirs.userDirs.flatMap((dir) =>
-                  names.map((name) => pathEntryExists(path.join(dir, name))),
-                ),
-              );
-              if (!dirs.complete || overrides.some(Boolean)) {
+              if (
+                !dirs.complete ||
+                (await hasOtherSystemdDefinition(target.unitPath, dirs.userDirs))
+              ) {
                 svc.marker = undefined;
                 svc.legacy = false;
               }

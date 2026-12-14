@@ -260,13 +260,25 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
     });
     expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: eligible }]);
   }
-  await write(
-    path.join(home, ".local/share/systemd/user/clawdbot-.service.d/override.conf"),
-    "[Service]\nExecStart=\nExecStart=openclaw gateway\n",
-  );
+  vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+    kind: "command",
+    command: { sourcePath, programArguments: ["openclaw", "gateway", "status"] },
+  });
+  expect((await listManagedOpenClawGatewayServices(env)).services).toEqual([]);
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
     kind: "not-loaded",
   });
+  const overrides = path.join(home, ".local/share/systemd/user/clawdbot-.service.d");
+  await fs.mkdir(overrides, { recursive: true });
+  expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: true }]);
+  const shadow = path.join(home, ".config/systemd/user.control/clawdbot-gateway.service");
+  await write(shadow, CUSTOM_OPENCLAW_GATEWAY_CONTENTS);
+  expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
+  await fs.unlink(shadow);
+  await write(
+    path.join(overrides, "override.conf"),
+    "[Service]\nExecStart=\nExecStart=openclaw gateway\n",
+  );
   expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
 });
 
@@ -387,6 +399,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     '/usr/bin/env -S "--chdir=%h/current/openclaw node dist/entry.js gateway"\nWorkingDirectory=%h/clawdbot',
   );
   await writeCommand("alias", "/usr/bin/env PATH=/opt/openclaw/bin clawdbot gateway");
+  await writeCommand("child", "/bin/sh -c '/srv/current/start || /opt/clawdbot gateway'");
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
   await writeCommand(
