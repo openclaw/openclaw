@@ -129,7 +129,7 @@ it.for([
         timeout: 5_000,
       });
       expect(await readQueuedPage(fixture)).toHaveProperty("items.0.stuck", true);
-      vi.mocked(operation.watchdog.isCleanupExhausted).mockReturnValue(false);
+      vi.spyOn(operation.watchdog, "isCleanupExhausted").mockReturnValue(false);
       expect(await readQueuedPage(fixture)).not.toHaveProperty("items.0.stuck");
       expectNoAnswerDelta(fixture);
       expect(runtime.execute).not.toHaveBeenCalled();
