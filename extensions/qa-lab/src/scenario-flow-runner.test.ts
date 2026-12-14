@@ -270,6 +270,7 @@ type GoalFlowOrder = {
   deliveries?: { at: number; text: string; to?: string; replyToId?: string; deleted?: boolean }[];
   edits?: { messageIndex: number; at: number; text: string }[];
   continueReply?: string;
+  acknowledgmentVerdict?: "PASS" | "FAIL";
 };
 
 const automaticGoalOrder: GoalFlowOrder = {
@@ -306,8 +307,13 @@ function runGoalFlow(order: GoalFlowOrder) {
         providerMode: "live-frontier",
         gateway: {
           workspaceDir: "/qa-goal",
-          call: async (method: string) => {
+          call: async (method: string, params: { message?: string }) => {
             const sessionKey = "agent:qa:main";
+            if (method === "agent") {
+              expect(params.message).toContain(JSON.stringify(order.continueReply ?? goalDone));
+              const text = order.acknowledgmentVerdict ?? "PASS";
+              return { status: "ok", result: { payloads: [{ text }] } };
+            }
             if (method === "exec.approval.list") {
               return [];
             }
@@ -712,6 +718,15 @@ describe("scenario-flow-runner", () => {
     await expect(runGoalFlow({ ...automaticGoalOrder, continueReply: " " }).result).rejects.toThrow(
       "goal continue completed without a visible reply",
     );
+  });
+
+  it("rejects a continue reply that replans work after automatic DONE", async () => {
+    const { result } = runGoalFlow({
+      ...automaticGoalOrder,
+      continueReply: "Would you like me to create the requested file?",
+      acknowledgmentVerdict: "FAIL",
+    });
+    await expect(result).rejects.toThrow("goal reply did not acknowledge");
   });
 
   it("rejects a correction in the same millisecond as the first DONE", async () => {
