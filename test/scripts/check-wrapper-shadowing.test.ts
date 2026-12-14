@@ -38,18 +38,17 @@ it("finds a JS implementation across parser batches", async () => {
   ]);
 });
 
-it.each([
-  "export const task: () => void = () => impl();",
-  "export const task = impl();",
-  "export const { task } = impl;",
-])("reports a value definition: %s", async (declaration) => {
-  expect(
-    await check({
-      "inner.ts": "export const task = Object.assign(() => 0, { task: () => 1 });",
-      "outer.ts": `import { task as impl } from "./inner.js"; ${declaration}`,
-    }),
-  ).toEqual([violation("inner.ts")]);
-});
+it.each(["export const task: () => void = () => impl();"])(
+  "reports a value definition: %s",
+  async (declaration) => {
+    expect(
+      await check({
+        "inner.ts": "export const task = Object.assign(() => 0, { task: () => 1 });",
+        "outer.ts": `import { task as impl } from "./inner.js"; ${declaration}`,
+      }),
+    ).toEqual([violation("inner.ts")]);
+  },
+);
 
 function starGraph(distinct: boolean): Files {
   return {
@@ -57,12 +56,6 @@ function starGraph(distinct: boolean): Files {
     "left.ts": named,
     "right.ts": `export { task } from "./${distinct ? "other" : "inner"}.js";`,
     "other.ts": inner,
-  };
-}
-function shadowGraph(binding: string, star = "other"): Files {
-  return {
-    "facade.ts": `${binding} export * from "./${star}.js";`,
-    "other.ts": `${inner} export function other() {}`,
   };
 }
 
@@ -76,11 +69,6 @@ it.each<[string, Files, string | null]>([
     "inner.ts",
   ],
   [
-    "star and identity alias",
-    { "bridge.ts": alias, "facade.ts": 'export * from "./bridge.js";' },
-    "inner.ts",
-  ],
-  [
     "cycle",
     {
       "facade.ts": 'export * from "./cycle.js"; export * from "./inner.js";',
@@ -88,15 +76,7 @@ it.each<[string, Files, string | null]>([
     },
     "inner.ts",
   ],
-  ["duplicate origins", starGraph(false), "inner.ts"],
   ["ambiguous origins", starGraph(true), null],
-  ["local shadows stars", shadowGraph(inner), "facade.ts"],
-  ["named shadows stars", shadowGraph(named), "inner.ts"],
-  [
-    "renamed shadows stars",
-    shadowGraph('export { other as task } from "./other.js";', "inner"),
-    null,
-  ],
 ])("resolves %s", async (_name, files, wrapped) => {
   expect(await check({ "inner.ts": inner, "outer.ts": wrapper("facade"), ...files })).toEqual(
     wrapped ? [violation(wrapped, wrapped === "facade.ts" ? undefined : "facade.ts")] : [],

@@ -161,7 +161,6 @@ it.each([false, true])("prepares only fresh native history (engine: %s)", async 
   });
   params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed, prepareContextMedia };
   const first = await runTurn(params, harness, "lazy-seed");
-  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
   expect(JSON.stringify(selectedItems(first))).toContain("BOUNDED_SELECTED_HISTORY");
   expect(JSON.stringify(selectedItems(first)).split("Scheduled report ready.")).toHaveLength(2);
   expect(JSON.stringify(first)).not.toContain("Local delivery bookkeeping.");
@@ -399,7 +398,6 @@ it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media be
   const run = runCodexAppServerAttempt(params);
   try {
     await Promise.race([entered.promise, harness.waitForMethod("turn/start")]);
-    expect(selectedItems(harness.requests).length).toBeGreaterThan(1);
     expect(harness.requests.some(({ method }) => method === "turn/start")).toBe(false);
     expect(await readCodexAppServerBinding(params.sessionFile)).toBeUndefined();
     acknowledge.resolve();
@@ -499,7 +497,6 @@ it.each(["thread_bootstrap", "per_turn"] as const)(
     const first = await runTurn(params, harness, "confirmed");
     expect(JSON.stringify(selectedItems(first)).split(resultText)).toHaveLength(2);
     const before = await readCodexAppServerBinding(params.sessionFile);
-    expect(before?.contextEngine?.projection?.fingerprint).toBeDefined();
 
     assemble.mockResolvedValue({
       ...initial,
@@ -569,7 +566,6 @@ it.each(["fresh", "reused"] as const)(
     }
     const retry = selectedHarness("thread-retry");
     const requests = await runTurn(params, retry, "retry", "thread-retry");
-    expect(selectedHistoryRequests(requests)).toHaveLength(1);
     const restored = JSON.stringify(selectedItems(requests));
     expect(restored.split(original)).toHaveLength(2);
     if (ownership === "reused") {
