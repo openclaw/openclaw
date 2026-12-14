@@ -176,7 +176,6 @@ describe("steering input custody", () => {
             : `agent:main:${subagent ? "subagent" : "dashboard"}:steering-collaboration`,
         preserveContent: true,
         active: !startOwnerTurn,
-        // Both callers may write here; their caps still differ for other sessions.
         ...(withRoles
           ? { createdActor: { type: "human", source: "profile", id: incomingProfile.id } as const }
           : {}),
@@ -389,7 +388,6 @@ describe("steering input custody", () => {
           run.operatorAuthority = undefined;
           run.originatingChannel = undefined;
           run.run.messageProvider = "internal";
-          // Child launches carry their session lineage, not inter-session report provenance.
           run.run.spawnedBy = subagent ? "agent:main:dashboard:steering-parent" : undefined;
           run.run.inputProvenance = subagent
             ? undefined
@@ -404,8 +402,6 @@ describe("steering input custody", () => {
         const toolAuthority = continuation
           ? prepareReplyRunToolAuthority(run, loadSessionEntry(fixture.scope))
           : prepareReplyToolAuthority(run);
-        // The active run prepares its tools inside its admitted caller context.
-        // A later chat.send arrives outside that context, even for the same person.
         const activeOperation = operation;
         const fingerprint = await withGatewayToolCallerIdentity(
           {
@@ -549,7 +545,6 @@ describe("steering input custody", () => {
         if (!dispatchInput) {
           throw new Error("Expected the fixture to own input dispatch");
         }
-        // The owner turn may already have resolved the fixture's first-dispatch signal.
         dispatchInboundMessageMock.mockImplementationOnce(async (params) => {
           followupDispatched.resolve();
           return await dispatchInput(params);
@@ -593,8 +588,6 @@ describe("steering input custody", () => {
               operatorAuthority: { profileId: incomingProfile.id },
             },
           });
-          // The execution stub holds staged custody; the real dispatch refusal test
-          // separately verifies durable cancellation and duplicate/recovery refusal.
           expect(await listSessionPendingInputs(fixture.scope)).toMatchObject({
             total: 1,
             items: [
@@ -621,8 +614,6 @@ describe("steering input custody", () => {
           expect(queueMessage.mock.calls[0]?.[1]?.isInboundUserMessage).toBe(false);
         }
         if (revokeAfterAcceptance) {
-          // Native custody is already accepted, but the held provider has not
-          // completed and the next user input has not reached model I/O.
           incomingGrant.abort(new Error("Access grant ended after steering acceptance"));
         }
         releaseProvider();

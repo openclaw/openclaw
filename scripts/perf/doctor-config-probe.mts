@@ -1,4 +1,3 @@
-/** Propagate measurement into the compiled Doctor's process and worker boundaries. */
 export function createDoctorConfigProbe(options: {
   output: string;
   observer: string | undefined;

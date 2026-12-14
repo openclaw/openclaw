@@ -59,7 +59,6 @@ export async function scheduleSelfSnooze(params: {
     throw new ToolInputError("Self-snooze requires the active requesting turn");
   }
   const intent = captureSelfSnooze(target);
-  // Visibility belongs to the chat; an error notice belongs only to the requesting transcript.
   const reportSessionId = requestingTurn.sessionId;
   const gateway = getInProcessGatewayToolContext();
   try {
@@ -84,7 +83,6 @@ export async function scheduleSelfSnooze(params: {
       (await prepareSessionToolControlTarget(control)).release();
     }
     intent.admit();
-    // The exact turn owns final delivery and persistence. A successor never stands in for it.
     void runWithGatewayToolContinuationContext(
       async () => {
         await requestingTurn.ownerSettlement;
@@ -107,8 +105,6 @@ export async function scheduleSelfSnooze(params: {
             await callGateway(request);
           }
         } catch {
-          // A timeout can leave the Gateway handler running. Stop any uncommitted write
-          // before observing its outcome; never send the patch again.
           write.abort();
           if (!intent.current() || getInProcessGatewayToolContext() !== gateway) {
             return;
@@ -121,8 +117,6 @@ export async function scheduleSelfSnooze(params: {
               request.sessionMutationCommitGuard,
               access?.assertCurrent,
             ]);
-            // Describe uses the continuing caller's read permissions. A missing or
-            // unreadable row is not evidence that the snooze failed.
             const described = await callGateway<{ session: SessionRow | null }>({
               method: "sessions.describe",
               params: { key, agentId },

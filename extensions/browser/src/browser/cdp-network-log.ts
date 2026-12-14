@@ -39,7 +39,6 @@ type NetworkLog = {
   pending: Map<string, ObservedEntry<BrowserNetworkRequest>>;
 };
 
-/** Observe the existing CDP stream without subscribing to Playwright's retained Request objects. */
 export function createCdpNetworkLog() {
   const targets = new Map<string, NetworkLog>();
   const sessions = new Map<string, { log: NetworkLog; parent?: string }>();
@@ -106,7 +105,6 @@ export function createCdpNetworkLog() {
             sessions.set(attachedId, { log, parent: sessionId });
           }
         }
-        // Auxiliary sessions must not duplicate events or replace the page's log.
         return;
       }
       if (method === "Target.detachedFromTarget") {
@@ -121,7 +119,6 @@ export function createCdpNetworkLog() {
       if (!sessionId || !log || !requestId) {
         return;
       }
-      // Chromium keeps request IDs across OOPIF and worker session transitions.
       const key = requestId;
       const previous = log.pending.get(key);
       if (method === "Network.requestWillBeSent") {
@@ -154,7 +151,6 @@ export function createCdpNetworkLog() {
       } else if (method === "Network.responseReceived") {
         setResponse(previous, params.response);
       } else if (method === "Network.loadingFailed") {
-        // Chromium aborts successful no-content navigations; Playwright reports completion.
         if (previous && previous.status !== 204) {
           const failure =
             readStringField(params, "errorText") || readStringField(params, "blockedReason");

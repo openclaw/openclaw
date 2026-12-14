@@ -49,7 +49,10 @@ import {
 
 export async function ensureManagerRuntimeHandle(
   params: Parameters<EnsureManagerRuntimeHandle>[0] & {
-    deps: Pick<AcpSessionManagerDeps, "requireRuntimeBackend" | "loadSessionEntryAsync">;
+    deps: Pick<
+      AcpSessionManagerDeps,
+      "requireRuntimeBackend" | "resolveRuntimeBackendOwner" | "loadSessionEntryAsync"
+    >;
     runtimeHandles: ManagerRuntimeHandleCache;
     writeSessionMeta: WriteManagerSessionMeta;
   },
@@ -110,6 +113,7 @@ export async function ensureManagerRuntimeHandle(
   ).trim();
   const backend = params.deps.requireRuntimeBackend(configuredBackend || undefined);
   const runtime = backend.runtime;
+  const ownerPluginId = params.deps.resolveRuntimeBackendOwner(backend);
   assertAcpRuntimeOwnerSupport(runtime, params);
   const cached = params.runtimeHandles.get(params, true);
   let eviction;
@@ -131,7 +135,7 @@ export async function ensureManagerRuntimeHandle(
     }
     if (reusable === true) {
       assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
-      return { runtime, handle: cached.handle, meta: params.meta };
+      return { runtime, handle: cached.handle, meta: params.meta, ownerPluginId, agent };
     }
     if (reusable === "stale") {
       params.runtimeHandles.clear(params, true);
@@ -177,8 +181,6 @@ export async function ensureManagerRuntimeHandle(
           agent,
           mode,
           ...(resumeSessionId ? { resumeSessionId } : {}),
-          // Stored options lack caller intent; runtime controls validate the
-          // saved model before submitting any prompt.
           ...(model ? { model } : {}),
           ...(thinking ? { thinking } : {}),
           cwd,
@@ -190,7 +192,6 @@ export async function ensureManagerRuntimeHandle(
       assertCurrent();
       return ensured;
     } catch (error) {
-      // Ensure may finish after its actor was reset.
       if (!isCurrentActor()) {
         await closeSupersededRuntimeHandle({
           runtime,
@@ -243,8 +244,6 @@ export async function ensureManagerRuntimeHandle(
           agentSessionId: _staleAgentSessionId,
           ...retryIdentity
         } = identityForEnsure;
-        // The persisted resume identifiers already failed, so do not merge them back into the
-        // fresh named-session handle returned by the retry path.
         identityForEnsure = {
           ...retryIdentity,
           state: "pending",
@@ -263,8 +262,6 @@ export async function ensureManagerRuntimeHandle(
     ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
   };
   const ensuredIdentity = createIdentityFromEnsure({ handle: ensured, now });
-  // A new physical record cannot inherit resolved IDs from the previous record.
-  // In particular, a completed oneshot may be re-ensured for cleanup or status.
   if (
     identityForEnsure?.acpxRecordId &&
     ensuredIdentity?.acpxRecordId &&
@@ -361,7 +358,6 @@ export async function ensureManagerRuntimeHandle(
           return entry ? nextMeta : null;
         },
       });
-      // Ordinary writes may log errors; a refused cancellation publication cannot be cached.
       if (publication.refusal) {
         throw publication.refusal.error;
       }
@@ -384,9 +380,10 @@ export async function ensureManagerRuntimeHandle(
       runtime,
       handle: nextHandle,
       meta: nextMeta,
+      ownerPluginId,
+      agent,
     };
   } catch (error) {
-    // Ensure can reopen backend-owned state; task/binding loss grants no right to discard it.
     if (!isCurrentActor()) {
       await closeSupersededRuntimeHandle({
         runtime,

@@ -30,7 +30,6 @@ afterEach(() => workspace.cleanup());
 async function withFifoContents(file: string, content: string, run: () => Promise<void>) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   execFileSync("mkfifo", [file]);
-  // A writer lets the old reader finish, so regression failures do not strand a worker.
   const writer = spawn(
     process.execPath,
     ["-e", "require('node:fs').writeFileSync(process.argv[1], process.argv[2])", file, content],

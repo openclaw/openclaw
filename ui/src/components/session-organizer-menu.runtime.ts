@@ -22,7 +22,6 @@ type SidebarSessionAction = Exclude<
   }
 >;
 
-// Pending work is scoped to the organizer and Gateway client, and loaded only with menus.
 const pendingNestedSessions = new WeakMap<
   SessionOrganizer,
   WeakMap<SidebarSessionMutationScope["client"], Set<string>>
@@ -221,7 +220,6 @@ export async function runSessionAction(
           case "stop-cloud-worker":
             return operations.stopCloudWorker(organizer.deps, session, scope);
           case "delete":
-            // Only the sidebar offers the delete-confirm opt-out.
             return operations.deleteSession(organizer.deps, session, scope, { offerSkip: true });
           default:
             return action satisfies never;
@@ -247,7 +245,6 @@ export async function runBatchSessionAction(
   );
 }
 
-/** Preparation failures belong to the same scope as the requested dialog. */
 async function runDialog(
   organizer: SessionOrganizer,
   scope: SidebarSessionMutationScope,

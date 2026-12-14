@@ -42,7 +42,8 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
@@ -190,8 +191,6 @@ export function createWebOnMessageHandler(params: {
       accountId: routeAccountId,
       conversationId: peerId,
     });
-    // Bound route facts intentionally feed group activation/mention policy.
-    // Side-effectful ACP readiness still waits until the group turn is admitted.
     const route = configuredRoute.route;
     const groupHistoryKey =
       conversationKind === "group"
@@ -256,7 +255,7 @@ export function createWebOnMessageHandler(params: {
         account.authDir,
         getSenderIdentity(msg, account.authDir),
         editId,
-        msg.payload.body,
+        groupText(msg.payload),
       );
       if (!edit) {
         return;
@@ -278,8 +277,6 @@ export function createWebOnMessageHandler(params: {
       );
     using editHistory = edit ? snapshotHistory() : undefined;
 
-    // Share one transcript across broadcast agents, after DM or group admission.
-    // Null records a completed attempt; undefined permits a later preflight.
     let preflightAudioTranscript: string | null | undefined;
     const hasAudioBody = hasWhatsAppAudioBody(msg);
     const canRunEarlyAudioPreflight =
@@ -314,7 +311,6 @@ export function createWebOnMessageHandler(params: {
       try {
         preflightAudioTranscript = (await transcribeWhatsAppAudioMessage(cfg, msg, route)) ?? null;
       } catch {
-        // Non-fatal: store null so per-agent retries are suppressed.
         preflightAudioTranscript = null;
       }
     };
@@ -382,8 +378,6 @@ export function createWebOnMessageHandler(params: {
           ctx: metaCtx,
           warn: params.replyLogger.warn.bind(params.replyLogger),
         });
-      // Last-route state is a dispatch side effect. Group gating must admit the
-      // message first; configured ACP routes also wait for backend readiness.
       recordAcceptedConfiguredGroupRoute = recordGroupRoute;
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
@@ -405,7 +399,7 @@ export function createWebOnMessageHandler(params: {
           entry: {
             sender,
             ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
-            body: body ?? msg.payload.body,
+            ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,
             senderJid: senderIdentity.jid ?? msg.platform.senderJid,
@@ -465,7 +459,6 @@ export function createWebOnMessageHandler(params: {
           commandBody = commandBody.replace(re, " ");
         }
         if (selfE164) {
-          // `selfE164` is usually like "+1234"; strip down to digits so we can match "+?1234" safely.
           const digits = selfE164.replace(/\D/g, "");
           if (digits) {
             const pattern = new RegExp(`\\+?${digits}`, "g");
@@ -474,13 +467,12 @@ export function createWebOnMessageHandler(params: {
         }
         commandBody = commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
-        const ownerSender = normalizeE164(getSenderIdentity(msg, account.authDir).e164 ?? "");
-        const owner =
-          ownerSender.length > 0 &&
-          resolveOwnerList(
-            ownerMentionConfig,
-            getSelfIdentity(msg, account.authDir).e164 ?? undefined,
-          ).includes(ownerSender);
+        const ownerSender = normalizeWhatsAppIngressPhone(
+          getSenderIdentity(msg, account.authDir).e164 ?? "",
+        );
+        const owner = Boolean(
+          ownerSender && resolveOwnerList(ownerMentionConfig, selfE164).includes(ownerSender),
+        );
         const shouldBypassMention = owner && hasControlCommand(commandBody, cfg);
 
         if (activationCommand.hasCommand && !owner) {
@@ -500,7 +492,6 @@ export function createWebOnMessageHandler(params: {
         const requireMention = activation !== "always";
         const replyContext = getReplyContext(msg, account.authDir);
         const sharedNumberSelfChat = account.selfChatMode === true;
-        // Shared-number replies to self do not imply a bot mention; explicit mentions still apply.
         const implicitReplyToSelf = sharedNumberSelfChat && identitiesOverlap(self, sender);
         const implicitMentionKinds = implicitMentionKindWhen(
           "quoted_bot",
@@ -521,8 +512,6 @@ export function createWebOnMessageHandler(params: {
           },
         });
         const effectiveWasMentioned = mentionDecision.effectiveWasMentioned || shouldBypassMention;
-        // Carry the session activation and mention result together. Dispatch needs
-        // both facts to distinguish an always-on group from a blocked unmentioned turn.
         msg.groupMention = { wasMentioned: effectiveWasMentioned, requireMention };
         if (!shouldBypassMention && requireMention && mentionDecision.shouldSkip) {
           if (deferMissingMention) {
@@ -539,7 +528,6 @@ export function createWebOnMessageHandler(params: {
               `WhatsApp group ${conversationId}: skipping messages without a mention. Mention patterns can be derived from the agent identity name. Use /activation always for this session, or set ${groupsPath}[${JSON.stringify(conversationId)}].requireMention=false for the default. Preserve existing groups entries; when adding the first groups map, include "*": {} to keep other chats admitted.`,
             );
           }
-          // Mention matching needs raw STT text, but deferred history is model-visible later.
           const pendingHistoryBody =
             mentionText === undefined ? undefined : formatAudioTranscriptForAgent(mentionText);
           return skipGroupMessageAndStoreHistory(
@@ -602,7 +590,6 @@ export function createWebOnMessageHandler(params: {
     }
 
     if (broadcastGroup) {
-      // Group ack eligibility belongs to each target agent/session.
       const broadcastAckAlreadySent =
         conversationKind !== "group" && (ackAlreadySent || Boolean(statusReactionController));
       whatsappInboundLog.info(

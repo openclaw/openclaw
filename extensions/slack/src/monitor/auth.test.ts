@@ -286,7 +286,6 @@ describe("authorizeSlackSystemEventSender", () => {
   });
 
   it("rejects a C-prefixed conversation whose type lookup returned no type", async () => {
-    // A C-prefixed ID can be an MPIM; guessing "channel" would apply the open policy.
     const result = await authorizeSystemEvent(
       { ...owner, resolveChannelName: async () => ({}) },
       { senderId: "U_ATTACKER", channelId: "C0MPDM42" },

@@ -47,7 +47,6 @@ export type AssistantPanelProps = {
   custodianAvailable: boolean;
   homeAvailable: boolean;
   custodianSuppressed: boolean;
-  /** First-use setup ran on this page; only an explicit action opens the dock. */
   firstUse: boolean;
   pageSessionKey: string;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
@@ -71,7 +70,6 @@ export function createAssistantPanel(
   let sources:
     | { context: ApplicationContext | undefined; store: CustodianSessionStore | undefined }
     | undefined;
-  // Navigation and plugin actions read their own writes before Solid commits.
   let homeStarted = false;
   let destination: AssistantDestination = "custodian";
   let builtInDestination: "home" | "custodian" = "custodian";
@@ -79,7 +77,6 @@ export function createAssistantPanel(
   let publishedSessionKey: string | null = null;
   let publishedHomeOpen = false;
   let handledMinimizeRequestId = 0;
-  // Explicit opens and closes release the first-use hold; the saved choice returns on the next page.
   let firstUseHold: "none" | "held" | "released" = "none";
   const sidebarDefaults = { width: 400, minWidth: 360, maxWidth: 480, persist: persistTarget };
   const sidebars = { home: { ...sidebarDefaults }, custodian: { ...sidebarDefaults } };
@@ -117,9 +114,7 @@ export function createAssistantPanel(
           saved = asNullableRecord(
             JSON.parse(getSafeLocalStorage()?.getItem(targetStorageKey()) ?? "null"),
           );
-        } catch {
-          // Missing or invalid saved presentation preferences use the default destination.
-        }
+        } catch {}
         destination = saved?.destination === "home" ? "home" : "custodian";
         builtInDestination = destination;
         const restoreWidth = (width: unknown) =>
@@ -134,7 +129,6 @@ export function createAssistantPanel(
         pendingPrimaryPane = null;
       }
       if (context?.gateway.snapshot.phase === "connected") {
-        // Roster/hello disappear during reconnect; keep the captured Home identity with its outbox.
         homeDefaults = {
           agentsList: context.agents.state.agentsList ?? homeDefaults.agentsList,
           hello: context.gateway.snapshot.hello,
@@ -187,7 +181,6 @@ export function createAssistantPanel(
     }
     sourceStops.forEach((stop) => stop?.());
     sources = { context, store };
-    // Source receipts synchronously retire target scopes and reconcile dock reservations.
     sourceStops = [
       context?.assistantDock?.attach(owner),
       context ? subscribePluginHelp(context, refresh) : undefined,
@@ -220,7 +213,6 @@ export function createAssistantPanel(
   function attach(nextApplication?: ApplicationContext): void {
     application = nextApplication;
     scheduleAfterRender(() => {
-      // Restore geometry before route suppression; remounts retain explicit dock intent.
       const open = dockLayout.open;
       dockLayout.connect();
       if (initialized) {
@@ -248,7 +240,6 @@ export function createAssistantPanel(
     stops.forEach((stop) => stop());
     stops = [];
     dockLayout.dispose();
-    // A context-only remount retains activation-owned targets and input custody.
     if (!element.isConnected) {
       if (typeof destination !== "string") {
         closeSession();
@@ -272,8 +263,6 @@ export function createAssistantPanel(
     const pending = { pane };
     pendingPrimaryPane = pending;
     const currentContext = getContext();
-    // The loading edge precedes the pane's render invalidation. Wait for that
-    // commit before a restored Home starts its competing transcript request.
     void Promise.resolve()
       .then(() => pane.updateComplete)
       .then(() => {
@@ -298,7 +287,6 @@ export function createAssistantPanel(
   }
 
   function persistTarget(): void {
-    // Plugin targets belong to their activation, never to browser persistence.
     if (typeof destination !== "string") {
       return;
     }
@@ -311,17 +299,13 @@ export function createAssistantPanel(
           askWidth: sidebars.custodian.width,
         }),
       );
-    } catch {
-      // Storage can be unavailable; the current panel selection still takes effect.
-    }
+    } catch {}
   }
 
   function homeTarget() {
     const defaults = homeDefaults;
     const agents = listSelectableAgents(defaults.agentsList?.agents ?? []);
     const defaultId = resolveUiDefaultAgentId(defaults);
-    // The sidebar switcher (agentSelection) is the only agent chooser; the dock
-    // shows the selected agent's Home and never grows a second switcher.
     const rawSelectedId = getContext()?.agentSelection.state.selectedId;
     const selectedId = rawSelectedId ? normalizeAgentId(rawSelectedId) : "";
     const agentId =
@@ -340,8 +324,6 @@ export function createAssistantPanel(
   }
 
   function availableFor(target: AssistantDestination): boolean {
-    // The chat pane owns access errors and read-only composition. Always show
-    // explicitly requested sessions so a denied read has its normal visible outcome.
     return (
       typeof target !== "string" ||
       (target === "home" ? props.homeAvailable : props.custodianAvailable)
@@ -389,7 +371,6 @@ export function createAssistantPanel(
   }
 
   function restoreSuppressed(): boolean {
-    // Home follows the visible Settings context; automatic diagnostic restores yield to it.
     return (
       suppressed() ||
       firstUseHold === "held" ||
@@ -448,7 +429,6 @@ export function createAssistantPanel(
     destination = nextDestination;
     dockLayout.setSuppressed(restoreSuppressed());
     if (available()) {
-      // Keep explicit open intent even when the same Home conversation owns the page.
       setOpen(true);
       if (suppressed()) {
         dockLayout.hideWithoutPersisting();
@@ -498,7 +478,6 @@ export function createAssistantPanel(
     const { sessionKey, agentId } = target;
     const { pageRouteId, pageSessionKey } = props;
     const { client, hello } = context.gateway.snapshot;
-    // Full-page Home is explicit selection, even when its URL already owns an unbound split.
     runSessionNavigationIntent(element, {
       face: "chat",
       sessionKey,
@@ -533,8 +512,6 @@ export function createAssistantPanel(
     dockLayout.setOpen(open);
     claimInput(open ? "dock" : "page");
     if (!open && typeof destination !== "string") {
-      // Closing discards the activation-owned target without reopening a dock; the
-      // operator's built-in Home/Ask choice and its persisted value stay untouched.
       destination = builtInDestination;
     }
     publishDockState();
@@ -561,7 +538,6 @@ export function createAssistantPanel(
     }
     const detail = asNullableRecord(event instanceof CustomEvent ? event.detail : null);
     if (detail?.open === false) {
-      // A held dock is already closed; an automatic close keeps the saved choice.
       if (destination === requestedDestination && firstUseHold !== "held") {
         setOpen(false);
       }

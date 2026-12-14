@@ -1,4 +1,3 @@
-// Runtime registry loader assembles process-root plugin runtimes from config metadata.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntries } from "../../agents/agent-scope-config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
@@ -25,7 +24,6 @@ export type PluginRegistryScope =
   | "sandbox-backends"
   | "all";
 
-// Core-owned backends must keep their registry ownership if a plugin reuses an id.
 const CORE_SANDBOX_BACKEND_IDS = new Set(["docker", "podman", "ssh"]);
 
 function resolveMemoryPluginIds(
@@ -75,7 +73,6 @@ function resolveSandboxBackendPluginIds(
     ) {
       continue;
     }
-    // Backend ids have no manifest ownership contract; only an exact installed plugin id is safe.
     pluginIds.add(lookup.normalizePluginId(normalizedBackendId));
   }
   return [...pluginIds].toSorted();
@@ -112,8 +109,6 @@ export async function ensurePluginRegistryLoaded(options?: {
       });
       break;
     case "memory":
-      // Memory CLI commands must use the same backend and embedding adapters as
-      // Gateway, without activating unrelated explicitly enabled plugins.
       pluginIds = resolveMemoryPluginIds(context);
       break;
     case "sandbox-backends":

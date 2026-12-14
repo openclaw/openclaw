@@ -1351,8 +1351,6 @@ describe("gateway send conversation ownership", () => {
         expect(firstRespondCall(respond)[0]).toBe(true);
         const actionCall = lastDispatchChannelMessageActionCall();
         expect(actionCall?.requesterSenderId).toBe("allowed-id");
-        // The runner consumes signed aliases into media policy before provider dispatch;
-        // prove the resulting access below rather than forwarding private identity fields.
         expect(actionCall?.params).toMatchObject({ mediaUrl: workspaceFile });
         expect(actionCall?.params).not.toHaveProperty("buffer");
         const mediaAccess = actionCall?.mediaAccess;

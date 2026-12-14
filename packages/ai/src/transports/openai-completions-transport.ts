@@ -97,8 +97,6 @@ function assertOpenAICompletionsPayloadHasConversationTurn(
   );
 }
 
-// Bound provider chunks, not repeated cumulative assistant snapshots. A normal
-// multi-token reasoning response otherwise exhausts the event buffer quadratically.
 const MAX_CONTEXT_BUDGET_BUFFER_CHUNKS = 8_192;
 const MAX_CONTEXT_BUDGET_BUFFER_BYTES = 4 * 1_024 * 1_024;
 type Completion = ChatCompletionChunk | ChatCompletion;
@@ -234,8 +232,6 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
-    // Official Chat Completions rejects function tools alongside reasoning for
-    // current GPT models; Responses serves the same API-key route and keeps reasoning.
     if (
       model.reasoning &&
       context.tools?.length &&
@@ -246,8 +242,6 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       const responsesOptions: SimpleStreamOptions &
         Pick<OpenAIResponsesOptions, "reasoningEffort" | "toolChoice"> = {
         ...options,
-        // Managed Completions defaults an unset selector to high; Responses would
-        // otherwise apply its own model default, which is none for some models.
         ...(completionsOptions?.reasoning === undefined &&
         completionsOptions?.reasoningEffort === undefined
           ? { reasoningEffort: "high" }
@@ -337,10 +331,7 @@ export function streamOpenAICompletionsRequest(
                 options,
                 turnState?.headers,
               );
-              // The SDK consumes DONE without yielding it; native tool calls need to distinguish it from EOF.
               const doneDetector = createSseDoneDetector();
-              // The SDK replaces the fetch signal; keep liveness keyed to the exact
-              // caller signal watched by the idle timer.
               const baseFetch = withOpenAIErrorResponseHook(
                 buildGuardedModelFetch(model, undefined, {
                   onSseComment: () => notifyLlmRequestActivity(options?.signal, false),
@@ -381,7 +372,6 @@ export function streamOpenAICompletionsRequest(
               let baseURL = model.baseUrl;
               let isAzureHost = false;
 
-              // Keep invalid configured URLs unchanged so the OpenAI SDK owns their errors.
               const parsed = URL.parse(model.baseUrl);
               if (parsed) {
                 isAzureHost = isAzureOpenAICompatibleHost(parsed.hostname.toLowerCase());
@@ -468,7 +458,6 @@ export function streamOpenAICompletionsRequest(
               }),
               ...(await encodeBody(params)),
             };
-      // Cortecs defaults to euro-denominated credits; OpenClaw records reported costs in USD.
       if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
         Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
       }
@@ -479,7 +468,6 @@ export function streamOpenAICompletionsRequest(
       const response = await request.asResponse();
       const responseStream = {
         async *[Symbol.asyncIterator]() {
-          // Parse only after provider acceptance; JSON bodies are consumed here too.
           if (!params.stream) {
             yield (await boundResponseBody(response, {
               maxBytes: 16 * 1024 * 1024,
@@ -559,8 +547,6 @@ export function streamOpenAICompletionsRequest(
               } catch (error) {
                 failed = true;
                 sourceError = error;
-                // Replay the received prefix into the reducer before surfacing this error,
-                // retaining real provider usage without publishing incomplete candidate tools.
                 void iterator.return?.(undefined).catch(() => undefined);
               }
               const bounded = overflow === undefined;

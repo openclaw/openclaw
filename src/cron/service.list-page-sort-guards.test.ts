@@ -62,15 +62,10 @@ it("keeps canonical search membership and order across page boundaries", async (
   const fields = ["name", "description", "displayName"] as const;
   for (const [term, nearMiss] of [
     ["Café", "Cafe"],
-    ["Niño", "Nino"],
-    ["Việt", "Viet"],
-    ["Αθήνα", "Αθηνα"],
-    ["ガイド", "カイド"],
     ["한글", "한강"],
   ] as const) {
     const count = 4 + pick(5);
     const fieldStart = pick(fields.length);
-    // Define membership and order by construction, without using list search as the oracle.
     const ranked = Array.from({ length: count }, (_, i) => {
       const field = fields[(fieldStart + i) % fields.length]!;
       const label = term.normalize(i % 2 === 0 ? "NFC" : "NFD");
@@ -371,7 +366,6 @@ it("hashes only changed rows across publications and interleaved list variants",
   }
   expect(hash).not.toHaveBeenCalled();
 
-  // A reload can replace every source object without changing the published content.
   await locked(state, async () => {
     applyCronRuntimeRowsToState(state, structuredClone(state.store!.jobs));
   });

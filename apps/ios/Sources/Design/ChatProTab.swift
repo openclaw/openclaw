@@ -215,6 +215,7 @@ struct ChatProTab: View {
                 self.showsShare = true
             }
             .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
+                self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
             }

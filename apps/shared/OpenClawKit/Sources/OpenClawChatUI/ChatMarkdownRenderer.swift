@@ -322,6 +322,9 @@ struct ChatMarkdownRenderer: View {
                 .tint(self.proseLinkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.proseLineSpacing)
+                #if os(iOS)
+                .fixedSize(horizontal: false, vertical: self.context == .assistant && self.typography == .response)
+                #endif
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
         case let .heading(level, prose):
             let font = self.typography.headingFont(level: level)
@@ -385,12 +388,18 @@ struct ChatMarkdownRenderer: View {
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {
         #if os(iOS)
         // Only the transcript guarantees the reading column's width ceiling.
+        let initialWidth = self.readingPosition == nil ? 0 : self.column.columnWidth
         let alwaysScrolls = self.readingPosition != nil && ChatMarkdownTableView.overflowsReplyWidth(
             cardWidth: ChatColumnLayout.maxColumnWidth, columns: table.header.count)
         #else
+        let initialWidth: CGFloat = 0
         let alwaysScrolls = false
         #endif
-        return ChatMarkdownTableView(table: table, typography: self.typography, alwaysScrolls: alwaysScrolls)
+        return ChatMarkdownTableView(
+            table: table,
+            typography: self.typography,
+            alwaysScrolls: alwaysScrolls,
+            cardWidth: initialWidth)
     }
 
     func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
@@ -434,14 +443,17 @@ struct ChatMarkdownRenderer: View {
             self.attributedReveal(prose, state: reveal.state)
             #endif
         } else {
-            let text = prose.renderedText(
-                fontSize: self.inlineMathFontSize,
-                font: font,
-                environment: self.environment,
-                textColor: self.textColor,
-                colorScheme: self.colorScheme,
-                fileLabels: fileLabels,
-                inlineFonts: inlineFonts)
+            let text = ChatMarkdownInlineChips.text({ favicon in
+                prose.renderedText(
+                    fontSize: self.inlineMathFontSize,
+                    font: font,
+                    environment: self.environment,
+                    textColor: self.textColor,
+                    colorScheme: self.colorScheme,
+                    fileLabels: fileLabels,
+                    inlineFonts: inlineFonts,
+                    favicon: favicon)
+            }, withFavicons: fileLabels != nil && prose.containsLinks)
             #if os(iOS)
             if prose.containsInlineCode {
                 text.textRenderer(ChatInlineCodeRenderer())
@@ -635,11 +647,11 @@ struct ChatMarkdownRenderSnapshot {
         self.filePaths = Self.filePaths(in: self.blocks)
     }
 
-    init(blocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
-        self.blocks = blocks
+    init(blocks nestedBlocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
+        self.blocks = nestedBlocks
         self.images = images
         self.isComplete = true
-        self.filePaths = Self.filePaths(in: blocks)
+        self.filePaths = []
     }
 
     private static func renderedBlock(
@@ -899,6 +911,14 @@ struct ChatMarkdownProse {
         }
     }
 
+    var containsLinks: Bool {
+        guard let inlineContent else { return self.attributed.runs[\.link].contains { $0.0 != nil } }
+        return inlineContent.contains { content in
+            guard case let .text(attributed) = content else { return false }
+            return attributed.runs[\.link].contains { $0.0 != nil }
+        }
+    }
+
     var containsInlineCode: Bool {
         func hasCode(_ attributed: AttributedString) -> Bool {
             attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.link == nil }
@@ -926,7 +946,8 @@ struct ChatMarkdownProse {
         textColor: Color,
         colorScheme: ColorScheme,
         fileLabels: [String: String]?,
-        inlineFonts: ChatMarkdownInlineFonts? = nil) -> SwiftUI.Text
+        inlineFonts: ChatMarkdownInlineFonts? = nil,
+        favicon: (URL) -> CGImage?) -> SwiftUI.Text
     {
         var inlineFonts = inlineFonts
         guard let inlineContent else {
@@ -935,7 +956,8 @@ struct ChatMarkdownProse {
                 fileLabels: fileLabels,
                 font: font,
                 environment: environment,
-                inlineFonts: &inlineFonts)
+                inlineFonts: &inlineFonts,
+                favicon: favicon)
         }
         return inlineContent.reduce(SwiftUI.Text("")) { text, content in
             switch content {
@@ -945,7 +967,8 @@ struct ChatMarkdownProse {
                     fileLabels: fileLabels,
                     font: font,
                     environment: environment,
-                    inlineFonts: &inlineFonts)
+                    inlineFonts: &inlineFonts,
+                    favicon: favicon)
             case let .math(span):
                 guard let rendered = ChatInlineMathImageCache.image(
                     latex: span.latex,

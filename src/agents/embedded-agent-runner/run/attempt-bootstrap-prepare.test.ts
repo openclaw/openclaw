@@ -30,7 +30,6 @@ async function makeWorkspace(label: string, files: Record<string, string> = {}):
   return workspace;
 }
 
-/** Minimal linked-checkout metadata: the checkout shares the source repository's common dir. */
 async function linkCheckout(source: string, checkout: string) {
   const gitDir = path.join(source, ".git", "worktrees", path.basename(checkout));
   await fs.mkdir(gitDir, { recursive: true });
@@ -99,7 +98,6 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       expect(result).toMatchObject({
         bootstrapMode,
         shouldRecordCompletedBootstrapTurn: completion,
-        // Pending setup must not add a commit policy to ordinary workspace edits.
         workspaceNotes: [],
       });
       expect(result.contextFiles.some((file) => file.content === "Workspace instructions")).toBe(

@@ -26,7 +26,6 @@ import {
 } from "./app-sidebar-freshness.test-support.ts";
 import { setSessionsStatusFilter } from "./session-organizer-menu.runtime.ts";
 import "./app-sidebar.tsx";
-// Load the lazy Show more module up front so paging loops see its buttons.
 import "./app-sidebar-session-pagination.tsx";
 
 const mainAgents: AgentsListResult = makeBootRoster();
@@ -558,7 +557,6 @@ it("resolves the routed child's former global ancestor over a foreign cached row
     await waitForFast(() => expect(sessions.state.result?.sessions).toHaveLength(workRows.length));
     expect(sessions.state.agentId).toBe("work");
 
-    // Startup recovery can publish an unscoped primary snapshot while Work stays selected.
     await sessions.refresh({ force: true, backgroundHydrate: true });
     expect(sessions.state.agentId).toBeNull();
     expect(sessions.state.result?.sessions.find((row) => row.key === "global")?.agentId).toBe(
@@ -570,7 +568,6 @@ it("resolves the routed child's former global ancestor over a foreign cached row
     selectChat(sidebar, child.key);
     await data.loadActiveSessionLineage(child.key);
     await sidebar.updateComplete;
-    // Reveal the loaded section without fetching the next Gateway page.
     for (let page = 0; page < 20; page += 1) {
       const showMore = sidebar.querySelector<HTMLButtonElement>(
         '.sidebar-session-pagination__button[aria-label="Show more"]',

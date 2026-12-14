@@ -1,11 +1,3 @@
-/**
- * Removes undeclared bundler runtime helpers from emitted `.d.ts` export lists.
- *
- * Rolldown/tsdown can mirror JS helpers such as `__exportAll` into declaration
- * `export { ... }` clauses without emitting a matching type declaration. Strict
- * consumers then fail with TS2304 when they import public SDK entrypoints that
- * resolve through those chunks (for example `openclaw/plugin-sdk/tool-plugin`).
- */
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,9 +5,7 @@ import * as ts from "typescript/ast";
 import { createNativeTypeScriptParser, type NativeTypeScriptParser } from "./native-typescript.mts";
 
 export type UndeclaredBundlerHelperDtsExport = {
-  /** Helper local name as it appears in the export clause. */
   name: "__exportAll";
-  /** 1-based line of the export clause. */
   line: number;
 };
 
@@ -86,7 +76,6 @@ function scanDts(
   fileName: string,
   parser?: NativeTypeScriptParser,
 ): DtsSanitization {
-  // Escaped identifiers and string names still need the native parser.
   if (!sourceText.includes("\\") && !sourceText.includes("__exportAll")) {
     return { edits: [], removed: [] };
   }
@@ -138,7 +127,6 @@ function scanDts(
   return { edits, removed };
 }
 
-/** Finds undeclared bundler helpers re-exported from a declaration file. */
 export function findUndeclaredBundlerHelperDtsExports(
   sourceText: string,
   fileName = "chunk.d.ts",
@@ -147,7 +135,6 @@ export function findUndeclaredBundlerHelperDtsExports(
   return scanDts(sourceText, fileName, parser).removed;
 }
 
-/** Drops undeclared bundler helper specifiers from declaration text. */
 export function sanitizeBundlerHelperDtsExports(
   sourceText: string,
   parser?: NativeTypeScriptParser,
@@ -163,7 +150,6 @@ export function sanitizeBundlerHelperDtsExports(
   return { sourceText: next, removed };
 }
 
-/** Removes undeclared bundler helpers from every emitted declaration below a root. */
 export function sanitizeBundlerHelperDtsExportTree(root: string): number {
   if (!fs.existsSync(root)) {
     return 0;

@@ -85,7 +85,6 @@ async function createUninstallSourceFixture(
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
-  // Managed uninstall delegates activation to its Gateway's config owner.
   onTestFinished(registerManagedRuntimeConfigWriteOwner(configPath));
   const installRecord = {
     source: "path" as const,
@@ -227,8 +226,6 @@ it.each(["root", "shared include"] as const)(
         enabled: false,
         config: { retainedUntilRemoval: true },
       });
-      // Cleanup owns source exclusion through deletion, not final config publication.
-      // Probe real writer admission without racing the later optimistic reread.
       writer = withConfigWriteLock(
         source === "root" ? fixture.configPath : fixture.includePath,
         async () => {

@@ -43,9 +43,7 @@ async function withSessionDiagnosticContext(
     try {
       const resolveName = await prepareCronJobNameResolver([context.cronJobId]);
       context.cronJobName = resolveName(context.cronJobId);
-    } catch {
-      // Display enrichment is optional, including a retired resolver.
-    }
+    } catch {}
   }
   consume(context);
 }
@@ -65,7 +63,6 @@ function formatSessionDiagnosticFields(context: SessionDiagnosticContext): strin
     .join(" ");
 }
 
-/** Recovery and event publication never wait for optional display enrichment. */
 export function logWithSessionDiagnosticContext(
   params: SessionDiagnosticTarget & {
     level: "debug" | "warn";

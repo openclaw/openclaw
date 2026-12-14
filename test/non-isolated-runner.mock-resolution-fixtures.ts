@@ -1,4 +1,3 @@
-// Real mock-resolution work must finish before the shared worker resets its registry.
 export const mockResolutionFixtureFiles = {
   "09-c1-resolution-producer.test.ts": `import { expect, it, vi } from "vitest";
 import { setImmediate } from "node:timers";

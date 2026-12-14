@@ -19,7 +19,6 @@ import type {
 } from "./session-utils-contracts.js";
 import { resolveSessionChildOwners, shouldPropagateChildActivity } from "./session-utils-core.js";
 
-/** Open membership is metadata; running state is read from the current runtime owners. */
 export function projectSessionOwnerRunningCounts(
   selection: SessionEntrySelection,
   projection: Pick<SessionRowProjection, "selectEntries" | "readLinkedWorkParents" | "capture">,
@@ -64,7 +63,6 @@ export function projectSessionOwnerRunningCounts(
     ) {
       return { parents, requester: undefined };
     }
-    // Plugin completions may return to a conversation distinct from the controller indexed for navigation.
     const requester = parents.find(
       (parent) =>
         parent.key === run.requesterSessionKey &&
@@ -95,7 +93,6 @@ export function projectSessionOwnerRunningCounts(
       return [];
     }
     const { parents, requester } = links(child, run);
-    // A registered worker reports to its requester; its controller may only route execution.
     const durable =
       !run &&
       execution &&
@@ -114,7 +111,6 @@ export function projectSessionOwnerRunningCounts(
     if (!supervised.length || !canReadLinkedEntry) {
       return supervised;
     }
-    // An unreadable physical competitor excludes this key for its own parents.
     let hiddenParents: Set<EntryRow> | undefined;
     for (const other of projection.selectEntries({ key: child.key, sortBy: null }, true)) {
       if (other !== child && !readable(other)) {

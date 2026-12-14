@@ -1,11 +1,3 @@
-/**
- * Count fallback catalog work through the real createDecisionTool constructor.
- * node --import ./scripts/tsx.mjs scripts/perf/decision-tool-catalog-measure.ts \
- *   --sample 1 [--owner-revision <full-before-commit>]
- * Alternate five before/current processes. Report first-for-selection and warm calls.
- * Only the selected complete owner module changes; its imports remain real.
- * These instrumented counts do not measure allocations, CPU or Gateway latency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

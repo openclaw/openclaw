@@ -107,7 +107,6 @@ it.each(["config-first", "env-first"] as const)(
 describe("newer state database schema", () => {
   const tempDirs = useStateDatabaseTempDirs();
   const STORE_TOKEN = { source: "store" as const, provider: "default", id: "GATEWAY_TOKEN" };
-  // A state database last written by a build newer than this one.
   function createNewerSchemaStateDir(): string {
     const stateDir = tempDirs.make("openclaw-probe-auth-");
     fs.mkdirSync(path.join(stateDir, "state"));

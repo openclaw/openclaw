@@ -57,7 +57,6 @@ export function removeCanonicalValidationFromHistoricalAgentFixture(database: Da
   const definitions = canonicalSessionValidationSchemaSql(OPENCLAW_AGENT_SCHEMA_V21_SQL).matchAll(
     /^CREATE (?:TABLE|TRIGGER) IF NOT EXISTS [a-z_]+\b/gm,
   );
-  // Drop triggers before their pending table.
   for (const [definition] of [...definitions].toReversed()) {
     database.exec(definition.replace("CREATE", "DROP").replace("IF NOT EXISTS", "IF EXISTS"));
   }

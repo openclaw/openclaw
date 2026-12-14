@@ -14,9 +14,7 @@ type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 
 export type CronRuntimeAuthority = Readonly<{
   version: 1;
-  /** Concrete harness runtime that alone may consume this opaque authority. */
   runtimeId: string;
-  /** Runtime-owned payload discriminator; core never interprets its value. */
   namespace: string;
   payload: Readonly<Record<string, unknown>>;
 }>;
@@ -67,8 +65,6 @@ function cloneJsonValue(
   if (prototype !== Object.prototype && prototype !== null) {
     return undefined;
   }
-  // A null prototype preserves hostile-but-valid JSON keys such as `__proto__`
-  // as data instead of invoking an object-literal prototype setter.
   const result: Record<string, JsonValue> = Object.create(null) as Record<string, JsonValue>;
   for (const [key, item] of Object.entries(value)) {
     const cloned = cloneJsonValue(item, seen, depth + 1);
@@ -91,7 +87,6 @@ function cloneJsonObject(value: unknown): Record<string, JsonValue> | undefined 
     : undefined;
 }
 
-/** Validates the private persisted transport without learning runtime-owned payload semantics. */
 export function normalizeCronRuntimeAuthority(value: unknown): CronRuntimeAuthority | undefined {
   const input = isRecord(value) ? snapshotOwnCronRecord(value) : undefined;
   if (

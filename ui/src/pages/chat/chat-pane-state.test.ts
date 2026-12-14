@@ -393,7 +393,6 @@ describe("SessionParticipationTracker", () => {
       const tracker = new SessionParticipationTracker();
       expect(resolve(tracker, { session: { visibility, sharingRole } })).toBe(blocked);
       expect(resolve(tracker, { listLoading: true })).toBe(blocked);
-      // Completed absence is not a revocation (filtering, pagination, and deletion).
       expect(resolve(tracker)).toBe(false);
       expect(resolve(tracker, { session: { visibility: "shared", sharingRole: "member" } })).toBe(
         false,

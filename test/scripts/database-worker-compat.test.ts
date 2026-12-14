@@ -382,7 +382,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
             },
           },
         );
-        // The compiler getter installs a callable on the instance; observe that path too.
         Object.defineProperty(this, "getTypeAtLocation", { configurable: true, value: observed });
         return observed;
       },
@@ -470,7 +469,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
         complete,
       }),
     );
-    // A growing inventory must not require a round trip per source or receiver/member.
     expect(sourceRequests).toBeLessThan(consumers.length);
     expect(referenceRequests).toBeLessThan(consumers.length);
     expect(
@@ -866,7 +864,6 @@ it("reuses raw compiler symbols across graph phases without freezing forwarded b
           }) as Checker["getSymbolAtLocation"],
           { gen: query.gen.bind(query) },
         );
-        // The real getter installs its method on the instance; retain that contract.
         Object.defineProperty(this, "getSymbolAtLocation", { configurable: true, value: observed });
         return observed;
       },

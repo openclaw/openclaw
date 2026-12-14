@@ -6,7 +6,6 @@ export type { SessionMember } from "../../../packages/gateway-protocol/src/schem
 
 export type SessionParticipantProjection = Pick<SessionEntry, "participants" | "participantCount">;
 
-/** No row JSON, prompts, or transcript payloads cross the membership publication boundary. */
 export type SessionMembershipFact = readonly [
   sessionKey: string,
   category: string | null,

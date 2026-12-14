@@ -168,7 +168,8 @@ bytes are already included in the database total; do not add them again. The
 panel also shows the latest background maintenance result, with separate
 counts for newly archived transcripts and embedded archives moved back to
 files. Expand **Details by agent** to compare agents, or select **Refresh** to
-read current usage. Administrator access is required.
+read current usage. While maintenance runs, the panel shows live progress and
+the last available inventory. Administrator access is required.
 
 The **Backups** section below it shows each backup target's latest outcome,
 destination, and next scheduled run, plus a **Check** action for each storage

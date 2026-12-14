@@ -101,7 +101,6 @@ it("shares runtime decisions while projecting a cold page in one materialization
       const projection = await create({ cfg, modelCatalog: [] });
       await projection.prepareSelection();
       using policy = vi.spyOn(harnessPolicy, "resolveAgentHarnessPolicy");
-      // Keep this work-count proof in one slice regardless of host speed.
       using clock = vi.spyOn(performance, "now");
       clock.mockReturnValue(0);
       const rows = await projection.withPreparedExactRows(

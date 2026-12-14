@@ -20,8 +20,6 @@ export function bindShellResultObservation<T extends object>(
   result: T,
   receipt: ShellCallReceipt,
 ): T {
-  // Each observation has its own transcript identity, including concurrent or repeated polls.
-  // The shared opaque prefix is the only fact the recovery owner needs.
   const observation = {
     runId: receipt.runId,
     callId: receipt.callId,
@@ -40,7 +38,6 @@ export function shellCallReceipt(runId: string, callId: string): ShellCallReceip
   };
 }
 
-/** Wrappers can carry a child's private provenance; only its own terminal writer may redeem it. */
 export function shellCallResultKey(
   result: unknown,
   runId: string | undefined,

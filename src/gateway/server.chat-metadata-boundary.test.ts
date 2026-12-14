@@ -26,7 +26,6 @@ const firstPublication = createDeferred();
 
 beforeAll(async () => {
   minimalGatewayEnv = captureEnv(["OPENCLAW_TEST_MINIMAL_GATEWAY"]);
-  // Minimal mode hides the production lifecycle's sticky-publication regression.
   setTestEnvValue("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
   await writeGatewayConfig(boundaryConfig());
   const startup = await import("./server-startup-model-runtime.js");
@@ -100,7 +99,6 @@ async function writeGatewayConfig(config: Record<string, unknown>, resetRuntime 
 }
 
 test("metadata RPCs recover from retryable startup and preserve owner isolation and publication failures", async () => {
-  // rpcReq prepares a model owner itself, hiding the startup window and recovery.
   const readMetadata = (method: "chat.metadata" | "models.list") => {
     const response = onceMessage(
       gateway.ws,
@@ -137,7 +135,6 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
     });
   }
   const publicationEvents = await import("../agents/prepared-model-runtime.publication-events.js");
-  // Config can expose an agent before its prepared owner exists; replay real published catch-up.
   await writeGatewayConfig(boundaryConfig(true), true);
   publicationEvents.notifyPreparedModelRuntimePublication({ phase: "published" });
   for (const method of ["chat.metadata", "models.list"] as const) {
@@ -147,7 +144,6 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
   await writeGatewayConfig(boundaryConfig(), true);
   await expectModels();
 
-  // Reset the published runtime between boundary cases without restarting the Gateway.
   const { refreshPreparedModelRuntimeSnapshots } =
     await import("../agents/prepared-model-runtime.js");
   await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), { gatewayLifecycle: true });
@@ -195,7 +191,6 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
         catalogMode: "static",
         allowGatewaySubagentBinding: true,
       });
-      // Catalog completion retains the publisher's borrow after admission has settled.
       latePublication = releasePublication.promise.then(() => {
         publicationEvents.notifyPreparedModelRuntimePublication({
           phase: "catalog-published",
