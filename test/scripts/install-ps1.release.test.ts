@@ -443,6 +443,11 @@ try {
             $existing = $GitDir
             $parent = Join-Path $script:PackageRoot 'new'
             $GitDir = Join-Path $parent 'checkout'
+            $env:Path = $gitBin
+            $output = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -ne 1 -or (Test-Path $parent) -or $output -notmatch 'outside the npm package') { throw 'Off-PATH npm accepted a nested checkout' }
+            $script:InstallExitCode = 0
+            $env:Path = $script:NpmPrefix
             foreach ($launcher in @($null, "REM customized$crlf$npmBytes", $npmBytes)) {
                 if ($null -eq $launcher) {
                     if ($env:OS -ne 'Windows_NT') { continue }

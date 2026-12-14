@@ -2459,9 +2459,8 @@ function Test-IncompleteNpmPrefix {
 }
 
 function Assert-GitCheckoutOutsideNpm {
-    param([string]$PackageRoot, [string]$Directory)
+    param([string]$PackageRoot, [string]$Checkout)
     $separator = [IO.Path]::DirectorySeparatorChar
-    $checkout = Resolve-PhysicalDirectoryPath -Path $Directory
     if ("$checkout$separator".StartsWith("$PackageRoot$separator", [StringComparison]::OrdinalIgnoreCase)) {
         throw "Choose a Git directory outside the npm package at $PackageRoot and retry."
     }
@@ -2469,7 +2468,7 @@ function Assert-GitCheckoutOutsideNpm {
 
 function Resolve-PreviousNpmShim {
     param([string]$NpmCommand, [string]$PackageRoot)
-    Assert-GitCheckoutOutsideNpm -PackageRoot $PackageRoot -Directory $GitDir
+    Assert-GitCheckoutOutsideNpm -PackageRoot $PackageRoot -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir)
     $packageJson = Join-Path $packageRoot "package.json"
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
@@ -2585,6 +2584,7 @@ function Complete-NpmShimBackup {
 }
 
 function Switch-OpenClawToGit {
+    param([string]$CheckoutAncestor)
     $npmShimBackup = $null
     $shared = $false
     $packageRoot = $null
@@ -2628,12 +2628,7 @@ function Switch-OpenClawToGit {
         if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
             try {
                 $packageRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
-                $existing = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GitDir)
-                while (-not (Test-Path -LiteralPath $existing -PathType Container)) {
-                    $existing = Split-Path -Parent $existing
-                    if (-not $existing) { throw "Cannot resolve the Git directory $GitDir." }
-                }
-                Assert-GitCheckoutOutsideNpm -PackageRoot $packageRoot -Directory $existing
+                Assert-GitCheckoutOutsideNpm -PackageRoot $packageRoot -Checkout $CheckoutAncestor
                 if ($switchingFromNpm) { $previousNpmRoot = $packageRoot }
             } catch {
                 Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
@@ -2838,11 +2833,27 @@ function Main {
     if ($InstallMethod -eq 'npm') {
         Resolve-NodePackageEngine
         if (-not (Ensure-Node)) { Fail-Install; return }
+    } else {
+        try {
+            $existing = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GitDir)
+            while (-not (Test-Path -LiteralPath $existing -PathType Container)) {
+                $existing = Split-Path -Parent $existing
+                if (-not $existing) { throw "Cannot resolve the Git directory $GitDir." }
+            }
+            $checkoutAncestor = Resolve-PhysicalDirectoryPath -Path $existing
+            if ($checkoutAncestor -match '[\\/]node_modules[\\/]openclaw(?:[\\/]|$)') {
+                throw "Choose a Git directory outside the npm package and retry."
+            }
+        } catch {
+            Write-Host "[!] $($_.Exception.Message)" -ForegroundColor Red
+            Fail-Install
+            return
+        }
     }
 
     $gitSwitch = $InstallMethod -eq "git" -and $isUpgrade
     if ($gitSwitch) {
-        $installedVersion = Switch-OpenClawToGit
+        $installedVersion = Switch-OpenClawToGit -CheckoutAncestor $checkoutAncestor
         if ($script:InstallExitCode -ne 0 -or -not $installedVersion) { return }
     } elseif ($InstallMethod -eq "git") {
         $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
