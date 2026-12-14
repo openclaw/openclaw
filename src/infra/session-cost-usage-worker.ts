@@ -12,6 +12,7 @@ import {
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
+import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   readSessionCostUsageRollupPageInDatabase,
@@ -384,6 +385,7 @@ export async function executeUsageCostWorker(
     ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
     : [];
 
+  const disappearedDuringScan: string[] = [];
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
   const sources = operation.sessionFiles
     ? []
@@ -590,7 +592,7 @@ export async function executeUsageCostWorker(
       a.filePath.localeCompare(b.filePath),
   );
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
-  let completedFiles = 0;
+  let attemptedFiles = 0;
   let pending: UsageCostWorkerHostEffects["write"]["input"] = [];
   let pendingRollups: Array<Parameters<ReturnType<typeof usageRefreshInputs>["retainRollup"]>[1]> =
     [];
@@ -673,10 +675,11 @@ export async function executeUsageCostWorker(
     if ((!outdated || old) && !backfill && !recount) {
       continue;
     }
-    if (completedFiles > 0 && (completedFiles === maxFiles || performance.now() >= batchDeadline)) {
+    if (attemptedFiles > 0 && (attemptedFiles === maxFiles || performance.now() >= batchDeadline)) {
       remaining.push(file);
       continue;
     }
+    attemptedFiles++;
     if (backfill && row && envelope) {
       const loaded = await loadRollupEntry(row, envelope);
       const derived =
@@ -712,12 +715,14 @@ export async function executeUsageCostWorker(
           await flush();
         }
         changed = true;
-        completedFiles++;
         continue;
       }
       rebuild = true;
     }
-    await host("refresh-session", { sessionFile: file.filePath });
+    await host("refresh-session", {
+      sessionFile: filePath,
+      ...(archivePrefix ? { sourcePath } : {}),
+    });
     let previous: UsageCostRollupEntry | undefined;
     let priorPartitions: UsageCostPartition[] = [];
     let priorQuarterDates: ReadonlySet<string> = new Set();
@@ -751,6 +756,17 @@ export async function executeUsageCostWorker(
               checkProgress,
             });
     } catch (error) {
+      if (
+        file.kind === "jsonl" &&
+        error instanceof Error &&
+        "path" in error &&
+        error.path === sourcePath &&
+        hasErrnoCode(error, "ENOENT")
+      ) {
+        disappearedDuringScan.push(sourcePath);
+        retainedArchiveKeys.add(filePath);
+        continue;
+      }
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
       }
@@ -769,7 +785,6 @@ export async function executeUsageCostWorker(
       const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
       if (!carriedEntry) {
         retainedArchiveKeys.add(file.filePath);
-        completedFiles++;
         continue;
       }
       entry = carriedEntry;
@@ -812,6 +827,7 @@ export async function executeUsageCostWorker(
     pendingBytes += value.byteLength + retainedBytes;
     pending.push({
       key: file.filePath,
+      ...(archivePrefix && !unreadable.has(sourcePath) ? { sourcePath } : {}),
       value,
       blob,
       updatedAt: entry.scannedAt,
@@ -848,7 +864,6 @@ export async function executeUsageCostWorker(
       recounted.add(filePath);
     }
     changed = true;
-    completedFiles++;
   }
   await flush();
   const forkRecountPending =
@@ -882,8 +897,9 @@ export async function executeUsageCostWorker(
   const refreshResult = {
     kind: "refresh" as const,
     changed,
-    ...(requestedFiles.length !== (operation.sessionFiles?.length ?? 0)
-      ? { missingTranscripts: true as const }
+    ...(disappearedDuringScan.length ? { disappearedDuringScan } : {}),
+    ...(operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length
+      ? { missingTranscripts: operation.sessionFiles.filter((_, index) => !selectedFiles[index]) }
       : {}),
   };
   const unreadableFiles = unreadable.size
