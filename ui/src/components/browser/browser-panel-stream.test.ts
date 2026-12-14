@@ -490,9 +490,9 @@ describe("Browser panel streaming", () => {
 
   it("allows dismissal after both closes confirm while an older list is pending", async () => {
     const list = createDeferred<unknown>();
-    const lists = [both, list.promise, { running: true, tabs: [] }];
-    const { controller } = setup(async ({ path }) =>
-      path === "/tabs" ? lists.shift() : undefined,
+    const lists = [both, list.promise];
+    const { controller, calls } = setup(async ({ path }) =>
+      path === "/tabs" ? (lists.shift() ?? { running: true, tabs: [] }) : undefined,
     );
     await start(controller);
     const first = controller.closeTab("tab-b");
@@ -501,6 +501,8 @@ describe("Browser panel streaming", () => {
     list.resolve(remaining);
     await first;
     expect(dismiss).toBe(true);
+    expect(controller.tabs).toEqual([]);
+    expect(calls("/tabs")).toHaveLength(3);
   });
 
   it("keeps an unconfirmed close when the last sibling closes but its list fails", async () => {

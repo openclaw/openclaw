@@ -619,9 +619,15 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             panel.tabs.filter((tab) => tab.id !== targetId),
           );
         }
-        const snapshot = current() ? await snapshots.refreshTabs(client, current) : "rejected";
+        const invocation = operations.beginSnapshot(client);
+        const snapshot = current()
+          ? await snapshots.refreshTabs(client, current, invocation)
+          : "rejected";
         if (!current()) {
-          if (operations.isLive(operations.epoch, client)) {
+          if (
+            !operations.isSupersededSnapshot(invocation) &&
+            operations.isLive(operations.epoch, client)
+          ) {
             await panel.refreshAll(recovery);
           }
           return;
