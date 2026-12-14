@@ -1,12 +1,51 @@
-import { createMemo, For, useContext } from "solid-js";
+import { createMemo, For, Show, useContext } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
-import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import {
-  renderChildSessionLoadError,
-  renderSessionTree as SessionTree,
-} from "./app-sidebar-session-row-render.tsx";
+import type {
+  SessionListHost,
+  SidebarSessionListHost,
+} from "./app-sidebar-session-render-types.ts";
+import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { visibleSessionChildren, type SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { SidebarRenameScope, orderWhileRenaming } from "./sidebar-rename-order.ts";
+import { InlineAlert } from "./solid/inline-alert.tsx";
+
+function renderChildSessionLoadError(host: () => SessionListHost, parentKey: string) {
+  const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
+  return (
+    <Show when={error()}>
+      <InlineAlert
+        tone="danger"
+        class="sidebar-session-error"
+        data-child-session-error={parentKey}
+        action={
+          <button
+            class="sidebar-session-tree__show-more"
+            type="button"
+            data-retry-child-sessions={parentKey}
+            onClick={() => host().sessionData.retryChildSessions(parentKey)}
+          >
+            {t("common.retry")}
+          </button>
+        }
+      >
+        {error()}
+      </InlineAlert>
+    </Show>
+  );
+}
+
+export function HomeChildErrors(props: { host: SidebarSessionListHost }) {
+  const keys = createMemo(() => {
+    const host = props.host;
+    const home = host.mainSessionRow();
+    if (!home) {
+      return [];
+    }
+    const parents = host.projectHomeSession(home, host.expandedAgentId()).childLoadParentKeys;
+    return parents?.length ? parents : [home.key];
+  });
+  return <For each={keys()}>{(key) => renderChildSessionLoadError(() => props.host, key)}</For>;
+}
 
 export default function SessionChildren(props: {
   host: SessionListHost;

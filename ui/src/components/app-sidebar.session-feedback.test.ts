@@ -519,17 +519,17 @@ describe("sidebar session feedback", () => {
     const harness = createSessionsHarness("main", [key]);
     const first = { ...harness.result, hasMore: true, nextOffset: 1 };
     harness.publishList({ result: first });
-    const { gateway, publish, publishEvent } = createGatewayHarness(client);
-    const hello = gateway.snapshot.hello!;
-    publish({
+    const connection = createGatewayHarness(client);
+    const hello = connection.gateway.snapshot.hello!;
+    connection.publish({
       hello: {
         ...hello,
         features: { ...hello.features, capabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS] },
       },
     });
-    const { sidebar } = await mountSidebar(gateway, harness.sessions);
+    const { sidebar } = await mountSidebar(connection.gateway, harness.sessions);
     const button = await pageButton(sidebar);
-    return { sidebar, first, button, list: harness.list.mockClear(), harness, publishEvent };
+    return { sidebar, first, button, list: harness.list.mockClear(), harness, connection };
   }
 
   async function mountWorkerPage() {
@@ -748,7 +748,7 @@ describe("sidebar session feedback", () => {
   });
 
   it("updates a paged chat when a hidden worker above its parent is archived", async () => {
-    const { sidebar, first, list, parent, worker, child, describeWorker, publishEvent } =
+    const { sidebar, first, list, parent, worker, child, describeWorker, connection } =
       await mountWorkerPage();
     const outer = { ...worker, key: "agent:main:subagent:outer", sessionId: "outer", updatedAt: 1 };
     const inner = { ...worker, spawnedBy: outer.key };
@@ -762,7 +762,7 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(children()).toContain(child.key));
     const visible = () => sidebar.visibleSessionRowsInOrder().map((row) => row.key);
     const patch = (session: GatewaySessionRow) =>
-      publishEvent("sessions.changed", {
+      connection.publishEvent("sessions.changed", {
         sessionKey: outer.key,
         reason: "patch",
         session,
@@ -790,7 +790,7 @@ describe("sidebar session feedback", () => {
   });
 
   it("keeps a resolved parent through a schedule change and rechecks an overlapping refresh", async () => {
-    const { sidebar, first, list, parent, worker, child, describeWorker, publishEvent } =
+    const { sidebar, first, list, parent, worker, child, describeWorker, connection } =
       await mountWorkerPage();
     list.mockResolvedValue({
       ...sessionsResult([...first.sessions, child]),
@@ -803,7 +803,7 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(children()).toContain(child.key));
     const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
-    publishEvent("chat.metadata.changed", { sessionKey: worker.key });
+    connection.publishEvent("chat.metadata.changed", { sessionKey: worker.key });
     list
       .mockResolvedValueOnce({
         ...sessionsResult([...first.sessions, { key: "agent:main:cron:weekly", kind: "direct" }]),

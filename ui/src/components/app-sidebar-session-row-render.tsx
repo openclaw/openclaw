@@ -439,30 +439,6 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   return row;
 }
-export function renderChildSessionLoadError(host: () => SessionListHost, parentKey: string) {
-  const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
-  return (
-    <Show when={error()}>
-      <InlineAlert
-        tone="danger"
-        class="sidebar-session-error"
-        data-child-session-error={parentKey}
-        action={
-          <button
-            class="sidebar-session-tree__show-more"
-            type="button"
-            data-retry-child-sessions={parentKey}
-            onClick={() => host().sessionData.retryChildSessions(parentKey)}
-          >
-            {t("common.retry")}
-          </button>
-        }
-      >
-        {error()}
-      </InlineAlert>
-    </Show>
-  );
-}
 export function renderSessionTree(params: {
   host: SessionListHost;
   session: SidebarRecentSession;

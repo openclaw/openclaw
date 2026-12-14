@@ -21,13 +21,15 @@ import type {
   PersonHeaders,
   SessionCatalogRenderSnapshot,
 } from "./app-sidebar-session-render-types.ts";
-import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.tsx";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 import { loadSidebarPagination } from "./session-data-events.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 
+const HomeChildErrors = lazy(() => import("./app-sidebar-session-children.tsx"), {
+  export: "HomeChildErrors",
+});
 const RosterLoadMore = lazy(loadSidebarPagination);
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {
@@ -196,20 +198,6 @@ export function renderSessionListFrame(
   body: JSX.Element,
   bodyFirst = false,
 ) {
-  const home = createMemo(() =>
-    host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
-  );
-  const loadKeys = createMemo(() => {
-    const homeValue = home();
-    return homeValue
-      ? host().projectHomeSession(homeValue, host().expandedAgentId()).childLoadParentKeys
-      : [];
-  });
-  const homeLoadKeys = createMemo(() => {
-    const loadKeysValue = loadKeys();
-    const homeValue = home();
-    return loadKeysValue?.length ? loadKeysValue : homeValue ? [homeValue.key] : [];
-  });
   return (
     <section
       class={[
@@ -229,7 +217,16 @@ export function renderSessionListFrame(
           <span class="btn__spinner" aria-hidden="true" /> {t("agentStartup.short")}
         </div>
       ) : undefined}
-      <For each={homeLoadKeys()}>{(key) => renderChildSessionLoadError(host, key)}</For>
+      <Show
+        when={
+          host().sidebarAgentsMode !== "roster" &&
+          host().sessionData.childSessionErrorsByParent.size > 0
+        }
+      >
+        <SidebarViewBoundary fallback={false}>
+          <HomeChildErrors host={host()} />
+        </SidebarViewBoundary>
+      </Show>
       {host().sessionOrganizer.isDraggingChildSession ? (
         <div class="sidebar-session-root-drop" data-session-root-drop="" role="status">
           {t("sessionsView.moveToTopLevel")}
