@@ -343,10 +343,12 @@ export function createMergeOutcomeFixtureHarness() {
       retentionSourceRepository: null as Record<string, unknown> | null,
       retentionForkAutoDelete: true,
       retentionAutoDelete: false,
+      retentionMetadataFault: "",
       retentionProtected: false,
       retentionBypass: false,
       retentionRuleset: false,
       retentionUnknownBypass: false,
+      retentionRulesetFault: "",
       cleanup: "",
       cleanupHead: "",
       operator: "fixture-operator",
@@ -542,7 +544,10 @@ if(securityResponse()) {
 else if(args[0]==="browse") out(s.repo.url);
 else if(args[0]==="repo") out(args.includes("--jq")?s.repo.nameWithOwner:s.repo);
 else if(args[0]==="api"&&args.includes("rate_limit")) out({resources:{graphql:{remaining:0,limit:5000,reset:1900000000},core:{remaining:4999,limit:5000,reset:1900000000}}});
-else if(args[0]==="api"&&args.includes("repos/fork/repo")) out({...s.retentionSourceRepository,delete_branch_on_merge:s.retentionForkAutoDelete});
+else if(args[0]==="api"&&args.includes("repos/fork/repo")) {
+  const metadata={...s.retentionSourceRepository,delete_branch_on_merge:s.retentionForkAutoDelete};
+  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(metadata):s.retentionSourceRepository);
+}
 else if(args[0]==="api"&&args.some(arg=>new RegExp("^repos/[^/]+/[^/]+$").test(arg))) {
   if(!args.includes("Cache-Control: max-age=0")) fail("missing live repository header");
   if(!args.includes("--hostname")) fail("missing repository hostname");
@@ -558,7 +563,13 @@ else if(args[0]==="api"&&args.some(arg=>new RegExp("^repos/[^/]+/[^/]+$").test(a
       }
     }
   }
-  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify({...s.repoAuthority,delete_branch_on_merge:s.retentionAutoDelete}):{...s.repoAuthority,delete_branch_on_merge:s.retentionAutoDelete});
+  const metadata={...s.repoAuthority,delete_branch_on_merge:s.retentionAutoDelete};
+  if(s.retentionMetadataFault==="missing") delete metadata.delete_branch_on_merge;
+  if(s.retentionMetadataFault==="null") metadata.delete_branch_on_merge=null;
+  if(s.retentionMetadataFault==="string") metadata.delete_branch_on_merge="true";
+  if(s.retentionMetadataFault==="identity") metadata.id=222;
+  const status=s.retentionMetadataFault==="http"?"503 Service Unavailable":"200 OK";
+  out(args.includes("--include")?"HTTP/2.0 "+status+"\\n\\n"+JSON.stringify(metadata):s.repoAuthority);
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/41")) {
   if(!args.includes("--include")||!args.includes("Cache-Control: max-age=0")) fail("ruleset authority must use the live writer");
@@ -684,9 +695,11 @@ else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic","re
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rules/branches/topic?per_page=100")) out([s.retentionRuleset?[{type:"deletion",ruleset_source_type:"Repository",ruleset_source:"fixture/repo",ruleset_id:42}]:[]]);
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/42")&&s.retentionRuleset) {
-  out({id:42,source:"fixture/repo",source_type:"Repository",target:"branch",enforcement:"active",
+  const policy={id:42,source:s.retentionRulesetFault==="foreign"?"another/repo":"fixture/repo",source_type:"Repository",target:"branch",enforcement:"active",
     current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
-    bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[],rules:[{type:"deletion"}]});
+    bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[],rules:[{type:"deletion"}]};
+  const status=s.retentionRulesetFault==="http"?"503 Service Unavailable":"200 OK";
+  out(args.includes("--include")?"HTTP/2.0 "+status+"\\n\\n"+JSON.stringify(policy):{...policy,current_user_can_bypass:"never",bypass_actors:[]});
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/branches/topic/protection")) {
   out({allow_deletions:{enabled:false},enforce_admins:{enabled:!s.retentionBypass}});

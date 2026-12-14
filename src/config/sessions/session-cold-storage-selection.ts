@@ -194,12 +194,21 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
               database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
             );
           }
-          const cleanup = selectSessionColdCleanupSessions(
-            database,
-            input.maxTranscripts,
-            input.cleanupCursor,
-          );
+          const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
+          const cleanup: {
+            cleanupSessionIds: string[];
+            cleanupCursor?: SessionColdCleanupCursor;
+            cleanupSkipped?: boolean;
+          } =
+            input.cleanupIdleFingerprint === cleanupFingerprint
+              ? { cleanupSessionIds: [], cleanupSkipped: true }
+              : selectSessionColdCleanupSessions(
+                  database,
+                  input.maxTranscripts,
+                  input.cleanupCursor,
+                );
           return {
+            cleanupFingerprint,
             plans,
             externalizations,
             freePages,
@@ -247,6 +256,20 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .end()
       .as("event_utf8_bytes"),
   ];
+}
+
+function readSessionColdCleanupFingerprint(database: Pick<OpenClawAgentDatabase, "db">): string {
+  const row = executeSqliteQuerySync(
+    database.db,
+    getNodeSqliteKysely<DB>(database.db)
+      .selectFrom("session_transcript_cold_archives")
+      .where("storage", "=", "file")
+      .select(({ fn }) => [
+        fn.countAll<number | bigint | string>().as("count"),
+        fn.max<number | bigint | string | null>("archived_at").as("archivedAt"),
+      ]),
+  ).rows[0];
+  return `${row?.count ?? 0}:${row?.archivedAt ?? ""}`;
 }
 
 function selectSessionColdCleanupSessions(

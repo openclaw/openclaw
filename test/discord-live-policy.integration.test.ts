@@ -79,7 +79,6 @@ function waitForFast(callback: () => unknown) {
 
 describe("Discord admission through Gateway policy publication", () => {
   it("admits newly allowed Discord messages during active work without restarting", async () => {
-    // Describe the public calls this fixture consumes without importing plugin implementation types.
     const discord = await loadBundledPluginFacade<{
       createDiscordMessageHandler: (options: ReturnType<typeof createHandlerOptions>) => {
         (raw: ReturnType<typeof createRawMessage>, transport: typeof client): Promise<void>;
@@ -110,7 +109,6 @@ describe("Discord admission through Gateway policy publication", () => {
     discord.setDiscordRuntime(api.runtime);
     const queue = api.runtime.state.openChannelIngressQueue({ accountId: "default" });
     const waitForIngress = async () => {
-      // Admission ends at enqueue; observe settlement before asserting a policy denied delivery.
       await waitForFast(async () =>
         expect(await queue.listUnsettled?.()).toEqual({ pending: [], claims: [] }),
       );
@@ -121,7 +119,6 @@ describe("Discord admission through Gateway policy publication", () => {
     let channelLookupStarted = false;
     const guildId = "123";
     const userId = "789";
-    // The synthetic transport supplies only metadata lookups; preflight stays real.
     const client = {
       fetchChannel: async () => {
         channelLookupStarted = true;
