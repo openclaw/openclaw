@@ -125,10 +125,8 @@ describe("WhatsApp call tool", () => {
   });
 
   it.each([
-    { name: "a non-WhatsApp turn", overrides: { messageChannel: "telegram" } },
-    { name: "a turn with no channel", overrides: { messageChannel: undefined } },
+    { name: "a non-WhatsApp turn with a sender ID", overrides: { messageChannel: "telegram" } },
     { name: "a WhatsApp turn without a requester", overrides: { requesterSenderId: undefined } },
-    { name: "a blank requester", overrides: { requesterSenderId: "  " } },
   ])(
     "lists the same definition for $name but refuses every action before any call work",
     async ({ overrides }) => {

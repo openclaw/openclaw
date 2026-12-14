@@ -65,11 +65,6 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
       if (!isActionEnabled("calls", false)) {
         return null;
       }
-      // Keep the definition listed on every turn once calls are enabled, so a
-      // session's tool catalog does not change between WhatsApp turns and turns
-      // without a WhatsApp requester (agent reports, background completions).
-      // A changed catalog resets claude-cli native sessions (`prompt-tools`).
-      // The requester check runs at execution, from this turn's context only.
       const requesterSenderId =
         context.messageChannel === "whatsapp" ? context.requesterSenderId?.trim() : undefined;
 

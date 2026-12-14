@@ -145,7 +145,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
 
 ## Call the current requester with MeowCaller (experimental)
 
-The plugin can expose `whatsapp_call` to agents. It places calls only in agent turns with a verified WhatsApp requester. In other turns, such as subagent reports or background completions, the tool stays listed, so it does not change the session's tool catalog, but it refuses before any setup check or call. It uses [MeowCaller](https://github.com/purpshell/meowcaller) to place a WhatsApp voice call to the current authorized requester and play an OpenClaw TTS message after they answer. The tool has no destination-number parameter, so a prompt cannot redirect the call. Disabled by default.
+When enabled, the plugin lists `whatsapp_call` on every agent turn, so the session's tool catalog stays stable. It places calls only in turns with a verified WhatsApp requester; in other turns, such as background completions or subagent reports, it refuses before any setup check or call. It uses [MeowCaller](https://github.com/purpshell/meowcaller) to place a WhatsApp voice call to the current authorized requester and play an OpenClaw TTS message after they answer. The tool has no destination-number parameter, so a prompt cannot redirect the call. Disabled by default.
 
 <Warning>
 MeowCaller is experimental, has no tagged release, and uses a separately paired whatsmeow linked-device session — it cannot reuse the plugin's Baileys credentials. Pairing adds another linked device to the same WhatsApp account; scan with the identity used by OpenClaw. Personal-number/self-chat mode cannot call itself; use a dedicated OpenClaw number to call your personal number.
