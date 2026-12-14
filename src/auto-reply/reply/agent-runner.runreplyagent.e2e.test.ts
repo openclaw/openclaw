@@ -452,6 +452,7 @@ function createMinimalRun(params?: {
           supportsTranscriptCommitWait: true,
           messageInjectionV2: {
             version: 2,
+            supportsDeferredContext: true,
             isAvailable: () => true,
             claimPendingUserInputAnswer: async (prompt, options, assertCurrent) => {
               assertCurrent();

@@ -77,27 +77,23 @@ export function createSteeredCliMessageInjection(params: {
         };
       };
       const deferred = Boolean(inboundContext?.consumeForSubmission);
-      const input: NonNullable<Parameters<CliBackendMessageInjection["queueMessage"]>[2]> = {
-        ...(isHostGeneratedInputProvenance(message?.provenance) ? { promptOrigin: "host" } : {}),
-        ...(images.length > 0 ? { images } : {}),
-      };
+      let promptContext = deferred ? undefined : buildPromptContext();
       let steeredText = text;
       if (gate) {
-        const promptContext = deferred
-          ? await withMessageInjectionAdmission(prepareCurrent, () => {
-              assertInjectionCurrent();
-              return buildPromptContext();
-            })
-          : buildPromptContext();
+        if (deferred) {
+          await prepareCurrent?.();
+          assertInjectionCurrent();
+          promptContext = buildPromptContext();
+        }
         const request = await gate(
           toCliModelRequestPayload(text, promptContext),
           message ?? { role: "user", content: text },
         );
         steeredText = request.prompt;
-        input.promptContext = readCliPromptContext(request);
-      } else if (!deferred) {
-        input.promptContext = buildPromptContext();
+        promptContext = readCliPromptContext(request);
       }
+      const readPromptContext = () =>
+        deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -105,9 +101,7 @@ export function createSteeredCliMessageInjection(params: {
           try {
             await withMessageInjectionAdmission(prepareCurrent, () => {
               assertInjectionCurrent();
-              if (deferred && !gate) {
-                input.promptContext = buildPromptContext();
-              }
+              readPromptContext();
               submit();
               submitted = true;
               params.onInputSubmitted?.(
@@ -121,7 +115,15 @@ export function createSteeredCliMessageInjection(params: {
             throw cause;
           }
         },
-        input,
+        {
+          ...(isHostGeneratedInputProvenance(message?.provenance)
+            ? { promptOrigin: "host" as const }
+            : {}),
+          get promptContext() {
+            return readPromptContext();
+          },
+          ...(images.length > 0 ? { images } : {}),
+        },
       );
       accepted = true;
       options?.onQueueAccepted?.(true);
@@ -167,6 +169,7 @@ export function createSteeredCliMessageInjection(params: {
   };
   return {
     version: 2,
+    supportsDeferredContext: true,
     isAvailable: () => !params.signal.aborted && params.getInjection()?.isAvailable() === true,
     queueMessage: (text, options, assertInjectionCurrent) =>
       queueMessage(text, options, assertInjectionCurrent),
