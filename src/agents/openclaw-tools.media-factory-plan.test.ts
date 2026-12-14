@@ -281,6 +281,7 @@ describe("optional media tool factory planning", () => {
       expect(
         available(oauthStore, {
           metadataSnapshot: snapshot,
+          modelCatalog: { entries: [], routeVariants: [] },
           mediaCapabilityProviders: { mediaUnderstandingProviders },
         }),
       ).toBe(expected);
