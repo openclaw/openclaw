@@ -108,10 +108,30 @@ export function qualificationCoverageSha256(value) {
     .digest("hex");
 }
 
+export function qualificationProfileAdditionalJobs(policy, profile, role) {
+  if (profile !== "stable" && profile !== "full") {
+    return [];
+  }
+  const jobs = policy.stableFullRequiredJobs;
+  if (jobs === undefined) {
+    return [];
+  }
+  if (!isRecord(jobs)) {
+    throw new Error("Invalid stable/full required job inventory");
+  }
+  return Object.hasOwn(jobs, role) ? names(jobs[role], "stable/full required jobs") : [];
+}
+
 export function resolveQualificationCoverage(policy, inputs) {
   object(
     policy,
-    ["schema", "profiles", "children", "requiredParentJobs"],
+    [
+      "schema",
+      "profiles",
+      "children",
+      "requiredParentJobs",
+      ...(policy?.stableFullRequiredJobs === undefined ? [] : ["stableFullRequiredJobs"]),
+    ],
     "qualification coverage policy",
   );
   object(policy.profiles, ["beta", "stable", "full"], "qualification coverage profiles");
@@ -170,12 +190,27 @@ export function resolveQualificationCoverage(policy, inputs) {
     children: policy.children,
     requiredParentJobs: policy.requiredParentJobs,
   });
+  if (policy.stableFullRequiredJobs !== undefined) {
+    if (!isRecord(policy.stableFullRequiredJobs)) {
+      throw new Error("Invalid stable/full required job inventory");
+    }
+    for (const [key, jobs] of Object.entries(policy.stableFullRequiredJobs)) {
+      if (!inventory.children.some((child) => child.key === key)) {
+        throw new Error("Stable/full required jobs name an unknown child: " + key);
+      }
+      names(jobs, "stable/full required jobs");
+    }
+  }
   const selected = names(policy.profiles[profile], "qualification profile children");
   const children = selected.map((key) => {
     const child = inventory.children.find((entry) => entry.key === key);
     if (!child) {
       throw new Error("Qualification profile names an unknown child: " + key);
     }
+    if ((envelope.validationPurpose ?? "publish") === "publish") {
+      child.requiredJobs.push(...qualificationProfileAdditionalJobs(policy, profile, key));
+    }
+    names(child.requiredJobs, "qualification child requiredJobs");
     return child;
   });
   return { ...inventory, children };
