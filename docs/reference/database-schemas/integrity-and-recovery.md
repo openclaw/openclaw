@@ -91,13 +91,11 @@ Before ready, the Gateway scans agent database content only for a migration step
 that rewrites existing rows, limited to the relations that step declares. Boot-time
 legacy import planning never runs a whole-file check: a missing, expired, or
 revoked proof never delays readiness and is repaid by the background verifier.
-Explicit `openclaw doctor` keeps its fresh check. Because silent damage such as
-index divergence is found only by that verifier, a non-terminal failure (for
-example a WAL byte-pressure interruption) retries with backoff from 1 to 30
-minutes while the Gateway owns the file, and each warning logs how long
-verification has been owed. A dead owner's lease reclaim keeps the completed full
+Explicit `openclaw doctor` keeps its fresh check. A dead owner's lease reclaim keeps the completed full
 verification; only a live owner's lease release without a confirmed close revokes
-it, with a warning.
+it, with a warning. This relies on SQLite's crash consistency: agent connections
+use WAL (rollback journal on network volumes) with `synchronous = NORMAL`, so a
+killed process loses at most uncommitted work and never damages committed pages.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
