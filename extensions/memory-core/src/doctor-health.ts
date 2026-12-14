@@ -53,9 +53,6 @@ async function readExistingVectorModel(databasePath: string): Promise<string | n
   let failure: unknown;
   let model: string | null = null;
   try {
-    // The live agent database is written continuously; a byte-neutral raw copy needs
-    // a quiescent WAL and cannot stabilize on a multi-GB live database. Online backup
-    // holds an ordinary read transaction, like every Gateway reader.
     prepared = await prepareSqliteReadOnlyLocation(databasePath);
     db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
     const table = db
@@ -118,7 +115,6 @@ async function collectVectorProviderFindings(
 ): Promise<HealthFinding[]> {
   const findings: HealthFinding[] = [];
   for (const agentId of listConfiguredAgentIds(params.config).filter(params.shouldInspectAgent)) {
-    // A custom agentDir does not move the canonical per-agent memory index.
     const agentDatabasePath = path.join(
       params.stateDir,
       "agents",
@@ -134,7 +130,6 @@ async function collectVectorProviderFindings(
       if (!isSqliteSnapshotCapacityError(error)) {
         throw error;
       }
-      // Missing disposable inspection space says nothing about the source or another agent's provider.
       findings.push({
         checkId: MEMORY_MANAGED_LOCAL_EMBEDDING_SETUP_CHECK_ID,
         severity: "warning",

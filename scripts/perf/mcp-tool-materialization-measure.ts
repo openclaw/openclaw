@@ -1,11 +1,3 @@
-/**
- * MCP catalog-generation and warm binding probe (64 tools, 20 structured fields each).
- * Run with node --expose-gc --import ./scripts/tsx.mjs <this file> [base|candidate] [timing|allocation] [iterations].
- * For base, pass the pinned original normalizer path as the fourth argument.
- * Interleave five base/candidate runs and an initial base/base control; add --cpu-prof to Node separately.
- * Acceptance: identical model tool bytes, zero warm depth walks, lower warm CPU/allocation,
- * and no first-generation regression. This measures the real catalog/binding owners, not Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

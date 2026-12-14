@@ -24,7 +24,6 @@ type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 function discordSnowflakeForTimestamp(timestampMs: number) {
-  // Seed the cursor at adapter startup so old channel history is not replayed into the QA bus.
   return (BigInt(timestampMs - 1_420_070_400_000) << 22n).toString();
 }
 

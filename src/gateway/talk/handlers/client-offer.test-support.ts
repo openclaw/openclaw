@@ -12,7 +12,6 @@ export function createTalkClientOfferFixture() {
     let resource!: AsyncResource;
     try {
       await runWithGatewayHttpWorkAdmission(res, async () => {
-        // A socket captures its creator's async context; a retained plain closure does not.
         resource = new AsyncResource("talk-sideband-test");
         resources.push(resource);
         await run?.(resource);

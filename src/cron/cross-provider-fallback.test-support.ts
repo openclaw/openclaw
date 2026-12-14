@@ -1,7 +1,5 @@
 import http from "node:http";
 
-/** Loopback OpenAI-Responses providers for scheduled cross-provider fallback tests. */
-
 export const QUOTA_EXHAUSTED_BODY = JSON.stringify({
   error: {
     message: "You exceeded your current quota, please check your plan and billing.",

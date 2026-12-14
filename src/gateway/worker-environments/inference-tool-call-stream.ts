@@ -128,7 +128,6 @@ export function createWorkerToolCallStream(params: {
           : "cancelled"
         : "invalid";
     } catch {
-      // The protocol has no argument reset event, so incomplete raw JSON fails closed.
       return "invalid";
     }
   };

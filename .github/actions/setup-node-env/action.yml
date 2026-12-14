@@ -35,6 +35,10 @@ inputs:
     description: Whether to restore workspace node_modules and its local pnpm store from the exact semantic dependency cache.
     required: false
     default: "false"
+  probe-exact-store-cache:
+    description: Confirm an existing exact pnpm store without downloading it for a store-only publisher.
+    required: false
+    default: "false"
   vitest-fs-cache:
     description: Whether to restore Vitest's experimental filesystem module cache.
     required: false
@@ -84,10 +88,10 @@ outputs:
     description: Exact semantic dependency cache key.
     value: ${{ steps.dependency-cache-key.outputs.key }}
   pnpm-store-cache-hit:
-    description: Whether the pnpm store restored an exact key.
+    description: Whether the exact pnpm store was restored or confirmed by a publisher lookup.
     value: ${{ steps.setup-pnpm.outputs.store-cache-hit }}
   pnpm-store-cache-key:
-    description: Exact pnpm store key used for restore or save.
+    description: Exact pnpm store key used for lookup, restore, or save.
     value: ${{ steps.setup-pnpm.outputs.store-cache-primary-key }}
   pnpm-store-cache-path:
     description: Workspace-relative pnpm archive path shared by cache publishers and readers.
@@ -341,6 +345,7 @@ runs:
         # On an exact dependency-cache hit, the same archive already restored
         # the complete store. Every miss can seed it from the coarser cache,
         # including legacy Blacksmith callers that disabled that old fallback.
+        probe-exact-store-cache: ${{ inputs.install-deps == 'false' && inputs.probe-exact-store-cache || 'false' }}
         cache-mode: ${{ inputs.cache-mode != 'off' && (inputs.dependency-cache != 'true' || steps.dependency-cache.outputs.cache-hit != 'true') && 'restore' || 'off' }}
 
     - name: Restore Vitest transform cache

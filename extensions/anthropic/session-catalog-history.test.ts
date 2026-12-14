@@ -57,7 +57,6 @@ it("omits metadata without changing other native conversation rows", async () =>
   await importItems(items);
 
   expect(JSON.stringify(appended)).not.toContain("private skill instructions");
-  // Imported prompts must not be swallowed as OpenClaw self-echoes.
   expect(appended).toMatchObject([
     { role: "assistant" },
     { content: "transcript-only context" },

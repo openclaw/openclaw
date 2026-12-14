@@ -1,5 +1,3 @@
-// Real-Gateway older-history depth benchmark. Run with node --import ./scripts/tsx.mjs.
-// Usage and interpretation: scripts/bench-control-ui-history-depth.md.
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { availableParallelism, loadavg } from "node:os";
@@ -95,12 +93,10 @@ const output = path.resolve(
 );
 const sessionKey = "agent:main:history-depth-proof";
 const viewport = { width: 1440, height: 900 };
-// One wheel event reaches the top with smooth scrolling disabled, like a reader's flick.
 const wheelDeltaY = -1_000_000;
 const wheelAttempts = 3;
 const wheelAttemptTimeoutMs = 5_000;
 const pageTimeoutMs = 120_000;
-// Crowding sessions are small; they exist to receive background writes.
 const otherSessionMessages = 200;
 
 type BenchPane = HTMLElement & {
@@ -108,7 +104,6 @@ type BenchPane = HTMLElement & {
   transcriptLoading: boolean;
   loadingOlder: boolean;
   historyIntentTimer: number | null;
-  // Absent until the pane binds its session.
   state?: { chatMessages: unknown[] };
 };
 type ProbeResult = {
@@ -138,8 +133,6 @@ type HistoryRpc = {
   responseBytes?: number;
 };
 
-// Deterministic, realistic transcript content: markdown, links, tables, fenced code,
-// and tool call -> tool result (20-220 lines) -> reply turns.
 function seedTranscript(count: number, label: string, baseTime: number) {
   const topics = ["session routing", "history paging", "model catalog", "plugin loader"];
   const files = ["gateway/server", "ui/chat-thread", "agents/runtime", "plugins/registry"];
@@ -211,7 +204,6 @@ function median(numbers: number[]) {
 }
 
 async function cliJson(owner: OpenClawTestInstance, args: string[]) {
-  // The handoff CLI is a separate process on a loaded host; retry transient failures.
   let lastError = "";
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const result = await owner.cli(["--no-color", ...args], { timeoutMs: 120_000 });
@@ -296,7 +288,6 @@ async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs:
       );
       return Boolean(pane && !pane.loadingOlder && pane.historyIntentTimer === null);
     });
-  // A committed page stages its successor; wait for that read so each page measures a commit.
   for (let settled = 0; settled < 2;) {
     if (Date.now() > deadline) {
       throw new Error("Older history did not become quiet");
@@ -331,7 +322,6 @@ async function installProbe(page: Page) {
       idleAt?: number;
     };
     let current: Sample | undefined;
-    // Read live, not per frame: a long commit can block frames while input queues.
     const started = (sample: Sample) =>
       sample.changeAt !== undefined ||
       pane.state!.chatMessages[0] !== sample.first ||
@@ -340,8 +330,6 @@ async function installProbe(page: Page) {
     pane.addEventListener(
       "wheel",
       (event) => {
-        // Capture runs before the pane consumes the intent. Only a wheel that found no
-        // load underway starts the interval; a retry replaces an ineffective wheel.
         if (current && !started(current)) {
           current.wheelAt = event.timeStamp;
           current.wheels += 1;
@@ -382,7 +370,6 @@ async function installProbe(page: Page) {
       result() {
         const sample = current!;
         const start = sample.wheelAt ?? Infinity;
-        // Same interval as the CPU counters: through the staged successor read.
         const end = performance.now();
         const durations = longTasks
           .filter((task) => task.end >= start && task.start <= end)
@@ -453,9 +440,7 @@ async function runSample(params: {
     args: ["--disable-smooth-scrolling"],
   });
   const pages: PageRecord[] = [];
-  // The real-Gateway E2E adapter exposes the pane's history owner (messages, loading state).
   await browser.context.addInitScript({ content: createControlUiPaneRuntimeTestAdapterScript() });
-  // tsx keeps function names with a helper that page.evaluate callbacks do not carry.
   await browser.context.addInitScript("globalThis.__name = (fn) => fn");
   const page = await browser.context.newPage();
   try {
@@ -468,7 +453,6 @@ async function runSample(params: {
     const rpc = trackHistoryRpc(page);
     const bootStarted = Date.now();
     await page.goto(url.toString());
-    // The handoff opens the public document; its login link enters the app.
     const login = page.getByRole("link", { name: "Log in", exact: true });
     const entryUrl = await login.evaluate((element: HTMLAnchorElement) => element.href);
     const [navigation] = await Promise.all([
@@ -502,7 +486,6 @@ async function runSample(params: {
       throw new Error("Chat thread has no layout box");
     }
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    // Emulation state belongs to its CDP session; keep it attached for the whole sample.
     const throttle = await page.context().newCDPSession(page);
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: options.cpuThrottle });
     await installProbe(page);
@@ -523,7 +506,6 @@ async function runSample(params: {
       const probeState = () =>
         page.evaluate(() => (window as ProbeWindow).historyDepthProbe.state());
       let started = false;
-      // Retry only a wheel that started no load; a slow load keeps its first wheel.
       for (let attempt = 0; attempt < wheelAttempts && !started; attempt += 1) {
         await page.mouse.wheel(0, wheelDeltaY);
         started = await page
@@ -532,7 +514,6 @@ async function runSample(params: {
           })
           .then(
             () => true,
-            // A blocked main thread cannot answer the poll; ask once more after it yields.
             async () => (await probeState()).started,
           );
       }
@@ -542,7 +523,6 @@ async function runSample(params: {
           null,
           { timeout: pageTimeoutMs },
         );
-        // Include the staged successor read that this commit starts.
         await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
       }
       const profile = await stopProfiler?.();
@@ -593,7 +573,6 @@ async function runSample(params: {
       }
     }
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-    // Each loaded row must appear once, in transcript order.
     const verification = await pane.evaluate((element) => {
       const metadata = (
         (element as BenchPane).state!.chatMessages as Array<
@@ -630,7 +609,6 @@ async function runSample(params: {
       },
     };
   } catch (error) {
-    // Failed samples keep what the page showed and each pane's binding.
     await page.screenshot({ path: path.join(sampleDir, "failure.png") }).catch(() => {});
     const panes = await page
       .evaluate(() =>
@@ -683,7 +661,6 @@ function readMetric(page: PageRecord, name: MetricName): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-// Early pages run against a short loaded history, late pages against nearly all of it.
 function summarize(samples: ReadonlyArray<{ label: string; pages?: PageRecord[] }>) {
   return Object.fromEntries(
     bundles.flatMap(({ label }) => {
@@ -798,8 +775,6 @@ const samples: Array<Record<string, unknown> & { label: string; pages?: PageReco
 const save = () =>
   writeFile(resultsPath, `${JSON.stringify({ ...report, hostLoad, gateway, samples }, null, 2)}\n`);
 
-// A source-run script must spawn the Gateway under the built process-tree anchor;
-// the anchor cannot load this process's source hooks.
 bindInheritedNativeProcessOwner(
   resolveRuntimeWorkerUrl({
     ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
@@ -808,13 +783,10 @@ bindInheritedNativeProcessOwner(
 );
 const owner = await createOpenClawTestInstance({
   name: "history-depth",
-  // Full Gateway, as in the real-Gateway loading E2E.
   env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
-  // Readiness on a loaded shared host can exceed the helper's default.
   startTimeoutMs: options.gatewayStartTimeoutMs,
   stopTimeoutMs: options.gatewayStopTimeoutMs,
 });
-// Env-less lookups in this process must resolve the isolated state, never the operator's.
 for (const key of ["OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
   process.env[key] = owner.env[key];
 }
@@ -831,9 +803,6 @@ try {
     );
   }
   await mkdir(workspace, { recursive: true });
-  // A configured root opts out of the bundled build-identity check, so any built bundle
-  // can connect. Root reads are uncached and path-based, so samples rename their staged
-  // copy into this fixed served path.
   const servedRoot = owner.state.path("control-ui");
   const stagedRoot = (label: string) => owner.state.path(`control-ui-${label}`);
   for (const bundle of bundles) {
@@ -853,7 +822,6 @@ try {
     },
   };
   await owner.state.writeConfig(config);
-  // Seed the shared-secret owner before any client could adopt this machine's account name.
   ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
   const gatewayStarted = Date.now();
   await owner.startGateway();
@@ -870,7 +838,6 @@ try {
       mode: "cli",
       role: "operator",
       instanceId: randomUUID(),
-      // chat.inject requires admin; the same client seeds sessions.
       scopes: ["operator.admin"],
       caps: ["ultrafast"],
       deviceIdentity: null,
@@ -922,7 +889,6 @@ try {
   console.log(`[history-depth] Seeded transcripts in ${String(gateway.seedMs)} ms`);
 
   if (otherKeys.length > 0) {
-    // Fixed-interval background writes keep session events flowing to the browser.
     const injection = {
       intervalMs: options.injectIntervalMs,
       sent: 0,
@@ -958,7 +924,6 @@ try {
   }
 
   for (let pair = 0; pair < options.pairs; pair += 1) {
-    // Alternate the order each pair so drift on a shared host does not favor one bundle.
     for (const bundle of pair % 2 === 0 ? bundles : bundles.toReversed()) {
       if (served !== bundle.label) {
         await rename(servedRoot, stagedRoot(served));
@@ -1014,7 +979,6 @@ try {
       owner.logs(),
     ),
   );
-  // Results are already on disk; a slow teardown is reported, never allowed to lose them.
   try {
     await setupClient?.stopAndWait({ timeoutMs: 5_000 });
     await owner.cleanup();

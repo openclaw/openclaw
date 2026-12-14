@@ -1,7 +1,6 @@
 import path from "node:path";
 import { readFileHandleBounded, root } from "openclaw/plugin-sdk/file-access-runtime";
 
-/** Read POSIX native-host artifacts through the descriptor that passed admission. */
 export async function readPrivateNativeHostFile(filePath: string, executable: boolean) {
   const resolved = path.resolve(filePath);
   const directory = await root(path.dirname(resolved));

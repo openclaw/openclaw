@@ -15,9 +15,7 @@ import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 
 export type ActivitySummaryTarget = { key: string; agentId: string };
 
-/** The recap pump rechecks every queued state; resolve each agent's path once per store setting. */
 export function createActivitySummaryStorePaths(getConfig: () => OpenClawConfig) {
-  // Keyed by value: config publications can mutate the same object in place.
   let store: string | undefined;
   let paths = new Map<string, string>();
   return (agentId: string): string => {
@@ -95,7 +93,6 @@ export function setSessionActivitySummaryState(
   return true;
 }
 
-/** Presentation consumes the watermark prepared with the row; it never opens its transcript. */
 export function projectSessionActivitySummary(
   params: ActivitySummaryTarget & {
     cfg: OpenClawConfig;

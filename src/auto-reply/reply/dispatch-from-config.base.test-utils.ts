@@ -1,4 +1,3 @@
-// Imported by dispatch-from-config.test.ts to keep its mocked suite in one Vitest module graph.
 import { AsyncResource } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -930,7 +929,6 @@ describe("dispatchReplyFromConfig", () => {
     const settlementEntered = Promise.withResolvers<void>();
     let finalizing = false;
     const replyResolver = vi.fn(async () => {
-      // Admission uses its real scheduler; this test controls only final settlement.
       vi.useFakeTimers();
       finalizing = true;
       return undefined;
@@ -963,12 +961,10 @@ describe("dispatchReplyFromConfig", () => {
         signal,
       );
       expect(replyResolver).toHaveBeenCalledOnce();
-      // The post-resolver admission handoff settles before the no-reply deadline starts.
       await vi.advanceTimersByTimeAsync(25);
       await vi.advanceTimersByTimeAsync(30_000);
       const result = await withinTest(dispatch, signal);
 
-      // An unsettled custom dispatcher has no receipt, so the turn cannot claim delivery.
       expect(result.queuedFinal).toBe(false);
       expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
       activeOperation.complete();
@@ -1242,7 +1238,6 @@ describe("dispatchReplyFromConfig", () => {
     await firstTurnEntered;
     const recoveryOperation = dispatchHarness.getSessionControllerOperation(sessionKey);
     expect(recoveryOperation).toBeDefined();
-    // Clean admission must carry the recovery marker or the racing turn can force-clear it.
     expect(recoveryOperation?.terminalRecovery).toBe(true);
 
     const secondTurn = dispatchReplyFromConfig({

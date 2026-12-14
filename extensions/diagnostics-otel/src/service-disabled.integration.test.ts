@@ -166,7 +166,6 @@ async function waitForExporterStatus(
 }
 
 function emitExporterHealthSpan(name: string) {
-  // The global trace API cannot reach the owned private provider.
   emitTrustedDiagnosticEventWithPrivateData(
     {
       type: "model.call.completed",

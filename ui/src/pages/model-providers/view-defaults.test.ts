@@ -268,7 +268,6 @@ it("keeps the global decision model reachable for a new user without a chat mode
       ],
     }),
   );
-  // The catalog stays the first action; the defaults wait below it.
   const sections = [
     ...container.querySelectorAll("[data-models-catalog], .model-providers__defaults"),
   ];

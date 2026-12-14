@@ -28,7 +28,6 @@ registerEnglishCatalog(registerChatDetailsEnglish);
 const ChatDetailsEnvironmentBody = lazy(loadChatDetailsEnvironmentBody, {
   export: "ChatDetailsEnvironmentBody",
 });
-// Prepare the lazy binding before Desktop measures its expanded sections.
 void ChatDetailsEnvironmentBody.preload().catch(() => undefined);
 
 export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps) {
@@ -43,7 +42,6 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
   const summaryHost = () => (machine()?.placementState === "active" ? host() : undefined);
   const connection = () => {
     const current = machine();
-    // Cloud placements do not carry the device-only runner status. Match the native machine view.
     return current?.placementState === "active"
       ? current.deviceOffline
         ? "offline"
@@ -78,9 +76,7 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
   const hasContent = createMemo(() =>
     Boolean(props.placement || host() || branchName() || work() || facts().worktree || changes()),
   );
-  // Capture cache availability before the first asynchronous arrival.
   const [initiallyEmpty] = createSignal<boolean>((previous) => previous ?? !hasContent());
-  // Empty sections must keep reading even when the saved disclosure choice is closed.
   const requestUncommitted = createMemo(() =>
     (props.observing ?? props.presented) && visible() && (expanded() || !hasContent())
       ? props.onRequestUncommitted
@@ -162,7 +158,6 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
             </ChatDetailsDesktopSection>
           </div>
         );
-        // The disclosure must restore its initial body before measuring the whole entrance.
         onSettled(() =>
           initiallyEmpty() && props.presented ? animateDetailsDesktopEntrance(shell) : undefined,
         );

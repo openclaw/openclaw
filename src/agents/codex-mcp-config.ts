@@ -1,8 +1,3 @@
-/**
- * Projects enabled bundle MCP servers into Codex app-server thread config.
- * The projection keeps loopback approval defaults and header env placeholders
- * compatible with Codex's MCP config shape.
- */
 import crypto from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
@@ -86,7 +81,6 @@ function applyCodexToolFilter(
   }
 }
 
-/** Adds exact session denials to a server's configured filter before Codex projection. */
 export function applyCodexSessionMcpToolDenials(
   name: string,
   server: BundleMcpServerConfig,
@@ -108,7 +102,6 @@ export function applyCodexSessionMcpToolDenials(
   };
 }
 
-/** Normalizes one bundle MCP server into Codex's mcp_servers shape. */
 export function normalizeCodexMcpServerConfig(
   name: string,
   server: BundleMcpServerConfig,
@@ -131,8 +124,6 @@ export function normalizeCodexMcpServerConfig(
   if (defaultToolsApprovalMode) {
     next.default_tools_approval_mode = defaultToolsApprovalMode;
   }
-  // Codex downgrades remembered approvals under explicit prompt; only auto
-  // (including its default) accepts durable grants. Server-wide approve is already sufficient.
   if (defaultToolsApprovalMode === undefined || defaultToolsApprovalMode === "auto") {
     const tools = grants
       .filter((grant) => grant.server === name)
@@ -153,7 +144,6 @@ export function normalizeCodexMcpServerConfig(
         continue;
       }
       if (decoded.bearer && normalizeOptionalLowercaseString(nameLocal) === "authorization") {
-        // Codex has a dedicated bearer token env field for Authorization headers.
         next.bearer_token_env_var = decoded.envVar;
         continue;
       }
@@ -169,11 +159,6 @@ export function normalizeCodexMcpServerConfig(
   return next;
 }
 
-/**
- * Build Codex `mcp_servers` config from normalized bundle MCP config.
- * Requester-scoped servers are excluded: harness-native MCP clients are
- * session-shared and must never dial placeholder or requester-bound URLs.
- */
 export function buildCodexMcpServersConfig(config: BundleMcpConfig): CodexMcpServersConfig {
   const { staticServers } = partitionMcpServersByConnectionScope(config.mcpServers);
   return Object.fromEntries(
@@ -184,7 +169,6 @@ export function buildCodexMcpServersConfig(config: BundleMcpConfig): CodexMcpSer
   );
 }
 
-/** Side questions need bundle policy without provisioning transports or plugin data directories. */
 export function loadCodexBundleMcpApprovalConfig(
   params: Pick<LoadCodexBundleMcpThreadConfigParams, "workspaceDir" | "cfg" | "toolOverrides">,
 ): CodexMcpServersConfig {
@@ -255,7 +239,6 @@ function fingerprintCodexMcpServersConfig(config: CodexMcpServersConfig): string
     .digest("hex");
 }
 
-/** Load bundle MCP config for one Codex app-server thread. */
 export async function loadCodexBundleMcpThreadConfigCore(
   params: LoadCodexBundleMcpThreadConfigParams,
 ): Promise<CodexBundleMcpThreadConfig> {
@@ -291,7 +274,6 @@ export async function loadCodexBundleMcpThreadConfigCore(
       return override !== false && (override === true || server.enabled !== false);
     }),
   );
-  // Scheduled ownership covers the one merged static execution surface.
   const { staticServers: configuredStaticServers } = partitionMcpServersByConnectionScope({
     ...effectiveConfig.mcpServers,
     ...enabledConfiguredMcp,
@@ -309,9 +291,6 @@ export async function loadCodexBundleMcpThreadConfigCore(
       "Native fork preparation cannot provision plugin data directories. Complete plugin setup before retrying.",
     );
   }
-  // Turns project bundle servers through the policy-filtered user MCP projection;
-  // this bundle-only copy serves app-session preparation and approval-mode reads.
-  // Configured servers win a name collision, as in the merged surface above.
   const projection = params.oauthProjection;
   const bundleOnlyConfig = {
     mcpServers: Object.fromEntries(

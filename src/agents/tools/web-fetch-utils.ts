@@ -52,8 +52,6 @@ const BLOCK_BREAK_TAGS = new Set([
   "search",
   "summary",
 ]);
-// Keep malformed nested markup from making end-of-document context unwind quadratic.
-// web_fetch favors bounded, auditable text over preserving deep broken HTML structure.
 const MAX_RENDER_CONTEXT_DEPTH = 32;
 const MAX_BLOCK_BREAK_LOOKBACK = 64;
 
@@ -73,8 +71,6 @@ type RenderState = {
 };
 
 function decodeEntities(value: string): string {
-  // Display extraction historically accepted mixed-case &nbsp; and treats non-breaking spaces as
-  // ordinary collapsible whitespace. Normalize it before the shared decoder to stay single-pass.
   return decodeHtmlEntities(value.replace(/&nbsp;/gi, "\u00a0")).replaceAll("\u00a0", " ");
 }
 
@@ -84,13 +80,10 @@ function readAnchorHref(rawTag: string): string | undefined {
 }
 
 function escapePreMarkerText(value: string): string {
-  // Internal pre markers use single NULs. Double NULs in fetched text so even
-  // entity-decoded marker-like prose cannot be mistaken for a placeholder.
   return value.replaceAll("\u0000", "\u0000\u0000");
 }
 
 function escapeMarkdownLinkLabel(value: string): string {
-  // Brackets in fetched text must stay inside this anchor's label.
   return value.replace(/[\\[\]]/g, "\\$&");
 }
 
@@ -102,7 +95,6 @@ function escapeMarkdownLinkDestination(href: string): string {
       break;
     }
   }
-  // Protect URL whitespace from prose normalization; angle form permits unmatched parentheses.
   const destination = escapePreMarkerText(href)
     .replace(/[\\<>]/g, "\\$&")
     .replace(/\s/g, encodeURIComponent);
@@ -117,8 +109,6 @@ function appendText(stack: RenderContext[], value: string): void {
   }
 }
 
-// A block that starts mid-line must not run into the text before it. The look-back over trailing
-// spaces is bounded so long whitespace runs cannot make every block start rescan them.
 function breakLineBeforeBlock(stack: RenderContext[]): void {
   const parts = stack[stack.length - 1]?.parts ?? [];
   let budget = MAX_BLOCK_BREAK_LOOKBACK;
@@ -299,7 +289,6 @@ export function htmlToMarkdown(
       continue;
     }
 
-    // Within pre, tags are presentation only; their text must stay literal.
     if (stack[stack.length - 1]?.kind === "pre" && token.name !== "pre") {
       if (token.name === "br" && !token.closing) {
         appendText(stack, "\n");
@@ -387,7 +376,6 @@ export function htmlToMarkdown(
 }
 
 function normalizeWhitespace(value: string): string {
-  // Start the trailing-whitespace scan once per run, even when no newline follows it.
   return value
     .replace(/\r/g, "")
     .replace(/(?<![ \t])[ \t]+\n/g, "\n")
@@ -408,7 +396,6 @@ export function markdownToText(markdown: string): string {
   const codeBlocks: string[] = [];
   const hide = (literal: string) => (literal ? `\0${codeBlocks.push(literal) - 1}\0` : "");
   const hideBlock = (code: string) => {
-    // Leave the final line boundary visible to prose formatting, not the code itself.
     const ending = code.match(/\r?\n$/)?.[0] ?? "";
     return hide(code.slice(0, code.length - ending.length)) + ending;
   };
@@ -417,7 +404,7 @@ export function markdownToText(markdown: string): string {
   for (const region of findMarkdownCodeRegions(markdown, { includeFenceBounds: true })) {
     const { start, end, fence } = region;
     if (region.block && !fence) {
-      continue; // Text mode only strips delimiters from inline and fenced code.
+      continue;
     }
     const prose = markdown.slice(pos, start);
     text += (fence ? prose.replace(/(^|[\r\n]) {1,3}$/, "$1") : prose).replaceAll("\0", "\0\0");
@@ -436,9 +423,6 @@ export function markdownToText(markdown: string): string {
     let bodyStart = openEnd + (newline?.[0].length ?? 0);
     let bodyEnd = fence.closeStart ?? end;
     if (fence.closeStart === undefined && markdown[start] === "`") {
-      // Recover concatenated blocks (closer immediately followed by the next opener)
-      // only if the final line joins a closer to trailing prose. Marker-looking
-      // lines followed by more code in an unfinished block remain literal.
       let width = readBacktickRunEnd(markdown, start) - start;
       const parts: string[] = [];
       let from = bodyStart;
@@ -467,16 +451,9 @@ export function markdownToText(markdown: string): string {
   text = stripInlineLinks(text, { images: "omit" });
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/^#{1,6}\s+/gm, "");
-  // Multiline anchors also match after CR, LS, and PS; indentation must stay on its line.
   text = text.replace(/^[^\S\r\n\u2028\u2029]*[-*+]\s+/gm, "");
   text = text.replace(/^[^\S\r\n\u2028\u2029]*\d+\.\s+/gm, "");
-  // Resolve CommonMark backslash escapes only after the structure strips: the
-  // strips above must see the escapes so literal punctuation is not
-  // reinterpreted as headings, lists, or links; hidden code content stays raw
-  // because the final replacement output is not rescanned.
   text = text.replace(/\\([!-/:-@[-`{-~])/g, "$1");
-  // Escaped input NUL pairs stay paired through prose formatting, so only our
-  // single-NUL markers can restore code. Replacement output is not rescanned.
   return normalizeWhitespace(text).replace(
     /\0(?:\0|(\d+)\0)/g,
     (_match, index: string | undefined) =>
@@ -499,14 +476,11 @@ export async function extractBasicHtmlContent(params: {
   extractMode: ExtractMode;
 }): Promise<{ text: string; title?: string } | null> {
   const cleanHtml = await sanitizeHtml(params.html);
-  // HTML source text is literal, so select the output before adding Markdown syntax.
   const rendered = htmlToMarkdown(cleanHtml, { extractMode: params.extractMode });
   const text = stripInvisibleUnicode(rendered.text) || stripInvisibleUnicode(rendered.title ?? "");
   return text ? { text, title: rendered.title } : null;
 }
 
-// Repair model-injected scheme/authority whitespace; preserve path/query whitespace
-// for the URL parser to percent-encode.
 export function sanitizeWebFetchUrl(raw: string): string {
   let end = raw.length;
   while (end > 0 && raw.charCodeAt(end - 1) <= 0x20) {

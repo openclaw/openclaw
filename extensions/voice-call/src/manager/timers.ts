@@ -19,7 +19,6 @@ type MaxDurationTimerContext = Pick<
 >;
 type TranscriptWaiterContext = Pick<TimerContext, "transcriptWaiters">;
 
-/** Per-call limits can shorten a call, but never extend the configured cap. */
 export function resolveCallMaxDurationSeconds(
   call: Pick<CallRecord, "metadata"> | undefined,
   configuredCap: number,
@@ -30,7 +29,6 @@ export function resolveCallMaxDurationSeconds(
     : configuredCap;
 }
 
-/** Clear and forget the max-duration timer for a call. */
 export function clearMaxDurationTimer(
   ctx: Pick<MaxDurationTimerContext, "maxDurationTimers">,
   callId: CallId,
@@ -42,7 +40,6 @@ export function clearMaxDurationTimer(
   }
 }
 
-/** Start or replace the max-duration timer for a call. */
 export function startMaxDurationTimer(params: {
   ctx: MaxDurationTimerContext;
   callId: CallId;
@@ -92,7 +89,6 @@ export function startMaxDurationTimer(params: {
   params.ctx.maxDurationTimers.set(params.callId, timer);
 }
 
-/** Clear and forget a pending final-transcript waiter. */
 export function clearTranscriptWaiter(ctx: TranscriptWaiterContext, callId: CallId): void {
   const waiter = ctx.transcriptWaiters.get(callId);
   if (!waiter) {
@@ -102,7 +98,6 @@ export function clearTranscriptWaiter(ctx: TranscriptWaiterContext, callId: Call
   ctx.transcriptWaiters.delete(callId);
 }
 
-/** Reject a pending transcript waiter during call finalization or error paths. */
 export function rejectTranscriptWaiter(
   ctx: TranscriptWaiterContext,
   callId: CallId,
@@ -116,7 +111,6 @@ export function rejectTranscriptWaiter(
   waiter.reject(new Error(reason));
 }
 
-/** Resolve a transcript waiter when the matching turn's final transcript arrives. */
 export function resolveTranscriptWaiter(
   ctx: TranscriptWaiterContext,
   callId: CallId,
@@ -135,7 +129,6 @@ export function resolveTranscriptWaiter(
   return true;
 }
 
-/** Wait for the next final transcript for a call, optionally scoped to a turn token. */
 export function waitForFinalTranscript(
   ctx: TimerContext,
   callId: CallId,

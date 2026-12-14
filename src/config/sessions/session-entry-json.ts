@@ -22,7 +22,6 @@ type SessionEntryJsonRow = {
   updated_at?: number;
 };
 
-/** Identity-only decoding lets migrations inspect legacy fields before canonical admission. */
 export function parseSqliteSessionEntryRecord(
   row: SessionEntryJsonRow,
 ): (Record<string, unknown> & { sessionId: string; updatedAt: number }) | null {
@@ -44,7 +43,6 @@ export function parseSqliteSessionEntryRecord(
   return record;
 }
 
-/** Admit unknown persisted or imported metadata once, before typed consumers use it. */
 export function admitCanonicalSessionEntry(value: Record<string, unknown>): SessionEntry {
   const entry = projectCanonicalSessionEntryShape(value);
   if (value.delegatedOperatorSource !== undefined) {

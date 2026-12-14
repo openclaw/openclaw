@@ -18,6 +18,7 @@ import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.OutgoingAttachment
 import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.chat.SESSION_UNREAD_ACK_CAPABILITY
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
@@ -131,6 +132,7 @@ import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
+import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
 import android.content.Context
@@ -2185,7 +2187,7 @@ class NodeRuntime internal constructor(
         ack.copy(runId = ack.runId ?: idempotencyKey)
       },
       refreshAfterTerminalSuccess = {
-        chat.refresh()
+        chat.refresh(retryModelDiscovery = false)
       },
       speakAssistantReply = { text ->
         // Voice-tab replies should speak through the dedicated reply speaker.
@@ -2220,6 +2222,7 @@ class NodeRuntime internal constructor(
       },
       onBeforeSpeak = { micCapture.pauseForTts() },
       onAfterSpeak = { micCapture.resumeAfterTts() },
+      isChimeEnabled = { prefs.talkChimeEnabled(it).value },
       captureRelayStopNotification = {
         val ownershipEpoch = voiceCaptureOwnershipEpoch.get()
 
@@ -3374,7 +3377,14 @@ class NodeRuntime internal constructor(
                       }
                     },
                     // Only the focused runtime owns node commands and UI state.
-                    onEvent = { _, _ -> },
+                    onEvent = { event, payload ->
+                      if (event == "chat") {
+                        val chat = parseJsonParamsObject(payload)
+                        if (chat != null && isWearNotificationReplyTerminal(chat.nonBlankString("runId"), chat.nonBlankString("state"))) {
+                          wearProxyBridge()?.publishChat(chat, gatewayRoute = wearSha256Hex(stableId))
+                        }
+                      }
+                    },
                     customHeadersProvider = prefs::loadGatewayCustomHeaders,
                     ingressAuthorizationProvider = prefs::gatewayProxyAuthorization,
                   )
@@ -3782,7 +3792,9 @@ class NodeRuntime internal constructor(
 
   internal fun acknowledgeTalkModeFailure(notice: TalkFailureNotice): Unit = talkMode.acknowledgeFailure(notice)
 
-  fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off)
+  fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
+
+  internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
@@ -4240,7 +4252,17 @@ class NodeRuntime internal constructor(
   private fun setVoiceCaptureMode(
     mode: VoiceCaptureMode,
     persistManualMic: Boolean = true,
+    userEndedTalk: Boolean = false,
+    expectedTalkTarget: SelectedTalkTarget? = null,
   ) {
+    // Microphone handoff can suspend while the user switches chats.
+    val target = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkTarget() else null
+    if (expectedTalkTarget != null && expectedTalkTarget != target) return
+    val talkSessionKey = target?.callKey
+    if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) {
+      talkMode.reportUnsupportedConversation()
+      return
+    }
     var startAfterSuppression: VoiceCaptureMode? = null
     var ownershipEpoch = 0L
     val suppressionUpdate =
@@ -4259,7 +4281,7 @@ class NodeRuntime internal constructor(
         when (captureMode) {
           VoiceCaptureMode.Off -> {
             talkMode.ttsOnAllResponses = false
-            talkMode.stopAllCapture()
+            talkMode.stopAllCapture(userEndedTalk = userEndedTalk)
             stopVoicePlayback()
             micCapture.setMicEnabled(false)
             if (persistManualMic) {
@@ -4325,7 +4347,7 @@ class NodeRuntime internal constructor(
         if (voiceCaptureOwnershipEpoch.get() != ownershipEpoch || _voiceCaptureMode.value != startAfterSuppression) return@launch
         when (startAfterSuppression) {
           VoiceCaptureMode.ManualMic -> micCapture.setMicEnabled(true)
-          VoiceCaptureMode.TalkMode -> talkMode.setEnabled(true)
+          VoiceCaptureMode.TalkMode -> talkMode.setEnabled(true, sessionKey = talkSessionKey, selectedKey = target?.selectedKey)
           else -> Unit
         }
       }

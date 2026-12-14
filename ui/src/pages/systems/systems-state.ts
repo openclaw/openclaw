@@ -33,7 +33,6 @@ const UNPLACED = JSON.stringify([null, null]);
 
 const PHONE_WIDTH_QUERY = "(max-width: 640px)";
 
-// A browser view preference: the health strip stays as one line once collapsed.
 const HEALTH_COLLAPSED_STORAGE_KEY = "openclaw:systems:health-collapsed";
 
 function readHealthCollapsed(): boolean {
@@ -44,7 +43,6 @@ function readHealthCollapsed(): boolean {
   }
 }
 
-// Worker lifecycle is only reported by environments.list; a placement change signals it moved.
 function placementFact(payload: unknown): [sessionKey: string, fact: string] | undefined {
   if (!isRecord(payload) || typeof payload.sessionKey !== "string" || !("placement" in payload)) {
     return undefined;
@@ -66,7 +64,6 @@ type SystemsState = {
   query: string;
   sortMode: SystemsSortMode;
   statusFilter: SystemsStatusFilter;
-  /** The operator's toggle choice; null until they make one. */
   showStats: boolean | null;
   showDetails: boolean;
   healthCollapsed: boolean;
@@ -75,7 +72,6 @@ type SystemsState = {
 
 export type Systems = ReturnType<typeof createSystems>;
 
-/** The route cache owns selection/preferences; mounted views own observation and active reads. */
 export function createSystems(context: ApplicationContext) {
   const state: SystemsState = {
     inventory: null,
@@ -90,7 +86,6 @@ export function createSystems(context: ApplicationContext) {
     desktopSetupError: null,
   };
   const phoneWidth = globalThis.matchMedia?.(PHONE_WIDTH_QUERY);
-  // A phone opens on the remote desktop; an explicit toggle wins at every width.
   const statsVisible = () => state.showStats ?? !phoneWidth?.matches;
   const presentationScope = gatewayPresentationScope(context.gateway);
   const lifecycle = createGatewayConnectionLifecycle(context.gateway.snapshot);
@@ -112,7 +107,6 @@ export function createSystems(context: ApplicationContext) {
 
   const connected = () => current() && context.gateway.snapshot.phase === "connected";
 
-  // Provider teardown and boot finish without a session event; the page tick follows them.
   const needsInventoryRefresh = () =>
     state.inventory === null ||
     refreshQueued !== undefined ||
@@ -233,7 +227,6 @@ export function createSystems(context: ApplicationContext) {
       }
       const previous = telemetry.get(id) ?? [];
       const last = previous.at(-1);
-      // node.list can return the same report across several UI polls.
       if (last && at <= last.at) {
         continue;
       }
@@ -283,7 +276,6 @@ export function createSystems(context: ApplicationContext) {
         : inventory;
       projectRows();
       recordTelemetry(true);
-      // Only initial entry picks a default. Later updates preserve explicit or missing selection.
       if (initial && state.selectedId === null) {
         const currentSession = context.gateway.snapshot.sessionKey;
         state.selectedId =
@@ -308,7 +300,6 @@ export function createSystems(context: ApplicationContext) {
       return;
     }
     const refreshIntent = refreshQueued === "manual" ? "manual" : intent;
-    // Hidden pages and event bursts retain one refresh without cancelling useful work.
     if (loading() || document.visibilityState === "hidden") {
       refreshQueued = refreshIntent;
       return;
@@ -323,7 +314,6 @@ export function createSystems(context: ApplicationContext) {
     }
   }
 
-  /** Inventory refreshes sample both sources; periodic reads sample only the selected host. */
   async function refreshTelemetry(
     options: { inventory?: boolean; fresh?: boolean } = {},
   ): Promise<void> {
@@ -347,7 +337,6 @@ export function createSystems(context: ApplicationContext) {
       : gatewayHost
         ? ["systemInfo"]
         : ["nodes"];
-    // Samples enrich accepted membership, never an inventory request that failed or was retired.
     const inventoryReady = options.inventory ? inventoryRequest.read : null;
     const sample = async (source: TelemetrySource) => {
       if (telemetryRequests.has(source)) {
@@ -444,7 +433,6 @@ export function createSystems(context: ApplicationContext) {
       if (!current() || !id.trim()) {
         return;
       }
-      // Inventory samples still enrich the new selection; selected-host polls can retire.
       for (const [source, request] of telemetryRequests) {
         if (request.selection !== undefined) {
           request.controller.abort();
@@ -469,12 +457,9 @@ export function createSystems(context: ApplicationContext) {
       state.healthCollapsed = collapsed;
       try {
         getSafeLocalStorage()?.setItem(HEALTH_COLLAPSED_STORAGE_KEY, String(collapsed));
-      } catch {
-        // Keep the choice for this window when browser storage is unavailable.
-      }
+      } catch {}
       notify();
     },
-    /** A sidebar subscription only redraws; it never starts a second inventory reader. */
     setPresented(presented: boolean): void {
       if (active === presented) {
         return;
@@ -487,7 +472,6 @@ export function createSystems(context: ApplicationContext) {
         return;
       }
       let location = context.router.getState().location;
-      // Keyed by session from events, so sessions outside the loaded list still refresh workers.
       const placements = new Map<string, string>();
       subscriptions = [
         ...(phoneWidth
@@ -503,11 +487,9 @@ export function createSystems(context: ApplicationContext) {
         context.router.subscribe((next) => {
           if (next.location !== location) {
             location = next.location;
-            // Navigation must release the action before Solid can commit page parking.
             desktopSetupRequest?.resolve();
           }
         }),
-        // Gateway receipts cancel stale inventory and desktop work before connection or access changes settle.
         context.gateway.subscribe((snapshot) => {
           const changed = lifecycle.transition(snapshot);
           if (!current()) {
@@ -547,7 +529,6 @@ export function createSystems(context: ApplicationContext) {
             void refreshTelemetry();
           }
         }),
-        // Rebuild session-to-machine bindings synchronously for selection, telemetry, and shared inventory readers.
         context.sessions.subscribe(() => {
           projectRows();
           notify();

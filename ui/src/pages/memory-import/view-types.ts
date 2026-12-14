@@ -4,6 +4,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/migrations.js";
 import type { GatewayAgentRow } from "../../../../src/shared/session-types.js";
 import type { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import type { createCollectionReaderHistory } from "./collection-reader-history.ts";
 
 export type SessionBackfillGatewayResult = {
   days: number;
@@ -38,9 +39,9 @@ export type MemoryImportViewProps = {
   readPlan: () => MigrationsMemoryPlanResult | null;
   readPreview: () => SessionBackfillGatewayResult | null;
   readScope: object;
+  collectionReaders?: ReturnType<typeof createCollectionReaderHistory>;
   loading: boolean;
   error: string | null;
-  applyError: string | null;
   replaceExisting: boolean;
   selectedByProvider: Record<string, string[]>;
   applyingProviderId: string | null;
@@ -50,7 +51,6 @@ export type MemoryImportViewProps = {
   backfillFrom: string;
   backfillTo: string;
   backfillBusy: "preview" | "apply" | "rollback" | null;
-  backfillError: string | null;
   backfillProgress: SessionBackfillProgress | null;
   backfillRollbackResult: SessionBackfillRollbackResult | null;
   backfillRollbackPending: boolean;

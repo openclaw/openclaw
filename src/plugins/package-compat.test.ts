@@ -1,4 +1,3 @@
-// Verifies plugin package API compatibility ranges.
 import { describe, expect, it } from "vitest";
 import { satisfiesPluginApiRange } from "./package-compat.js";
 

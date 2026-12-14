@@ -74,7 +74,6 @@ module.exports = {
   expect(require(path.join(narrowHost, "dist/plugin-sdk/second.js"))).toMatchObject({ value: 2 });
   expect(fs.existsSync(path.join(host, "dist/unrelated.js"))).toBe(false);
   expect(fs.existsSync(path.join(host, "dist/absent.js"))).toBe(false);
-  // A host retains its own native files and package identity, not aliases into the source tree.
   fs.writeFileSync(path.join(sourceRoot, "dist/shared.js"), "export const value = 99;");
   const first = require(path.join(host, "dist/plugin-sdk/first.js")) as {
     result: number;

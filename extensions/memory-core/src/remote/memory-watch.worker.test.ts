@@ -91,7 +91,6 @@ it("joins discovery close without readiness or observation admission", async ({ 
   peer.send({ type: "open", id: 1, workspaceDir: fixture.state.workspaceDir, request });
   await withinTest(entered.promise, signal);
   peer.send({ type: "close", id: 1 });
-  // A later command's response proves the server processed the blocked close.
   peer.send({ type: "close", id: 2 });
   await peer.event({ type: "closed", id: 2 });
   expect(peer.events).not.toContainEqual(expect.objectContaining({ type: "closed", id: 1 }));

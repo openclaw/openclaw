@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { matchesSessionGeneration } from "../../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { preparePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
@@ -26,6 +27,7 @@ import {
 import {
   buildLatestSubagentRunReadIndexFromRuns,
   getLatestSubagentRunForChild,
+  getLatestSubagentRunByChildSessionKeyFromRuns,
   getSubagentRunByChildSessionKeyFromRuns,
   listRunsForControllerFromRuns,
   listRunsForRequesterFromRuns,
@@ -44,7 +46,11 @@ import {
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { owesRequesterCompletion } from "./subagent-requester-settle-identity.js";
-import { compareSubagentRunGeneration, latestSubagentRun } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentTask,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
 import {
   isSubagentRunLive,
   isSubagentRunQueued,
@@ -61,12 +67,10 @@ export type SubagentRootRequester = {
   storePath?: string;
 };
 
-/** A logical session key may exist in more than one physical store. */
 export function restartSessionOwnerKey(owner: Required<SubagentRootRequester>): string {
   return JSON.stringify([owner.agentId, owner.storePath, owner.sessionKey]);
 }
 
-/** Follow delegated ancestry until the exact owner of an independent turn. */
 export async function resolveRootSubagentRequester(
   start: Required<SubagentRootRequester>,
   cfg: OpenClawConfig,
@@ -103,7 +107,6 @@ export async function resolveRootSubagentRequester(
     if (!matchesSubagentChildSessionIdentity(entry, session ?? null)) {
       return root;
     }
-    // sessions_send also registers requester edges, but does not create a child.
     const spawnedBy = normalizeOptionalString(session?.spawnedBy);
     if (!spawnedBy && session?.createdVia !== "spawn") {
       return root;
@@ -133,8 +136,6 @@ export async function resolveRootSubagentRequester(
     root = {
       ...requester,
       storePath: await preparePhysicalSessionStorePath(requester, cfg),
-      // Every edge is checked against its exact child incarnation. The leaf's requester
-      // owns the promoted work even when more than one ancestor is traversed.
       sourceChildRunId: root.sourceChildRunId ?? entry.runId,
       operatorSource: root.operatorSource ??
         entry.requesterOperatorSource ?? {
@@ -145,7 +146,6 @@ export async function resolveRootSubagentRequester(
   }
 }
 
-/** Snapshot live delegated inputs; restart selection resolves their ancestry. */
 export function* listLiveSubagentSessions(): Generator<
   SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
@@ -166,7 +166,6 @@ function isWaitingSubagentRun(entry: SubagentRunRecord): boolean {
   return !entry.collect && isYieldedSubagentRun(entry);
 }
 
-/** The settle wake, not the original spawn, records which yielded requester it owes. */
 export function hasRequesterWakeForRun(child: SubagentRunRecord, runId: string): boolean {
   return child.requesterSettleWake?.requesterRunId === runId;
 }
@@ -194,14 +193,12 @@ function resolveYieldWaitingChild(
         ? owesRequesterCompletion(child)
           ? resolveSubagentYieldWaitSource(child, visited)
           : undefined
-        : // A row kept running across a graceful restart settles itself and wakes this requester.
-          owesRequesterCompletion(child) &&
+        : owesRequesterCompletion(child) &&
             (isSubagentRunLive(child) ||
               child.execution.status === "running" ||
               child.execution.status === "terminal")
           ? "waiting"
           : "resume";
-    // Stopped descendants need root reconciliation, even beside a surviving wait.
     if (childSource === "resume") {
       return childSource;
     }
@@ -210,7 +207,6 @@ function resolveYieldWaitingChild(
   return source;
 }
 
-/** Distinguish a reachable wake from stopped descendants needing requester recovery. */
 export function resolveSubagentYieldWaitSource(
   entry: SubagentRunRecord,
   visited = new Set<string>(),
@@ -237,13 +233,10 @@ export function resolveSubagentYieldWaitSource(
   );
 }
 
-/** Yield owners retain their task across restart, without retaining an execution. */
 export function* listYieldWaitingSessions() {
   for (const entry of getSubagentActivationRuns(subagentRuns)) {
     if (isWaitingSubagentRun(entry)) {
       const childAgentId = resolveSubagentChildAgentId(entry);
-      // A subagent yielded on a wake-armed background exec keeps its run identity and saved
-      // requester: startup parks it on a surviving durable command or resumes it cleanly.
       const execWait =
         !entry.waitForMessage &&
         childAgentId !== undefined &&
@@ -274,7 +267,6 @@ export function* listYieldWaitingSessions() {
   }
 }
 
-/** Only a yielded execution keeps its current lifecycle after recording an end. */
 export function resolveSessionYieldedRequesterRunId(
   session: Pick<
     InternalSessionEntry,
@@ -288,6 +280,60 @@ export function resolveSessionYieldedRequesterRunId(
     (!session.activeWriterRunId || session.activeWriterRunId === session.lifecycleRunId)
     ? session.lifecycleRunId
     : undefined;
+}
+
+export function readLiveSessionSubagentYieldWait({
+  sessionKey,
+  agentId,
+  storePath,
+  entry,
+}: {
+  sessionKey: string;
+  agentId: string;
+  storePath: string;
+  entry: InternalSessionEntry | undefined;
+}): "children" | "message" | undefined {
+  const runId = entry && resolveSessionYieldedRequesterRunId(entry);
+  if (!entry || !runId || entry.archivedAt !== undefined) {
+    return undefined;
+  }
+  const ownRun = subagentRuns.get(runId);
+  if (
+    ownRun?.waitForMessage === true &&
+    ownRun.childSessionKey === sessionKey &&
+    resolveSubagentChildAgentId(ownRun) === agentId &&
+    getRecordedSubagentChildAuthority(ownRun).status === "verified" &&
+    matchesSubagentChildSessionIdentity(ownRun, entry) &&
+    isWaitingSubagentRun(ownRun)
+  ) {
+    return "message";
+  }
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    const wake = child.requesterSettleWake;
+    const sameTurn = hasRequesterWakeForRun(child, runId);
+    if (
+      wake?.requesterYieldBatch === true &&
+      wake.requesterRunId &&
+      wake.batchRunIds?.includes(child.runId) &&
+      resolveRecordedRequester(child) === agentId &&
+      ((sameTurn && !child.requesterStorePath) || child.requesterStorePath === storePath) &&
+      owesRequesterCompletion(child) &&
+      !subagentRuns.isCompletionAuthorityRetired(child) &&
+      matchesSessionGeneration(
+        {
+          exact: "transcript",
+          sessionId: child.completionRequesterSessionId || (sameTurn ? entry.sessionId : undefined),
+          lifecycleRevision:
+            child.completionRequesterLifecycleRevision ||
+            (sameTurn ? entry.lifecycleRevision : undefined),
+        },
+        entry,
+      )
+    ) {
+      return "children";
+    }
+  }
+  return undefined;
 }
 
 export function resolveSessionYieldWait(
@@ -318,7 +364,6 @@ export function resolveSessionYieldWait(
         resolveRecordedRequester(child) === agentId &&
         child.requesterSettleWake !== undefined
       ) {
-        // The registry owns this continuation even if recovery changed its cohort or retry ID.
         return "waiting";
       }
     }
@@ -333,11 +378,8 @@ export function resolveSessionYieldWait(
     agentId,
   );
   if (ownWait) {
-    // Its requester owns reconciliation; paused children are never independently replayed.
     return resolveSubagentYieldWaitSource(ownWait) ? "waiting" : "unreachable";
   }
-  // The lifecycle owner records only a yield as an ended execution without a
-  // terminal status. A running or replaced turn must not inherit an older wait.
   const requesterRunId = resolveSessionYieldedRequesterRunId(session);
   if (!requesterRunId) {
     return undefined;
@@ -346,8 +388,6 @@ export function resolveSessionYieldWait(
   if (source) {
     return source;
   }
-  // A child whose continuation was lost still owes its requester a registry
-  // settlement. That completion, not a second root recovery input, owns the wake.
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
     if (
       resolveRecordedRequester(child) === agentId &&
@@ -364,13 +404,11 @@ export function resolveSessionYieldWait(
   return "unreachable";
 }
 
-/** Resolve live owners through the existing aliases without scanning retained history. */
 export function listActiveSubagentSessionKeys(): string[] {
   const runIds = new Set([...listLiveAgentRunIds(), ...listSwarmRunReservationIds()]);
   return listSubagentSessionKeysForRuns(runIds, true);
 }
 
-/** Resolve published run IDs through both protocol and scheduler aliases. */
 export function listSubagentSessionKeysForRuns(
   runIds: ReadonlySet<string>,
   activeOnly = false,
@@ -385,7 +423,6 @@ export function listSubagentSessionKeysForRuns(
   return [...sessionKeys];
 }
 
-/** Builds the session-list index without hydrating full retained registry payloads. */
 export function buildSubagentSessionListReadIndex(
   now = Date.now(),
   sessionKeys?: readonly string[],
@@ -403,7 +440,6 @@ export function buildSubagentSessionListReadIndex(
   );
 }
 
-/** Direct-child discovery needs only its controllers, without building global topology. */
 export function listSubagentSessionListRunsForControllers(
   controllerSessionKeys: readonly string[],
 ): SubagentRunReadRecord[] {
@@ -419,7 +455,6 @@ export function buildLatestSubagentSessionListReadIndex(
   );
 }
 
-/** Capacity reads retain active-first selection without hydrating child payloads. */
 export function getSubagentSessionListRunByChildSessionKey(
   childSessionKey: string,
 ): SubagentRunReadRecord | null {
@@ -434,7 +469,7 @@ export function getSubagentSessionListRunByChildSessionKey(
 export async function countPendingDescendantRuns(
   rootSessionKey: string,
   assertCurrent: () => void,
-  options?: { excludeSettledDelivery?: boolean },
+  options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
 ): Promise<number> {
   assertCurrent();
   await prepareSubagentSessionListReadCache();
@@ -478,12 +513,10 @@ export async function shouldIgnorePostCompletionAnnounceForSession(
   );
 }
 
-/** True when the process-local registry still owns an active run for the child session. */
 export function isSubagentSessionRunActive(
   childSessionKey: string,
   childAgentId?: string,
 ): boolean {
-  // Liveness is mutation ownership, so a persisted snapshot must not outvote the raw live map.
   return isSubagentRunLive(
     getLatestLiveSubagentRunByChildSessionKey(childSessionKey, undefined, childAgentId),
   );
@@ -493,7 +526,6 @@ export function listSubagentRunsForRequester(
   requesterSessionKey: string,
   options?: Parameters<typeof listRunsForRequesterFromRuns>[2],
 ): SubagentRunRecord[] {
-  // Request-run lifetime scoping must observe the raw live map, including rows not persisted yet.
   const lookup = getSubagentSessionReadLookup(subagentRuns);
   return listRunsForRequesterFromRuns(
     subagentRuns,
@@ -508,34 +540,37 @@ export function listSubagentRunsForRequester(
 export async function getLatestSubagentRunByChildSessionKey(
   childSessionKey: string,
   childAgentId?: string,
+  task?: { taskRunId: string; sessionId: string; lifecycleRevision: string | null },
 ): Promise<SubagentRunRecord | null> {
+  const runs = await getSubagentRunsSnapshotForChildSession(
+    subagentRuns,
+    childSessionKey,
+    childAgentId,
+  );
   return (
-    getLatestSubagentRunForChild(
-      await getSubagentRunsSnapshotForChildSession(subagentRuns, childSessionKey, childAgentId),
-      { childSessionKey, childAgentId },
+    getLatestSubagentRunByChildSessionKeyFromRuns(
+      runs,
+      childSessionKey,
+      task &&
+        ((entry) =>
+          isSameSubagentTask(entry, { runId: task.taskRunId }) &&
+          matchesSessionGeneration({ ...task, exact: "transcript" }, entry.childSessionIdentity)),
+      childAgentId,
     ) ?? null
   );
 }
 
-/**
- * Returns the authoritative process-local run for mutation ownership checks.
- *
- * `matches` restricts the search to a row class the caller owns; see
- * `getLatestSubagentRunByChildSessionKeyFromRuns`.
- */
 export function getLatestLiveSubagentRunByChildSessionKey(
   childSessionKey: string,
   matches?: (entry: SubagentRunRecord) => boolean,
   childAgentId?: string,
 ): SubagentRunRecord | null {
   const key = childSessionKey.trim();
-  // The live index owns child/agent matching; retained snapshots cannot confer custody.
   return latestSubagentRun(getSubagentRunsForChildSession(key, childAgentId), matches) ?? null;
 }
 
 const qualifiedChildKey = /^agent:/i;
 
-/** Read registry-owned buckets directly; executor and reservation authority stays live. */
 export function getSubagentChildControllerSessionKey(
   childSessionKey: string,
   session: { sessionId?: string; lifecycleRevision?: string },

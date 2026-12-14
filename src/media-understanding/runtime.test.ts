@@ -1,5 +1,3 @@
-// Media-understanding runtime tests cover file APIs, provider dispatch, disabled
-// state, cleanup, remote references, and direct model-backed image calls.
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
@@ -85,8 +83,6 @@ vi.mock("../media/media-services.js", async () => {
 });
 
 function requireRunCapabilityRequest(): unknown {
-  // File API tests verify the normalized request handed to runCapability, not
-  // just the public return shape.
   const [call] = mocks.runCapability.mock.calls;
   if (!call) {
     throw new Error("expected runCapability call");
@@ -459,6 +455,35 @@ describe("media-understanding runtime", () => {
       });
       expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
         expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
+
+  it.each([
+    ["entry prompt", "image prompt", undefined, "entry prompt Respond in at most 500 characters."],
+    [undefined, "image prompt", undefined, "image prompt Respond in at most 500 characters."],
+    ["entry prompt", "image prompt", "request prompt", "request prompt"],
+    [undefined, undefined, undefined, "Describe the image. Respond in at most 500 characters."],
+  ])(
+    "honors pinned image prompt precedence (%s, %s, %s)",
+    async (entry, image, request, expected) => {
+      await describeImageFileWithModel({
+        ...IMAGE_MODEL_DEFAULTS,
+        filePath: "/tmp/photo.png",
+        prompt: request,
+        cfg: {
+          tools: {
+            media: {
+              image: { prompt: image },
+              models: [
+                { provider: "zai", model: "glm-4.6v", capabilities: ["image"], prompt: entry },
+              ],
+            },
+          },
+        },
+      });
+      expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expected }),
       );
     },
   );

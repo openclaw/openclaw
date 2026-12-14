@@ -1,8 +1,3 @@
-// Serialize actual synthetic requests captured by prompt-cache-drops-measure.ts
-// --capture .local/requests.json. Compare base/candidate inputs, alternating five
-// times. CPU is untraced; allocation is a separate --allocation pass.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-cache-request-cost.ts
-//   --input .local/requests.json --iterations 3000 [--allocation]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";

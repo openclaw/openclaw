@@ -1,4 +1,3 @@
-// Nextcloud Talk plugin module implements monitor fixtures behavior.
 import { generateNextcloudTalkSignature } from "./signature.js";
 
 export function signWebhookBody(body: string, secret = "nextcloud-secret") {
@@ -33,7 +32,6 @@ export function createSignedCreateMessageRequest(params?: { backend?: string }) 
   return request;
 }
 
-/** Redacted Talk 23 / Nextcloud 33 file-bearing message Activity fixture. */
 export function createFileSharedActivityBody(params?: { fileSize?: string | number }) {
   const payload = {
     type: "Activity",
@@ -68,7 +66,6 @@ export function createFileSharedActivityBody(params?: { fileSize?: string | numb
   return JSON.stringify(payload);
 }
 
-/** Redacted canonical native Talk voice-message Activity fixture. */
 export function createVoiceMessageActivityBody() {
   const payload = {
     type: "Activity",

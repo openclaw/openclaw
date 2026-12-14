@@ -6,8 +6,36 @@ import type {
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
 
-// GatewayClient backs off from 1s to 30s; leave time for the replacement handshake.
-const PROVISIONING_RECONNECT_WINDOW_MS = 45_000;
+const NODE_RECONNECT_WINDOW_MS = 45_000;
+
+export class NodeWorkerReconnectExpiredError extends Error {}
+
+export async function withNodeWorkerReconnectWindow<T>(options: {
+  signal?: AbortSignal;
+  deadlineAtMs?: number;
+  onDisconnect?: (signal: AbortSignal) => Promise<void>;
+  wait: (signal: AbortSignal) => Promise<T>;
+}): Promise<T> {
+  const reconnect = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, reconnect.signal])
+    : reconnect.signal;
+  const cancel = scheduleAbsoluteDeadline(
+    Math.min(options.deadlineAtMs ?? Infinity, performance.now() + NODE_RECONNECT_WINDOW_MS),
+    () =>
+      reconnect.abort(new NodeWorkerReconnectExpiredError("Node worker reconnect window expired")),
+    () => performance.now(),
+    { unref: true },
+  );
+  try {
+    signal.throwIfAborted();
+    void options.onDisconnect?.(signal).catch((error: unknown) => reconnect.abort(error));
+    return await racePromiseWithAbortSignal(options.wait(signal), signal, () => signal.reason);
+  } finally {
+    cancel();
+    reconnect.abort();
+  }
+}
 
 function sameNodeAuthority(
   left: NodeWorkerSupervisorNodeProof,
@@ -23,7 +51,6 @@ function sameNodeAuthority(
   );
 }
 
-/** Only content-addressed provisioning operations may replay after a lost response. */
 export async function withNodeWorkerProvisioningReconnect(options: {
   node: NodeWorkerSupervisorNodeProof;
   transport: NodeWorkerSupervisorTransport;
@@ -75,30 +102,17 @@ export async function withNodeWorkerProvisioningReconnect(options: {
         ["DISCONNECTED", "NOT_CONNECTED", "ROUTE_CHANGED"].includes(result.error?.code ?? "")
       ) {
         disconnect = `${result.error?.code}: ${result.error?.message}`;
-        const reconnect = new AbortController();
-        const reconnectSignal = AbortSignal.any([signal, reconnect.signal]);
-        const cancelReconnect = scheduleAbsoluteDeadline(
-          Math.min(deadlineAtMs, performance.now() + PROVISIONING_RECONNECT_WINDOW_MS),
-          () => reconnect.abort(new Error("Node provisioning reconnect window expired")),
-          () => performance.now(),
-          { unref: true },
-        );
-        let replacement: NodeWorkerSupervisorNodeProof | undefined;
-        try {
-          void options.onDisconnect?.().catch((error: unknown) => reconnect.abort(error));
-          replacement = await racePromiseWithAbortSignal(
+        const replacement = await withNodeWorkerReconnectWindow({
+          signal,
+          deadlineAtMs,
+          onDisconnect: options.onDisconnect,
+          wait: (reconnectSignal) =>
             transport.getCurrentNode(node.nodeId, {
               afterConnId: node.connId,
               signal: reconnectSignal,
               assertCurrent,
             }),
-            reconnectSignal,
-            () => reconnectSignal.reason,
-          );
-        } finally {
-          cancelReconnect();
-          reconnect.abort();
-        }
+        });
         assertCurrent();
         if (
           !replacement ||

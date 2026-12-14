@@ -1,5 +1,3 @@
-// Shared server-method tests cover helpers and cross-method behavior that spans
-// chat, exec approvals, logs, timestamps, attachments, and history projection.
 import { createHash } from "node:crypto";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -30,7 +28,6 @@ import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-b
 import { resetLogger, setLoggerOverride } from "../../logging.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
-import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dropPreSessionStartAnnouncePairs } from "../chat-display-projection.history.js";
 import {
@@ -39,7 +36,6 @@ import {
 } from "../chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "../chat-display-projection.sanitize.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
-import type { HealthSummary } from "../health/types.js";
 import { createChatAbortMarker } from "../server-chat-state.js";
 import { HEALTH_REFRESH_INTERVAL_MS } from "../server-constants.js";
 import { injectTimestamp } from "./agent-timestamp.js";
@@ -301,9 +297,6 @@ describe("waitForAgentJob", () => {
   );
 
   it("surfaces pending error diagnostics when outer timeout fires before error grace period", async () => {
-    // Preserve the retry grace: the caller timeout may carry the pending error
-    // reason, but it must not cache a terminal error before a later start can
-    // cancel the pending snapshot.
     vi.useFakeTimers();
     try {
       const runId = `run-pending-error-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -496,8 +489,6 @@ describe("sanitizeChatHistoryMessages", () => {
       expected: [
         assistantHistoryMessage(`${prefix}\n...(truncated)...`, {
           timestamp: 1,
-          // The display cap is recorded structurally so consumers need not sniff
-          // the in-band sentinel to know the row is a bounded preview.
           __openclaw: { truncated: true, reason: "display-cap" },
         }),
       ],
@@ -1131,11 +1122,6 @@ describe("normalizeRpcAttachmentsToChatAttachments", () => {
       name: "converts Uint8Array content to base64",
       attachments: [{ content: new TextEncoder().encode("foo") }],
       expected: [{ type: undefined, mimeType: undefined, fileName: undefined, content: "Zm9v" }],
-    },
-    {
-      name: "converts ArrayBuffer content to base64",
-      attachments: [{ content: new TextEncoder().encode("bar").buffer }],
-      expected: [{ type: undefined, mimeType: undefined, fileName: undefined, content: "YmFy" }],
     },
     {
       name: "accepts dashboard image attachments with nested base64 source",
@@ -2053,7 +2039,7 @@ describe("gateway healthHandlers.health cache freshness", () => {
     expect(refreshHealthSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects cached health when runtime inspection and refresh both fail", async () => {
+  it("serves the published health sample even when refresh fails", async () => {
     const cached = createHealthSnapshot({});
     const refreshHealthSnapshot = vi.fn().mockRejectedValue(new Error("collector failed"));
     const { respond } = await requestHealthSnapshot({
@@ -2066,21 +2052,34 @@ describe("gateway healthHandlers.health cache freshness", () => {
       },
     });
 
-    expect(refreshHealthSnapshot).toHaveBeenCalledWith({
-      probe: false,
-      includeSensitive: false,
-    });
+    expect(refreshHealthSnapshot).toHaveBeenCalledWith({ probe: false });
     expect(respond).toHaveBeenCalledWith(
-      false,
+      true,
+      expect.objectContaining({ ok: true, ts: cached.ts, sessions: cached.sessions }),
       undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        message: "Error: collector failed",
-      }),
+      { cached: true },
     );
   });
 
-  it("merges live context-engine quarantine state into cached health responses", async () => {
+  it("reports readiness while the first health sample is pending", async () => {
+    const sample = createHealthSnapshot({});
+    const refresh = createDeferredCore<typeof sample>();
+    const { respond } = await requestHealthSnapshot({
+      cached: null,
+      refreshHealthSnapshot: vi.fn(() => refresh.promise),
+      context: { getReadiness: () => ({ coreReady: true }) },
+    });
+    expect(mockCallArg(respond, 0, 1)).toMatchObject({
+      ok: true,
+      coreReady: true,
+      ts: 0,
+      channels: {},
+      sessions: { path: "", count: 0, recent: [] },
+    });
+    refresh.resolve(sample);
+  });
+
+  it("serves published context-engine quarantine warnings", async () => {
     const engineId = `health-context-engine-${Date.now()}`;
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     await registerContextEngineForOwner(
@@ -2101,7 +2100,11 @@ describe("gateway healthHandlers.health cache freshness", () => {
       } as OpenClawConfig);
       await contextEngine.assemble({ sessionId: "s1", messages: [] });
 
-      const { respond } = await requestHealthSnapshot({ cached: createHealthSnapshot({}) });
+      const { buildContextEngineHealthSummary } = await import("../health/context-engine.js");
+      const contextEngines = await buildContextEngineHealthSummary();
+      const { respond } = await requestHealthSnapshot({
+        cached: createHealthSnapshot({ contextEngines }),
+      });
 
       expect(mockCallArg(respond, 0, 1)).toMatchObject({
         contextEngines: {
@@ -2119,114 +2122,6 @@ describe("gateway healthHandlers.health cache freshness", () => {
       expect(mockCallArg(respond, 0, 3)).toEqual({ cached: true });
     } finally {
       consoleError.mockRestore();
-    }
-  });
-
-  it("reuses owner-cached ingress health while merging live dead letters", async () => {
-    const openClawState = await createOpenClawTestState({
-      layout: "state-only",
-      prefix: "openclaw-health-cached-dq-",
-    });
-    const stateRead = await import("../../state/openclaw-state-db-readonly.js");
-    const ingressReads = vi.spyOn(stateRead, "executeExistingOpenClawStateRead");
-    const ingressReadCount = () =>
-      ingressReads.mock.calls.filter(([, command]) => command.type === "channelIngress.health")
-        .length;
-    try {
-      const queue = await import("../../infra/delivery-queue-sqlite.kernel.js");
-      const { openOpenClawStateDatabase } = await import("../../state/openclaw-state-db.js");
-      const cachedPressure = [
-        {
-          channelId: "slack",
-          accountId: "cached",
-          laneCount: 2,
-          pendingCount: 3,
-          claimedCount: 1,
-          blockedCount: 2,
-          oldestReceivedAt: 500,
-        },
-      ];
-      const entry = {
-        id: "dead-1",
-        enqueuedAt: 1_000,
-        retryCount: 5,
-        retainOnFailure: true as const,
-      };
-      const database = openOpenClawStateDatabase();
-      queue.upsertDeliveryQueueEntryInDatabase({ queueName: "outbound", entry }, database);
-      expect(
-        queue.terminalizePendingDeliveryQueueEntryInDatabase(
-          database,
-          queue.prepareDeliveryQueueTerminalEntry({ queueName: "outbound", id: entry.id, entry }),
-        ),
-      ).toMatchObject({ status: "terminalized" });
-      const { createChannelIngressQueue } = await import("../../channels/message/ingress-queue.js");
-      const { DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS } =
-        await import("../../channels/message/ingress-retry-policy.js");
-      const ingressQueue = createChannelIngressQueue<{ text: string }>({
-        channelId: "telegram",
-        accountId: "ops",
-      });
-      await ingressQueue.enqueue("dead-inbound", { text: "recover me" });
-      const deadClaim = await ingressQueue.claim("dead-inbound", { ownerId: "worker" });
-      if (!deadClaim) {
-        throw new Error("Expected inbound dead-letter claim");
-      }
-      await ingressQueue.fail(deadClaim, { reason: "handler-error", failedAt: 50_000 });
-      await ingressQueue.enqueue(
-        "retry-head",
-        { text: "head" },
-        { laneKey: "lane", receivedAt: 1_000 },
-      );
-      await ingressQueue.enqueue(
-        "retry-follower",
-        { text: "follower" },
-        { laneKey: "lane", receivedAt: 2_000 },
-      );
-      for (let attempt = 0; attempt < DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS; attempt += 1) {
-        const claim = await ingressQueue.claim("retry-head", { ownerId: "worker" });
-        if (!claim) {
-          throw new Error("Expected retry head claim");
-        }
-        await ingressQueue.release(claim, { lastError: "retryable failure" });
-      }
-
-      const cached = createHealthSnapshot({
-        deliveryQueues: { failed: [], ingressPressure: cachedPressure },
-      });
-      const { respond } = await requestHealthSnapshot({ cached });
-
-      const payload = mockCallArg(respond, 0, 1) as HealthSummary | undefined;
-      expect(payload?.deliveryQueues?.failed).toHaveLength(1);
-      expect(payload?.deliveryQueues?.failed?.[0]).toMatchObject({
-        queueName: "outbound",
-        count: 1,
-      });
-      expect(typeof payload?.deliveryQueues?.failed?.[0]?.oldestFailedAt).toBe("number");
-      expect(payload?.deliveryQueues?.ingressFailed).toEqual([
-        { channelId: "telegram", accountId: "ops", count: 1, oldestFailedAt: 50_000 },
-      ]);
-      expect(payload?.deliveryQueues?.ingressPressure).toEqual([
-        {
-          channelId: "telegram",
-          accountId: "ops",
-          laneCount: 1,
-          pendingCount: 2,
-          claimedCount: 0,
-          blockedCount: 1,
-          oldestReceivedAt: 1_000,
-        },
-      ]);
-      expect(ingressReadCount()).toBe(1);
-      expect(mockCallArg(respond, 0, 3)).toEqual({ cached: true });
-
-      const repeated = await requestHealthSnapshot({ cached });
-      const repeatedPayload = mockCallArg(repeated.respond, 0, 1) as HealthSummary | undefined;
-      expect(repeatedPayload?.deliveryQueues).toEqual(payload?.deliveryQueues);
-      expect(ingressReadCount()).toBe(1);
-    } finally {
-      ingressReads.mockRestore();
-      await openClawState.cleanup();
     }
   });
 

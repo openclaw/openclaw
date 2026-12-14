@@ -10,10 +10,6 @@ import type { FullOutputContract } from "./contract.js";
 type Client = FeatureClient<FullOutputContract>;
 type Operation = keyof FullOutputContract["operations"];
 
-/** A feature client that reads (and, for operators, writes) as the agent
- * selected in the viewing selector. The default agent uses ordinary calls;
- * any other agent goes through the operator-only proxy operations, so model
- * tools never carry a store or agent selector. */
 export function viewingClient(
   base: Client,
   viewing: () => { agent?: string; defaultAgent?: string },

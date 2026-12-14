@@ -208,7 +208,6 @@ export async function resolveTelegramInboundBody(params: {
 
   const nonTextBody = resolveTelegramNonTextBody(msg);
   const rawText = executableSource.text;
-  // Only text and locations participate in the audio transcription preflight.
   const hasUserText = Boolean(rawText || nonTextBody?.kind === "location");
   let rawBody = [rawText, nonTextBody?.text].filter(Boolean).join("\n").trim();
   if (!rawBody) {
@@ -260,6 +259,7 @@ export async function resolveTelegramInboundBody(params: {
         AccountId: accountId,
         MessageSid: String(msg.message_id),
         ChatType: isGroup ? "group" : "direct",
+        SessionKey: sessionKey,
         MessageThreadId: replyThreadId,
         media: materializedMedia,
       };

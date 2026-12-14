@@ -127,7 +127,6 @@ describe("resolveSettledTurnFinalizationRequest", () => {
         toolMetas,
         itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
         lastToolError: toolError ? { toolName, error: "File unavailable" } : undefined,
-        // Earlier attempts' effects must not override this attempt's explicit evidence.
         replayMetadata: { hadPotentialSideEffects: !missingEvidence, replaySafe: missingEvidence },
         currentAttemptReplayMetadata: missingEvidence
           ? undefined
@@ -154,7 +153,6 @@ describe("resolveSettledTurnFinalizationRequest", () => {
         expect(finalization).toBe(REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION);
         return;
       }
-      // No isolated finalizer: the normal attempt retains its transcript and tools.
       expect(finalization).toBeNull();
       expect(await resolveEmbeddedRunTerminal(input)).toEqual({ action: "retry" });
       expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
@@ -165,7 +163,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       );
       if (toolError) {
         expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
-          expect.stringContaining("If a tool failed, say so; never claim completion or success."),
+          expect.stringContaining(TOOL_FAILURE_INSTRUCTION),
         );
       }
       expect(input.retryState.emptyResponseAttempts).toBe(1);
@@ -396,7 +394,6 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     });
 
-    // The unrecovered earlier exec failure must reach the summary instruction.
     const withEarlierFailure = `${SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION} ${TOOL_FAILURE_INSTRUCTION}`;
 
     const request = (

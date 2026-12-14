@@ -122,7 +122,6 @@ it.each(
       expect(claimInbound(context).status).toBe(expectedStatus);
     }
     if (replacementState === "pending") {
-      // A delayed callback can arrive after its replacement advances to committed.
       replacement.commit();
       abandoned.release();
       expect(claimInbound(context).status).toBe("duplicate");

@@ -37,8 +37,6 @@ with tempfile.TemporaryDirectory(prefix="transform-fingerprint-measure-") as scr
     root = Path(scratch)
     workspace = root / "source"
     workspace.mkdir()
-    # Export only committed source: the real action fingerprints before restoring
-    # dependencies. Hydrated node_modules would exaggerate the baseline cost.
     archive = subprocess.Popen(["git", "archive", revision], stdout=subprocess.PIPE)
     with tarfile.open(fileobj=archive.stdout, mode="r|") as contents:
         contents.extractall(workspace, filter="data")
@@ -47,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="transform-fingerprint-measure-") as scr
     env = {"PATH": os.environ["PATH"], "GITHUB_WORKSPACE": str(workspace),
            "patterns": "\n".join(patterns)}
     expected = None
-    for sample in range(-1, args.samples):  # One excluded warm-up per arm; then ABAB.
+    for sample in range(-1, args.samples):
         for variant, script in (("hashFiles", bundle), ("dirents", helper)):
             metrics = root / "time"
             load = os.getloadavg()

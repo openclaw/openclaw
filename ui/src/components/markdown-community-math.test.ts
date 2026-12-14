@@ -26,10 +26,9 @@ describe("LaTeX", () => {
   );
 
   it("keeps math source searchable as visible text", () => {
-    const [text] = markdownVisibleTexts(
-      {},
-      "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.",
-    );
+    const {
+      texts: [text],
+    } = markdownVisibleTexts({}, "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.");
 
     expect(text).toContain("Solve x^2 today.");
     expect(text).toMatch(/\\frac\{1\}\{2\}\n+Done\./u);
@@ -181,8 +180,6 @@ describe("LaTeX", () => {
   });
 });
 
-// Exercise the real lazy runtime's sanitizer without connecting DOM or fetching it
-// from the parser. Lifecycle/network admission has separate browser coverage.
 function mathFragment(html: string): HTMLElement {
   const host = htmlFragment(html);
   for (const leaf of host.querySelectorAll<HTMLElement>("openclaw-markdown-math")) {

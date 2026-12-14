@@ -48,19 +48,12 @@ import {
 type CodexMcpAppThread = { threadId: string; clientId?: string };
 type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: CodexMcpAppThread };
 
-/**
- * App threads started while the chat's client is not live. Memory only: an App
- * thread is never the session binding, so the chat keeps its native thread.
- */
 const appThreads = new Map<string, CodexMcpAppThreadEntry>();
-// The sessionId is in the key, so a recreated session starts a new App thread; session retirement forgets
-// it on reset. Accepted edge: the earlier App thread stays until idle eviction or its view closes.
 const appThreadKey = (identity: CodexAppServerBindingIdentity) =>
   identity.kind === "session"
     ? `${bindingStoreKey(identity)}:${identity.sessionId}`
     : bindingStoreKey(identity);
 
-/** The settled App thread of an earlier request, if any. */
 export function peekCodexMcpAppThread(identity: CodexAppServerBindingIdentity) {
   return appThreads.get(appThreadKey(identity))?.thread;
 }
@@ -75,7 +68,6 @@ export function forgetCodexMcpAppThread(
   }
 }
 
-/** Runs the existing thread lifecycle only. This path has no prompt or turn submission. */
 export async function prepareCodexMcpAppSession(params: {
   preparation: AgentHarnessSessionPreparationV1;
   bindingStore: CodexAppServerBindingStore;
@@ -210,8 +202,6 @@ export async function prepareCodexMcpAppSession(params: {
           client,
           configCwd: input.workspaceDir,
         });
-        // Static projections use the configuration/credential owner; they do not
-        // create a second MCP client to discover policy before native startup.
         const oauthProjection = {
           agentDir: input.agentDir,
           allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
@@ -251,7 +241,6 @@ export async function prepareCodexMcpAppSession(params: {
         const bundleConfig = bundle.configPatch
           ? jsonObjectSchema.parse(bundle.configPatch)
           : undefined;
-        // The App's own thread: it never reads, writes or replaces the session binding.
         const thread = await startOrResumeThread({
           client,
           bindingStore: params.bindingStore,
@@ -283,8 +272,6 @@ export async function prepareCodexMcpAppSession(params: {
         try {
           assertCurrent();
           thread.liveThreadOwnership?.assertCurrent();
-          // Only this request knows the new thread. Without an ephemeral policy
-          // or config fingerprint, idle eviction owns it and no turn consumes it.
           retained = await retainCodexAppServerBindingSubscription(client, thread.threadId, {
             release: thread.liveThreadOwnership?.release,
             serviceTier: thread.liveThreadOwnership?.serviceTier,
@@ -293,7 +280,6 @@ export async function prepareCodexMcpAppSession(params: {
             throw new Error("Native MCP App thread could not be retained");
           }
           const appThread = { threadId: thread.threadId, clientId: thread.clientId };
-          // The memory entry lives only as long as the native thread and its client.
           const disposers: Array<() => void> = [];
           const drop = () => {
             disposers.forEach((dispose) => dispose());
@@ -328,7 +314,6 @@ export async function prepareCodexMcpAppSession(params: {
     const key = appThreadKey(sessionBindingIdentity(input));
     const pending = appThreads.get(key);
     if (pending) {
-      // Concurrent App requests share one App thread; each keeps its own admission.
       const thread = await pending.started.catch(() => undefined);
       assertCurrent();
       if (thread) {

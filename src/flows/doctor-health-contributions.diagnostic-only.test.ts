@@ -21,16 +21,6 @@ import {
   resolveDoctorHealthContributions,
 } from "./doctor-health-contributions.test-support.js";
 
-// A contribution declared "diagnostic-only" tells a later conditional Gateway stop that it
-// never has work. Each one runs here as `doctor --fix --non-interactive --yes` would run it
-// under maintenance, on an install with a state database, an agent database, a config and a
-// workspace, and must leave every one of them byte-identical. A declared contribution that
-// starts writing fails here instead of silently losing its repair. The same declaration is
-// what lets a contribution run after the restart, beside the Gateway's writers. A diagnostic may read, and
-// a read-only open of an unheld WAL store leaves an empty -wal and a -shm that are not a write,
-// so those are ignored here; pending checks are held to creating none
-// (doctor-health-contributions.pending-read-only.test.ts).
-
 const diagnosticOnly = resolveDoctorHealthContributions().filter(
   (contribution) => contribution.pending === "diagnostic-only",
 );

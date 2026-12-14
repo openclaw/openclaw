@@ -232,8 +232,6 @@ export function resolveExactCurrentConversationMatch(params: {
   const normalizedAliasTargetKey = normalizedAliasTarget
     ? targetKey(normalizedAliasTarget)
     : undefined;
-  // Normalization mirrors a delivery alias into target/to. Treat that exact
-  // canonical value as the alias itself; distinct sibling targets still block.
   const nonAliasRequestedTargets = Array.from(requestedTargets.values()).filter(
     (target) => targetKey(target) !== normalizedAliasTargetKey,
   );

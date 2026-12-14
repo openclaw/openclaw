@@ -132,7 +132,7 @@ it("retains current diagnostics when the catalog fails and ignores retired sourc
   });
   const { controller, scope } = eventCatalog(request);
   await controller.load({ ...scope, jobId: "job", sourceIdentity: "new" });
-  expect(controller.error).toContain("catalog offline");
+  expect(controller.error).toEqual({ message: "catalog offline" });
   expect(controller.subscriptions).toEqual([current]);
   expect(controller.loading).toBe(false);
 });
@@ -166,7 +166,9 @@ it("renders the real event editor, schema error, and subscription replay gap", a
   expect(attribute(container, "#cron-event-arguments", "aria-invalid")).toBe("true");
   const args = fillInput(container, "#cron-event-arguments", '{"project":"api"}');
   expect(onFormChange).toHaveBeenCalledWith({ eventArguments: args.value });
-  expect(container.textContent).toContain("Replay gap:");
+  expect(
+    container.querySelector('[data-test-id="cron-event-status"] .cron-error-banner')?.textContent,
+  ).toBe("The MCP server couldn’t resend every event. This automation may have missed some.");
   expect(container.querySelector("#cron-cron-expr")).toBeNull();
   expect(container.textContent).not.toContain("Delete after it runs");
   for (const field of ["eventServer", "eventName"]) {

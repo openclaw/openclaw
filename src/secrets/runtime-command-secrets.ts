@@ -1,4 +1,3 @@
-/** Resolves command-scoped secrets, including web provider override credentials. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
@@ -22,11 +21,8 @@ import { discoverConfigSecretTargetsByIds } from "./target-registry.js";
 
 export type { CommandSecretAssignment } from "./command-config.js";
 
-/** Provider selections applied only while resolving command-scoped web secrets. */
 type CommandSecretProviderOverrides = {
-  /** Temporary web-search provider id for this command request. */
   webSearch?: string;
-  /** Temporary web-fetch provider id for this command request. */
   webFetch?: string;
 };
 
@@ -107,8 +103,6 @@ function restoreInactiveWebCommandSecretTargets(params: {
     if (!pluginIdFromRuntimeWebPath(target.path)) {
       continue;
     }
-    // Provider overrides can make a web SecretRef active for this command only. Other web refs
-    // must be restored from source config so assignment analysis keeps them inactive.
     const ref = parseSecretRef(target.refValue, defaults) ?? parseSecretRef(target.value, defaults);
     if (!ref) {
       continue;
@@ -168,26 +162,15 @@ async function resolveForcedActiveCommandSecretTargets(params: {
             : `${target.path} resolved to an unsupported value type.`,
       });
       setPathExistingStrict(params.resolvedConfig, target.pathSegments, resolved);
-    } catch {
-      // Leave unresolved; the CLI can still attempt local fallback for incomplete gateway snapshots.
-    }
+    } catch {}
   }
 }
 
-/**
- * Resolves command-scoped SecretRef assignments from the active runtime snapshot.
- * Provider overrides are evaluated against cloned snapshot config.
- */
 export function resolveCommandSecretsFromActiveRuntimeSnapshot(params: {
-  /** Command name used in diagnostics returned to gateway/tool callers. */
   commandName: string;
-  /** Secret target registry ids the command is allowed to resolve. */
   targetIds: ReadonlySet<string>;
-  /** Optional exact config paths allowed inside `targetIds`. */
   allowedPaths?: ReadonlySet<string>;
-  /** Inactive paths to force active because command-local provider overrides select them. */
   forcedActivePaths?: ReadonlySet<string>;
-  /** Inactive paths that may stay unresolved without diagnostics. */
   optionalActivePaths?: ReadonlySet<string>;
   providerOverrides?: CommandSecretProviderOverrides;
 }): Promise<{
@@ -309,8 +292,6 @@ async function resolveCommandSecretsFromSnapshot(
     analyzed = analyzeAssignments();
   }
   return {
-    // A runtime snapshot can be authoritative for only part of a command's target set.
-    // Preserve those values so the caller falls back locally only for unresolved paths.
     assignments: analyzed.assignments,
     diagnostics: analyzed.diagnostics,
     inactiveRefPaths,

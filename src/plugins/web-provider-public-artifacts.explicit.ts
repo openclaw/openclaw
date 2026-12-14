@@ -54,8 +54,6 @@ function resolveBundledExplicitProviders<TProvider extends object>(
   const providers: Array<TProvider & { pluginId: string }> = [];
   const owners =
     params.manifestRecords && new Map(params.manifestRecords.map((record) => [record.id, record]));
-  // Sorted plugin IDs plus each module's sorted factories preserve stable
-  // plugin and factory ordering across all three explicit resolution paths.
   for (const pluginId of sortUniqueStrings(params.onlyPluginIds)) {
     const owner = owners?.get(pluginId);
     if (owners && owner?.origin !== "bundled") {

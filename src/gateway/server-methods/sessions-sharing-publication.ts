@@ -19,7 +19,6 @@ export function publishSharingChange(params: {
   const eventOptions = {
     sessionKeys: [params.event.sessionKey],
   };
-  // Explicit invitation levels belong to admitted human profiles, not opaque channel ids.
   const change = {
     ...params.event,
     ...(params.event.access && params.event.identityId
@@ -44,12 +43,9 @@ export function publishSharingChange(params: {
     sessionKey: params.event.sessionKey,
     agentId: params.event.agentId,
   });
-  // Draft recipients cannot receive the scoped row, but still need a redacted
-  // catalog invalidation so their next canonical list drops a newly hidden session.
   emitSessionsChanged(params.context, { reason: "sharing" });
 }
 
-/** Broadcast the acknowledged reduction after the storage owner has retired its producers. */
 export function publishSessionMemberAccessReduced(params: {
   context: GatewayRequestContext;
   actor: SharingActorFacts;

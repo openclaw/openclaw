@@ -49,7 +49,6 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect((await fs.stat(path.join(live, "payload"))).mode & 0o777).toBe(0o400);
       expect(await fs.readFile(path.join(live, "payload"), "utf8")).toBe("retained");
     } finally {
-      // Restore only fixture-owned permissions if the removal regression fails.
       for (const directory of [readonly, ignored, live]) {
         await fs.chmod(directory, 0o700).catch((error: unknown) => {
           if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
@@ -139,7 +138,6 @@ describe.skipIf(process.platform !== "darwin")("isolated native worktree operati
   });
   afterEach(async () => {
     try {
-      // A timed-out body can still be unwinding; join before the earlier temp-dir hook runs.
       await cleanupWrite?.();
       await drainGlobalSingletonLifecycleState();
     } finally {
@@ -224,7 +222,6 @@ describe.skipIf(process.platform !== "darwin")("isolated native worktree operati
     await fs.writeFile(path.join(source, "payload"), "original");
     vi.spyOn(runner, "runCommandBuffersWithTimeout").mockImplementation((argv, inputOptions) => {
       assert(typeof inputOptions !== "number");
-      // ESM node:process initialization makes the child's stdin socket nonblocking.
       return run([argv[0]!, "--import", "node:process", ...argv.slice(1)], {
         ...inputOptions,
         prepareInput: async (pid, args) => {
@@ -307,7 +304,6 @@ describe.skipIf(process.platform !== "darwin")("isolated native worktree operati
     const canceled = path.join(root, "canceled");
     const release = path.join(root, "release");
     const finished = path.join(root, "finished");
-    // A controlled write child makes settlement observable independently of disk speed.
     const script = `
       import fs from 'node:fs';
       import path from 'node:path';
@@ -350,7 +346,6 @@ describe.skipIf(process.platform !== "darwin")("isolated native worktree operati
       withinTest(
         Promise.race([
           receipts.waitFor(marker, "yes"),
-          // The durable write precedes replies and exit; its receipt can arrive later.
           pending.then(() => expect(readFileSync(marker, "utf8")).toBe("yes")),
         ]),
         signal,

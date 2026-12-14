@@ -63,7 +63,6 @@ suite.define(() => {
           hash: `decision-${revision}`,
         });
         await page.reload();
-        // Cleared, the decision model folds back under More settings.
         if (!value) {
           await page.locator("[data-models-more-settings]").click();
         }

@@ -38,11 +38,6 @@ packages/gateway-protocol/src/canvas-limits.ts
 packages/gateway-protocol/src/capability-consent-error-details.ts
 packages/gateway-protocol/src/client-info.ts
 packages/gateway-protocol/src/clawhub-trust-error-details.ts
-packages/gateway-protocol/src/compiled/protocol.generated/predicates.js
-packages/gateway-protocol/src/compiled/protocol.generated/schema-presence.js
-packages/gateway-protocol/src/compiled/protocol.generated/schema-worker-exec-approval.js
-packages/gateway-protocol/src/compiled/protocol.generated/schema-worker-gateway-tool.js
-packages/gateway-protocol/src/compiled/sender-identity.js
 packages/gateway-protocol/src/failover-reasons.ts
 packages/gateway-protocol/src/gateway-error-codes.ts
 packages/gateway-protocol/src/gateway-error-details.ts
@@ -58,7 +53,7 @@ packages/gateway-protocol/src/schema/error-codes.ts
 packages/gateway-protocol/src/schema/failover-reason.ts
 packages/gateway-protocol/src/schema/plugin-declared-surface-groups.ts
 packages/gateway-protocol/src/schema/presence-activity.ts
-packages/gateway-protocol/src/schema/presence.ts
+packages/gateway-protocol/src/schema/presence-schemas.ts
 packages/gateway-protocol/src/schema/primitives.ts
 packages/gateway-protocol/src/schema/session-placement-state.ts
 packages/gateway-protocol/src/schema/since.ts
@@ -68,15 +63,16 @@ packages/gateway-protocol/src/schema/validation-invariants.ts
 packages/gateway-protocol/src/schema/worker-admission.ts
 packages/gateway-protocol/src/schema/worker-computer.ts
 packages/gateway-protocol/src/schema/worker-exec-approval-schemas.ts
-packages/gateway-protocol/src/schema/worker-exec-approval.ts
-packages/gateway-protocol/src/schema/worker-gateway-tool.ts
+packages/gateway-protocol/src/schema/worker-gateway-tool-schemas.ts
 packages/gateway-protocol/src/schema/worker-inference.ts
 packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
+packages/gateway-protocol/src/schema/worker-runtime-context.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
 packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
+packages/gateway-protocol/src/schema/worker-turn-steer.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
 packages/gateway-protocol/src/session-agent-status.ts
@@ -302,7 +298,9 @@ scripts/lib/windows-test-targets.mts
 scripts/pnpm-runner.mts
 scripts/pr-crabbox-gate-publisher.mjs
 scripts/pr-lib/dependency-hold-release.mjs
+scripts/prepare-protocol-validators.mjs
 scripts/run-vitest.mts
+scripts/runtime-postbuild-shared.mjs
 scripts/stage-openclaw-bun.sh
 scripts/test-projects.test-support.mts
 scripts/tsx.mjs
@@ -886,6 +884,7 @@ src/config/sessions/targets-discovery.native.ts
 src/config/sessions/targets-path-validation.ts
 src/config/sessions/targets-read-availability.worker.ts
 src/config/sessions/targets.ts
+src/config/sessions/telegram-general-topic-identity.ts
 src/config/sessions/transcript-payload-navigation.ts
 src/config/sessions/transcript-payload-read.ts
 src/config/sessions/transcript-payload.ts
@@ -1120,6 +1119,7 @@ src/infra/device-identity-store-options.ts
 src/infra/device-identity-store.ts
 src/infra/device-identity.ts
 src/infra/dotenv-global-core.ts
+src/infra/dotenv-global-paths.ts
 src/infra/dotenv-global.ts
 src/infra/dotenv.ts
 src/infra/ed25519-signature.ts
@@ -1433,6 +1433,7 @@ src/infra/sqlite-staging-token.ts
 src/infra/sqlite-store.worker.ts
 src/infra/sqlite-strict.ts
 src/infra/sqlite-terminal-open-latch.ts
+src/infra/sqlite-transaction-diagnostics.ts
 src/infra/sqlite-transaction.ts
 src/infra/sqlite-user-version.ts
 src/infra/sqlite-wal-checkpoint.ts
@@ -1478,6 +1479,7 @@ src/infra/thread-disk-io.ts
 src/infra/test-runtime-env.ts
 src/infra/tls-certificate-errors.ts
 src/infra/tmp-openclaw-dir.ts
+src/infra/turn-object-census.ts
 src/infra/update-capture-paths.ts
 src/infra/update-capture-privacy-marker.ts
 src/infra/update-candidate-io.ts
@@ -1587,6 +1589,7 @@ src/infra/worker-census.ts
 src/infra/worker-cpu.ts
 src/infra/worker-diagnostic-script.ts
 src/infra/worker-idle-gc.ts
+src/infra/worker-input-bytes.ts
 src/infra/worker-memory.ts
 src/infra/worker-message-metrics.ts
 src/infra/worker-fs-safe.ts
@@ -1654,6 +1657,7 @@ src/logging/state.ts
 src/logging/structured-authorization-code.ts
 src/logging/subsystem.ts
 src/logging/timestamps.ts
+src/llm/model-transport-context.ts
 src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
@@ -1900,6 +1904,7 @@ src/plugins/plugin-metadata-provider-facts.ts
 src/plugins/plugin-metadata-readers.runtime.ts
 src/plugins/plugin-metadata-snapshot-input.ts
 src/plugins/plugin-metadata-snapshot-readers.ts
+src/plugins/provider-endpoint-match.ts
 src/plugins/plugin-metadata-snapshot-required.ts
 src/plugins/plugin-metadata-snapshot.runtime.ts
 src/plugins/plugin-metadata-snapshot.ts
@@ -2032,6 +2037,7 @@ src/process/output-drain.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
 src/process/scoped-child-reaper.ts
+src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
 src/process/spawn-broker/child-diagnostics.ts
 src/process/spawn-broker/admission.ts
@@ -2118,6 +2124,7 @@ src/sessions/session-key-utils.ts
 src/sessions/session-row-changes.ts
 src/sessions/session-state-events.ambient-read.ts
 src/sessions/session-state-events.prune.ts
+src/sessions/session-state-notice-text.ts
 src/sessions/session-title-source.ts
 src/sessions/session-upstream-links-publication.ts
 src/sessions/session-upstream-links.kernel.ts
@@ -2182,6 +2189,7 @@ src/skills/discovery/filter.ts
 src/skills/discovery/skill-command-provenance.ts
 src/skills/skill-file-host.ts
 src/skills/skill-library-error.ts
+src/skills/skill-read-error.ts
 src/skills/lifecycle/upload-store-error.ts
 src/skills/workspace-skill-read-path.ts
 src/state/agent-creation-claim.ts
@@ -2307,6 +2315,7 @@ src/state/openclaw-agent-storage-migration.ts
 src/state/openclaw-agent-storage-schema.ts
 src/state/openclaw-agent-text-search-migration.ts
 src/state/openclaw-agent-tool-usage-schema.ts
+src/state/openclaw-agent-trajectory-archive-schema.ts
 src/state/openclaw-agent-trajectory-storage-migration.ts
 src/state/openclaw-agent-transcript-fts-schema-source.ts
 src/state/openclaw-agent-transcript-fts-schema.ts
@@ -2491,6 +2500,8 @@ src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
 src/test-utils/env.ts
 src/trajectory/paths.ts
+src/trajectory/runtime-archive.sqlite.ts
+src/trajectory/runtime-payload.ts
 src/trajectory/runtime-retention.sqlite.ts
 src/utils.ts
 src/utils/absolute-deadline.ts
@@ -2583,8 +2594,10 @@ src/config/sessions/lifecycle-timestamps.ts
 src/config/sessions/session-accessor.sqlite-read-scope.ts
 src/config/sessions/session-accessor.sqlite-scope.ts
 src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
-src/config/sessions/session-accessor.sqlite-transcript-incremental-read.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
+src/config/sessions/session-cold-storage-chunks.ts
+src/config/sessions/session-cold-storage-codec.ts
+src/config/sessions/session-cold-storage-payload-read.ts
 src/config/sessions/session-cold-storage-read.ts
 src/config/sessions/session-entry-read-errors.ts
 src/config/sessions/session-transcript-append-postimage.ts
@@ -2633,6 +2646,7 @@ src/config/sessions/session-accessor.sqlite-entry-receipt.ts
 src/config/sessions/session-accessor.sqlite-entry-worker-publication.ts
 src/config/sessions/session-transcript-authority.ts
 src/config/sessions/session-transcript-context-facts.ts
+src/config/sessions/session-transcript-context-version.ts
 src/config/sessions/session-accessor.sqlite-maintenance-age-queries.ts
 src/config/sessions/session-accessor.sqlite-maintenance-age.ts
 src/config/sessions/session-accessor.sqlite-metadata-read.ts
@@ -2644,6 +2658,7 @@ src/config/sessions/session-accessor.sqlite-reset-window.ts
 src/config/sessions/session-transcript-navigation.ts
 src/config/sessions/session-accessor.sqlite-read.ts
 src/config/sessions/session-accessor.sqlite-sharing-acquisition.ts
+src/config/sessions/session-accessor.sqlite-transcript-identity.ts
 src/config/sessions/session-accessor.sqlite-transcript-parent.ts
 src/config/sessions/session-accessor.sqlite-transcript-state.ts
 src/config/sessions/session-accessor.sqlite-transcript-state.queries.ts
@@ -2672,6 +2687,7 @@ src/config/sessions/session-accessor.sqlite-worker-coordination.ts
 src/config/sessions/session-accessor.sqlite-worker-transport.ts
 src/config/sessions/session-actor-replica.ts
 src/config/sessions/session-actor-replica-index.ts
+src/config/sessions/session-actor-replica-pool.ts
 src/config/sessions/session-actor-replica-receipts.ts
 src/config/sessions/session-actor-bounded-history.ts
 src/config/sessions/session-actor-transcript-anchors.ts
@@ -2706,6 +2722,7 @@ packages/ai/src/api-registry.ts
 packages/ai/src/env-api-keys.ts
 packages/ai/src/host.ts
 packages/ai/src/internal/default-runtime.ts
+packages/ai/src/internal/openai-responses-payload-policy.ts
 packages/ai/src/internal/retry-after.ts
 packages/ai/src/internal/runtime.ts
 packages/ai/src/internal/shared.ts
@@ -2716,6 +2733,7 @@ packages/ai/src/provider-types.ts
 packages/ai/src/providers/anthropic-model-contract.ts
 packages/ai/src/providers/anthropic-progress-update.ts
 packages/ai/src/providers/github-copilot-request-facts.ts
+packages/ai/src/providers/openai-cache-split.ts
 packages/ai/src/providers/openai-reasoning-effort.ts
 packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts
@@ -2732,6 +2750,8 @@ packages/ai/src/transports/model-transport-debug.ts
 packages/ai/src/transports/model-transport-url.ts
 packages/ai/src/transports/openai-reasoning-compat.ts
 packages/ai/src/transports/openai-responses-contracts.ts
+packages/ai/src/transports/openai-responses-endpoint.ts
+packages/ai/src/transports/openai-responses-payload-policy.ts
 packages/ai/src/transports/openai-responses-service-tier.ts
 packages/ai/src/transports/openai-responses-stream-errors.ts
 packages/ai/src/transports/transport-stream-shared.ts
@@ -2830,7 +2850,9 @@ src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
 src/agents/failover/request-error-facets.ts
+src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts
+src/agents/failover/temporary-authorization-copy.ts
 src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
@@ -2849,6 +2871,7 @@ src/boards/board-website.ts
 src/boards/github-actions-capability.ts
 src/boards/session-actor-board-memory.ts
 src/chat/sender-identity.ts
+src/chat/sender-identity-normalization.ts
 src/chat/transcript-display-position.ts
 src/chat/work-context.ts
 src/config/sessions/ambient-transcript-watermark-projection.ts
@@ -2862,6 +2885,7 @@ src/config/sessions/conversation-route-context.ts
 src/config/sessions/conversation-route-fingerprint.ts
 src/config/sessions/goals-operation-policy.ts
 src/config/sessions/goals-transitions.ts
+src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts
@@ -2989,12 +3013,16 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
+src/shared/provider-failure-notice.ts
 src/shared/provider-login-command.ts
 src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
+src/shared/provider-run-failure-presentation.ts
+src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts

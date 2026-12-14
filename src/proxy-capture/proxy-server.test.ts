@@ -292,7 +292,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("startDebugProxyServer", () => {
   it("masks a short request credential only in its exchange's stored previews and headers", async () => {
-    // The preview ends two bytes into the second occurrence.
     const padding = ".".repeat(8192 - "mint".length - 2);
     const origin = await startOrigin(`mint${padding}mint tail`, { "x-backend-note": "color mint" });
     const { proxy, captured } = await startProxy();
@@ -371,7 +370,6 @@ describe("startDebugProxyServer", () => {
     ) {
       if (args[0] === "data" && this.statusCode === 200 && this.socket.remotePort === originPort) {
         isUpstreamPaused = () => this.isPaused();
-        // Origin writes include TCP buffering; count bytes at the proxy's reader.
         callOn.call(this, "data", (chunk: Buffer | string) => {
           if (waitingForDrain) {
             bytesReadWhileBackpressured += Buffer.byteLength(chunk);
@@ -399,7 +397,6 @@ describe("startDebugProxyServer", () => {
       if (this.req.url !== targetUrl || args[0] !== "drain" || !waitingForDrain) {
         return callEmit.call(this, ...args);
       }
-      // A later promise callback may already see the next pause/drain cycle.
       const pausedBefore = isUpstreamPaused?.();
       waitingForDrain = false;
       const emitted = callEmit.call(this, ...args);
@@ -440,7 +437,6 @@ describe("startDebugProxyServer", () => {
       const origin = await startStreamingProxyOrigin(responseBodyBytes);
       const { proxy, events, captured } = await startProxy();
 
-      // Start the async reader before the bounded abort assertions measure cleanup.
       await events();
       const aborted = await getThroughProxy(proxy.proxyUrl, `${origin.url}/capture`, undefined, {
         streaming: true,

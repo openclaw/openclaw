@@ -84,7 +84,6 @@ function fixture() {
     version: 1,
     purpose: "mcp-app",
     params: {
-      // App threads are kept per session in memory; each case owns its session.
       sessionId: `session-${++session}`,
       sessionKey: "agent:main:app",
       runId: "session-preparation",

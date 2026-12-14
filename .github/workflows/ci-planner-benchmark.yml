@@ -273,6 +273,7 @@ jobs:
           pnpm deadcode:unused-files
 
       - name: Measure selected serial planner flows
+        id: measurement
         timeout-minutes: 22
         env:
           WORKLOAD_SHA: ${{ steps.selection.outputs.workload_sha }}
@@ -285,7 +286,7 @@ jobs:
 
       - name: Check report size and completeness
         id: report
-        if: always()
+        if: always() && steps.measurement.outcome != 'skipped'
         env:
           REPORT: ${{ runner.temp }}/ci-planner-benchmark.json
         run: |

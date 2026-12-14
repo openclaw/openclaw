@@ -234,8 +234,6 @@ it.each(["provider", "transport"] as const)(
   },
 );
 
-// Unbound Claude thinking crosses model switches; prefix-bound thinking stays with its model.
-// Live-verified 2026-09-02: equivalent response-model bindings retain usable reasoning.
 it.each([
   {
     source: { provider: "anthropic", model: "claude-sonnet-4-6" },

@@ -28,7 +28,6 @@ function probe(name: string, contents: string, value: unknown, alive = [false, f
       conditions: ["browser", ...(mode === "production" ? [] : [mode])],
       minify: mode === "production",
     });
-    // Fresh runtime per probe: warming the first-select hook hides its leak.
     const page = await browser.newPage();
     const cdp = await page.context().newCDPSession(page);
     try {

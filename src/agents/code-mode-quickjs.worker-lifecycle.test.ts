@@ -35,11 +35,9 @@ afterEach(disposeAllCodeModeRuns);
 it.each(["exec", "resume"] as const)(
   "terminates a real CPU-active %s worker when its catalog closes",
   async (phase) => {
-    // Finish hooks stop workers before restoring spies and releasing files.
     const dir = useAutoCleanupTempDirTracker(onTestFinished).make("code-mode-catalog-cpu-");
     const channelName = `catalog-cpu-${phase}-${crypto.randomUUID()}`;
     const executing = observeWorkerActivity(channelName);
-    // Keep the real executor in Vitest's graph so the fixture pool receives its work.
     const resolveExecutor = vi
       .spyOn(executorPlugins, "resolvePluginCodeModeExecutor")
       .mockReturnValue(codeModeExecutor);
@@ -53,7 +51,6 @@ it.each(["exec", "resume"] as const)(
     }
     const workerUrl = pathToFileURL(path.join(dir, "observed-worker.mts"));
     const quickJsPath = createRequire(productionWorkerUrl).resolve("quickjs-wasi");
-    // Observe the real QuickJS interrupt callback, not merely thread startup.
     writeFileSync(
       workerUrl,
       `
@@ -77,7 +74,6 @@ it.each(["exec", "resume"] as const)(
         await import(${JSON.stringify(productionWorkerUrl.href)});
       `,
     );
-    // The executor's pool keeps a process-lifetime URL; temporary workers need their own pool.
     const fixturePool = new WorkerTaskPool({
       workerUrl,
       workerClass: "compute",
@@ -98,7 +94,6 @@ it.each(["exec", "resume"] as const)(
     const worker = await executing;
     clearToolSearchCatalog(h.ctx);
     expect(await execution).toMatchObject({ status: "failed", code: "aborted" });
-    // The worker that reported CPU activity must stop before abort settles.
     expect(worker.threadId).toBe(-1);
     expect(activeRuns.size).toBe(0);
     expect(h.catalogRef.onDispose).toBeUndefined();

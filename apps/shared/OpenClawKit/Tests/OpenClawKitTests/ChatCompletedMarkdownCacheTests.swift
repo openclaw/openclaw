@@ -3,6 +3,64 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatCompletedMarkdownCacheTests {
+    @Test(arguments: [false, true]) @MainActor
+    func `shared hits survive a scan under count or byte pressure`(bytePressure: Bool) {
+        let cache = ChatCompletedMarkdownCache(
+            entryLimit: bytePressure ? 64 : 4,
+            sourceByteLimit: bytePressure ? 4 : 1024)
+        var builds = 0
+        func read(_ text: String) {
+            _ = cache.snapshot(for: .init(text: text, isComplete: true, defaultDisclosureSummary: "")) {
+                builds += 1
+                return ChatMarkdownRenderSnapshot(text: text, isComplete: true)
+            }
+        }
+        for text in ["a", "b", "c", "d"] {
+            read(text)
+        }
+        read("a")
+        #expect(builds == 4)
+        for text in ["e", "f", "g", "h", "i", "j", "k", "l"] {
+            read(text)
+        }
+        #expect(builds == 12)
+        read("a")
+        #expect(builds == 12)
+    }
+
+    @Test @MainActor func `protected entries age by shared reuse and still obey the byte limit`() {
+        let cache = ChatCompletedMarkdownCache(entryLimit: 8, sourceByteLimit: 16)
+        var builds: [String] = []
+        func read(_ text: String) {
+            _ = cache.snapshot(for: .init(text: text, isComplete: true, defaultDisclosureSummary: "")) {
+                builds.append(text)
+                return ChatMarkdownRenderSnapshot(text: text, isComplete: true)
+            }
+        }
+        for text in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            read(text)
+        }
+        for text in ["a", "b", "a", "c"] {
+            read(text)
+        }
+        for text in ["i", "j", "k", "l", "m", "n", "o", "p"] {
+            read(text)
+        }
+        #expect(builds.count == 16)
+        read("a")
+        read("c")
+        #expect(builds.count == 16)
+        read("b")
+        #expect(builds.last == "b")
+        let full = "0123456789abcdef"
+        read(full)
+        read(full)
+        #expect(builds.count == 18)
+        read("c")
+        #expect(builds.last == "c")
+        #expect(builds.count == 19)
+    }
+
     @Test @MainActor func `remounts share only matching completed markdown`() {
         let cache = ChatCompletedMarkdownCache()
         let source = """

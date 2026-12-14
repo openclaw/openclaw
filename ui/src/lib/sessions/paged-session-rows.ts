@@ -6,7 +6,6 @@ export async function fetchPagedSessionRows(params: {
   list: (offset: number) => Promise<SessionsListResult | null>;
   initialResult?: SessionsListResult | null;
   resultKind?: "page" | "window";
-  /** Pagination receipt captured with the displayed managed-window result. */
   windowPagination?: () =>
     | (Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & { count: number })
     | undefined;
@@ -23,7 +22,6 @@ export async function fetchPagedSessionRows(params: {
   let expectedTotal: number | undefined;
   let receivedCount = 0;
   for (let pass = 0; pass < MAX_SESSION_LIST_PASSES; pass += 1) {
-    // Include prefetched rows in first-pass progress so a moving row triggers a retry.
     const rowsBeforePass = rowsByKey.size;
     const seenOffsets = new Set<number>();
     let offset = 0;
@@ -41,12 +39,9 @@ export async function fetchPagedSessionRows(params: {
       const pagination = params.resultKind === "window" ? params.windowPagination?.() : undefined;
       const totalCount = pagination?.totalCount ?? result.totalCount;
       if (params.resultKind === "window") {
-        // Managed pagination already owns accumulated membership. A replacement
-        // must retire old rows instead of completing against a cross-pass union.
         rowsByKey.clear();
         expectedTotal = totalCount;
       }
-      // Optional later-page counts must never erase a known larger roster.
       if (totalCount !== undefined) {
         expectedTotal = Math.max(expectedTotal ?? 0, totalCount);
       }
@@ -81,7 +76,6 @@ export async function fetchPagedSessionRows(params: {
     ) {
       break;
     }
-    // Gateway updatedAt sorting can move rows across offset windows between RPCs.
   }
   if (
     params.incompletePaginationError &&

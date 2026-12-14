@@ -187,7 +187,9 @@ final class QuickChatModel {
             if !newValue.isEmpty, self.sendState == .sent {
                 self.sendState = .idle
             }
-            if self.sendTask == nil, let retryIdentity = self.retryIdentity, retryIdentity.draft != newValue {
+            if self.sendTask == nil, let retryIdentity,
+               retryIdentity.route == self.conversationTarget, retryIdentity.draft != newValue
+            {
                 self.retryIdentity = nil
             }
             if !self.isDictating, !self.isStartingDictation, self.dictationTextSession == nil {
@@ -283,7 +285,10 @@ final class QuickChatModel {
     /// Invoked with the snapshotted route just before a send is dispatched, for every
     /// send path (text and capture); wires the reply consumer's pre-bind.
     @ObservationIgnored var onSendDispatched: ((OpenClawChatSessionTarget) -> Void)?
+    @ObservationIgnored var onConversationChanged: ((OpenClawChatSessionTarget?) -> Void)?
     @ObservationIgnored private var presentationID = UUID()
+    @ObservationIgnored private var rosterLookupSequence = 0
+    @ObservationIgnored private var appliedRosterLookup = 0
     @ObservationIgnored private var agentsScope: String?
     @ObservationIgnored private var agentsMainKey: String?
     @ObservationIgnored private var baseRoutingTarget: OpenClawChatSessionTarget?
@@ -435,7 +440,7 @@ final class QuickChatModel {
     }
 
     private var canUseControls: Bool {
-        !self.sessionKey.isEmpty &&
+        !self.sessionKey.isEmpty && !self.needsConversationRefresh &&
             self.connectionGate == .available &&
             !self.isGrantingPermissions &&
             !self.isCapturingTextContext &&
@@ -475,9 +480,14 @@ final class QuickChatModel {
 
     func refreshForPresentation(id: UUID) async {
         guard self.isCurrentPresentation(id) else { return }
+        self.rosterLookupSequence += 1
+        let lookup = self.rosterLookupSequence
         async let permissionStatus = self.permissionStatusProvider(Self.trackedPermissions)
 
         let agentsResult = try? await self.agentsProvider()
+        if agentsResult != nil, self.offlineDraftOwner != nil {
+            await self.draft.load?.value
+        }
 
         let status = await permissionStatus
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
@@ -486,21 +496,26 @@ final class QuickChatModel {
         if let result = agentsResult {
             let resolution = self.resolveAgents(result)
             await self.awaitControlPatchSettlement(for: resolution.target)
-            guard self.isCurrentPresentation(id), !Task.isCancelled,
+            guard self.isCurrentPresentation(id), !Task.isCancelled, lookup > self.appliedRosterLookup,
                   self.presentationGatewayID == self.gatewayIDProvider() else { return }
+            self.appliedRosterLookup = lookup
             self.offlineDraftOwner = nil
             self.applyAgentsList(result, resolution: resolution)
             let modelControlsTask = self.modelControlsTask
             if let store = self.draftStore,
                let identity = OpenClawChatSessionRoutingIdentity(
                    scope: self.agentsScope, mainSessionKey: result.mainkey, defaultAgentID: result.defaultid),
-               await store.loadSessionRoutingIdentity() != identity
+               await store.loadSessionRoutingIdentity() != identity, self.appliedRosterLookup == lookup
             {
                 await store.storeSessionRoutingIdentity(identity)
             }
             _ = await modelControlsTask?.value
-        } else {
-            await self.refreshFallbackIdentity(id: id)
+        } else if self.agentsMainKey == nil {
+            if self.needsConversationRefresh {
+                self.modelControlStatusMessage = String(localized: "Couldn't load model settings.")
+            } else {
+                await self.refreshFallbackIdentity(id: id)
+            }
         }
     }
 
@@ -640,7 +655,7 @@ final class QuickChatModel {
     /// detached processing can outlive cancellation, so every later pipeline mutation must
     /// present this token or it could reset a newer pipeline's held state.
     func beginCapturePipeline() -> UUID? {
-        guard self.sendState != .sending else { return nil }
+        guard self.sendState != .sending, !self.needsConversationRefresh else { return nil }
         let id = UUID()
         self.capturePipelineID = id
         self.sendState = .sending
@@ -814,7 +829,9 @@ final class QuickChatModel {
 
     private func resolveAgents(_ result: AgentsListResult) -> AgentsResolution {
         let displays = result.agents.filter(\.isSelectableAgent).map(QuickChatAgentDisplay.init(summary:))
-        let selected = displays.first { $0.id == self.selectedAgentID }
+        let restoringDraft = self.offlineDraftOwner != nil && !self.text.isEmpty
+        let preferredID = restoringDraft ? self.agentDisplay.id : self.selectedAgentID
+        let selected = displays.first { $0.id == preferredID }
             ?? displays.first { $0.id == result.defaultid }
             ?? displays.first
 
@@ -851,7 +868,7 @@ final class QuickChatModel {
             ["main", "global"].contains(resolvedSessionKey.lowercased())
         let cached = needsOfflineOwner ? await self.draftStore?.loadSessionRoutingIdentity() : nil
         guard self.isCurrentPresentation(id), !Task.isCancelled,
-              self.presentationGatewayID == self.gatewayIDProvider() else { return }
+              self.presentationGatewayID == self.gatewayIDProvider(), self.agentsMainKey == nil else { return }
         self.offlineDraftOwner = cached.map {
             Self.routingTarget(scope: $0.scope, selectedAgentID: $0.defaultAgentID, mainKey: $0.mainSessionKey)
         }
@@ -869,7 +886,7 @@ final class QuickChatModel {
         let modelControlsTask = self.modelControlsTask
 
         if cachedDisplay == nil, let display = try? await self.agentIdentityProvider(resolvedSessionKey) {
-            guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
+            guard self.isCurrentPresentation(id), !Task.isCancelled, self.agentsMainKey == nil else { return }
             self.agentDisplay = display
             self.agents = [display]
             self.selectedAgentID = display.id
@@ -901,6 +918,11 @@ final class QuickChatModel {
     }
 
     private func setRoutingTarget(_ target: OpenClawChatSessionTarget?) {
+        let previous = self.conversationTarget
+        defer {
+            let current = self.conversationTarget
+            if previous != current { self.onConversationChanged?(current) }
+        }
         self.sessionKey = target?.sessionKey ?? ""
         self.sendAgentID = target?.agentID
         var owner = target
@@ -1209,9 +1231,16 @@ extension QuickChatModel {
         self.isPresentationActive ? self.presentationID : nil
     }
 
+    var conversationTarget: OpenClawChatSessionTarget? {
+        self.draft.address?.target ?? self.routingTarget
+    }
+
+    private var needsConversationRefresh: Bool {
+        self.conversationTarget != self.routingTarget
+    }
+
     var canUseModelControls: Bool {
-        if let owner = self.draft.address?.target, owner != self.routingTarget { return false }
-        return self.canUseControls && !self.isLoadingModelControls
+        self.canUseControls && !self.isLoadingModelControls
     }
 
     var isSelectedThinkingLevelSupported: Bool {
@@ -1266,6 +1295,9 @@ extension QuickChatModel {
         guard delivery.isCurrent, let push = delivery.push else { return }
         guard self.isCurrentPresentation(presentationID), let target = self.routingTarget else { return }
         switch push {
+        case let .event(event) where event.event == "tick":
+            // Retry an unresolved recipient on the same connection while the bar stays open.
+            guard self.needsConversationRefresh, self.connectionGate == .available else { return }
         case let .event(event):
             guard event.event == "config.changed" || event.event == "chat.metadata.changed",
                   let metadata = OpenClawChatGatewayPayloadCodec.event(from: event),
@@ -1281,7 +1313,11 @@ extension QuickChatModel {
         await self.awaitControlPatchSettlement(for: target)
         guard !Task.isCancelled, delivery.isCurrent,
               self.isCurrentPresentation(presentationID), self.routingTarget == target else { return }
-        self.refreshModelControls(for: target)
+        if self.needsConversationRefresh {
+            await self.refreshForPresentation(id: presentationID)
+        } else {
+            self.refreshModelControls(for: target)
+        }
     }
 
     private func invalidateModelChoices() {

@@ -54,7 +54,6 @@ const nativeFixtureEvent =
   );
 
 function createTable(database: DatabaseSync): void {
-  // Deliberately omit production constraints so reads also exercise corrupted persisted records.
   database.exec(`CREATE TABLE transcript_events (
     seq INTEGER PRIMARY KEY, event_json TEXT, event_zstd BLOB,
     event_utf8_bytes INTEGER, navigation_json TEXT,
@@ -625,7 +624,6 @@ describe("transcript payload storage boundary", () => {
       (total, backing) => total + backing.byteLength,
       0,
     );
-    // Allow pool alignment and partially filled first/last slabs, without pinning 16 KiB per row.
     expect(retainedBytes).toBeLessThanOrEqual(
       2 * original.byteLength * decoded.length + 2 * Buffer.poolSize,
     );

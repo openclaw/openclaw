@@ -3,9 +3,6 @@ import { homedir as osHomedir } from "node:os";
 import { join, resolve } from "node:path";
 import { readNonEmptyStringPreservingWhitespace as readNonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// The host resolves auth profiles; this adapter owns Copilot overrides, environment
-// fallback, and per-agent CLI state. Credential fingerprints invalidate pooled clients.
-
 const COPILOT_TOKEN_PROFILE_ERROR =
   "[copilot-attempt] gitHubToken auth requires profileId+profileVersion (pool keying safety; per Q5/Q1 decisions)";
 
@@ -13,15 +10,10 @@ const COPILOT_DEFAULT_AGENT_ID = "copilot";
 
 interface ResolvedCopilotAuth {
   authMode: "useLoggedInUser" | "gitHubToken" | "byok";
-  /** Present only when authMode is "gitHubToken". */
   gitHubToken?: string;
-  /** Present for token and BYOK auth modes. */
   authProfileId?: string;
-  /** Present for token and BYOK auth modes. */
   authProfileVersion?: string;
-  /** Absolute, normalized path. */
   copilotHome: string;
-  /** Validated agent id used for path defaults and pool keying. */
   agentId: string;
 }
 
@@ -85,16 +77,12 @@ interface ResolveCopilotAuthInput {
     profileId?: string;
     profileVersion?: string;
   };
-  /** Token resolved by the host's auth-profile owner. */
   resolvedApiKey?: string;
-  /** Keeps clients with different auth profiles in separate pool entries. */
   authProfileId?: string;
-  /** Explicit-token caller fallback; host-resolved tokens use their fingerprint. */
   profileVersion?: string;
 }
 
 export function resolveCopilotAuth(input: ResolveCopilotAuthInput): ResolvedCopilotAuth {
-  // Invalid ids use the harness default rather than entering a filesystem path.
   const normalizedAgentId = (input.agentId ?? "").trim().toLowerCase();
   const agentId = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(normalizedAgentId)
     ? normalizedAgentId
@@ -105,7 +93,6 @@ export function resolveCopilotAuth(input: ResolveCopilotAuthInput): ResolvedCopi
   if (explicitHome) {
     copilotHome = resolve(explicitHome);
   } else if (agentDir) {
-    // Keep CLI state separate from the host's files in the same agent directory.
     copilotHome = resolve(join(agentDir, "copilot"));
   } else {
     const openClawHome = readNonEmptyString(process.env.OPENCLAW_HOME);
@@ -180,7 +167,6 @@ export function resolveCopilotAuth(input: ResolveCopilotAuthInput): ResolvedCopi
   };
 }
 
-/** Pool invalidation fingerprint; never log it alongside an account id. */
 export function tokenFingerprint(token: string): string {
   const hex = createHash("sha256").update(token).digest("hex").slice(0, 12);
   return `sha256:${hex}`;

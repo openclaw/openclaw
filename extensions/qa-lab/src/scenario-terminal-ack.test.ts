@@ -44,7 +44,6 @@ async function startPublicCase(
   let parentSend: Promise<void> | undefined;
   const result = runLoadedScenarioFlow(scenario.id, {
     state,
-    // Public assertions stop before the independent private/restart scenarios.
     flow: flow([
       ...step.actions.slice(0, step.actions.indexOf(guarded)),
       ...actions.slice(0, publicIndex + 1),
@@ -128,7 +127,6 @@ async function startPublicCase(
       },
     },
   });
-  // Observe failures immediately while the test coordinates the held send.
   const outcome = result.then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
