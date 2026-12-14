@@ -34,6 +34,7 @@ import {
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { readGlobalSingleton } from "../../shared/global-singleton.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { ReplyDispatchRun } from "../get-reply-options.types.js";
@@ -389,6 +390,12 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
   beforeEach(() => {
+    const fingerprints = readGlobalSingleton(
+      Symbol.for("openclaw.acpPromptBootstrapFingerprints"),
+    );
+    if (fingerprints instanceof Map) {
+      fingerprints.clear();
+    }
     auditMocks.emitAcpLifecycleStart.mockReset();
     auditMocks.emitAcpRuntimeEvent.mockReset();
     auditMocks.emitAcpLifecycleEnd.mockReset();
@@ -1949,5 +1956,143 @@ describe("tryDispatchAcpReplyCore", () => {
       text: "f",
       textMode: "delta",
     });
+  });
+
+  it("commits bootstrap fingerprint only on turn success and deduplicates subsequent turns", async () => {
+    const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const bootstrapSpy = vi.spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext");
+    onTestFinished(() => bootstrapSpy.mockRestore());
+
+    const readyMeta = createAcpSessionMeta({ cwd: "/tmp/acp-cwd" });
+    managerMocks.resolveSessionAsync.mockResolvedValue({
+      kind: "ready",
+      sessionKey,
+      agentId: "codex-acp",
+      meta: readyMeta,
+      entry: { sessionId: "sess-fp-1", lifecycleRevision: "rev-2", updatedAt: 100 },
+    });
+
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("turn 1 failed"));
+    const failedDispatch = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "turn 1 fail",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher: failedDispatch.dispatcher,
+    });
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.previousBootstrapFingerprint).toBeUndefined();
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.hasLoopbackMcp).toBeUndefined();
+
+    mockVisibleTextTurn("ok");
+    const turn2 = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "turn 2 succeed",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher: turn2.dispatcher,
+    });
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.previousBootstrapFingerprint).toBeUndefined();
+    const expectedFp = (await bootstrapSpy.mock.results.at(-1)?.value)?.bootstrapFingerprint;
+    expect(expectedFp).toBeTruthy();
+
+    mockVisibleTextTurn("ok 2");
+    const turn3 = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "turn 3 deduped",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher: turn3.dispatcher,
+    });
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.previousBootstrapFingerprint).toBe(expectedFp);
+  });
+
+  it("injects persona context into acpManager.runTurn while keeping transcript clean", async () => {
+    const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const bootstrapSpy = vi
+      .spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext")
+      .mockResolvedValueOnce({
+        promptText:
+          "<openclaw-agent-persona>\nSOUL: Be brief.\n</openclaw-agent-persona>\n\nhello world",
+        transcriptPromptText: "hello world",
+        bootstrapFingerprint: "fp-123",
+        injectedBootstrap: true,
+        workspaceDir: "/tmp/ws-acp",
+      });
+    onTestFinished(() => bootstrapSpy.mockRestore());
+
+    managerMocks.resolveSessionAsync.mockResolvedValueOnce({
+      kind: "ready",
+      sessionKey,
+      agentId: "codex-acp",
+      meta: createAcpSessionMeta({ cwd: "/tmp/acp-cwd" }),
+    });
+
+    mockVisibleTextTurn("final reply");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "hello world",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+
+    expect(bootstrapSpy).toHaveBeenCalledOnce();
+    expect(bootstrapSpy.mock.calls[0]?.[0]).toMatchObject({
+      workspaceDir: "/tmp/acp-cwd",
+      channelId: "telegram",
+    });
+
+    const turnInput = managerMocks.runTurn.mock.calls.at(-1)?.[0] as { text?: string };
+    expect(turnInput?.text).toContain("<openclaw-agent-persona>");
+    expect(turnInput?.text).toContain("hello world");
+
+    const transcriptInput = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(-1)?.[0] as {
+      promptText?: string;
+    };
+    expect(transcriptInput?.promptText).toBe("hello world");
+    expect(transcriptInput?.promptText).not.toContain("<openclaw-agent-persona>");
+  });
+
+  it("preserves clean transcript prompt after a failed dispatched turn", async () => {
+    const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const bootstrapSpy = vi
+      .spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext")
+      .mockResolvedValueOnce({
+        promptText:
+          "<openclaw-agent-persona>\nSOUL: Be brief.\n</openclaw-agent-persona>\n\noriginal user text",
+        transcriptPromptText: "original user text",
+        bootstrapFingerprint: "fp-fail-1",
+        injectedBootstrap: true,
+        workspaceDir: "/tmp/ws-acp",
+      });
+    onTestFinished(() => bootstrapSpy.mockRestore());
+
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("synthetic ACP failure"));
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "original user text",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+    });
+
+    const failedPlainTranscript = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(
+      -1,
+    )?.[0] as {
+      promptText?: string;
+    };
+    expect(failedPlainTranscript?.promptText).toBe("original user text");
+
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("synthetic ACP failure 2"));
+    const { dispatcher: mediaDispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "original user text\n\n[media notice]",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher: mediaDispatcher,
+      ctxOverrides: { MediaUnderstandingTranscriptText: "recognized media text" },
+    });
+
+    const failedMediaTranscript = transcriptMocks.persistAcpDispatchTranscript.mock.calls.at(
+      -1,
+    )?.[0] as {
+      promptText?: string;
+    };
+    expect(failedMediaTranscript?.promptText).toBe("recognized media text");
   });
 });
