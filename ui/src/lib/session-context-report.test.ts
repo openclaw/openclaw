@@ -978,6 +978,10 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     for (const pending of [
       { partial: { reason: "summarizing" } },
       { cacheStatus: { status: "stale" } },
+      {
+        partial: { reason: "aggregate-boundary" },
+        cacheStatus: { status: "partial", pendingFiles: 1 },
+      },
     ]) {
       sourceReport = pending;
       expect(await readMoved({ usage: usage(2) })).toMatchObject({ partial: true });
