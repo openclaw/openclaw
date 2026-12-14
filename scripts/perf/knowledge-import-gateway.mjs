@@ -261,14 +261,28 @@ async function run(source) {
     assert.equal(response.ok, true, JSON.stringify(response));
     return response.result;
   };
-  const grant = async (sessionKey, access) => {
-    const snapshot = await action("stores_snapshot");
-    const result = await action("stores_grant", {
-      sessionKey,
-      access,
-      expectedRevision: snapshot.grants.revision,
-    });
-    assert.equal(result.outcome, "applied", JSON.stringify(result));
+  const grant = async (sessionKey, access, release) => {
+    const snapshot = await action("stores_snapshot", { includeRecordCounts: false });
+    const committed = release ? probe.grantCommitted(sessionKey, access) : undefined;
+    const pending = settle(
+      action("stores_grant", {
+        sessionKey,
+        access,
+        expectedRevision: snapshot.grants.revision,
+      }),
+    );
+    if (committed) {
+      await Promise.race([
+        committed,
+        pending.then((early) => {
+          throw new Error(`Grant ended before its registry commit: ${JSON.stringify(early)}`);
+        }),
+      ]);
+      release();
+    }
+    const outcome = await pending;
+    assert.equal(outcome.error, undefined);
+    assert.equal(outcome.result.outcome, "applied", JSON.stringify(outcome.result));
   };
   async function caller(sessionKey) {
     const entry = loadSessionEntry({ agentId: "main", sessionKey });
@@ -436,7 +450,7 @@ async function run(source) {
         upload(status.vault, requestId).map((row) => [row.scope, row.received, row.receipt]),
         [[partition, 48 * 1024, null]],
       );
-      await grant(sessionKey, "read-write");
+      await grant(sessionKey, "read-write", gate.release);
     } finally {
       gate.release();
     }
@@ -499,11 +513,24 @@ async function run(source) {
 }
 
 function workerProbe() {
-  const post = Worker.prototype.postMessage,
-    emit = Worker.prototype.emit;
-  const pending = new WeakMap();
-  let armed;
+  const post = Reflect.get(Worker.prototype, "postMessage"),
+    emit = Reflect.get(Worker.prototype, "emit");
+  const pending = new WeakMap(),
+    grants = new WeakMap();
+  let armed, grant;
   Worker.prototype.postMessage = function (message, ...rest) {
+    if (
+      grant &&
+      message?.op === "grant" &&
+      message.args?.[0] === grant.sessionKey &&
+      message.args?.[1] === grant.access
+    ) {
+      let calls = grants.get(this);
+      if (!calls) {
+        grants.set(this, (calls = new Map()));
+      }
+      calls.set(message.id, grant);
+    }
     if (
       armed &&
       message?.type === "call" &&
@@ -520,6 +547,17 @@ function workerProbe() {
     return post.call(this, message, ...rest);
   };
   Worker.prototype.emit = function (event, message, ...rest) {
+    const committed = event === "message" && grants.get(this)?.get(message?.id);
+    if (committed && typeof message.ok === "boolean") {
+      grants.get(this).delete(message.id);
+      const emitted = emit.call(this, event, message, ...rest);
+      if (message.ok) {
+        committed.resolve();
+      } else {
+        committed.reject(new Error(message.message));
+      }
+      return emitted;
+    }
     const call = event === "message" && pending.get(this)?.get(message?.id);
     if (call && message.type === "assert") {
       call.gate.counts.authorityChecks++;
@@ -542,6 +580,11 @@ function workerProbe() {
     armed.deliver?.();
   };
   return {
+    grantCommitted(sessionKey, access) {
+      const { promise, resolve, reject } = Promise.withResolvers();
+      grant = { sessionKey, access, resolve, reject };
+      return promise;
+    },
     arm(requestId, pause) {
       release();
       const { promise, resolve } = Promise.withResolvers();
