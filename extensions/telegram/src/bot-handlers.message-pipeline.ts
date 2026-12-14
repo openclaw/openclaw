@@ -5,7 +5,10 @@ import {
   trimChannelCommandSource,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
-import { isAbortRequestText, isBtwRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
+import {
+  isAbortRequestText,
+  isBtwRequestText,
+} from "openclaw/plugin-sdk/command-primitives-runtime";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -646,7 +649,9 @@ export function createTelegramMessagePipeline({
                 let latest = source;
                 for (const candidate of [
                   cached?.sourceMessage,
-                  ...updates.map((update) => (isRecord(update) ? update.edited_message : undefined)),
+                  ...updates.map((update) =>
+                    isRecord(update) ? update.edited_message : undefined,
+                  ),
                 ]) {
                   if (
                     !isTelegramMessageCacheSourceMessage(candidate) ||

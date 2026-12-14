@@ -232,9 +232,13 @@ it("enforces sender identity for ordinary senderless messages", async () => {
   ]);
 });
 
-it.each(["NEW", "/model"])(
-  "reads the latest matching durable edit %s before adopting a Telegram DM",
-  async (latest) => {
+it.each([
+  { latest: "NEW", senderId: from.id, expected: "NEW" },
+  { latest: "/model", senderId: from.id, expected: "/model" },
+  { latest: "WRONG SENDER", senderId: from.id + 1, expected: "OLD" },
+])(
+  "reads the latest matching durable edit $latest before adopting a Telegram DM",
+  async ({ latest, senderId, expected }) => {
     const bot = await configuredBot(openUnstreamed, { messages: { inbound: { debounceMs: 300 } } });
     const admitted = createDeferred<void>();
     const source = { ...messageBase, message_id: nextTelegramTestMessageId(), text: "OLD" };
@@ -242,7 +246,6 @@ it.each(["NEW", "/model"])(
       await admitted.promise;
       const reader = options?.turnAdoptionLifecycle?.queuedMessage;
       const text = await reader?.read(new AbortController().signal);
-      await options?.turnAdoptionLifecycle?.onAdopted();
       return { text: text ?? "OLD" };
     });
     await admitSpooledUpdates(
@@ -252,17 +255,21 @@ it.each(["NEW", "/model"])(
         ...[
           { text: "EARLIER" },
           { text: latest },
-          { text: "WRONG SENDER", from: { ...from, id: from.id + 1 } },
           { text: "WRONG MESSAGE", message_id: source.message_id + 1 },
         ].map((edit) => ({
           update_id: nextTelegramTestMessageId(),
-          edited_message: { ...source, edit_date: source.date + 1, ...edit },
+          edited_message: {
+            ...source,
+            edit_date: source.date + 1,
+            ...edit,
+            from: { ...from, id: senderId },
+          },
         })),
       ],
       () => admitted.resolve(),
     );
     expect(harness.replySpy).toHaveBeenCalledOnce();
-    expect(apiPayloads("sendMessage")).toContainEqual(expect.objectContaining({ text: latest }));
+    expect(apiPayloads("sendMessage")).toContainEqual(expect.objectContaining({ text: expected }));
   },
 );
 
