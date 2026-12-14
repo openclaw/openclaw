@@ -2,10 +2,9 @@ import { InputFile } from "grammy";
 import type { Message } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { isGifMedia, kindFromMime, runFfprobe } from "openclaw/plugin-sdk/media-runtime";
+import { isGifMedia, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import type { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveTelegramPlainCaption, splitTelegramCaption } from "./caption.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
@@ -30,30 +29,14 @@ const DEFAULT_MEDIA_EXTENSIONS = { image: ".jpg", video: ".mp4", audio: ".ogg", 
 
 type TelegramOutboundMediaKind = keyof typeof MEDIA_SEND_METHODS;
 
-async function probeAudioDurationMs(buffer: Buffer): Promise<number | undefined> {
+async function readAudioDurationMs(buffer: Buffer): Promise<number | undefined> {
   try {
-    return await withTempWorkspace(
-      { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "telegram-audio-" },
-      async (workspace) => {
-        const file = await workspace.write("audio", buffer);
-        const duration = Number(
-          await runFfprobe([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            "ogg,mp3,mov",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=nw=1:nk=1",
-            file,
-          ]),
-        );
-        return Number.isFinite(duration) && duration > 0 ? duration * 1000 : undefined;
-      },
-    );
+    const { parseBuffer } = await import("music-metadata");
+    const { format } = await parseBuffer(buffer, undefined, { duration: true, skipCovers: true });
+    const seconds = format.containerDuration ?? format.duration;
+    return seconds !== undefined && Number.isFinite(seconds) && seconds > 0
+      ? seconds * 1000
+      : undefined;
   } catch {
     return undefined;
   }
@@ -150,7 +133,7 @@ export function resolveTelegramOutboundMediaSenders(params: {
       send: async (effectiveParams) => {
         const durationMs =
           label === "voice" || label === "audio"
-            ? await (audioDurationMsPromise ??= probeAudioDurationMs(params.media.buffer))
+            ? await (audioDurationMsPromise ??= readAudioDurationMs(params.media.buffer))
             : undefined;
         return await method.call(params.api, params.chatId, params.plan.file, {
           ...effectiveParams,

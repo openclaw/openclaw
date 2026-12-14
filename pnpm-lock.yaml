@@ -392,6 +392,9 @@ importers:
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
+      music-metadata:
+        specifier: 12.8.5
+        version: 12.8.5(supports-color@10.2.2)
       node-edge-tts:
         specifier: 1.2.12
         version: 1.2.12(supports-color@10.2.2)
@@ -2543,6 +2546,9 @@ importers:
       grammy:
         specifier: 1.48.0
         version: 1.48.0(supports-color@10.2.2)
+      music-metadata:
+        specifier: 12.8.5
+        version: 12.8.5(supports-color@10.2.2)
       quickjs-wasi:
         specifier: 3.7.0
         version: 3.7.0

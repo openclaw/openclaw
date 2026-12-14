@@ -954,6 +954,7 @@ const rootBundledPluginRuntimeDependencies = [
   "grammy",
   "linkedom",
   "minimatch",
+  "music-metadata",
   "node-edge-tts",
   "clawpdf",
 ] as const;
