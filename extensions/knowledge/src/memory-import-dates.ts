@@ -47,37 +47,50 @@ function dateRole(
   if (/\b(?:valid (?:until|through)|expires?(?: at| on)?|expiry|expires_at)[: ]*$/iu.test(prefix)) {
     return "expires_at";
   }
-  if (
-    /\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(prefix) ||
-    (kind === "commitment" &&
-      !suffix &&
-      /^(?:submit|file|deliver|send|pay|return|complete|finish)\s+(?:(?:the|a|an|your)\s+)?[\p{L}\p{N}_-]+\s+on\s+$/iu.test(
-        prefix,
-      ))
-  ) {
-    return "due_at";
+  const label = /\b(?:due(?: on| at| by)?|deadline(?: is)?)[: ]*$/iu.exec(prefix);
+  if (label) {
+    // The task itself must be due. An embedded noun can have its own deadline.
+    const subject = prefix.slice(0, label.index);
+    const direct =
+      !subject || /^(?:(?:the|our|your|my) )?[\p{L}\p{N}_-]+ (?:is )?$/iu.test(subject);
+    return !suffix && direct ? "due_at" : undefined;
   }
-  return undefined;
+  if (
+    /\b(?:by|no later than) $/iu.test(prefix) ||
+    (kind === "commitment" && / on $/iu.test(prefix))
+  ) {
+    const action = prefix
+      .replace(/^(?:on \d{4}-\d{2}-\d{2},? )?(?:we|i) (?:agreed to|will|must) /iu, "")
+      .replace(/ (?:by|no later than|on) $/iu, "");
+    const direct = action
+      .split(/ or /iu)
+      .every((part) =>
+        /^(?:submit|file|deliver|send|pay|return|complete|finish|request) (?:(?:the|a|an|your) )?[\p{L}\p{N}_-]+(?: and [\p{L}\p{N}_-]+ [\p{L}\p{N}_-]+)?$/iu.test(
+          part,
+        ),
+      );
+    return !suffix && direct ? "due_at" : undefined;
+  }
+  return "occurred_at";
 }
 
 function statedDates(text: string, kind: RememberItem["kind"]) {
   const dates = new Map<DateField, string | null>();
-  const mentions = Array.from(text.matchAll(calendar));
   let afterValidityStart: number | undefined;
-  let previousEnd = 0;
-  for (const [index, match] of mentions.entries()) {
+  for (const match of text.matchAll(calendar)) {
     const [raw, ordinal, first, month, last, year] = match;
     if ((first || ordinal) && last) {
       continue;
     }
     const prefix = text.slice(0, match.index);
     const suffix = text.slice(match.index + raw.length);
-    const preceding = text.slice(previousEnd, match.index);
-    previousEnd = match.index + raw.length;
+    // A choice after a date can qualify the entire list, including its first date.
+    if (/\bor\b/iu.test(suffix)) {
+      return undefined;
+    }
     if (
-      (index > 0 && /\bor\b/iu.test(preceding)) ||
       /\b(?:before|after|around|approximately|maybe|of)\s+$/iu.test(prefix) ||
-      /^,?\s+or\b|^\s*\?/iu.test(suffix) ||
+      /^\s*\?/u.test(suffix) ||
       /\b(?:not|never)\b[^.;!?\n]*$/iu.test(prefix)
     ) {
       continue;
@@ -97,14 +110,10 @@ function statedDates(text: string, kind: RememberItem["kind"]) {
     const closesValidity =
       afterValidityStart !== undefined &&
       /^\s+(?:until|through)\s+$/iu.test(prefix.slice(afterValidityStart));
-    const role = closesValidity ? "expires_at" : (dateRole(prefix, suffix, kind) ?? "occurred_at");
+    const role = closesValidity ? "expires_at" : dateRole(prefix, suffix, kind);
     afterValidityStart =
       role === "valid_from" && validSourceDate(raw) ? match.index + raw.length : undefined;
-    if (
-      role === "due_at" &&
-      (/[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(suffix) ||
-        /[;\n]|\b(?:that|which|whose|who|while|then|whereas)\b/iu.test(prefix))
-    ) {
+    if (!role) {
       continue;
     }
     let value = raw;

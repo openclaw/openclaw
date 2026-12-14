@@ -162,6 +162,7 @@ it("dates only the cited event when importing a Memory note", async () => {
   const renewal = "Dr. Chen renewed the permit in 2025-06.";
   const due = "File the income and expense report or request an extension by 2026-12-15.";
   const submit = "Submit the forms on 2026-12-16.";
+  const invoice = "The invoice is due on 2026-12-16.";
   const discussion =
     "We discussed the report due on 2026-12-15 and agreed to file the extension next Friday.";
   const agreement = "On 2026-12-15 we agreed to file next Friday.";
@@ -175,6 +176,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     renewal,
     due,
     submit,
+    invoice,
     discussion,
     agreement,
     founded,
@@ -199,6 +201,7 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "event", text: renewal, occurred_at: "2025-06" },
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
+      { kind: "commitment", text: invoice, due_at: "2026-12-16" },
       { kind: "commitment", text: discussion, due_at: "2026-12-15" },
       { kind: "commitment", text: agreement, occurred_at: "2026-12-15", due_at: "2026-12-15" },
       { kind: "fact", text: founded, occurred_at: "2022" },
@@ -213,7 +216,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 11, completed: [file.path] });
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 12, completed: [file.path] });
   const records = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
@@ -233,6 +236,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     [renewal]: { event: "2025-06" },
     [due]: { due: "2026-12-15" },
     [submit]: { due: "2026-12-16" },
+    [invoice]: { due: "2026-12-16" },
     [discussion]: {},
     [agreement]: { event: "2026-12-15" },
     [founded]: { event: "2022" },
@@ -271,6 +275,16 @@ it.each([
   { text: "The Orchard committee meets at noon.", kind: "event", occurred_at: "12:00" },
   { text: "The committee meets at 1200.", kind: "event", occurred_at: "1200" },
   { text: "Clock in 1200 UTC.", kind: "event", occurred_at: "1200" },
+  {
+    text: "The gallery opened on 2025-04-01, 2025-04-02 or 2025-04-03.",
+    kind: "event",
+    occurred_at: "2025-04-01",
+  },
+  {
+    text: "Submit the report next Friday and attach the invoice due on 2026-12-16.",
+    kind: "commitment",
+    due_at: "2026-12-16",
+  },
   {
     text: "Submit the report next Friday and attach the invoice that was due on 2026-12-16.",
     kind: "commitment",
@@ -426,8 +440,8 @@ it.each([false, true])(
     const sessionKey = "agent:main:main";
     const guest = path.join(workspace, "admitted");
     const note = "memory/2026-12-11.md";
-    const fact = "The reference kit is called Copper Wren.";
-    const source = `Daily bench check.\n${fact}\n`;
+    const fact = "The gallery opened on 2025-04-01.";
+    const source = `Daily bench check.\r\n${fact}\r\n`;
     const file = { path: note, sha256: createHash("sha256").update(source).digest("hex") };
     await mkdir(path.join(guest, "memory"), { recursive: true });
     await writeFile(path.join(guest, note), source);
@@ -562,8 +576,9 @@ it.each([false, true])(
       operation: "complete",
       file,
       readReceipt,
-      result: { excerpt: fact, items: [{ kind: "fact", text: fact }] },
+      result: { excerpt: fact, items: [{ kind: "event", text: fact, occurred_at: "2025-04-01" }] },
     });
+    expect(complete.unresolvedDate).toBeUndefined();
     expect({ inventory, complete }).toMatchObject({
       inventory: { files: [file], completed: [] },
       complete: { saved: 1, completed: [note] },

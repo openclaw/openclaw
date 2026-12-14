@@ -108,7 +108,8 @@ sha256sum < "$1"
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
   { window = tail $0 "\\n"
     if (index(window, quote)) {
-      if (index((FNR == 1 ? "\\n" : "") window, "\\n" quote "\\n")) print "line"
+      lines = (FNR == 1 ? "\\n" : "") window
+      if (index(lines, "\\n" quote "\\n") || index(lines, "\\n" quote "\\r\\n")) print "line"
       found = 1; exit
     }
     tail = substr(window, length(window) - length(quote)) }
