@@ -938,8 +938,32 @@ describe("sidebar session feedback", () => {
     });
   });
 
+  it("shows a paged archived chat without looking up its worker", async () => {
+    const { sidebar, first, child, list, describeWorker } = await mountWorkerPage();
+    const pending = createDeferred();
+    describeWorker.mockReturnValue(pending.promise);
+    const parent = { ...first.sessions[0]!, archived: true };
+    list.mockResolvedValue({ ...sessionsResult([parent]), hasMore: true, nextOffset: 1 });
+    await selectFilter(sidebar, "status:archived");
+    await sidebar.sessionData.refreshSidebarSessions();
+    list.mockResolvedValue({
+      ...sessionsResult([parent, { ...child, archived: true }]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    try {
+      await sidebar.sessionData.loadMoreSidebarSessions();
+      await settleLitElement(sidebar);
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(child.key);
+      expect(describeWorker).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve();
+    }
+  });
+
   it("waits for recovery when the next sidebar page is temporarily unavailable", async () => {
-    const { first, button, list } = await mountPagedSidebar("agent:main:current");
+    const { sidebar, first, button, list } = await mountPagedSidebar("agent:main:current");
+    const older = { key: "agent:main:older", kind: "direct" as const };
     vi.useFakeTimers();
     list
       .mockResolvedValueOnce(first)
@@ -952,12 +976,13 @@ describe("sidebar session feedback", () => {
           details: { code: "agent-database-inspection-pending", agentId: "main" },
         }),
       )
-      .mockResolvedValue({ ...first, hasMore: false, nextOffset: null });
+      .mockResolvedValue({ ...sessionsResult([older]), hasMore: false, nextOffset: null });
     button.click();
     await vi.advanceTimersByTimeAsync(6_999);
     expect(list).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(list).toHaveBeenCalledTimes(3);
+    expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
   });
 
   it("keeps independent roots visible and nests a new chat after a retry across pages", async () => {

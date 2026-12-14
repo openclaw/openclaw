@@ -342,6 +342,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     return lookup.row;
   }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
+    if (query.archivedFilter === "archived") {
+      return held;
+    }
     const needed = new Set<string>();
     pendingLineage.clear();
     const stillShown = new Set<string>();
