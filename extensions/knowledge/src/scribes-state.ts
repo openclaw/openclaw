@@ -611,12 +611,16 @@ export async function loadScribes(
             })
           : undefined;
       const result = job ? (latest?.report ?? fallback?.result) : answer.result;
+      const bounds = loaded?.bounds ?? fallback;
       if (settledAt !== undefined) {
         const sentAt = messageTime(messages[sentIndex]);
+        const outcomeAt = isCronRunSessionKey(latest?.sessionKey)
+          ? settledAt
+          : (bounds?.until ?? latest?.ts ?? settledAt + (duration ?? 0));
         const superseded =
           sentAt === undefined
             ? Boolean(skipped || latest || fallback?.result)
-            : sentAt <= settledAt;
+            : sentAt <= outcomeAt;
         if (!current || superseded) {
           current = result;
         }
@@ -638,7 +642,6 @@ export async function loadScribes(
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && verifiesSaves(result)) {
-        const bounds = loaded?.bounds ?? fallback;
         snapshot.savedRecords = await findSavedRecords(
           feature,
           latest ? latest.sessionKey : session?.key,
@@ -692,8 +695,8 @@ async function loadRuns(
       if (run === latest && !execution.sharedJobId) {
         bounds = { since: execution.start, until: execution.end };
       }
-      const needsTurn = run === latest && execution.sharedJobId && Boolean(run.sessionId);
-      if (run.report && (!needsTurn || !verifiesSaves(run.report))) {
+      const needsTurn = run === latest && execution.sharedJobId;
+      if (run.report && !needsTurn) {
         return;
       }
       let turn =

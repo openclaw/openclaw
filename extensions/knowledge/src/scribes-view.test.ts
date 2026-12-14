@@ -753,17 +753,28 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
 
 it("counts only the scheduled turn in a shared chat even with a complete summary", async () => {
   const run = { ...childRun(), sessionKey: "s-review" };
-  const messages: unknown[] = [scheduledReply()];
+  const messages: unknown[] = [
+    { ...userText("Check manually"), timestamp: reviewAt + 1 },
+    { ...statusLine("failed", "Manual check"), timestamp: reviewAt + 5 },
+    scheduledReply(),
+  ];
   const { render, invoke } = reviewHistory([run], { "s-review": messages });
   invoke.mockResolvedValue({ items: [5, 60].map(reviewClaim), nextBefore: null });
   const view = await render();
-  expect(statusText(view)).toContain("No saves found for this run");
+  expect(statusText(view)).toContain("On · No saves found for this run");
   expect(view.textContent).toContain("Scribe reported: 9 claims written");
-  messages[0] = { ...scheduledReply(), openclawAutomation: { kind: "cron", jobId: reviewJob.id } };
+  messages.length = 0;
+  messages.push({ ...scheduledReply(), openclawAutomation: { kind: "cron", jobId: reviewJob.id } });
   expect(statusText(await render())).toContain("Couldn’t check what was saved");
   messages.length = 0;
   expect(statusText(await render())).toContain("Couldn’t check what was saved");
   expect(invoke).toHaveBeenCalledTimes(1);
+  messages.push(
+    scheduledReply(),
+    { ...userText("Check again"), timestamp: reviewAt + 80 },
+    { ...statusLine("needs attention", "Check settings"), timestamp: reviewAt + 90 },
+  );
+  expect(statusText(await render())).toContain("Needs attention");
 });
 
 it("ignores manual and unrelated automation replies in a former conversation", async () => {

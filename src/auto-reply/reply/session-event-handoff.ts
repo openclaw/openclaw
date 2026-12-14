@@ -646,7 +646,7 @@ export function enqueueSessionEventForHost(
               sessionKey,
               binding: preparedBinding ?? target,
               runStartedAt: input.claim.occurrence.ts,
-              turn: startedAtMs === undefined ? undefined : { startedAtMs, endedAtMs: Date.now() },
+              turnStartedAtMs: startedAtMs,
               signal,
               assertCurrent: assertEffectCurrent,
               onFailure: (error, generic) => {
