@@ -64,7 +64,10 @@ async function runTsgoCoreTestShards(
   const isRootPartition = (graph: { config: string }) =>
     TSGO_ROOT_TEST_SHARDS.some((root) => root.config === graph.config);
   const hasRootPartitions = executionGraphs.some(isRootPartition);
-  const concurrency = hasRootPartitions ? 1 : (options.concurrency ?? 1);
+  const concurrency = Math.min(
+    hasRootPartitions ? 1 : (options.concurrency ?? 1),
+    executionGraphs.length,
+  );
   const env = resolveLocalCheckEnv(options.env ?? process.env);
   const evidenceMode = env.OPENCLAW_CI_STATIC_EVIDENCE === "1" && process.platform !== "win32";
   const ci = isCiLikeEnv(env);
@@ -77,7 +80,7 @@ async function runTsgoCoreTestShards(
     }));
     let failureCode = 0;
     let stopped = false;
-    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    const workers = Array.from({ length: concurrency }, async () => {
       for (;;) {
         const shard = queue.shift();
         if (!shard || stopped) {
