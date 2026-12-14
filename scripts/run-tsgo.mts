@@ -55,11 +55,11 @@ export async function prepareTsgoCommand(
   const root = findRepoRoot(cwd) ?? cwd;
   const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
   const productionProject =
-    !isMetadataOnlyCommand(args) &&
-    project !== undefined &&
-    ["tsconfig.core.json", "tsconfig.extensions.json"].some(
-      (config) => path.resolve(cwd, project) === path.join(root, config),
-    );
+    project === undefined || isMetadataOnlyCommand(args)
+      ? undefined
+      : (["core", "extensions"] as const).find(
+          (name) => path.resolve(cwd, project) === path.join(root, `tsconfig.${name}.json`),
+        );
   const memoryCapacityBytes = productionProject
     ? (await import("./lib/process-memory.mts")).readProcessMemoryCapacity({}).capacityBytes
     : undefined;

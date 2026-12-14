@@ -128,7 +128,11 @@ it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
         ["-p", project],
         env,
         resources,
-        [core, "tsconfig.extensions.json"].includes(project),
+        project === core
+          ? "core"
+          : project === "tsconfig.extensions.json"
+            ? "extensions"
+            : undefined,
       );
 
     expect(policy({ CI: "1" }).args).not.toContain("--singleThreaded");
@@ -147,6 +151,25 @@ it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
     ]) {
       expect(result.args).toContain("--singleThreaded");
     }
+  },
+);
+
+it.each([{ OPENCLAW_TYPECHECKER: "tsgo" }, { OPENCLAW_TSGO_PPROF_DIR: ".artifacts/profiles" }])(
+  "preserves extension Go sizing for %j",
+  (env) => {
+    const resources = {
+      logicalCpuCount: 16,
+      totalMemoryBytes: 64 * GIB,
+      memoryCapacityBytes: 32 * GIB,
+    };
+    const result = applyLocalTsgoPolicy(
+      ["-p", "tsconfig.extensions.json"],
+      env,
+      resources,
+      "extensions",
+    );
+    expect(result.args).not.toContain("--singleThreaded");
+    expect(result.env.GOMAXPROCS).toBeUndefined();
   },
 );
 
