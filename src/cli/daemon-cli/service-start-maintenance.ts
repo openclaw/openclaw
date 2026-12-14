@@ -3,13 +3,14 @@ import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { createConfigReadError, isConfigReadFailure } from "../../config/io.invalid-config.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
-import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
+import { getGatewayServiceInstallationContext } from "../../infra/gateway-service-installation-context.js";
 import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "../../infra/gateway-state-owner-errors.js";
 import { assertStateDatabaseAccessAllowed } from "../../infra/gateway-state-owner.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
@@ -38,8 +39,8 @@ function isStartupMaintenance(
 function inspectStartupHolder(
   refusal: StartupMaintenance,
   servicePid: number,
-  attributed: boolean,
-): "managed" | "retry" | undefined {
+  previouslyManaged: boolean,
+): "managed" | StartupMaintenance | undefined {
   let held = refusal;
   if (
     refusal instanceof StateDatabaseAdmissionPendingError &&
@@ -48,7 +49,7 @@ function inspectStartupHolder(
   ) {
     try {
       assertStateDatabaseAccessAllowed(refusal.databasePath);
-      return "retry";
+      return held;
     } catch (error) {
       if (!isStartupMaintenance(error, "start") || error.databasePath !== refusal.databasePath) {
         throw error;
@@ -57,7 +58,9 @@ function inspectStartupHolder(
     }
   }
   if (!held.holderPid) {
-    return attributed && held instanceof StateDatabaseAdmissionPendingError ? "retry" : undefined;
+    return previouslyManaged && held instanceof StateDatabaseAdmissionPendingError
+      ? held
+      : undefined;
   }
   if (!held.localHolder) {
     return undefined;
@@ -69,7 +72,7 @@ function inspectStartupHolder(
     try {
       const ancestry = readProcessAncestry(held.holderPid, { throughPid: servicePid });
       if (ancestry === null) {
-        return "retry";
+        return held;
       }
       if (ancestry.stoppedBy === "through-pid") {
         return "managed";
@@ -163,12 +166,26 @@ async function waitForServiceStartupMaintenance<T extends object>(
     workSignal && options?.signal
       ? AbortSignal.any([workSignal, options.signal])
       : (options?.signal ?? workSignal);
-  let deadline = createGatewayRestartDeadline({
-    timeoutMs: Math.min(timing.deadlineMs, options?.remainingMs?.() ?? Infinity),
-    signal,
-    timeoutError,
-  });
-  let attributed = false;
+  const context = action === "start" ? getGatewayServiceInstallationContext() : undefined;
+  const now = performance.now();
+  const freshDeadline = now + Math.min(timing.deadlineMs, options?.remainingMs?.() ?? Infinity);
+  let previous = context?.start;
+  if (
+    previous &&
+    previous.deadlineAt <= now &&
+    held.holderPid !== previous.maintenancePid &&
+    isPidDefinitelyDead(previous.maintenancePid)
+  ) {
+    previous = undefined;
+  }
+  const until = (deadlineAt: number) =>
+    createGatewayRestartDeadline({
+      timeoutMs: Math.max(0, deadlineAt - performance.now()),
+      signal,
+      timeoutError,
+    });
+  let deadline = until(Math.min(previous?.deadlineAt ?? Infinity, freshDeadline));
+  let current: ReturnType<typeof inspectStartupHolder> = held;
   try {
     const { resolveGatewayService } = await import("../../daemon/service.js");
     const runtime = await deadline.run(() =>
@@ -179,21 +196,15 @@ async function waitForServiceStartupMaintenance<T extends object>(
     if (runtime.status !== "running" || !runtime.pid) {
       return undefined;
     }
-    const holder = inspectStartupHolder(held, runtime.pid, false);
-    if (!holder) {
+    current = inspectStartupHolder(held, runtime.pid, false);
+    if (!current) {
       return undefined;
     }
-    const previous =
-      action === "start" ? getGatewayServiceStartContext(runtime.pid)?.deadlineAt : undefined;
-    if (previous !== undefined) {
+    if (previous && previous.maintenancePid !== runtime.pid) {
       deadline.dispose();
-      deadline = createGatewayRestartDeadline({
-        timeoutMs: Math.max(0, Math.min(previous, deadline.deadlineMs) - performance.now()),
-        signal,
-        timeoutError,
-      });
+      deadline = until(freshDeadline);
     }
-    attributed = holder === "managed";
+    let verified = current === "managed";
     for (;;) {
       deadline.signal.throwIfAborted();
       try {
@@ -205,36 +216,29 @@ async function waitForServiceStartupMaintenance<T extends object>(
           }
         }
         const result = await retryRead?.();
-        const start =
-          action === "start" && attributed ? getGatewayServiceStartContext() : undefined;
-        if (start) {
-          start.maintenancePid = runtime.pid;
-          start.deadlineAt = deadline.deadlineMs;
+        if (context && verified) {
+          context.start = { maintenancePid: runtime.pid, deadlineAt: deadline.deadlineMs };
         }
         return result;
       } catch (error) {
         if (!isStartupMaintenance(error, action) || error.databasePath !== held.databasePath) {
           throw error;
         }
-        const next = inspectStartupHolder(error, runtime.pid, attributed);
-        if (!next) {
+        current = inspectStartupHolder(error, runtime.pid, verified);
+        if (!current) {
           throw error;
         }
-        attributed ||= next === "managed";
+        verified ||= current === "managed";
       }
       await deadline.read("startup maintenance", () =>
         delay(250, undefined, { signal: deadline.signal }),
       );
     }
   } catch (error) {
-    if (
-      error === timeoutError &&
-      !attributed &&
-      held instanceof StateDatabaseAdmissionPendingError
-    ) {
-      return undefined;
+    if (error === timeoutError && current instanceof StateDatabaseAdmissionPendingError) {
+      throw current;
     }
-    if (action === "start" && attributed && error === timeoutError) {
+    if (action === "start" && current === "managed" && error === timeoutError) {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({
         action: "start",

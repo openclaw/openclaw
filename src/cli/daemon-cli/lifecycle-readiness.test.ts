@@ -344,42 +344,57 @@ describe("Gateway service readiness", () => {
     },
   );
 
-  it.each([false, true])(
-    "gives retirement and replacement separate deadlines (expired preflight=%s)",
-    async (maintenance) => {
-      mockProcessPlatform("darwin");
-      const { deadlineMs } = resolveGatewayStartupTiming();
-      const clock = vi.spyOn(performance, "now").mockReturnValue(100);
-      const start = maintenance ? { deadlineAt: 100, maintenancePid: 4242 } : {};
-      waitForGatewayHealthyRestart.mockResolvedValueOnce({
-        waitOutcome: "stopped-free",
-        staleConnection: "installation-replaced",
-      });
-      runServiceStart.mockImplementation(async ({ postStartCheck }) => {
-        const check = { warnings: [], fail: vi.fn() };
-        expect(
-          await postStartCheck({ ...check, runningPid: 4242, target: "missing-entrypoint" }),
-        ).toEqual({
-          exitedPort: 18789,
-        });
-        clock.mockReturnValue(100 + deadlineMs);
-        await postStartCheck({ ...check, target: "started" });
-      });
-      await withGatewayServiceInstallation({ start }, () => runDaemonStart({}));
-      const nextDeadline = performance.now() + deadlineMs;
+  it("gives retirement and replacement separate deadlines after expiry", async () => {
+    mockProcessPlatform("darwin");
+    const { deadlineMs } = resolveGatewayStartupTiming();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    const start = { deadlineAt: 100, maintenancePid: 4242 };
+    waitForGatewayHealthyRestart.mockResolvedValueOnce({
+      waitOutcome: "stopped-free",
+      staleConnection: "installation-replaced",
+    });
+    runServiceStart.mockImplementation(async ({ postStartCheck }) => {
+      const check = { warnings: [], fail: vi.fn() };
       expect(
-        waitForGatewayHealthyRestart.mock.calls.map(([options]) => options.deadline.deadlineMs),
-      ).toEqual([100 + deadlineMs, nextDeadline]);
-      expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
-        expect.objectContaining({ deadlineAt: nextDeadline }),
-      );
-    },
-  );
+        await postStartCheck({ ...check, runningPid: 4242, target: "missing-entrypoint" }),
+      ).toEqual({
+        exitedPort: 18789,
+      });
+      clock.mockReturnValue(100 + deadlineMs);
+      await postStartCheck({ ...check, target: "started" });
+    });
+    await withGatewayServiceInstallation({ start }, () => runDaemonStart({}));
+    const nextDeadline = performance.now() + deadlineMs;
+    expect(
+      waitForGatewayHealthyRestart.mock.calls.map(([options]) => options.deadline.deadlineMs),
+    ).toEqual([100 + deadlineMs, nextDeadline]);
+    expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
+      expect.objectContaining({ deadlineAt: nextDeadline }),
+    );
+  });
+
+  it("bounds the second service inspection by the remaining startup time", async () => {
+    const held = new StateDatabaseAdmissionPendingError("/state.sqlite", "schema", 4242, true);
+    const start = { deadlineAt: 45_000, maintenancePid: 4242 };
+    const clock = vi.spyOn(performance, "now").mockReturnValue(44_000);
+    service.readRuntime.mockImplementationOnce(
+      async (_env, { timeoutMs }: { timeoutMs: number }) => {
+        clock.mockReturnValue(performance.now() + timeoutMs);
+        return { status: "running", pid: 4242 };
+      },
+    );
+    const read = vi.fn().mockRejectedValueOnce(held);
+    await expect(
+      withGatewayServiceInstallation({ start }, () => readServiceStartupState(read, "start")),
+    ).rejects.toBe(held);
+    expect(performance.now()).toBe(start.deadlineAt);
+  });
 
   it.each([
     new Error("validation read failed"),
     new StateDatabaseOfflineMaintenanceError("/state.sqlite", "another owner", 4243, true),
-  ])("preserves a late validation error after polling: %s", async (failure) => {
+    new StateDatabaseAdmissionPendingError("/state.sqlite", "ownership could not be verified"),
+  ])("preserves the latest failure after a managed lock: %s", async (failure) => {
     const held = new StateDatabaseAdmissionPendingError("/state.sqlite", "schema", 4242, true);
     service.readRuntime.mockResolvedValue({ status: "running", pid: 4242 });
     const owners = await import("../../infra/gateway-state-owner.js");
@@ -390,9 +405,7 @@ describe("Gateway service readiness", () => {
         polled.resolve();
         throw held;
       });
-    vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
-      throw new Error(`exit ${code}`);
-    });
+    captureFailure();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       const read = vi
@@ -412,69 +425,49 @@ describe("Gateway service readiness", () => {
   });
 
   it.each([
-    ["cli", 400],
-    ["supervisor", 400],
-    ["missing PID", 400],
-    ["replacement preflight", 400],
-    ["replacement preflight", 600],
-    ["same PID preflight", 600],
-  ] as const)(
-    "shares readiness with the right Gateway after %s (old deadline %i)",
-    async (scenario, oldDeadline) => {
-      const core =
-        await vi.importActual<typeof import("./lifecycle-core.js")>("./lifecycle-core.js");
-      runServiceStart.mockImplementationOnce(core.runServiceStart);
-      service.start.mockClear();
-      const pid = scenario === "same PID preflight" ? 4242 : 4243;
-      service.readRuntime.mockResolvedValue({ status: "running", pid });
-      const clock = vi.spyOn(performance, "now").mockReturnValue(500);
-      if (scenario === "cli") {
-        service.readRuntime.mockResolvedValueOnce({ status: "stopped" });
-      } else if (scenario === "missing PID") {
-        service.readRuntime.mockResolvedValueOnce({ status: "running" });
-      } else if (scenario !== "supervisor") {
-        const owners = await import("../../infra/gateway-state-owner.js");
-        vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
-        readConfigFileSnapshot
-          .mockRejectedValueOnce(
-            new StateDatabaseAdmissionPendingError("/state.sqlite", "schema", pid, true),
-          )
-          .mockImplementationOnce(async () => {
-            clock.mockReturnValue(550);
-            return { valid: true, config: {} };
-          });
-      }
-      vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-      const start = { deadlineAt: oldDeadline, maintenancePid: 4242 };
-      await withGatewayServiceInstallation({ start }, () => runDaemonStart({ json: true }));
-      expect(service.start).toHaveBeenCalledTimes(scenario === "cli" ? 1 : 0);
-      expect(performance.now()).toBe(scenario.endsWith("preflight") ? 550 : 500);
-      const deadlineAt =
-        pid === 4242 ? oldDeadline : 500 + resolveGatewayStartupTiming().deadlineMs;
-      expect(
-        requireMockCallArg(waitForGatewayHealthyRestart, "waitForGatewayHealthyRestart"),
-      ).toMatchObject({
-        deadline: { deadlineMs: deadlineAt },
-      });
-      expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
-        expect.objectContaining({ deadlineAt }),
-      );
-    },
-  );
+    ["launch", 4242],
+    ["supervisor", 4243],
+    ["missing PID", undefined],
+    ["replacement preflight", 4243],
+    ["same PID preflight", 4242],
+  ] as const)("shares readiness with the right Gateway after %s", async (scenario, pid) => {
+    const core = await vi.importActual<typeof import("./lifecycle-core.js")>("./lifecycle-core.js");
+    runServiceStart.mockImplementationOnce(core.runServiceStart);
+    service.start.mockClear();
+    service.readRuntime.mockResolvedValue({ status: "running", pid });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(500);
+    const same = scenario === "same PID preflight";
+    if (scenario === "launch") {
+      service.readRuntime.mockResolvedValueOnce({ status: "stopped" });
+    } else if (scenario.endsWith("preflight")) {
+      const owners = await import("../../infra/gateway-state-owner.js");
+      vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
+      const identity = await import("../../shared/pid-alive.js");
+      vi.spyOn(identity, "isPidDefinitelyDead").mockReturnValue(!same);
+      readConfigFileSnapshot
+        .mockRejectedValueOnce(
+          new StateDatabaseAdmissionPendingError("/state.sqlite", "schema", pid, true),
+        )
+        .mockImplementationOnce(async () => {
+          clock.mockReturnValue(550);
+          return { valid: true, config: {} };
+        });
+    }
+    captureFailure();
+    const start = { deadlineAt: same ? 600 : 400, maintenancePid: 4242 };
+    await withGatewayServiceInstallation({ start }, () => runDaemonStart({ json: true }));
+    expect(service.start).toHaveBeenCalledTimes(scenario === "launch" ? 1 : 0);
+    expect(performance.now()).toBe(scenario.endsWith("preflight") ? 550 : 500);
+    const deadlineAt = same ? 600 : 500 + resolveGatewayStartupTiming().deadlineMs;
+    expect(waitForGatewayHealthyRestart.mock.calls[0]?.[0].deadline.deadlineMs).toBe(deadlineAt);
+    expect(waitForGatewayHttpReadiness.mock.calls[0]?.[0].deadlineAt).toBe(deadlineAt);
+  });
 
   it("reports still-starting when the same Gateway exhausts its deadline", async () => {
     const owners = await import("../../infra/gateway-state-owner.js");
     vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
     service.readRuntime.mockResolvedValue({ status: "running", pid: 4242 });
-    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
-    const read = vi
-      .fn()
-      .mockRejectedValueOnce(
-        new StateDatabaseOfflineMaintenanceError("/state.sqlite", "maintenance", 4242, true),
-      )
-      .mockImplementationOnce(() => {
-        clock.mockReturnValue(100 + resolveGatewayStartupTiming().deadlineMs);
-      });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const health =
       await vi.importActual<typeof import("./restart-health.js")>("./restart-health.js");
     waitForGatewayHealthyRestart.mockImplementationOnce(health.waitForGatewayHealthyRestart);
@@ -483,8 +476,15 @@ describe("Gateway service readiness", () => {
     runServiceStart.mockImplementation(({ postStartCheck }) =>
       postStartCheck({ warnings: [], fail, runningPid: 4242, target: "already-running" }),
     );
-    await withGatewayServiceInstallation({ start: {} }, async () => {
-      await readServiceStartupState(read, "start");
+    await withGatewayServiceInstallation({}, async () => {
+      const held = new StateDatabaseOfflineMaintenanceError(
+        "/state.sqlite",
+        "maintenance",
+        4242,
+        true,
+      );
+      await readServiceStartupState(vi.fn().mockRejectedValueOnce(held), "start");
+      clock.mockReturnValue(resolveGatewayStartupTiming().deadlineMs);
       await runDaemonStart({});
     });
     expect(fail).toHaveBeenCalledWith(

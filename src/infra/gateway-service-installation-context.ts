@@ -10,7 +10,7 @@ export type GatewayServiceInstallation = {
 
 export type GatewayServiceInstallationContext = {
   installation?: GatewayServiceInstallation;
-  start?: { deadlineAt?: number; maintenancePid?: number };
+  start?: { deadlineAt: number; maintenancePid: number };
 };
 
 const installations = resolveGlobalSingleton(
@@ -29,7 +29,6 @@ export function getGatewayServiceInstallation(): GatewayServiceInstallation | un
   return installations.getStore()?.installation;
 }
 
-export function getGatewayServiceStartContext(runningPid?: number) {
-  const start = installations.getStore()?.start;
-  return runningPid === undefined || runningPid === start?.maintenancePid ? start : undefined;
+export function getGatewayServiceInstallationContext() {
+  return installations.getStore();
 }

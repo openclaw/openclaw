@@ -28,7 +28,7 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
-import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
+import { getGatewayServiceInstallationContext } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
 import {
   isGatewayExternallySupervised,
@@ -292,10 +292,9 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
       return result;
     },
     postStartCheck: async ({ fail, warnings, runningPid, target }) => {
+      const start = getGatewayServiceInstallationContext()?.start;
       const preflight =
-        target === "already-running" && runningPid !== undefined
-          ? getGatewayServiceStartContext(runningPid)
-          : undefined;
+        target === "already-running" && start?.maintenancePid === runningPid ? start : undefined;
       const watchReplacedPid = target === "missing-entrypoint" ? runningPid : undefined;
       let waitingForStartupProbe = preflight !== undefined;
       const { deadlineMs } = resolveGatewayStartupTiming();
