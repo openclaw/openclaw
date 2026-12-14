@@ -93,6 +93,7 @@
 
 .ocid-access__form,
 .ocid-access__actions,
+.ocid-access__link-refresh,
 .ocid-access__link-copy {
   display: flex;
   align-items: center;
@@ -276,9 +277,13 @@
   min-width: 0;
 }
 
+.ocid-access__link-refresh,
+.ocid-access__link-copy {
+  height: 42px;
+}
+
 .ocid-access__link-copy {
   min-width: 0;
-  height: 42px;
   padding: 0 5px 0 13px;
   border-radius: 11px;
   background: var(--bg-content, var(--bg));
