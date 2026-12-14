@@ -818,12 +818,14 @@ it("filtered ranking leaves the main writer available and preserves complete res
           expect(verifyKeywordIndex(db, data, "writer-test", "1")?.has("writer_current")).toBe(
             true,
           );
+          expect(keywordSearch(db, data, { query: "orchid" }, "writer-test", "1").total).toBe(3);
           expect(JSON.stringify(keywordSearch(db, data, input, "writer-test", "1"))).toBe(
             JSON.stringify(expected),
           );
         } finally {
           writer.exec("ROLLBACK");
         }
+        verifyKeywordIndex(db, data, "writer-test-cold", "1");
         let attempted = false;
         let writerError: unknown;
         db.setAuthorizer((action, _table, _column, schema) => {
@@ -840,7 +842,7 @@ it("filtered ranking leaves the main writer available and preserves complete res
           return constants.SQLITE_OK;
         });
         try {
-          const actual = keywordSearch(db, data, input, "writer-test", "1");
+          const actual = keywordSearch(db, data, input, "writer-test-cold", "1");
           expect(attempted).toBe(true);
           expect(writerError).toBeUndefined();
           expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
@@ -876,4 +878,126 @@ it("filtered ranking leaves the main writer available and preserves complete res
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("filtered temp FTS cache reuses across repeated queries, isolates bindings, bounds LRU at 4, and invalidates on edits", async () => {
+  const f = await fixture();
+  const paths: Record<string, string> = {};
+  for (const n of [1, 2, 3, 4, 5]) {
+    paths[`tag_${n}`] = await f.put(`cached_${n}`, `Orchid ${n}`, `orchid petal_${n} sharedword`, {
+      tags: [`tag_${n}`],
+    });
+  }
+  await f.put("untagged_other", "Other", "orchid outside");
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const before = await storage.run(plainAccess(), (vault) => vault.scan());
+  await writeFile(
+    paths.tag_5!,
+    (await readFile(paths.tag_5!, "utf8")).replace("petal_5", "sunflower_5"),
+  );
+  const after = await storage.run(plainAccess(), (vault) => vault.scan());
+
+  f.store.withDatabase((db) => {
+    // Reconcile persistent index first so authorizer counts reflect filtered temp work only.
+    expect(verifyKeywordIndex(db, before, "scope-a", "1")?.size).toBe(6);
+    expect(verifyKeywordIndex(db, before, "scope-b", "1")?.size).toBe(6);
+
+    const measure = (fn: () => ReturnType<typeof keywordSearch>) => {
+      let tempCreates = 0;
+      let tempInserts = 0;
+      let corpusReads = 0;
+      db.setAuthorizer((action, table, _column, schema) => {
+        if (schema === "temp" && action === constants.SQLITE_CREATE_VTABLE) {
+          tempCreates++;
+        }
+        if (
+          schema === "temp" &&
+          action === constants.SQLITE_INSERT &&
+          table?.startsWith("keyword_query_v2_")
+        ) {
+          tempInserts++;
+        }
+        if (action === constants.SQLITE_READ && table?.startsWith("keyword_fts_v2_")) {
+          corpusReads++;
+        }
+        return constants.SQLITE_OK;
+      });
+      try {
+        return { result: fn(), tempCreates, tempInserts, corpusReads };
+      } finally {
+        db.setAuthorizer(null);
+      }
+    };
+
+    const tempVirtualTables = () =>
+      db
+        .prepare(
+          "SELECT name FROM temp.sqlite_master WHERE type='table' AND name LIKE 'keyword_%query_v2_%' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+        )
+        .all();
+
+    // 1st filtered search builds the temp table; 2nd with same filter reuses it with 0 inserts.
+    const first = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(first.tempCreates).toBe(1);
+    expect(first.tempInserts).toBeGreaterThan(0);
+    expect(first.corpusReads).toBe(0);
+    expect(ids(first.result)).toStrictEqual(["cached_1"]);
+
+    const second = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(second.tempCreates).toBe(0);
+    expect(second.tempInserts).toBe(0);
+    expect(second.corpusReads).toBe(0);
+    expect(stable(second.result)).toStrictEqual(stable(first.result));
+
+    // Interleaving a different binding creates its own temp table without clobbering scope-a.
+    const otherScope = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-b", "1"),
+    );
+    expect(otherScope.tempCreates).toBe(1);
+    expect(otherScope.tempInserts).toBeGreaterThan(0);
+
+    const interleavedHit = measure(() =>
+      keywordSearch(db, before, { query: "petal_1", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(interleavedHit.tempCreates).toBe(0);
+    expect(interleavedHit.tempInserts).toBe(0);
+    expect(ids(interleavedHit.result)).toStrictEqual(["cached_1"]);
+
+    // Fill past the 4-table LRU bound on scope-a; temp virtual tables stay capped at 4.
+    for (const tag of ["tag_2", "tag_3", "tag_4", "tag_5"]) {
+      const run = measure(() =>
+        keywordSearch(db, before, { query: "orchid", tag }, "scope-a", "1"),
+      );
+      expect(run.tempCreates).toBe(1);
+      expect(run.tempInserts).toBeGreaterThan(0);
+      expect(tempVirtualTables().length).toBeLessThanOrEqual(4);
+    }
+    expect(tempVirtualTables().length).toBe(4);
+
+    // Most recent filter (tag_5) hits cache; oldest evicted filter (tag_1) rebuilds cleanly.
+    const recentHit = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_5" }, "scope-a", "1"),
+    );
+    expect(recentHit.tempCreates).toBe(0);
+    expect(recentHit.tempInserts).toBe(0);
+
+    const evictedMiss = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(evictedMiss.tempCreates).toBe(1);
+    expect(evictedMiss.tempInserts).toBeGreaterThan(0);
+    expect(tempVirtualTables().length).toBe(4);
+
+    // Editing a record changes the snapshot and rebuilds the cached temp table with new content.
+    const rebuilt = measure(() =>
+      keywordSearch(db, after, { query: "sunflower_5", tag: "tag_5" }, "scope-a", "1"),
+    );
+    expect(rebuilt.tempCreates).toBe(1);
+    expect(rebuilt.tempInserts).toBeGreaterThan(0);
+    expect(ids(rebuilt.result)).toStrictEqual(["cached_5"]);
+  });
 });

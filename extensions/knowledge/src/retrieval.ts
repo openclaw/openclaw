@@ -436,13 +436,62 @@ export function verifyKeywordIndex(
   }
 }
 
-function temporaryCorpus(db: DatabaseSync, name: string, records: LoadedRecord[]) {
+const TEMP_CORPUS_CACHE_MAX = 4;
+const tempCorpusCaches = new WeakMap<DatabaseSync, Map<string, string>>();
+
+function tempTableExists(db: DatabaseSync, name: string): boolean {
+  return (
+    db
+      .prepare("SELECT 1 FROM temp.sqlite_master WHERE type='table' AND name=? LIMIT 1")
+      .get(name) !== undefined
+  );
+}
+
+function cachedTemporaryCorpus(
+  db: DatabaseSync,
+  kind: "records" | "history",
+  binding: string,
+  snapshot: string,
+  records: LoadedRecord[],
+): string {
+  const key = digest(
+    JSON.stringify([kind, binding, snapshot, records.map((r) => [r.id, r.revision, r.hash])]),
+  );
+  let cache = tempCorpusCaches.get(db);
+  if (!cache) {
+    cache = new Map();
+    tempCorpusCaches.set(db, cache);
+  }
+  const cached = cache.get(key);
+  if (cached) {
+    if (tempTableExists(db, cached)) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    cache.delete(key);
+  }
+  const prefix = kind === "records" ? "keyword_query_v2_" : "keyword_history_query_v2_";
+  const name = `${prefix}${key.slice(0, 24)}`;
   db.exec(`DROP TABLE IF EXISTS temp.${name}`);
   db.exec(`CREATE VIRTUAL TABLE temp.${name} USING fts5(${FTS_COLUMNS})`);
   const insert = db.prepare(`INSERT INTO temp.${name}(id,title,aliases,body) VALUES (?,?,?,?)`);
   for (const r of records) {
     insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body);
   }
+  cache.set(key, name);
+  while (cache.size > TEMP_CORPUS_CACHE_MAX) {
+    const oldest = cache.entries().next().value;
+    if (!oldest) {
+      break;
+    }
+    const [oldestKey, oldestName] = oldest;
+    cache.delete(oldestKey);
+    if (oldestName !== name) {
+      db.exec(`DROP TABLE IF EXISTS temp.${oldestName}`);
+    }
+  }
+  return name;
 }
 
 export function keywordSearch(
@@ -481,17 +530,14 @@ export function keywordSearch(
     return runSqliteDeferredTransactionSync(
       db,
       (): SearchOutput => {
-        const corpus = selected.length === records.length ? table : "keyword_query_v1",
+        const corpus =
+            selected.length === records.length
+              ? table
+              : cachedTemporaryCorpus(db, "records", binding, snapshot, selected),
           historyCorpus =
-            !current || ranked.length === history.length
+            !current || ranked.length === 0 || ranked.length === history.length
               ? historyTable
-              : "keyword_history_query_v1";
-        if (corpus !== table) {
-          temporaryCorpus(db, corpus, selected);
-        }
-        if (historyCorpus !== historyTable) {
-          temporaryCorpus(db, historyCorpus, ranked);
-        }
+              : cachedTemporaryCorpus(db, "history", binding, snapshot, ranked);
         let marker: string;
         do {
           marker = randomUUID();
@@ -580,11 +626,6 @@ export function keywordSearch(
             hash: via.hash,
           };
           hits.push(result);
-        }
-        for (const temporary of [corpus, historyCorpus]) {
-          if (temporary !== table && temporary !== historyTable) {
-            db.exec(`DROP TABLE temp.${temporary}`);
-          }
         }
         const combined = total + followed.length;
         return {
