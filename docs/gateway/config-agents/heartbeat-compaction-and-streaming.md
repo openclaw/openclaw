@@ -147,7 +147,8 @@ See [Session Pruning](/concepts/session-pruning) for behavior details.
 
 Keeps the prompt cache of an idle interactive session warm. Shortly before the
 provider's known cache lifetime ends, the Gateway sends one read-only prewarm
-request that reads the session's cached prefix and generates no output, so the
+request that reads the session's cached prefix and generates no output (one
+token on Chat Completions routes), so the
 next turn reads the cache instead of rewriting the whole prompt. On by default.
 
 ```json5

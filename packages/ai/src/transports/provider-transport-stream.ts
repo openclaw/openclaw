@@ -2,6 +2,7 @@ import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-co
 import { getAiTransportHost } from "../host.js";
 import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { resolveCompletionsMaxTokens } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
@@ -72,12 +73,10 @@ const reserveResponses: OutputReservation = (model, options) =>
 type TransportDispatch = {
   reserveOutput?: OutputReservation;
   create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
-  cachePrewarm?: true;
 };
 
 const responsesTransport: TransportDispatch = {
   create: createOpenAIResponsesTransportStreamFn,
-  cachePrewarm: true,
   reserveOutput: reserveResponses,
 };
 
@@ -100,7 +99,6 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     "anthropic-messages",
     {
       create: createAnthropicMessagesTransportStreamFn,
-      cachePrewarm: true,
       reserveOutput(model, options) {
         // SAFETY: This callback is selected only by the anthropic-messages API entry.
         return resolveAnthropicTransportOptions(model as Model<"anthropic-messages">, options)
@@ -112,6 +110,20 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
 ]);
 
 type TransportStream = StreamFn & { resolveOutputTokens?: OutputReservation };
+
+/**
+ * How each API's transport sends `StreamOptions.cachePrewarm`, a read of the cached prefix: with no
+ * output (Anthropic `max_tokens: 0`, OpenAI Responses `prompt_cache_options.prewarm`) or with a
+ * one-token output cap where the API has no zero-output request. Other APIs would answer the
+ * prewarm as an ordinary request.
+ */
+const PROMPT_CACHE_PREWARM_FORMS = new Map<Api, "no output" | "one output token">([
+  ["openai-responses", "no output"],
+  ["openai-chatgpt-responses", "no output"],
+  ["azure-openai-responses", "no output"],
+  ["anthropic-messages", "no output"],
+  ["openai-completions", "one output token"],
+]);
 
 function createSupportedTransportStreamFn(
   model: Model,
@@ -132,15 +144,23 @@ function createTransportStream(
     : stream;
 }
 
+export { isPromptCachePrewarmRefusal } from "./anthropic-prewarm.js";
+
 export function resolvePromptCachePrewarmRefusal(
-  model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
+  model: Pick<Model, "api" | "baseUrl" | "id" | "provider" | "compat" | "reasoning">,
   requestParams?: Record<string, unknown>,
 ): string | undefined {
-  if (
-    requestParams?.cacheRetention === "none" ||
-    !TRANSPORT_STREAM_FACTORIES.get(model.api)?.cachePrewarm
-  ) {
+  const form = PROMPT_CACHE_PREWARM_FORMS.get(model.api);
+  if (requestParams?.cacheRetention === "none" || !form) {
     return "no known warmable lifetime";
+  }
+  // Only Chat Completions caps a prewarm at one token; a route that fails a cut-short reply cannot.
+  if (
+    form === "one output token" &&
+    // SAFETY: only openai-completions maps to the one-token form.
+    !resolveOpenAICompletionsCompat(model as Model<"openai-completions">).returnsTruncatedOutput
+  ) {
+    return "prewarm unsupported on this route";
   }
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
   return resolveOpenAIResponsesRequestServiceTier(model, requestParams) === "ultrafast"
