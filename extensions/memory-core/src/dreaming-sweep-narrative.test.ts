@@ -530,6 +530,37 @@ describe("dreaming sweep diary publication", () => {
     expect(report.split(`evidence: ${source}:1-1`)).toHaveLength(3);
   });
 
+  it("keeps the Deep slot when a readable fallback rejects a malformed primary recall", async () => {
+    const sweep = await createSweep({ empty: true, promote: true, limit: 1 });
+    const primary = "2026-03-01.md";
+    const top = "Keep the archive contract in the team vault.";
+    const lower = "Retain the backup manifest in the project binder.";
+    await fs.writeFile(path.join(sweep.workspaceDir, primary), top);
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory/2026-03-02.md"), lower);
+    for (let index = 0; index < 3; index += 1) {
+      await recall(sweep.workspaceDir, primary, top);
+    }
+    await recall(sweep.workspaceDir, "memory/2026-03-02.md", lower);
+    await fs.writeFile(path.join(sweep.workspaceDir, primary), Buffer.of(0x93));
+    await fs.writeFile(
+      path.join(sweep.workspaceDir, "memory", primary),
+      ["<!-- openclaw:dreaming:light:start -->", top, "<!-- openclaw:dreaming:light:end -->"].join(
+        "\n",
+      ),
+    );
+    expectHandled(await sweep.run("cron"));
+    const memory = await fs
+      .readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")
+      .catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          return "";
+        }
+        throw error;
+      });
+    expect(memory).not.toContain(lower);
+    expect(await sweep.readReport("deep")).toContain("source rehydration");
+  });
+
   it("skips malformed notes before limits and retries corrected copies", async () => {
     const sweep = await createSweep({ promote: true, inline: true, limit: 1 });
     const dir = path.join(sweep.workspaceDir, "memory");

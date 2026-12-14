@@ -324,6 +324,7 @@ export async function applyShortTermPromotions(
     }
     let malformed = false;
     let unavailable = false;
+    let readable = false;
     const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
     let sourceFingerprintBefore = readSource
       ? undefined
@@ -335,6 +336,7 @@ export async function applyShortTermPromotions(
         ? async (file) => {
             const source = await readSource(file);
             if (typeof source === "string") {
+              readable = true;
               sourceFingerprintBefore = hashMemoryContent(source);
               return source;
             }
@@ -345,7 +347,7 @@ export async function applyShortTermPromotions(
         : undefined,
     );
     if (!match) {
-      if (malformed && !unavailable) {
+      if (malformed && !unavailable && !readable) {
         slotsUsed -= 1;
       }
       reject(candidate.key, "source rehydration", "source rehydration failed");
