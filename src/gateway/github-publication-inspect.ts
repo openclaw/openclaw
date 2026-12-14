@@ -64,7 +64,7 @@ function isRepositoryName(value: string): boolean {
   );
 }
 
-function parsePullRequestUrl(value: string, host: string) {
+export function parsePullRequestUrl(value: string, host: string) {
   const url = URL.parse(value);
   const match =
     url &&
