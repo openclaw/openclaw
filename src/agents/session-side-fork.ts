@@ -105,6 +105,8 @@ export async function runSessionSideFork(
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt: params.prompt,
       tools: params.tools,
+      override: { provider: params.provider, model: params.model },
+      authorizeModelOverride: () => {},
       ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
       ...(params.requester ? { requester: params.requester } : {}),
       operatorAuthority: params.operatorAuthority,
@@ -120,7 +122,11 @@ export async function runSessionSideFork(
         if (!outcome.ok) {
           throw outcome.error;
         }
-        return { text: outcome.text ?? "", ...(usage ? { usage } : {}) };
+        const text = outcome.text?.trim();
+        if (!text) {
+          throw new Error("The side question produced no answer. Try asking again.");
+        }
+        return { text, ...(usage ? { usage } : {}) };
       },
     });
     if (forked.status !== "settled") {
