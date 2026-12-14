@@ -88,7 +88,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   let branchHead = originalHead;
   let afterPush: (() => Promise<void>) | undefined;
   let beforeRead: ((endpoint: string) => Promise<void>) | undefined;
-  let losePushResponse = false;
   mocks.runCommand.mockImplementation(async (argv: string[], options) => {
     if (argv.includes("push")) {
       pushes.push(argv);
@@ -102,10 +101,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
       pr.head.sha = commit!;
       remoteCommits.add(commit!);
       await afterPush?.();
-      if (losePushResponse) {
-        losePushResponse = false;
-        throw new Error("Accepted push response lost");
-      }
       return commandResult();
     }
     if (argv.includes("ls-remote")) {
@@ -233,18 +228,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     },
     afterPush(callback: typeof afterPush) {
       afterPush = callback;
-    },
-    loseResponse() {
-      losePushResponse = true;
-    },
-    rewindRemoteBranch() {
-      branchHead = originalHead;
-    },
-    async pushAsAuthor(parent: string) {
-      const tree = await local.git("rev-parse", `${parent}^{tree}`);
-      branchHead = await local.git("commit-tree", tree, "-p", parent, "-m", "Author follow-up");
-      pr.head.sha = branchHead;
-      remoteCommits.add(branchHead);
     },
     async acceptNewerSource() {
       await fs.writeFile(

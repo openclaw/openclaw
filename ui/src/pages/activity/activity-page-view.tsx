@@ -71,7 +71,12 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
         when={!profile()}
         fallback={<ShellLayoutBoundary traits={{ hubHeader: true }}>{null}</ShellLayoutBoundary>}
       >
-        <HubPageHeader active="activity" wide subtitle="" class="activity-hub-header" />
+        <HubPageHeader
+          active="activity"
+          wide
+          subtitle=""
+          class={sessionRoute() ? "activity-feed-header" : undefined}
+        />
       </Show>
       <SettingsWorkspace fillHeight>
         <div id="activity-mode-panel">
