@@ -196,7 +196,7 @@ export async function dispatchCapturedChatSlashCommand(
         attachments,
         runId: pendingRunId,
         steerTargetRunId: requestOrder?.targetRunId,
-        pending: { state: "sending" },
+        queueMode: "steer",
         createdAt: submittedAt,
       },
       "available",

@@ -34,7 +34,7 @@ import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
-import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
 
 const chatSessionProjections = new WeakMap<
@@ -91,8 +91,8 @@ function isInitialSubmissionReceipt(
   );
 }
 
-function awaitsSteerTranscript(message: unknown): boolean {
-  return Boolean(persistedSteerTargetRunId(message)) || isPendingSendMessage(message);
+export function awaitsSteerTranscript(message: unknown): boolean {
+  return isPendingSendMessage(message) || Boolean(steerTargetRunId(message));
 }
 
 function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: SessionProjectionScope) {
@@ -647,6 +647,17 @@ export function reconcileChatInputCustody(
   };
 }
 
+export function clearConsumedSendStatus(submission: RetainedChatSubmission | undefined): void {
+  if (submission?.kind !== "delivered" || !submission.pending) {
+    return;
+  }
+  const pending = submission.message["__openclaw"];
+  if (pending?.kind === "pending-send" && pending.state) {
+    const { state: _state, ...metadata } = pending;
+    submission.message = { ...submission.message, __openclaw: metadata };
+  }
+}
+
 export function retireChatSubmissionDisplay(
   owner: ChatSessionProjectionOwner,
   acceptedRunIds: ReadonlySet<string>,
@@ -660,14 +671,8 @@ export function retireChatSubmissionDisplay(
   });
   const submissions = readChatSubmissionBatch(owner, scope);
   for (const receipt of options.receipts ?? []) {
-    if (receipt.state !== "consumed") {
-      continue;
-    }
-    const submission = submissions?.deliveredInScope(receipt.runId);
-    const pending = submission?.message["__openclaw"];
-    if (submission?.pending && pending?.kind === "pending-send" && pending.state) {
-      const { state: _state, ...metadata } = pending;
-      submission.message = { ...submission.message, __openclaw: metadata };
+    if (receipt.state === "consumed") {
+      clearConsumedSendStatus(submissions?.deliveredInScope(receipt.runId));
     }
   }
   submissions?.accept(acceptedRunIds, options.awaitTranscriptReceipt);
