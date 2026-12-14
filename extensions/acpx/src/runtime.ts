@@ -19,7 +19,10 @@ import {
 } from "acpx/runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { normalizeOptionalLowercaseString as normalizeAgentName } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeOptionalLowercaseString as normalizeAgentName,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   ACPX_STALE_HANDLE,
@@ -1124,7 +1127,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       agentId: logicalInput.agentId,
       bridgeSession: logicalInput.bridgeSession,
     };
-    const input = { ...logicalInput, sessionKey: resolveAcpxSessionResource(logicalInput) };
+    const { newSessionOptions, ...fields } = logicalInput;
+    const input = { ...fields, sessionKey: resolveAcpxSessionResource(logicalInput) };
     const isCodexAcp =
       normalizeAgentName(input.agent) === CODEX_ACP_AGENT_ID && isCodexAcpCommand(command);
     const dropInheritedCodexMax =
@@ -1167,11 +1171,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         ? appendCodexAcpConfigOverrides(command, codexModelOverride)
         : command;
     const restoration = await this.readReusableSession(input, stableLaunchCommand);
+    const sessionOptions = restoration ? undefined : await newSessionOptions?.();
 
     this.generationRegistry.assertCurrentGeneration(generation);
     const restoredInput = restoration?.resumeSessionId
       ? { ...ensureInput, resumeSessionId: restoration.resumeSessionId }
-      : ensureInput;
+      : sessionOptions
+        ? { ...ensureInput, sessionOptions }
+        : ensureInput;
     const handle = await this.runWithLaunchLease({
       agent: restoredInput.agent,
       sessionKey: ensureInput.sessionKey,
@@ -1499,6 +1506,18 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       input.handle,
       async ({ record }) => record?.agentCapabilities?._meta?.antigravity != null,
     );
+  }
+
+  async storedSystemPrompt(input: { handle: OpenClawRuntimeHandle }): Promise<string | undefined> {
+    return await this.runWithOperationSnapshot(input.handle, async ({ record }) => {
+      const agy = record?.agentCapabilities?._meta?.antigravity;
+      const stored = record?.acpx?.session_options?.system_prompt;
+      return isRecord(agy) && isRecord(agy.systemPrompt) && agy.systemPrompt.append === true
+        ? typeof stored === "string"
+          ? stored
+          : stored?.append
+        : undefined;
+    });
   }
 
   async getStatus(

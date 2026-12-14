@@ -20,6 +20,7 @@ import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
+  buildAgentWorkspaceInstructionSnapshot,
   buildEmbeddedForegroundPromptContext,
   buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
@@ -622,6 +623,18 @@ export async function runAcpHarnessAttempt(params: {
       detailCode: AcpRuntimeError.sessionChangedBeforeSend,
     });
   }
+  let bootstrap: ReturnType<typeof resolveBootstrapContextForRun> | undefined;
+  const resolveBootstrap = () =>
+    (bootstrap ??= resolveBootstrapContextForRun({
+      workspaceDir: input.workspaceDir,
+      config: input.config,
+      sessionKey,
+      sessionId: input.sessionId,
+      agentId,
+      chatType: input.chatType,
+      contextMode: input.bootstrapContextMode,
+      runKind: input.bootstrapContextRunKind,
+    }));
   async function prepareSession(
     contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
     expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
@@ -645,6 +658,17 @@ export async function runAcpHarnessAttempt(params: {
         ...(mcpServers && { mcpServers }),
       },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
+      ...(params.agent === "antigravity" && {
+        async newSessionOptions() {
+          const { contextFiles } = await resolveBootstrap();
+          assertActive();
+          const rules = buildAgentWorkspaceInstructionSnapshot(
+            contextFiles,
+            input.workspaceDir,
+          ).instructions;
+          return rules ? { systemPrompt: { append: rules } } : undefined;
+        },
+      }),
     });
     let handle = await runtime.ensureSession(target());
     assertActive();
@@ -735,7 +759,11 @@ export async function runAcpHarnessAttempt(params: {
     }
     const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
     assertActive();
-    return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
+    const storedRules =
+      params.agent === "antigravity" && !lastRequestId
+        ? await runtime.storedSystemPrompt({ handle })
+        : undefined;
+    return { handle, status, lastRequestId, mcpServers, advertisesAntigravity, storedRules };
   }
   try {
     assertActive();
@@ -769,7 +797,7 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const prepared = await retryStaleHandle(prepareSession, contained, closeLoopback);
     antigravity = prepared.advertisesAntigravity;
-    const { lastRequestId } = prepared;
+    const { lastRequestId, storedRules } = prepared;
     let previousIndex = -1;
     if (lastRequestId) {
       const assistantKey = `${lastRequestId}:acp:assistant`;
@@ -803,18 +831,12 @@ export async function runAcpHarnessAttempt(params: {
       admission?.entryId ??
       entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
       input.runId;
-    const bootstrap = !lastRequestId
-      ? await resolveBootstrapContextForRun({
-          workspaceDir: input.workspaceDir,
-          config: input.config,
-          sessionKey,
-          sessionId: input.sessionId,
-          agentId,
-          chatType: input.chatType,
-          contextMode: input.bootstrapContextMode,
-          runKind: input.bootstrapContextRunKind,
-        })
-      : undefined;
+    const contextFiles = !lastRequestId ? (await resolveBootstrap()).contextFiles : [];
+    const storedFiles = storedRules
+      ? buildAgentWorkspaceInstructionSnapshot(contextFiles, input.workspaceDir).files
+      : [];
+    const pasted = contextFiles.filter((file) => !storedFiles.includes(file));
+    assertActive();
     const toolNames = loopback?.toolNames ?? [];
     const targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
@@ -824,7 +846,7 @@ export async function runAcpHarnessAttempt(params: {
       currentInboundContext: input.currentInboundContext,
       messages,
       developerInstructions: [
-        ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+        ...pasted.map((file) => `${file.path}\n${file.content}`),
         toolNames.length
           ? buildHarnessVisibleReplyGuidance({
               sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
@@ -870,7 +892,9 @@ export async function runAcpHarnessAttempt(params: {
     const sameNativeContext =
       Boolean(lastRequestId) && !compactedSinceLastRequest(prepared.status.lastRequestId);
     const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
-    const promptTokenRoom = windowTokens - occupiedTokens - inputImages.length * IMAGE_BLOCK_TOKENS;
+    const promptWindowTokens = windowTokens - (storedRules ? estimateTextTokens(storedRules) : 0);
+    const promptTokenRoom =
+      promptWindowTokens - occupiedTokens - inputImages.length * IMAGE_BLOCK_TOKENS;
     const promptByteRoom = Math.min(
       promptTokenRoom * 4,
       params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
@@ -905,7 +929,7 @@ export async function runAcpHarnessAttempt(params: {
           previous,
           currentTurn,
           images: inputImages,
-          windowTokens,
+          windowTokens: promptWindowTokens,
           prepareContextMedia: input.hostCapabilities.prepareContextMedia,
         })
       : undefined;
@@ -954,7 +978,7 @@ export async function runAcpHarnessAttempt(params: {
       const mediaHeader = "Earlier attachment context:\n";
       const historyIndex = promptParts.length - 1;
       const windowBytes =
-        (windowTokens - occupiedTokens) * 4 -
+        (promptWindowTokens - occupiedTokens) * 4 -
         Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
         images.length * IMAGE_BLOCK_TOKENS * 4;
       let remainingBytes = Math.max(0, windowBytes - noticeBytes);

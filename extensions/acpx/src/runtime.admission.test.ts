@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import {
   AcpxRuntime as BaseAcpxRuntime,
   RequestedModelUnsupportedError,
+  type AcpSessionRecord,
   type AcpSessionStore,
 } from "acpx/runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -577,6 +578,37 @@ async function resetRuntime(id: string) {
   await fixture.runtime.prepareFreshSession(fixture.target);
   return { ...fixture, original, ...(await ensureFresh(fixture, previous, id)) };
 }
+
+it.each([
+  ["a reusable record", {}, false],
+  ["no record", undefined, true],
+  ["a changed cwd", { cwd: "/other" }, true],
+  ["a changed command", { agentCommand: "other-agent" }, true],
+  ["a pending reset", { acpx: { reset_on_next_ensure: true } }, true],
+] as const)(
+  "asks for new-session options only when creating: %s",
+  async (_label, change, asked) => {
+    const { runtime, baseStore, target } = makeManagedRuntime();
+    const record = await baseStore.load();
+    baseStore.load.mockResolvedValue((change && { ...record, ...change }) as AcpSessionRecord);
+    const sessionOptions = { systemPrompt: { append: "rules" } };
+    const newSessionOptions = vi.fn(async () => sessionOptions);
+    const create = vi
+      .spyOn(BaseAcpxRuntime.prototype, "ensureSession")
+      .mockImplementation(async () => {
+        throw new Error("stop after ensure input");
+      });
+    const ensure = runtime.ensureSession({
+      ...target,
+      agent: "fixture",
+      mode: "persistent",
+      newSessionOptions,
+    });
+    await expect(ensure).rejects.toThrow("stop after ensure input");
+    expect(newSessionOptions).toHaveBeenCalledTimes(asked ? 1 : 0);
+    expect(create.mock.calls[0]?.[0]?.sessionOptions).toEqual(asked ? sessionOptions : undefined);
+  },
+);
 
 describe("AcpxRuntime reset generation custody", () => {
   it("fences persistence from a runtime option that finishes after reset", async () => {

@@ -9,7 +9,9 @@ import type {
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  clearInternalHooks,
   initializeGlobalHookRunner,
+  registerInternalHook,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import {
@@ -194,6 +196,7 @@ function makeRuntime() {
     {
       advertisesHttpMcp: vi.fn(async () => false),
       advertisesAntigravity: vi.fn(async () => false),
+      storedSystemPrompt: vi.fn(async () => undefined),
       getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
       setModel: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
@@ -1165,6 +1168,149 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledTimes(1));
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: true });
+  });
+});
+
+describe("Antigravity workspace instructions", () => {
+  function agyRuntime(stored?: string, advertises = true) {
+    const runtime = makeRuntime();
+    const record = { rules: stored };
+    runtime.ensureSession.mockImplementation(async (target) => {
+      if (record.rules === undefined) {
+        const slot = (await target.newSessionOptions?.())?.systemPrompt;
+        record.rules = typeof slot === "object" ? slot.append : slot;
+      }
+      return {
+        sessionKey: "native-session-1",
+        runtimeSessionName: "native-session-1",
+        backend: "acpx",
+      };
+    });
+    vi.mocked(runtime.storedSystemPrompt).mockImplementation(async () =>
+      advertises ? record.rules : undefined,
+    );
+    return Object.assign(runtime, { record });
+  }
+
+  async function runAgy(
+    runtime: ReturnType<typeof makeRuntime>,
+    input = makeInput(),
+    rules = "Reply PLANTED-RULE-7",
+  ) {
+    await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), rules);
+    await fs.writeFile(path.join(testState.workspaceDir, "MEMORY.md"), "MEMORY-MARK");
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [{ role: "user", content: "HISTORY-MARK", timestamp: 1 }],
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const before = streamMock.consume.mock.calls.length;
+    await runAttempt(input, runtime, ["agy", "acp"], "antigravity");
+    expect(streamMock.consume.mock.calls.length).toBe(before + 1);
+    const turn = streamMock.consume.mock.calls.at(-1)?.[0]?.turn;
+    assert(turn, "The first prompt must reach the ACP boundary");
+    return turn;
+  }
+
+  it("gives a new session AGENTS.md as its system prompt, without memory or chat history", async () => {
+    const runtime = agyRuntime();
+    const { text } = await runAgy(runtime);
+    expect(runtime.record.rules).toContain("PLANTED-RULE-7");
+    expect(runtime.record.rules).not.toMatch(/HISTORY-MARK|MEMORY-MARK/);
+    expect(text).not.toContain("PLANTED-RULE-7");
+    expect(text).toContain("HISTORY-MARK");
+    expect(text).toContain("MEMORY-MARK");
+  });
+
+  it("keeps AGENTS.md in the first prompt when the session did not store it", async () => {
+    const { text } = await runAgy(agyRuntime(undefined, false));
+    expect(text).toContain("PLANTED-RULE-7");
+  });
+
+  it("keeps the rules a retried first turn's session already stored, pasting no second copy", async () => {
+    const bootstrap = vi.fn(async () => {});
+    registerInternalHook("agent:bootstrap", bootstrap);
+    try {
+      const runtime = agyRuntime("Reply STORED-RULE-3");
+      const { text } = await runAgy(runtime);
+      expect(runtime.record.rules).toBe("Reply STORED-RULE-3");
+      expect(text).not.toMatch(/PLANTED-RULE-7|STORED-RULE-3/);
+      expect(text).toContain("MEMORY-MARK");
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+    } finally {
+      clearInternalHooks();
+    }
+  });
+
+  it("sends no rules when the turn is stopped while the bootstrap hook runs", async () => {
+    let stopped = false;
+    registerInternalHook("agent:bootstrap", async () => {
+      stopped = true;
+    });
+    try {
+      const input = makeInput();
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        assertActive: () => {
+          if (stopped) {
+            throw new Error("turn stopped");
+          }
+        },
+      };
+      const runtime = agyRuntime();
+      const prompts = streamMock.consume.mock.calls.length;
+      await expect(runAgy(runtime, input)).rejects.toThrow();
+      expect(runtime.record.rules).toBeUndefined();
+      expect(streamMock.consume.mock.calls.length).toBe(prompts);
+    } finally {
+      clearInternalHooks();
+    }
+  });
+
+  it("skips the workspace bootstrap on later turns of a chat", async () => {
+    const bootstrap = vi.fn(async () => {});
+    registerInternalHook("agent:bootstrap", bootstrap);
+    try {
+      const runtime = agyRuntime("Reply STORED-RULE-3");
+      vi.mocked(runtime.getStatus).mockResolvedValue({
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+        lastRequestId: "previous-user:acp:completed",
+      });
+      const earlier: AgentMessage = { role: "user", content: "Earlier ask", timestamp: 1 };
+      sessionMock.openModelContext.mockResolvedValue({
+        getBranch: () => [{ type: "message", id: "previous-user", message: earlier }],
+        buildSessionContext: () => ({ messages: [earlier] }),
+      });
+      await runAgy(runtime);
+      expect(bootstrap).not.toHaveBeenCalled();
+    } finally {
+      clearInternalHooks();
+    }
+  });
+
+  it("counts the stored rules against the window when a handoff restores screenshots", async () => {
+    const input = makeInput({
+      contextTokenBudget: 6_000,
+      continuation: { prompt: "CONTINUE", messages: [] },
+    });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({
+        images: [{ type: "image", mimeType: "image/png", data: "saved-screenshot" }],
+      }),
+    };
+    const runtime = agyRuntime();
+    const turn = await runAgy(runtime, input, `Reply PLANTED-RULE-7 ${"r".repeat(16_000)}`);
+    const stored = runtime.record.rules ?? "";
+    expect(stored).toContain("PLANTED-RULE-7");
+    const images = turn.attachments ?? [];
+    expect(images).toEqual([]);
+    expect(turn.text).toContain("Earlier attachment contents omitted");
+    expect(
+      Buffer.byteLength(stored) +
+        Buffer.byteLength(turn.text) +
+        images.length * IMAGE_BLOCK_TOKENS * 4,
+    ).toBeLessThanOrEqual(6_000 * 4);
   });
 });
 

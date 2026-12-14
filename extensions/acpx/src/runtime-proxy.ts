@@ -18,6 +18,9 @@ export type CompleteAcpRuntime = Omit<
     ensureSession(
       input: Parameters<AcpRuntime["ensureSession"]>[0] & {
         onPreflightRelease?: (release: () => Promise<void>) => void;
+        newSessionOptions?: () => Promise<
+          Parameters<UpstreamRuntime["ensureSession"]>[0]["sessionOptions"]
+        >;
       },
     ): ReturnType<AcpRuntime["ensureSession"]>;
     startTurn(input: AcpRuntimeTurnInput): CompleteAcpRuntimeTurn;
@@ -39,6 +42,7 @@ export type CompleteAcpRuntime = Omit<
     }): ReturnType<UpstreamRuntime["findSession"]>;
     advertisesHttpMcp(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     advertisesAntigravity(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
+    storedSystemPrompt(input: { handle: AcpRuntimeHandle }): Promise<string | undefined>;
     shutdown(): Promise<void>;
   };
 
@@ -76,6 +80,7 @@ export function createLazyAcpRuntimeProxy(
     findSession: bind((runtime) => runtime.findSession.bind(runtime)),
     advertisesHttpMcp: bind((runtime) => runtime.advertisesHttpMcp.bind(runtime)),
     advertisesAntigravity: bind((runtime) => runtime.advertisesAntigravity.bind(runtime)),
+    storedSystemPrompt: bind((runtime) => runtime.storedSystemPrompt.bind(runtime)),
     shutdown: bind((runtime) => runtime.shutdown.bind(runtime)),
     ensureSession: bind((runtime) => runtime.ensureSession.bind(runtime)),
     startTurn(input) {

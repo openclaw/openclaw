@@ -23,6 +23,7 @@ function createCompleteRuntime(promptStarted: Promise<void> = Promise.resolve())
     findSession: vi.fn(async () => undefined),
     advertisesHttpMcp: vi.fn(async () => false),
     advertisesAntigravity: vi.fn(async () => false),
+    storedSystemPrompt: vi.fn(async () => undefined),
     setModel: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
     ensureSession: vi.fn(async () => handle),
