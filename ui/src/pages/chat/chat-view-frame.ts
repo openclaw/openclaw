@@ -104,6 +104,9 @@ export type ChatProps = Omit<
       sourceMessageId?: string,
     ) => Promise<boolean>;
     getQueue?: () => readonly ChatQueueItem[];
+    hasFreeTierFailureRecovery?: (
+      notice: import("../../../../src/shared/run-failure-notice.js").RunFailureNotice,
+    ) => boolean;
     historyState?: ChatState;
     canDismissPendingInputs?: boolean;
     canSteerNow?: boolean;

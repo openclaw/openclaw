@@ -1,3 +1,4 @@
+import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
@@ -19,8 +20,10 @@ import {
   resolveAgentIdFromSessionKey,
   resolveUiSessionNavigationParentKey,
 } from "../../lib/sessions/session-key.ts";
+import { canOpenModelProviderSettings } from "../model-providers/settings-action-access.ts";
 import { pluginDetailLocation } from "../plugins/detail-tabs.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { canContinueBillingFailure } from "./chat-billing-recovery.ts";
 import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts";
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
@@ -33,6 +36,7 @@ import {
   resolveChatAgentId,
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerSessionNavigationEnglish();
 
@@ -223,18 +227,66 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
   /** General recovery opens a fresh composer; harness updates keep their existing creation path. */
   protected runRecoveryActions(
     state: ChatPageHost,
-    options: Parameters<typeof bindChatPaneRunRecovery>[2],
+    options: Omit<
+      Parameters<typeof bindChatPaneRunRecovery>[2],
+      "isCurrent" | "canContinue" | "readConfirmedModel"
+    > & {
+      isCurrentAgent: () => boolean;
+      sessionId?: string;
+      cachedSessionStatePending: () => boolean;
+      isArchived: () => boolean;
+    },
   ) {
-    return readFailedReply()?.bindChatPaneRunRecovery(
-      state,
-      this.context,
-      options,
-      options.canSend &&
-        !this.sessionCreation.creatingIncognito &&
-        !this.sessionCreation.creatingHarnessUpdate
-        ? this.createSession
-        : undefined,
-    );
+    const selected = () => selectedChatSessionRow(state);
+    const isCurrent = () =>
+      options.isCurrentAgent() &&
+      !hasDirectSessionRun(state) &&
+      selected()?.sessionId === options.sessionId;
+    const readConfirmedModel = () =>
+      state.chatModelSwitchPromises[state.sessionKey] || options.cachedSessionStatePending()
+        ? undefined
+        : selected();
+    const canContinue = () => {
+      const row = selected();
+      return (
+        !options.isArchived() &&
+        row?.sharingRole !== "viewer" &&
+        !row?.sendDisabledReason &&
+        !row?.providerReview &&
+        this.context.placementStartup.get(state.sessionKey) === null &&
+        readSessionMethodAccess(this.context.gateway.snapshot, {
+          method: "chat.send",
+          requiredScope: "operator.write",
+          sessionScope: true,
+          session: row,
+        }).allowed
+      );
+    };
+    return {
+      ...readFailedReply()?.bindChatPaneRunRecovery(
+        state,
+        this.context,
+        { ...options, isCurrent, canContinue, readConfirmedModel },
+        options.canSend &&
+          !this.sessionCreation.creatingIncognito &&
+          !this.sessionCreation.creatingHarnessUpdate
+          ? this.createSession
+          : undefined,
+      ),
+      hasFreeTierFailureRecovery: (notice: RunFailureNotice) =>
+        Boolean(
+          options.openFailureModelPicker ||
+          (isCurrent() &&
+            !state.chatRunId &&
+            state.chatStream == null &&
+            ((options.modelSettingsAgentId &&
+              canOpenModelProviderSettings(this.context.gateway.snapshot)) ||
+              (options.canSend &&
+                options.canRetry !== false &&
+                canContinueBillingFailure(notice, readConfirmedModel()) &&
+                canContinue()))),
+        ),
+    };
   }
 
   protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {

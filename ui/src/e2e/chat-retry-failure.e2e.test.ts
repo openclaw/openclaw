@@ -181,16 +181,19 @@ suite.define(() => {
   );
 
   it.each([
-    [1280, false],
-    [320, false],
-    [1280, true],
-    [320, true],
+    [1280, "ordinary"],
+    [320, "ordinary"],
+    [1280, "locked"],
+    [320, "locked"],
+    [1280, "invited"],
+    [320, "invited"],
   ] as const)(
-    "keeps retired text-only failures while the card loads at %i px (typed free-tier: %s)",
-    async (width, freeTier) => {
+    "keeps retired text-only failures while the card loads at %i px (%s)",
+    async (width, kind) => {
       await suite.withPage(
         { viewport: { width, height: 850 }, locale: "en-US" },
         async ({ page }) => {
+          const freeTier = kind !== "ordinary";
           const now = Date.now();
           const inlineTitle = freeTier
             ? freeTierTitle
@@ -215,13 +218,22 @@ suite.define(() => {
           const latest = freeTier ? "deferred-inline" : "deferred-rich";
           const gateway = await installMockGateway(page, {
             sessionKey,
+            ...(kind === "invited"
+              ? {
+                  operatorScopes: ["operator.sessions.read"],
+                  featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+                }
+              : {}),
             sessions: [
               {
                 key: sessionKey,
                 status: "failed",
                 lastRunId: latest,
                 lastRunError: freeTier ? inlineTitle : richTitle,
-                ...(freeTier ? { modelSelectionLocked: true } : {}),
+                ...(kind === "locked" ? { modelSelectionLocked: true } : {}),
+                ...(kind === "invited"
+                  ? { sharingRole: "member" as const, invitedAccess: "send" as const }
+                  : {}),
               },
             ],
             historyMessages: [
@@ -269,7 +281,11 @@ suite.define(() => {
               await page.screenshot({
                 path:
                   suite.artifactDir +
-                  (freeTier ? "/deferred-free-tier-" : "/deferred-text-only-") +
+                  (kind === "invited"
+                    ? "/deferred-invited-free-tier-"
+                    : freeTier
+                      ? "/deferred-free-tier-"
+                      : "/deferred-text-only-") +
                   width +
                   "-" +
                   stage +
@@ -286,6 +302,9 @@ suite.define(() => {
             await row(inlineTitle).waitFor();
             await row(richTitle).waitFor();
             expect(await thread.locator(".chat-run-failure--card").count()).toBe(0);
+            if (kind === "invited") {
+              await capture("before-send-asset-held");
+            }
             await gateway.deferNext("chat.send");
             await page
               .locator(".agent-chat__input textarea")
@@ -346,16 +365,21 @@ suite.define(() => {
   );
 
   it.each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
+    ["locked", false],
+    ["locked", true],
+    ["rich", false],
+    ["rich", true],
+    ["invited", false],
+    ["invited", true],
+    ["picker", false],
+    ["continue", false],
   ] as const)(
-    "preserves the pre-Send free-tier shape (original card: %s, accepted: %s)",
-    async (rich, accepted) => {
+    "preserves the pre-Send free-tier shape (%s, accepted: %s)",
+    async (kind, accepted) => {
       await suite.withPage(
         { viewport: { width: 1280, height: 850 }, locale: "en-US" },
         async ({ page }) => {
+          const rich = kind === "rich" || kind === "picker" || kind === "continue";
           const now = Date.now();
           const runId = "settled-free-tier";
           const text = "Summarize what remains.";
@@ -363,10 +387,11 @@ suite.define(() => {
             key: sessionKey,
             status: "failed",
             lastRunId: runId,
-            sharingRole: "owner",
-            modelSelectionLocked: true,
-            modelProvider: "openai",
-            model: "gpt-4.1",
+            ...(kind === "invited"
+              ? { sharingRole: "member", invitedAccess: "send" }
+              : { sharingRole: "owner", modelSelectionLocked: kind !== "picker" }),
+            modelProvider: kind === "continue" ? "anthropic" : "openai",
+            model: kind === "continue" ? "claude-opus-4-6" : "gpt-4.1",
             lastRunError: freeTierTitle,
           } as const;
           const history = [
@@ -382,11 +407,14 @@ suite.define(() => {
               },
             }),
           ];
-          const sessionWrite = ["operator.sessions.read", "operator.sessions.write"];
+          const sessionScopes =
+            kind === "invited"
+              ? ["operator.sessions.read"]
+              : ["operator.sessions.read", "operator.sessions.write"];
           const gateway = await installMockGateway(page, {
             sessionKey,
             featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
-            operatorScopes: rich ? ["operator.read", "operator.write"] : sessionWrite,
+            operatorScopes: kind === "rich" ? ["operator.read", "operator.write"] : sessionScopes,
             sessions: [row],
             historyMessages: history,
           });
@@ -395,18 +423,25 @@ suite.define(() => {
           const notice = thread.locator('[data-run-failure="settled-free-tier"]');
           const inline = notice.getByRole("status").filter({ hasText: freeTierTitle });
           const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
-          if (rich) {
+          if (kind === "rich") {
             await openModels.waitFor();
-            await gateway.setOperatorScopes(sessionWrite);
+            await gateway.setOperatorScopes(sessionScopes);
             await gateway.closeLatest(1001, "Synthetic access change");
             await openModels.waitFor({ state: "detached" });
             await page.waitForFunction(
               () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
             );
           }
-          await inline.waitFor();
-          expect(await notice.locator(".chat-run-failure--card").count()).toBe(0);
-          expect(await notice.getByRole("button").count()).toBe(0);
+          if (kind === "picker" || kind === "continue") {
+            const action = kind === "picker" ? "Choose another model" : "Continue";
+            await notice.getByRole("button", { name: action, exact: true }).waitFor();
+            expect(await notice.locator(".chat-run-failure--card").count()).toBe(1);
+            expect(await notice.getByRole("button").count()).toBe(1);
+          } else {
+            await inline.waitFor();
+            expect(await notice.locator(".chat-run-failure--card").count()).toBe(0);
+            expect(await notice.getByRole("button").count()).toBe(0);
+          }
           const assertRetired = async () => {
             await paragraph(page, partial).waitFor();
             if (rich) {
@@ -465,7 +500,7 @@ suite.define(() => {
                 { once: true },
               );
             },
-            { scopes: sessionWrite, messages: settledHistory, session: settledRow },
+            { scopes: sessionScopes, messages: settledHistory, session: settledRow },
           );
           await page.reload();
           if (accepted) {

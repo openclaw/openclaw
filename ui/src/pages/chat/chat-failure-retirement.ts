@@ -3,7 +3,6 @@ import {
   readRunFailureNotice,
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
-import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
@@ -12,26 +11,19 @@ import {
   readRetiredOutboxFailureRuns,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { canPresentGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import type { ModelProviderSettingsAction } from "../model-providers/settings-action.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
 import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
 
 type FailureRetirementInput = {
-  historyState?: ChatComposerScope & { hello: GatewayHelloOk | null };
+  historyState?: ChatComposerScope;
   sessionKey: string;
   messages: readonly unknown[];
   runError?: ChatRunError | null;
   selectedSession: GatewaySessionRow | undefined;
   connected: boolean;
   runActive?: boolean;
-  onChooseRunFailureModel?: (runId: string) => void;
-  runFailureModelsAction?: (
-    runId: string,
-    provider: string,
-  ) => ModelProviderSettingsAction | undefined;
-  providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
+  hasFreeTierFailureRecovery?: (notice: RunFailureNotice) => boolean;
 };
 
 type FailureEvidence = { decision: Map<string, boolean>; pending: readonly string[] };
@@ -97,32 +89,22 @@ export function projectChatFailureRetirements(
       latestFailure && props.connected && !props.runActive
         ? readRunFailureNotice(latestFailure, { audience: "desktop" })
         : undefined;
-    if (notice && !retired.has(notice.runId) && readCapabilityDependentInlineTitle(notice)) {
-      const rich = Boolean(
-        props.onChooseRunFailureModel ||
-        (notice.cause && props.runFailureModelsAction?.(notice.runId, notice.cause.provider)) ||
-        props.providerFailureContinue?.(notice),
-      );
-      const provablyInline =
-        !rich &&
-        props.selectedSession?.modelSelectionLocked === true &&
-        isGatewayMethodAdvertised(state, "models.authStatus") !== null &&
-        !canPresentGatewayMethod(state, "models.authStatus", "operator.read");
-      if (rich || provablyInline) {
-        if (!sessions) {
-          sessions = new Map();
-          paneEvidence.set(state, sessions);
-        }
-        if (!evidence) {
-          evidence = { decision: new Map(), pending: [] };
-          sessions.set(session, evidence);
-        }
-        if (!rich && evidence.decision.get(notice.runId) !== false) {
-          evidence.decision.set(notice.runId, true);
-        } else {
-          evidence.decision.set(notice.runId, false);
-        }
+    if (
+      notice &&
+      props.hasFreeTierFailureRecovery &&
+      !retired.has(notice.runId) &&
+      readCapabilityDependentInlineTitle(notice)
+    ) {
+      const rich = props.hasFreeTierFailureRecovery(notice);
+      if (!sessions) {
+        sessions = new Map();
+        paneEvidence.set(state, sessions);
       }
+      if (!evidence) {
+        evidence = { decision: new Map(), pending: [] };
+        sessions.set(session, evidence);
+      }
+      evidence.decision.set(notice.runId, !rich && evidence.decision.get(notice.runId) !== false);
     }
     if (evidence) {
       for (const runId of retired) {

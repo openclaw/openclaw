@@ -1,8 +1,8 @@
 import type { ControlUiSettingId } from "../../../../src/shared/control-ui-settings/index.ts";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { canOpenModelProviderSettings } from "./settings-action-access.ts";
 
 export type ModelProviderSettingsAction = () => void;
 
@@ -13,7 +13,7 @@ export function readModelProviderSettingsAction(
   provider: string,
   authStatus: ModelAuthStatusResult | null | undefined,
 ): ModelProviderSettingsAction | undefined {
-  if (!canCallGatewayMethod(context.gateway.snapshot, "models.authStatus", "operator.read")) {
+  if (!canOpenModelProviderSettings(context.gateway.snapshot)) {
     return undefined;
   }
   const cardId = canonicalModelAuthProviderId(provider);

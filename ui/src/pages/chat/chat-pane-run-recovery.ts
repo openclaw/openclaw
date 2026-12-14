@@ -9,6 +9,7 @@ import {
   type ModelProviderSettingsAction,
 } from "../model-providers/settings-action.ts";
 import { newSessionSearch } from "../new-session/location.ts";
+import { canContinueBillingFailure } from "./chat-billing-recovery.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   canCreateChatSession,
@@ -16,7 +17,7 @@ import {
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { chatFailureRunId, hasDirectSessionRun } from "./run-lifecycle.ts";
+import { chatFailureRunId } from "./run-lifecycle.ts";
 
 export function bindChatPaneRunRecovery(
   state: ChatPageHost,
@@ -26,18 +27,13 @@ export function bindChatPaneRunRecovery(
   >,
   options: Omit<
     Parameters<typeof createChatPaneRunRecoveryActions>[1],
-    | "canContinue"
     | "isCurrent"
     | "latestFailedRunId"
     | "onRefreshRunFailure"
     | "onStartNewSession"
-    | "readConfirmedModel"
     | "runFailureModelsAction"
   > & {
-    isCurrentAgent: () => boolean;
-    sessionId?: string;
-    cachedSessionStatePending: () => boolean;
-    isArchived: () => boolean;
+    isCurrent: () => boolean;
     modelSettingsAgentId?: string;
     refreshHistory?: () => void;
   },
@@ -47,31 +43,7 @@ export function bindChatPaneRunRecovery(
   const selected = () => selectedChatSessionRow(state);
   return createChatPaneRunRecoveryActions(state, {
     ...options,
-    isCurrent: () =>
-      options.isCurrentAgent() &&
-      !hasDirectSessionRun(state) &&
-      selected()?.sessionId === options.sessionId,
     latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected()),
-    readConfirmedModel: () =>
-      state.chatModelSwitchPromises[state.sessionKey] || options.cachedSessionStatePending()
-        ? undefined
-        : selected(),
-    canContinue: () => {
-      const row = selected();
-      return (
-        !options.isArchived() &&
-        row?.sharingRole !== "viewer" &&
-        !row?.sendDisabledReason &&
-        !row?.providerReview &&
-        context.placementStartup.get(state.sessionKey) === null &&
-        readSessionMethodAccess(context.gateway.snapshot, {
-          method: "chat.send",
-          requiredScope: "operator.write",
-          sessionScope: true,
-          session: row,
-        }).allowed
-      );
-    },
     runFailureModelsAction: modelSettingsAgentId
       ? (provider) =>
           readModelProviderSettingsAction(
@@ -161,7 +133,8 @@ export function createChatPaneRunRecoveryActions(
     options.cancelRetry?.();
     void state.handleSendChat(continuation, { recoveryRunId: runId });
   };
-  const canContinueProviderFailure = ({ runId, cause }: RunFailureNotice) => {
+  const canContinueProviderFailure = (notice: RunFailureNotice) => {
+    const { runId, cause } = notice;
     if (
       !ownsFailure(runId) ||
       options.canContinue?.() !== true ||
@@ -169,14 +142,14 @@ export function createChatPaneRunRecoveryActions(
     ) {
       return false;
     }
-    const rateLimited = cause.failoverReason === "rate_limit";
-    if (rateLimited) {
-      if (cause.rateLimitResetAt === undefined) {
-        return false;
-      }
-      if (cause.rateLimitResetAt <= Date.now()) {
-        return true;
-      }
+    if (cause.failoverReason === "billing") {
+      return canContinueBillingFailure(notice, options.readConfirmedModel?.());
+    }
+    if (cause.rateLimitResetAt === undefined) {
+      return false;
+    }
+    if (cause.rateLimitResetAt <= Date.now()) {
+      return true;
     }
     const route = options.readConfirmedModel?.();
     const model = route?.model?.trim().toLowerCase();
@@ -187,8 +160,7 @@ export function createChatPaneRunRecoveryActions(
     if (provider !== normalizeChatModelProviderId(cause.provider)) {
       return true;
     }
-    // Switching models under the same provider does not establish a different billing account.
-    return rateLimited && cause.model !== undefined && model !== cause.model.toLowerCase();
+    return cause.model !== undefined && model !== cause.model.toLowerCase();
   };
   return {
     providerFailureContinue:
