@@ -76,7 +76,11 @@ export function createSideForkBlockDelivery(
   const sendBlock = params.opts?.onBlockReply;
   let sentBlocks = 0;
   let blockFailed = false;
-  const runInput =
+  const runInput: {
+    onBlockReply?: (payload: { text?: string }) => Promise<void>;
+    blockReplyChunking?: NonNullable<SessionSideForkParams["blockReplyChunking"]>;
+    blockReplyBreak?: NonNullable<SessionSideForkParams["resolvedBlockStreamingBreak"]>;
+  } =
     sendBlock && params.blockReplyChunking
       ? {
           onBlockReply: async (payload: { text?: string }) => {
