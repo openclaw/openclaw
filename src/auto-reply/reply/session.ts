@@ -257,7 +257,40 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           };
         }
       },
-      run: async () => preparedOutcome ?? runLockedAttempt(candidate),
+      run: async () => {
+        if (preparedOutcome) {
+          return preparedOutcome;
+        }
+        const current = await runLockedAttempt();
+        if (
+          current.kind === "complete" ||
+          current.sessionId !== candidate.sessionId ||
+          current.lifecycleRevision !== candidate.lifecycleRevision
+        ) {
+          return current;
+        }
+        const cleanup = await prepareSessionResetCleanupGuard({
+          agentId: attemptContext.agentId,
+          sessionKey: current.sessionKey,
+          storePath: attemptContext.storePath,
+          expectedSession: current,
+          assertCurrent: () => params.signal?.throwIfAborted(),
+        });
+        try {
+          cleanup.assertCurrent();
+          await resetRegisteredAgentHarnessSessions({
+            agentId: attemptContext.agentId,
+            sessionId: current.sessionId,
+            sessionKey: current.sessionKey,
+            sessionFile: current.sessionKey,
+            reason: current.endReason,
+          });
+          cleanup.assertCurrent();
+          return await runLockedAttempt(current);
+        } finally {
+          cleanup.release();
+        }
+      },
     });
   }
   return rollover.result;
@@ -491,6 +524,7 @@ async function initSessionStateAttemptLocked(
       sessionKey,
       lifecycleRevision: previousSessionEntry.lifecycleRevision,
       resetTriggered,
+      endReason: previousSessionEndReason ?? "unknown",
       cyberAccessProgram: previousSessionEntry.cyberAccessProgram,
     };
   }
@@ -744,13 +778,6 @@ async function initSessionStateAttemptLocked(
         if (!previousSessionEntry || !currentEntry) {
           return;
         }
-        await resetRegisteredAgentHarnessSessions({
-          agentId,
-          sessionId: currentEntry.sessionId,
-          sessionKey,
-          sessionFile: sessionKey,
-          reason: previousSessionEndReason ?? "unknown",
-        });
         const memoryEvent = resetTriggered ? "command" : "session";
         const memoryAction = resetTriggered ? (previousSessionEndReason ?? "new") : "auto-reset";
         if (hasInternalHookListeners(memoryEvent, memoryAction)) {
