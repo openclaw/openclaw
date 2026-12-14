@@ -80,8 +80,6 @@ async function ciGatePassed(api, root, run) {
   ) {
     throw new Error("CI did not return the complete gate check list.");
   }
-  // A suite can contain checks from earlier attempts. The check locates the
-  // native Actions job; only that job establishes its attempt and verdict.
   const gates = [];
   for (const check of result.check_runs) {
     if (
