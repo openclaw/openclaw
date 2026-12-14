@@ -14,6 +14,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { root as openSafeRoot } from "../../infra/fs-safe.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
   assistantToolCall,
@@ -116,22 +117,24 @@ describe("sessions.files RPC handlers", () => {
     });
   }
 
-  it.each(["list", "get", "assets", "set", "reveal"] as const)(
-    "rejects device-folder %s without touching either host's files",
+  function mockDeviceFolderSession() {
+    const deviceRoot = outsideDirs.make("session-files-device-");
+    writeWorkspace("notes.txt", "GATEWAY");
+    fs.writeFileSync(path.join(deviceRoot, "notes.txt"), "DEVICE");
+    mockSession({
+      sessionId: "device-session",
+      deviceFolder: { deviceId: "paired-device", path: deviceRoot },
+      spawnedCwd: workspaceRoot,
+      spawnedWorkspaceDir: workspaceRoot,
+    });
+    return deviceRoot;
+  }
+
+  it.each(["set", "reveal"] as const)(
+    "refuses device-folder %s without touching either host's files",
     async (operation) => {
-      const deviceRoot = outsideDirs.make("session-files-device-");
-      writeWorkspace("notes.txt", "GATEWAY");
-      fs.writeFileSync(path.join(deviceRoot, "notes.txt"), "DEVICE");
-      mockSession({
-        sessionId: "device-session",
-        deviceFolder: { deviceId: "paired-device", path: deviceRoot },
-        spawnedCwd: workspaceRoot,
-        spawnedWorkspaceDir: workspaceRoot,
-      });
+      const deviceRoot = mockDeviceFolderSession();
       const request = {
-        list: { path: "notes.txt" },
-        get: { path: "notes.txt" },
-        assets: { path: "notes.txt", refs: [] },
         set: { path: "notes.txt", content: "WRONG HOST", expectedHash: hashContent("GATEWAY") },
         reveal: {},
       }[operation];
@@ -139,6 +142,21 @@ describe("sessions.files RPC handlers", () => {
       expect(error.details).toMatchObject({ type: "device_folder_files_unavailable" });
       expect(readWorkspace("notes.txt")).toBe("GATEWAY");
       expect(fs.readFileSync(path.join(deviceRoot, "notes.txt"), "utf8")).toBe("DEVICE");
+    },
+  );
+
+  it.each(["list", "get", "assets"] as const)(
+    "reads device-folder %s only on the device, never the Gateway copy",
+    async (operation) => {
+      mockDeviceFolderSession();
+      const request = {
+        list: { path: "notes.txt" },
+        get: { path: "notes.txt" },
+        assets: { path: "notes.txt", refs: [] },
+      }[operation];
+      // No device runs this session here, so the read fails instead of falling back.
+      await expect(files.request(operation, request)).rejects.toThrow("offline");
+      expect(readWorkspace("notes.txt")).toBe("GATEWAY");
     },
   );
 
@@ -636,6 +654,59 @@ describe("sessions.files RPC handlers", () => {
     const bytes = fs.readFileSync(path.join(workspaceRoot, "bom.ts"));
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(bytes.toString("utf8")).toBe(next);
+  });
+
+  it("keeps a missing home reference missing when a literal ~ folder has the same path", async () => {
+    const project = path.basename(workspaceRoot);
+    writeWorkspaceFile(workspaceRoot, `~/${project}/report.txt`, "literal\n");
+    await withEnvAsync(
+      { HOME: path.dirname(workspaceRoot), OPENCLAW_HOME: path.dirname(workspaceRoot) },
+      async () => {
+        expect(await errorType("get", `~/${project}/report.txt`)).toBe("session_file_not_found");
+        expect((await files.ok("get", `./~/${project}/report.txt`)).file.content).toBe("literal\n");
+        writeWorkspaceFile(workspaceRoot, "report.txt", "home\n");
+        expect((await files.ok("get", `~/${project}/report.txt`)).file.content).toBe("home\n");
+      },
+    );
+  });
+
+  it("reads a home document's assets from home, and a literal ~ document's beside it", async () => {
+    const project = path.basename(workspaceRoot);
+    const html = '<link rel="stylesheet" href="style.css">';
+    writeWorkspaceFile(workspaceRoot, "docs/index.html", html);
+    writeWorkspaceFile(workspaceRoot, "docs/style.css", "home\n");
+    writeWorkspaceFile(workspaceRoot, `~/${project}/docs/index.html`, html);
+    writeWorkspaceFile(workspaceRoot, `~/${project}/docs/style.css`, "literal\n");
+    await withEnvAsync(
+      { HOME: path.dirname(workspaceRoot), OPENCLAW_HOME: path.dirname(workspaceRoot) },
+      async () => {
+        const css = async (document: string) =>
+          (await files.ok("assets", { path: document, refs: ["style.css"] })).assets.map(
+            (asset: { content: string }) => Buffer.from(asset.content, "base64").toString(),
+          );
+        expect(await css(`~/${project}/docs/index.html`)).toEqual(["home\n"]);
+        expect(await css(`./~/${project}/docs/index.html`)).toEqual(["literal\n"]);
+      },
+    );
+  });
+
+  it("saves a literal ~ folder file without writing its home sibling", async () => {
+    writeWorkspaceFile(workspaceRoot, "report.txt", "same\n");
+    writeWorkspaceFile(workspaceRoot, "~/report.txt", "same\n");
+    await withEnvAsync({ HOME: workspaceRoot, OPENCLAW_HOME: workspaceRoot }, async () => {
+      const preview = await files.ok("get", "./~/report.txt");
+      expect(preview.file.workspacePath).toBe("./~/report.txt");
+
+      const saved = await files.ok("set", {
+        path: preview.file.workspacePath,
+        content: "edited\n",
+        expectedHash: preview.file.hash,
+      });
+
+      expect(saved.file.workspacePath).toBe("./~/report.txt");
+    });
+    expect(fs.readFileSync(path.join(workspaceRoot, "~", "report.txt"), "utf8")).toBe("edited\n");
+    expect(fs.readFileSync(path.join(workspaceRoot, "report.txt"), "utf8")).toBe("same\n");
   });
 
   it.each([
