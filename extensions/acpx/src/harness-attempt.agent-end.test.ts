@@ -2515,12 +2515,14 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     }) as unknown as AgentMessage;
 
   it.each([
-    ["fitting", 0],
-    ["cut", 3],
-    ["no-seed", -1],
+    ["full suffix with ordinary history", "full"],
+    ["notice before the full work suffix", "notice-work"],
+    ["notice only", "notice-only"],
+    ["notice, summary and partial work suffix", "summary-partial"],
+    ["no seed", "none"],
   ] as const)(
     "keeps settled-tools fallback work once after the admitted task (%s)",
-    async (_label, cut) => {
+    async (_label, shape) => {
       const same = toolResult("call-same", "SAME-RESULT");
       const old: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
       const admitted = {
@@ -2536,14 +2538,27 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
         timestamp: 3,
       } as unknown as AgentMessage;
       const post = toolResult("call-post", `POST-WORK ${"p".repeat(3_000)}`);
+      const notice: AgentMessage = { role: "user", content: "HOST-NOTICE", timestamp: 0 };
+      const summary = {
+        role: "compactionSummary",
+        summary: "SUMMARY-TEXT",
+        tokensBefore: 10,
+        timestamp: 0,
+      } as unknown as AgentMessage;
       const transcript = [old, same, admitted, postCall, post, same];
-      const input = retryWith(transcript, [], [], true, cut >= 0);
+      const hostSeed = {
+        full: [old, same, postCall, post, same],
+        "notice-work": [notice, postCall, post, same],
+        "notice-only": [notice],
+        "summary-partial": [notice, summary, post, same],
+        none: [],
+      }[shape].map((message) => structuredClone(message));
+      const input = retryWith(transcript, [], [], true, shape !== "none");
       delete input.continuation;
-      const hostSeed = [old, same, postCall, post, same].map((message) => structuredClone(message));
-      if (cut >= 0) {
+      if (shape !== "none") {
         input.hostCapabilities = {
           ...input.hostCapabilities,
-          prepareBoundedSeed: async () => hostSeed.slice(cut),
+          prepareBoundedSeed: async () => hostSeed,
         };
       }
       await runAttempt(input);
@@ -2552,8 +2567,14 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       expect(text).toContain(`POST-WORK ${"p".repeat(3_000)}`);
       expect(text.split("ADMITTED-ASK")).toHaveLength(2);
       expect(text.indexOf("ADMITTED-ASK")).toBeLessThan(text.indexOf("POST-WORK"));
-      expect(text.split("SAME-RESULT")).toHaveLength(cut === 3 ? 2 : 3);
-      expect(text.split("OLD-HISTORY")).toHaveLength(cut === 3 ? 1 : 2);
+      const ordinary = shape === "full" || shape === "none";
+      expect(text.split("SAME-RESULT")).toHaveLength(ordinary ? 3 : 2);
+      expect(text.split("OLD-HISTORY")).toHaveLength(ordinary ? 2 : 1);
+      expect(text.split("HOST-NOTICE")).toHaveLength(ordinary ? 1 : 2);
+      expect(text.split("SUMMARY-TEXT")).toHaveLength(shape === "summary-partial" ? 2 : 1);
+      if (!ordinary) {
+        expect(text.indexOf("HOST-NOTICE")).toBeLessThan(text.indexOf("ADMITTED-ASK"));
+      }
       expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
     },
   );

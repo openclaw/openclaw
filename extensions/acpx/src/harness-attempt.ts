@@ -791,21 +791,15 @@ export async function runAcpHarnessAttempt(params: {
           );
     const seededHistory = seeded?.slice(0, seeded.length - handoffCount);
     const seededAdmitted = seededHistory?.findIndex(isAdmittedUser) ?? -1;
-    const seededWork =
-      seededHistory && !handoffPresent && seededAdmitted < 0
-        ? Math.min(persistedWork.length, seededHistory.length)
-        : 0;
-    if (
-      seededWork &&
-      seededHistory
-        ?.slice(seededHistory.length - seededWork)
-        .some(
-          (message, index) =>
-            JSON.stringify(message) !==
-            JSON.stringify(persistedWork[persistedWork.length - seededWork + index]),
-        )
-    ) {
-      throw new Error("ACP seed did not return the active turn context");
+    let seededWork = 0;
+    if (seededHistory && !handoffPresent && seededAdmitted < 0) {
+      while (
+        seededWork < Math.min(persistedWork.length, seededHistory.length) &&
+        JSON.stringify(seededHistory[seededHistory.length - 1 - seededWork]) ===
+          JSON.stringify(persistedWork[persistedWork.length - 1 - seededWork])
+      ) {
+        seededWork += 1;
+      }
     }
     const replaySource = seededHistory
       ? seededAdmitted < 0
