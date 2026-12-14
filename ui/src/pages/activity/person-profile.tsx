@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, For, Loading, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Loading, onCleanup, Show } from "solid-js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
@@ -23,7 +24,7 @@ import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
-import { requestSessionUsage } from "../../lib/sessions/usage.ts";
+import { buildSessionUsageDateParams, requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { accessPageHref } from "../access/access-location.ts";
 import { roleName } from "../access/people-format.ts";
 import {
@@ -518,22 +519,42 @@ export function PersonUsageBlock(props: {
     if (!initialClient || !id) {
       return undefined;
     }
-    const read = (creatorKey?: string) =>
-      requestSessionUsage(
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
+    try {
+      const creatorKey = JSON.stringify(["profile", id]);
+      const startDate = reportDates[0]!;
+      const endDate = reportDates.at(-1)!;
+      const result = await initialClient.request<ActivityUsageResult>("sessions.usage", {
+        projection: "activity",
+        creatorKey,
+        agentScope: "all",
+        groupBy: "instance",
+        startDate,
+        endDate,
+        ...buildSessionUsageDateParams("local"),
+      });
+      if (!active) {
+        return undefined;
+      }
+      const usage = findPersonUsage(result, id, reportDates);
+      if (usage) {
+        return usage;
+      }
+      const retry = await requestSessionUsage(
         initialClient,
         {
-          startDate: reportDates[0]!,
-          endDate: reportDates.at(-1)!,
+          startDate,
+          endDate,
           scope: "instance",
           timeZone: "local",
           creatorKey,
         },
         { projection: "overview", limit: 1 },
       );
-    try {
-      const result = await read();
-      const usage = findPersonUsage(result, id, reportDates);
-      return usage ?? findPersonUsage(await read(JSON.stringify(["profile", id])), id, reportDates);
+      return findPersonUsage(retry, id, reportDates);
     } catch {
       return null;
     }
