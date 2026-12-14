@@ -901,6 +901,7 @@ CREATE TABLE "subagent_runs" (
   "controller_store_path" text COLLATE "C",
   "requester_session_key" text COLLATE "C" NOT NULL,
   "requester_store_path" text COLLATE "C",
+  "maintenance_protected" bigint,
   "created_at" bigint NOT NULL,
   "payload_json" text COLLATE "C" NOT NULL DEFAULT '{}',
   PRIMARY KEY ("run_id")
@@ -1521,6 +1522,8 @@ CREATE INDEX "idx_state_leases_owner" ON "state_leases" (("owner") ASC);
 CREATE INDEX "idx_subagent_runs_child_session_key" ON "subagent_runs" (("child_session_key") ASC, ("created_at") DESC, ("run_id") ASC);
 
 CREATE INDEX "idx_subagent_runs_controller_session_key" ON "subagent_runs" (("controller_session_key") ASC NULLS FIRST, ("created_at") DESC, ("run_id") ASC);
+
+CREATE INDEX "idx_subagent_runs_maintenance_protected" ON "subagent_runs" (("created_at") ASC, ("run_id") ASC) WHERE "maintenance_protected" IS NULL OR ("maintenance_protected" != 0);
 
 CREATE INDEX "idx_subagent_runs_requester_session_key" ON "subagent_runs" (("requester_session_key") ASC, ("created_at") DESC, ("run_id") ASC);
 

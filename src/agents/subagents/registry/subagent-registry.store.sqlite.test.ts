@@ -27,6 +27,7 @@ import {
 } from "./subagent-registry.store.released-reader.test-support.js";
 import {
   readSubagentRun,
+  loadSubagentMaintenanceRunsInDatabase,
   loadSubagentRunsForChildSessionFromSqlite,
   loadSubagentSessionListRunsFromSqlite,
   loadSubagentRunsForSessionsInDatabase,
@@ -794,5 +795,99 @@ describe("subagent registry sqlite store", () => {
         plan.includes("SEARCH subagent_runs USING INDEX idx_subagent_runs_child_session_key"),
       ),
     ).toBe(true);
+  });
+
+  it("uses the maintenance_protected partial index while preserving legacy NULL rows", () => {
+    const activeRun = createRun({
+      runId: "active-run",
+      createdAt: 100,
+    });
+    const completedRun = createRun({
+      runId: "completed-run",
+      createdAt: 110,
+      cleanupCompletedAt: 160,
+      execution: {
+        status: "terminal",
+        startedAt: 110,
+        endedAt: 150,
+        outcome: { status: "ok" },
+      },
+      delivery: { status: "delivered" },
+    });
+    const legacyNullRun = createRun({
+      runId: "legacy-null-run",
+      createdAt: 120,
+    });
+    saveRuns(activeRun, completedRun, legacyNullRun);
+
+    const database = openOpenClawStateDatabase();
+    const flags = database.db
+      .prepare("SELECT run_id, maintenance_protected FROM subagent_runs ORDER BY run_id ASC")
+      .all() as Array<{ run_id: string; maintenance_protected: number | null }>;
+    expect(flags).toEqual([
+      { run_id: "active-run", maintenance_protected: 1 },
+      { run_id: "completed-run", maintenance_protected: 0 },
+      { run_id: "legacy-null-run", maintenance_protected: 1 },
+    ]);
+
+    database.db
+      .prepare("UPDATE subagent_runs SET maintenance_protected = NULL WHERE run_id = ?")
+      .run("legacy-null-run");
+
+    const observed: Array<{ sql: string; params: SQLInputValue[] }> = [];
+    const prototype = requireNodeSqlite().StatementSync.prototype;
+    const observers = (["get", "all", "iterate"] as const).map((method) => {
+      const original = prototype[method];
+      return vi.spyOn(prototype, method).mockImplementation(
+        new Proxy(original, {
+          apply(target, receiver: StatementSync, params: SQLInputValue[]) {
+            if (/from\s+"?subagent_runs"?/i.test(receiver.sourceSQL)) {
+              observed.push({ sql: receiver.sourceSQL, params: [...params] });
+            }
+            return Reflect.apply(target, receiver, params);
+          },
+        }),
+      );
+    });
+    let maintenanceRuns: ReturnType<typeof loadSubagentMaintenanceRunsInDatabase>;
+    try {
+      maintenanceRuns = loadSubagentMaintenanceRunsInDatabase(database);
+    } finally {
+      observers.forEach((observer) => observer.mockRestore());
+    }
+
+    expect([...maintenanceRuns.keys()]).toEqual(["active-run", "legacy-null-run"]);
+    expect(observed).toHaveLength(1);
+    const plan = (
+      database.db
+        .prepare(`EXPLAIN QUERY PLAN ${observed[0].sql}`)
+        .all(...observed[0].params) as Array<{ detail?: unknown }>
+    )
+      .map((row) =>
+        typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail ?? ""),
+      )
+      .join("\n");
+    expect(plan).toContain("USING INDEX idx_subagent_runs_maintenance_protected");
+    expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    saveRuns({
+      ...activeRun,
+      cleanupCompletedAt: 200,
+      execution: {
+        status: "terminal",
+        startedAt: 100,
+        endedAt: 190,
+        outcome: { status: "ok" },
+      },
+      delivery: { status: "delivered" },
+    });
+    expect(
+      database.db
+        .prepare("SELECT maintenance_protected FROM subagent_runs WHERE run_id = ?")
+        .get("active-run"),
+    ).toEqual({ maintenance_protected: 0 });
+    expect([...loadSubagentMaintenanceRunsInDatabase(database).keys()]).toEqual([
+      "legacy-null-run",
+    ]);
   });
 });

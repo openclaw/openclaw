@@ -68,6 +68,7 @@ const CLAW_READONLY_OPTIONAL_STATE_INDEXES = [
   "idx_meeting_transcript_utterances_id",
   "idx_operator_approvals_source_run_resolved",
   "idx_worker_session_placements_environment",
+  "idx_subagent_runs_maintenance_protected",
 ] as const;
 let openClawStateCanonicalNamedIndexSet: ReadonlySet<string> | undefined;
 

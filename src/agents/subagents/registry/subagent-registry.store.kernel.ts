@@ -8,7 +8,7 @@ import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-con
 import { ensureColumn, readTableColumns } from "../../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
-import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
+import type { SubagentRunSqliteWriteRow } from "./subagent-registry.store.row.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
@@ -24,9 +24,17 @@ export function hasParentStoreColumns(db: EngineConnection): boolean {
   return columns.has("requester_store_path") && columns.has("controller_store_path");
 }
 
+export function hasMaintenanceProtectedColumn(db: EngineConnection): boolean {
+  const schema = getPostgresPhysicalFacts(db) ?? getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("Subagent rows require admitted schema facts");
+  }
+  return readTableColumns(db, "subagent_runs").has("maintenance_protected");
+}
+
 export function writeSubagentRunValuesInDatabase(
   database: OpenClawStateDatabase,
-  values: readonly SubagentRunSqliteRow[],
+  values: readonly SubagentRunSqliteWriteRow[],
   deleteRunIds: readonly string[],
   removal?: { reason: string; terminalRows?: ReadonlyMap<string, SubagentRunRecord> },
 ): void {
@@ -36,12 +44,19 @@ export function writeSubagentRunValuesInDatabase(
     ensureColumn(db, "subagent_runs", "requester_store_path TEXT");
     ensureColumn(db, "subagent_runs", "controller_store_path TEXT");
   }
+  if (values.length > 0 && !hasMaintenanceProtectedColumn(db)) {
+    ensureColumn(db, "subagent_runs", "maintenance_protected INTEGER");
+  }
   for (let offset = 0; offset < values.length; offset += MAX_SUBAGENT_UPSERT_ROWS) {
+    const batch = values.slice(offset, offset + MAX_SUBAGENT_UPSERT_ROWS).map((row) => ({
+      ...row,
+      maintenance_protected: row.maintenance_protected ?? null,
+    }));
     executeSqliteQuerySync(
       db,
       stateDb
         .insertInto("subagent_runs")
-        .values(values.slice(offset, offset + MAX_SUBAGENT_UPSERT_ROWS))
+        .values(batch)
         .onConflict((conflict) =>
           conflict.column("run_id").doUpdateSet((eb) => ({
             child_session_key: eb.ref("excluded.child_session_key"),
@@ -49,6 +64,7 @@ export function writeSubagentRunValuesInDatabase(
             requester_session_key: eb.ref("excluded.requester_session_key"),
             requester_store_path: eb.ref("excluded.requester_store_path"),
             controller_store_path: eb.ref("excluded.controller_store_path"),
+            maintenance_protected: eb.ref("excluded.maintenance_protected"),
             created_at: eb.ref("excluded.created_at"),
             payload_json: eb.ref("excluded.payload_json"),
           })),
