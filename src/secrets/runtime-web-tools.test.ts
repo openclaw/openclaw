@@ -491,8 +491,12 @@ describe("runtime web tools resolution", () => {
         ?.webSearch?.apiKey,
     ).toBe("exa-test-key");
     expect(fallbackSearch).toHaveBeenCalledTimes(1);
-    expect(fallbackSearch.mock.calls[0]?.[0]).toMatchObject({ onlyPluginIds: ["exa"] });
-    expect(fallbackSearch.mock.calls[0]?.[0]).not.toHaveProperty("origin");
+    expect(fallbackSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: ["exa"] }),
+    );
+    expect(fallbackSearch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ origin: expect.anything() }),
+    );
   });
 
   it("does not reuse a web credential after its plugin routing config changes", async () => {
