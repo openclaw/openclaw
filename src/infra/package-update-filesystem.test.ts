@@ -549,7 +549,7 @@ it("does not compensate a root rename after its original owner refused once", as
 });
 
 function restoreRenameRetryHarness() {
-  const wait = vi.fn(async () => {});
+  const wait = vi.fn<(ms: number) => Promise<void>>(async () => {});
   vi.spyOn(retry, "retryAsync").mockImplementation((fn, options) =>
     runRetry(fn, { ...(typeof options === "object" ? options : {}), sleep: wait }),
   );
