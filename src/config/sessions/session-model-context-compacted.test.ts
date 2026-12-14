@@ -12,7 +12,11 @@ import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-op
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
-import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
+import {
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptContextSeed,
+  readSessionTranscriptModelContext,
+} from "./session-accessor.sqlite-model-context.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
@@ -374,4 +378,105 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
       outputs.push(events.map((event) => event.id).join(","));
     }
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
+  }));
+
+it("skips compacted history for messages and admitted-key seed reads while preserving unbounded model context", () =>
+  withOpenClawTestState({ label: "compacted-unbounded-readers" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "unbounded-compacted",
+      sessionKey: "agent:main:unbounded-compacted",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          for (let turn = 0; turn < 80; turn++) {
+            add(`user-${turn}`, {
+              type: "message",
+              message: {
+                role: "user",
+                content: `Question ${turn}`,
+                idempotencyKey: `key-${turn}`,
+                timestamp: turn,
+              },
+            });
+            add(`assistant-${turn}`, {
+              type: "message",
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: [{ type: "text", text: `Answer ${turn}` }],
+                timestamp: turn,
+              },
+            });
+          }
+          add("compaction", {
+            type: "compaction",
+            summary: "Compacted earlier turns",
+            firstKeptEntryId: "user-79",
+            tokensBefore: 1000,
+          });
+          add("user-admitted", {
+            type: "message",
+            message: {
+              role: "user",
+              content: "Current turn",
+              idempotencyKey: "admitted-current",
+              timestamp: 80,
+            },
+          });
+          add("assistant-tail", {
+            type: "message",
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: [{ type: "text", text: "Tail reply" }],
+              timestamp: 81,
+            },
+          });
+        },
+      },
+    ]);
+    const seedRequest = {
+      maxBytes: 64 * 1024,
+      tokenBudget: 8000,
+      admittedKey: "admitted-current",
+      beforeAdmittedUser: true,
+    };
+    const [unbounded, messages, seed] = await readWorker({
+      scope,
+      requests: [
+        { mode: "model-context" },
+        { mode: "messages" },
+        { mode: "seed", seed: seedRequest },
+      ],
+    });
+    expect(unbounded!.json).toBe(JSON.stringify(readSessionTranscriptModelContext(scope)));
+    expect(messages!.json).toBe(
+      JSON.stringify(
+        readSessionTranscriptContextMessages(scope, (items, hdr, version) => ({
+          messages: [...items],
+          header: hdr,
+          version,
+        })),
+      ),
+    );
+    expect(seed!.json).toBe(JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest)));
+    expect(unbounded!.navigationRows).toBeGreaterThan(150);
+    expect(messages!.navigationRows).toBeLessThan(20);
+    expect(seed!.navigationRows).toBeLessThan(20);
+    expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
+    expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));

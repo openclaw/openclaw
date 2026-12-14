@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
@@ -186,6 +187,7 @@ export type SessionForkRequest = {
   pin?: SessionForkPin;
   ownOutputLimit: boolean;
   cachePrewarm?: true;
+  sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
 };
 
