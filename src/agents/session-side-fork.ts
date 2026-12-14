@@ -544,6 +544,10 @@ export async function runSessionSideFork(
           provider: runtimeModel.provider,
           model: runtimeModel.id,
         });
+        const forkResult = handledByFork ? await forkResultPromise : undefined;
+        if (forkResult) {
+          return forkResult;
+        }
         const text = result.text.trim();
         if (!text) {
           throw new Error(SIDE_FORK_EMPTY_ANSWER);
