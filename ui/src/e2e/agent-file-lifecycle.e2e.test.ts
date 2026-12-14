@@ -171,7 +171,7 @@ suite.define(() => {
     );
   });
 
-  it("allows another review after a file conflict but not for unreadable scripts", async () => {
+  it("retries script reviews after conflicts and temporary failures", async () => {
     await withFilePage(
       "# Research brief",
       async ({ page, gateway }) => {
@@ -184,6 +184,13 @@ suite.define(() => {
         });
         await review.click();
         await page.getByText(/needs a folder at “scripts”/).waitFor();
+        await gateway.setMethodResponse("templates.scripts.review", {
+          __mockError: { code: "UNAVAILABLE", message: "Try again." },
+        });
+        await review.click();
+        const alert = page.getByRole("alert").filter({ hasText: "Couldn’t open this script" });
+        await alert.waitFor();
+        expect(await alert.textContent()).toContain("Review script");
         await gateway.setMethodResponse("templates.scripts.review", {
           content: "print(1)",
           enabled: false,
