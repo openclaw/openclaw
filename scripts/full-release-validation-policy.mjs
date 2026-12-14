@@ -1635,7 +1635,7 @@ function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
       toolingSha: retained?.workflow.sha ?? request.toolingSha,
     };
     const mismatch = plan.publicationArtifactSource
-      ? retainedCandidateArtifactMismatch(candidate.request, producerRequest, true)
+      ? retainedCandidateArtifactMismatch(candidate.request, producerRequest)
       : undefined;
     if (mismatch) {
       throw new Error("Selected publication artifact source: " + mismatch);

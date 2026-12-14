@@ -231,7 +231,8 @@ new request is admitted:
   Without this input, a fresh request resolves the current baseline policy.
 - `-f publication_artifact_source_json='{"runId":"<original-parent>","runAttempt":1}'`
   selects original publication artifacts independently of the parent verdict.
-  It requires candidate admission, `rerun_group=all`, and `reuse_evidence=true`.
+  It requires current admission and qualification tooling, candidate admission,
+  `rerun_group=all`, and `reuse_evidence=true`.
   The original source admission, sealed candidate, producer receipts, and exact
   package digest must agree. Missing or changed evidence fails closed instead
   of rebuilding different bytes. Cross-Q selection retains the original tooling identity; workload evidence

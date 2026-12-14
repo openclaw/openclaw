@@ -489,11 +489,10 @@ export async function selectPublicationArtifactSource(selectionInput, env, provi
     (source.targetContextRef !== current.targetContextRef
       ? releaseFieldMismatch("targetContextRef", source.targetContextRef, current.targetContextRef)
       : publicationSelectionMismatch(source.publicationSelection, current.publicationSelection)) ??
-    retainedCandidateArtifactMismatch(
-      candidate.request,
-      { ...request, toolingSha: source.workflow.sha },
-      true,
-    );
+    retainedCandidateArtifactMismatch(candidate.request, {
+      ...request,
+      toolingSha: source.workflow.sha,
+    });
   requireValue(!mismatch, "Selected publication artifact source: " + mismatch);
   await verifySealedFullReleaseCandidate({
     binding: candidate,

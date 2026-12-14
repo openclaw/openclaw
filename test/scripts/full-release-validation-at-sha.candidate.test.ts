@@ -63,8 +63,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     { dryRun: false, preview: "miss" },
     { dryRun: true, preview: "miss" },
     { dryRun: true, preview: "changed baseline" },
-    { dryRun: true, preview: "old Q, changed baseline" },
-    { dryRun: true, preview: "old Q, exact baseline" },
     { dryRun: true, preview: "expired image" },
     { dryRun: true, preview: "missing evidence" },
     { dryRun: true, preview: "unavailable" },
@@ -76,8 +74,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     const aggregatePreview = {
       miss: undefined,
       "changed baseline": undefined,
-      "old Q, changed baseline": undefined,
-      "old Q, exact baseline": undefined,
       "expired image": undefined,
       "missing evidence": undefined,
       unavailable: null,
@@ -91,27 +87,14 @@ describe("candidate-owned full release dispatch entry point", () => {
     }[preview];
     const publicationSelection = publicationSelectionFixture();
     const priorQ = "b".repeat(40);
-    const changedBaseline = [
-      "changed baseline",
-      "old Q, changed baseline",
-      "expired image",
-      "missing evidence",
-    ].includes(preview);
-    const oldQualificationReader = preview.startsWith("old Q,");
-    const policyPath = "scripts/full-release-validation-policy.mjs";
+    const changedBaseline = ["changed baseline", "expired image", "missing evidence"].includes(
+      preview,
+    );
     const staleParent = preview === "expired image" || preview === "missing evidence";
     const f = createDispatchFixture({
       candidateOwned: true,
       ghRoute: "path",
       aggregatePreview,
-      targetSource: oldQualificationReader
-        ? {
-            [policyPath]: readFileSync(policyPath, "utf8").replace(
-              "retainedCandidateArtifactMismatch(candidate.request, producerRequest, true)",
-              '(JSON.stringify(candidate.request) === JSON.stringify(producerRequest) ? undefined : "baseline differs")',
-            ),
-          }
-        : undefined,
       publicationParents: (targetSha) =>
         [
           59,
@@ -182,7 +165,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       expect(result.stderr).toContain("Skipping unavailable publication artifact source 54");
       expect(result.stdout).not.toContain("actions/runs/54 (attempt 3)");
     }
-    if (preview === "missing evidence" || preview === "old Q, changed baseline") {
+    if (preview === "missing evidence") {
       expect(result.stdout).not.toContain("Pinned publication artifacts");
       expect(dispatches(f)).toEqual([]);
       expect(f.refs()).toEqual([]);
@@ -256,48 +239,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     ).toBe(!optOut);
     expect(dispatches(f)).toEqual([]);
   });
-
-  it.each([false, true])(
-    "protects frozen Q without the artifact lane key (explicit: %s)",
-    (explicit) => {
-      const laneInputsPath = "scripts/lib/full-release-publication-inputs.mjs";
-      const f = createDispatchFixture({
-        candidateOwned: true,
-        targetSource: {
-          [laneInputsPath]: readFileSync(laneInputsPath, "utf8").replace(
-            '      "publication_artifact_source_json",\n',
-            "",
-          ),
-        },
-      });
-      const result = f.run([
-        "-f",
-        "validation_purpose=publish",
-        "-f",
-        "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
-        ...(explicit
-          ? ["--dry-run", "-f", 'publication_artifact_source_json={"runId":"51","runAttempt":1}']
-          : []),
-      ]);
-      const unsupported =
-        "Tooling SHA " + f.targetSha + " does not support publication_artifact_source_json";
-      if (explicit) {
-        expectDispatchFailure(result, unsupported);
-        expect(dispatches(f)).toEqual([]);
-        expect(f.refs()).toEqual([]);
-      } else {
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stderr).toContain(unsupported);
-        expect(dispatches(f)).toEqual([P, Q]);
-        const envelope = JSON.parse(f.readPayload().body.inputs.trusted_workflow_json!);
-        expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
-        expect(f.readPayload().body.inputs.reuse_evidence).toBe("true");
-      }
-      expect(
-        f.calls().some((args) => ghApiEndpoint(args) === Q.replace("/dispatches", "/runs")),
-      ).toBe(false);
-    },
-  );
 
   it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
     const f = createDispatchFixture({

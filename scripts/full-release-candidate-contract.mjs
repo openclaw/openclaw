@@ -349,18 +349,11 @@ function baselinePreparationRecipes(request) {
     );
 }
 
-export function retainedCandidateArtifactMismatch(
-  recorded,
-  requested,
-  allowValidationBaselineChange,
-) {
+export function retainedCandidateArtifactMismatch(recorded, requested) {
   const retained = validateRecordedFullReleaseCandidateRequest(recorded);
   const current = validateRecordedFullReleaseCandidateRequest(requested);
   for (const field of Object.keys(current)) {
-    if (
-      allowValidationBaselineChange &&
-      (field === "upgradeBaseline" || field === "upgradeSurvivorBaselines")
-    ) {
+    if (field === "upgradeBaseline" || field === "upgradeSurvivorBaselines") {
       continue;
     }
     if (!isDeepStrictEqual(retained[field], current[field])) {
@@ -368,7 +361,6 @@ export function retainedCandidateArtifactMismatch(
     }
   }
   if (
-    allowValidationBaselineChange &&
     !isDeepStrictEqual(retained.upgradeSurvivorBaselines, current.upgradeSurvivorBaselines) &&
     !isDeepStrictEqual(baselinePreparationRecipes(retained), baselinePreparationRecipes(current))
   ) {

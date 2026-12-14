@@ -1262,45 +1262,10 @@ function resolveDispatchSelection(workflowSha: string, overrides: Record<string,
   };
 }
 
-function supportsPublicationArtifactSource(workflowSha: string) {
-  const result = runStatus(
-    "git",
-    ["show", `${workflowSha}:scripts/lib/full-release-publication-inputs.mjs`],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  // The generic lane-input contract predates this key. Inspect the frozen Q
-  // normalizer's allowlist, not another reference to the key or local tooling.
-  const keys = stringValue(result.stdout).match(
-    /^export function normalizePublicationLaneInputs\(value\)\s*\{\s*object\(\s*value,\s*\[([^\]]*)\],\s*["']source-admission lane inputs["']/mu,
-  )?.[1];
-  return (
-    result.status === 0 &&
-    /(?:^|,)\s*["']publication_artifact_source_json["']\s*(?:,|$)/u.test(keys ?? "")
-  );
-}
-
-function supportsRetainedCandidateBaselineChange(workflowSha: string) {
-  return (
-    runStatus(
-      "git",
-      [
-        "grep",
-        "-Fq",
-        "retainedCandidateArtifactMismatch(",
-        workflowSha,
-        "--",
-        "scripts/full-release-validation-policy.mjs",
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    ).status === 0
-  );
-}
-
 async function findPublicationArtifactSource(
   request: FullReleaseCandidateRequest,
   targetContextRef: string,
   publicationSelection: PublicationSelection,
-  allowValidationBaselineChange: boolean,
 ) {
   const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
   const { witnessedRun } = await import("./lib/full-release-publication-artifacts.mjs");
@@ -1375,11 +1340,10 @@ async function findPublicationArtifactSource(
       (source.targetContextRef !== targetContextRef
         ? releaseFieldMismatch("targetContextRef", source.targetContextRef, targetContextRef)
         : publicationSelectionMismatch(source.publicationSelection, publicationSelection)) ??
-      retainedCandidateArtifactMismatch(
-        candidate.request,
-        { ...request, toolingSha: candidate.request.toolingSha },
-        allowValidationBaselineChange,
-      );
+      retainedCandidateArtifactMismatch(candidate.request, {
+        ...request,
+        toolingSha: candidate.request.toolingSha,
+      });
     if (mismatch) {
       console.warn(`Skipping publication artifact source ${runId}: ${mismatch}`);
       continue;
@@ -2634,7 +2598,7 @@ async function main() {
     ? resolveSha(args.workflowSha || targetSha)
     : resolveTrustedWorkflowSha(args.workflowSha, args.trustedWorkflowRef);
   const trustedWorkflowHarness = assertTrustedWorkflowHarness(workflowSha);
-  let discoverPublicationArtifacts =
+  const discoverPublicationArtifacts =
     candidateOwned &&
     publicationIntent.publicationSelection !== null &&
     trustedWorkflowHarness.contract !== "1" &&
@@ -2647,20 +2611,6 @@ async function main() {
       workflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
       "Candidate lacks the frozen qualification admission contract; deliberately backport it, never fall back to main",
     );
-    const explicitSource = Boolean(args.inputs.publication_artifact_source_json);
-    if (
-      (explicitSource || discoverPublicationArtifacts) &&
-      (workflow?.env?.FULL_RELEASE_LANE_INPUTS_CONTRACT !== "1" ||
-        !supportsPublicationArtifactSource(workflowSha))
-    ) {
-      const reason = `Tooling SHA ${workflowSha} does not support publication_artifact_source_json`;
-      requireDispatch(
-        !explicitSource,
-        reason + "; remove the explicit pin or select compatible frozen tooling.",
-      );
-      console.warn(reason + "; skipping automatic artifact pinning.");
-      discoverPublicationArtifacts = false;
-    }
   }
   const admissionWorkflowSha = candidateOwned
     ? resolveTrustedWorkflowSha(args.admissionWorkflowSha, args.admissionWorkflowRef)
@@ -2808,11 +2758,6 @@ async function main() {
         }),
         targetContextRef,
         publicationIntent.publicationSelection,
-        Boolean(
-          admissionWorkflowSha &&
-          supportsRetainedCandidateBaselineChange(admissionWorkflowSha) &&
-          supportsRetainedCandidateBaselineChange(workflowSha),
-        ),
       );
       if (source) {
         aggregatePreview = preview(!args.dryRun) ?? null;

@@ -3047,15 +3047,6 @@ jobs:
           path: ${{ runner.temp }}/full-release-validation
           if-no-files-found: error
 
-      - name: Upload legacy release validation manifest alias
-        if: ${{ success() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: full-release-validation-${{ github.run_id }}
-          path: ${{ runner.temp }}/full-release-validation
-          if-no-files-found: error
-          overwrite: true
-
       # Retaining truthful evidence does not satisfy normal release validation.
       - name: Verify exact release state artifacts
         env:

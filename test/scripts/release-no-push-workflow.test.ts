@@ -1317,15 +1317,14 @@ describe("release validation no-push transport", () => {
     expect(dispatch.run).toContain("https://api.github.com/repos/openclaw/releases/dispatches");
   });
 
-  it("publishes an attempt-qualified canonical manifest plus a temporary legacy alias", () => {
+  it("uploads only the attempt-qualified validation manifest", () => {
     const summary = job(readWorkflow(FULL_RELEASE), "summary");
     expect(step(summary, "Upload release validation manifest").with).toMatchObject({
       name: "full-release-validation-${{ github.run_id }}-${{ github.run_attempt }}",
     });
-    expect(step(summary, "Upload legacy release validation manifest alias").with).toMatchObject({
-      name: "full-release-validation-${{ github.run_id }}",
-      overwrite: true,
-    });
+    expect(summary.steps?.map((entry) => entry.with?.name)).not.toContain(
+      "full-release-validation-${{ github.run_id }}",
+    );
   });
 
   it("pins every Full Release Docker caller to artifact-only transport", () => {
