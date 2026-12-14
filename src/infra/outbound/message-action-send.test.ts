@@ -292,6 +292,7 @@ describe("runMessageAction plugin dispatch", () => {
 
       await gatewaySend(
         {
+          forceDocument: true,
           path: "/sandbox/chart.txt",
           filePath: "/sandbox/chart.txt",
           fileUrl: "/sandbox/chart.txt",
@@ -318,6 +319,10 @@ describe("runMessageAction plugin dispatch", () => {
       );
 
       const messageParams = gatewayMessageParams();
+      expect(mocks.loadWebMedia).toHaveBeenCalledWith(
+        "/host-mirror/chart.txt",
+        expect.objectContaining({ optimizeImages: false }),
+      );
       const stagedPath = String(messageParams.media);
       expect(stagedPath).not.toBe("/sandbox/chart.txt");
       expect(messageParams.mediaUrl).toBe(stagedPath);

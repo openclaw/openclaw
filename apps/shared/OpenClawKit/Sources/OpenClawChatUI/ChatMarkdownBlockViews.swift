@@ -484,7 +484,8 @@ struct ChatMarkdownListView: View {
                     ChatStreamingAssistantTextBody(
                         text: ChatStreamingAssistantText(markdown: markdown, kind: kind),
                         markdownVariant: variant,
-                        textColor: ink)
+                        textColor: ink,
+                        isListItem: true)
                 }
             } else {
                 self.markdownRenderer(markdown)
