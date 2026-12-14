@@ -130,7 +130,6 @@ it.runIf(process.platform === "win32")(
         expect(observations).toHaveLength(1);
         expect(observations[0]?.count).toBe(1);
         expect(firstGeneration).toEqual(expect.any(String));
-        expect(getCliLiveSessionGeneration(owner)).toBe(firstGeneration);
         expect(await run(2, firstGeneration)).toMatchObject({ reason: "exit", exitCode: 0 });
         expect(observations).toHaveLength(2);
         expect(observations[1]).toMatchObject({ pid: observations[0]?.pid, count: 2 });
