@@ -28,44 +28,18 @@ function hasBodyContent(value: unknown) {
   return (
     typeof value === "string" ||
     (Array.isArray(value) &&
-      (value.length === 0 ||
-        value.some(
-          (block: unknown) =>
-            isRecord(block) &&
-            typeof block.type === "string" &&
-            (block.type !== "text" || typeof block.text === "string"),
-        )))
+      value.every(
+        (block: unknown) =>
+          isRecord(block) &&
+          typeof block.type === "string" &&
+          block.type.length > 0 &&
+          (block.type !== "text" || typeof block.text === "string"),
+      ))
   );
 }
 
 function bodyProjectionHash(message: Record<string, unknown>) {
-  let content = message.content ?? message.text;
-  if (message.customType === "openclaw.nested-tool.v1") {
-    if (isRecord(message.details) && isRecord(message.details.result)) {
-      content = message.details.result.content;
-    } else if (Array.isArray(content)) {
-      const result = content.find((block) => isRecord(block) && block.type === "toolResult");
-      content = isRecord(result) ? result.content : undefined;
-    }
-  }
-  const receipt =
-    message.customType === "openclaw.nested-tool.v1" ? nestedToolBody(message) : message;
-  return hasBodyContent(content)
-    ? createHash("sha256")
-        .update(
-          JSON.stringify([
-            message.role,
-            message.customType,
-            receipt?.toolName,
-            receipt?.toolCallId,
-            receipt?.isError,
-            receipt?.subagentCompletions ?? message.subagentCompletions,
-            receipt?.subagentCollectionErrors ?? message.subagentCollectionErrors,
-            content,
-          ]),
-        )
-        .digest("hex")
-    : undefined;
+  return createHash("sha256").update(JSON.stringify(message)).digest("hex");
 }
 
 function nestedToolBody(message: Record<string, unknown>) {
@@ -87,8 +61,9 @@ function classifyMessageReceipt(
 ): "body-omitted" | "malformed" | "required-frame" | "optional-frame" {
   const message = payload.message;
   if (!isRecord(message)) {
-    return message === undefined || message === null ? "body-omitted" : "malformed";
+    return Object.hasOwn(payload, "message") ? "malformed" : "body-omitted";
   }
+  if (Object.hasOwn(message, "content") && !hasBodyContent(message.content)) return "malformed";
   const nested = message.role === "custom" && message.customType === "openclaw.nested-tool.v1";
   if (message.role !== "toolResult" && !nested) {
     return (message.role === "assistant" ||
@@ -107,7 +82,7 @@ function classifyMessageReceipt(
     !receipt.toolName.trim() ||
     typeof receipt.toolCallId !== "string" ||
     !receipt.toolCallId.trim() ||
-    typeof receipt.isError !== "boolean"
+    (receipt.isError !== undefined && typeof receipt.isError !== "boolean")
   ) {
     return "malformed";
   }
@@ -121,7 +96,7 @@ function classifyMessageReceipt(
     receipt.toolName.length > 0 &&
     receipt.toolName !== "agents_wait" &&
     receipt.toolName !== "sessions_spawn" &&
-    receipt.isError === false &&
+    receipt.isError !== true &&
     !receipt.subagentCompletions &&
     !receipt.subagentCollectionErrors &&
     !message.subagentCompletions &&
@@ -273,14 +248,16 @@ export function createTeamStressFanoutReceipts(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
           const projections = bodyProjections.get(identity);
+          if ((projections?.size ?? 0) > 1)
+            throw new Error(
+              "incomplete foreground fanout: required message body lost or delivered bodies disagree",
+            );
           for (const bodyCounts of projections?.values() ?? []) {
             const requiredCounts = bodyCounts.filter((_, i) =>
               options.requiresBody
                 ? options.requiresBody(i, key)
                 : !options.optionalRosterClient?.(i, key),
             );
-            if (requiredCounts.length === 0 && (projections?.size ?? 0) > 1)
-              throw new Error("incomplete foreground fanout: optional delivered bodies disagree");
             const witnessed = Math.max(...bodyCounts);
             if (requiredCounts.some((count) => count !== witnessed)) {
               throw new Error("incomplete foreground fanout: required message body lost");

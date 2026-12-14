@@ -297,6 +297,29 @@ export function stressHarnessTree(directory: string): string | null {
   }
 }
 
+function validateStressOutputLocation(directory: string, output: string) {
+  const relative = path.relative(
+    realpathSync(directory),
+    path.join(realpathSync(path.dirname(output)), path.basename(output)),
+  );
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    return;
+  try {
+    execFileSync(
+      "git",
+      ["-C", directory, "check-ignore", "--quiet", "--no-index", "--", `${relative}/`],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 60_000,
+      },
+    );
+  } catch {
+    throw new Error(
+      "--output must be outside the harness checkout or in an ignored directory for a clean-tree run",
+    );
+  }
+}
+
 function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | undefined {
   if (
     !sha256(campaign.hostFingerprint) ||
@@ -481,7 +504,8 @@ export async function stressBuildMatches(build: unknown): Promise<boolean> {
     !isRecord(build) ||
     typeof build.directory !== "string" ||
     typeof build.entry !== "string" ||
-    !sha256(build.entrySha256)
+    !sha256(build.entrySha256) ||
+    !sha256(build.distSha256)
   )
     return false;
   try {
@@ -491,10 +515,7 @@ export async function stressBuildMatches(build: unknown): Promise<boolean> {
       createHash("sha256").update(readFileSync(entry)).digest("hex") !== build.entrySha256
     )
       return false;
-    if (
-      typeof build.distSha256 === "string" &&
-      (await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256
-    )
+    if ((await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256)
       return false;
     const metadata = path.join(build.directory, "dist/build-info.json");
     return isDeepStrictEqual(
@@ -633,6 +654,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     ),
   );
   mkdirSync(path.dirname(options.output), { recursive: true });
+  if (!options.smoke) validateStressOutputLocation(root, options.output);
   mkdirSync(options.output, { mode: 0o700 });
   const runs: StressRun[] = [];
   const targets: Record<string, UsabilityTargetRow[]> = {};
@@ -652,10 +674,12 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
   }
   const machine = options.sreTargets ? readProcessMachineIdentity() : null;
   const comparisonIssues: Record<string, string> = {};
+  const baselineIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
     harnessSourceTree: !options.smoke ? stressHarnessTree(root) : null,
     comparisonIssues,
+    baselineIssues,
     options: {
       ...options,
       refusedCallStorm: options.refusedCallStorm ?? null,
@@ -880,10 +904,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
                 selectSreBaseline(manifest, manifest, arm);
               } catch (error) {
                 const problem = error instanceof Error ? error.message : "S0 is not reusable";
-                comparisonIssues[runName] = problem;
-                measurements[runName].invalidFault = [measurements[runName].invalidFault, problem]
-                  .filter(Boolean)
-                  .join("; ");
+                baselineIssues[runName] = problem;
+                console.log(`S0 NOT REUSABLE ${runName}: ${problem}; measured verdicts retained`);
                 baseline = {};
               }
             }

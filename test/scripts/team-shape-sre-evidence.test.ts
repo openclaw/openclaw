@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import {
@@ -21,6 +22,7 @@ import {
   stressBuildMatches,
 } from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -42,6 +44,8 @@ it("detects a rebuilt selected distribution before accepting its old identity", 
     buildInfo,
   };
   expect(await stressBuildMatches(identity)).toBe(true);
+  expect(await stressBuildMatches({ ...identity, distSha256: null })).toBe(false);
+  expect(await stressBuildMatches({ ...identity, distSha256: undefined })).toBe(false);
   fs.writeFileSync(path.join(dist, "chunk.js"), "export const value=2;");
   expect(await stressBuildMatches(identity)).toBe(false);
   identity.distSha256 = await stressBuildDigest(dist);
@@ -87,6 +91,14 @@ it("checks bodies delivered to optional-only viewers without requiring omitted b
   expect(() => check([body, { ...body, content: "different" }])).toThrow("disagree");
   expect(() => check([body, { ...body, toolCallId: undefined }])).toThrow("malformed");
   expect(() => check([body, { role: "toolResult" }])).toThrow("malformed");
+  for (const malformed of [
+    null,
+    { ...body, content: [{ type: "text", text: "valid" }, null] },
+    { ...body, content: [{ type: "text", text: "valid" }, { type: "text" }] },
+  ])
+    expect(() => check([body, malformed])).toThrow("malformed");
+  const { isError: _isError, ...ordinarySuccess } = body;
+  expect(() => check([ordinarySuccess])).not.toThrow();
 });
 
 it("binds the baseline to a clean full harness tree, including package decoder changes", () => {
@@ -189,7 +201,7 @@ it("records an owner-interrupted probe as cancellation, not Gateway unavailabili
           ok: true,
           payload:
             method === "connect"
-              ? { auth: { scopes: [] } }
+              ? { auth: { scopes: ["operator.read", "operator.admin"] } }
               : method === "chat.abort"
                 ? { ok: true, aborted: false, runIds: [] }
                 : { shutdownBudget: { activeWork: { rootRequests: 0 } } },
@@ -530,3 +542,92 @@ it("keeps a confirmed restart failure when another restart has incomplete eviden
   expect(rows.find((row) => row.id === "T4")?.verdict).toBe("FAIL");
   expect(rows.find((row) => row.id === "T4")?.measured).toContain("1 confirmed failures");
 });
+
+it("compares whole delivered messages, including stop reasons and nested inputs", () => {
+  const pairs = [
+    [
+      { role: "assistant", content: "same", stopReason: "stop" },
+      { role: "assistant", content: "same", stopReason: "error" },
+    ],
+    ["one", "two"].map((input) => ({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      details: { toolName: "read", toolCallId: "one", input, result: { content: [] } },
+    })),
+  ];
+  for (const messages of pairs) {
+    const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
+    receipts.trackForeground(["parent"], false);
+    messages.forEach((message, client) =>
+      receipts.observe(client, "session.message", {
+        sessionKey: "parent",
+        messageId: "one",
+        messageSeq: 1,
+        message,
+      }),
+    );
+    expect(() => receipts.assertComplete()).toThrow("disagree");
+  }
+});
+
+it.each([undefined, [], ["operator.read"]])(
+  "rejects underprivileged probe grants %j before sampling",
+  async (scopes) => {
+    const methods: string[] = [];
+    const close = vi.fn();
+    await expect(
+      startSreFaultModes({
+        connectParams: {},
+        paramsFor: () => ({}),
+        probes: { intervalMs: 5000, stopSessionKey: "fixture" },
+        createClient: () => ({
+          close,
+          waitOpen: async () => {},
+          request: async (method) => {
+            methods.push(method);
+            return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes } } };
+          },
+        }),
+      }),
+    ).rejects.toThrow("probe connection lacks required grants");
+    expect(methods).toEqual(["connect"]);
+    expect(close).toHaveBeenCalledOnce();
+  },
+);
+
+it("rejects an unignored output directory before creating campaign state", () => {
+  const build = temporary.make("output-preflight-build-");
+  fs.mkdirSync(path.join(build, "dist"));
+  fs.writeFileSync(path.join(build, "dist/entry.js"), "export {};");
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const output = path.join(root, `team-stress-unignored-${path.basename(build)}`);
+  expect(fs.existsSync(output)).toBe(false);
+  let failure: unknown;
+  try {
+    execFileSync(
+      resolveTestNodeExecPath(),
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/perf/team-shape-stress.ts",
+        "--candidate",
+        build,
+        "--output",
+        output,
+        "--mode",
+        "timing",
+      ],
+      {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 25_000,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toMatchObject({ status: 1 });
+  expect(String((failure as { stderr?: string })?.stderr)).toContain("--output must be outside");
+  expect(fs.existsSync(output)).toBe(false);
+}, 30_000);

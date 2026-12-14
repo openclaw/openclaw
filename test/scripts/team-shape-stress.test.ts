@@ -278,7 +278,7 @@ it("checks empty projections and optional-only delivery without trusting client 
         ],
         true,
       ),
-    ).toThrow("bodyless");
+    ).toThrow("malformed");
   }
   expect(() =>
     check(
@@ -356,7 +356,7 @@ it("rejects a malformed health payload despite a successful transport envelope",
         if (method === "chat.abort") sampled.resolve();
         const payload =
           method === "connect"
-            ? { auth: { scopes: [] } }
+            ? { auth: { scopes: ["operator.read", "operator.admin"] } }
             : method === "chat.abort"
               ? { ok: true, aborted: false, runIds: [] }
               : method === "status"
@@ -550,9 +550,14 @@ it("invalidates an early-cancelled replay and disposes every owned client withou
       return {
         close,
         waitOpen: async () => {},
-        request: async (method) => {
+        request: async (method, params) => {
           if (method === "connect")
-            return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+            return {
+              type: "res",
+              id: "fixture",
+              ok: true,
+              payload: { auth: { scopes: (params as { scopes: string[] }).scopes } },
+            };
           if (method === "workboard.boards.list") {
             refused.resolve();
             return {

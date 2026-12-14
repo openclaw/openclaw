@@ -602,11 +602,16 @@ export async function startSreFaultModes(params: {
       for (const method of ["health", "chat.abort"]) {
         probeStats.set(method, newStats());
       }
+      const requiredScopes = ["operator.read", "operator.admin"];
       probeClient = await connectClient(
         createSetupClient,
-        params.connectParams,
+        { ...params.connectParams, scopes: requiredScopes },
         running,
         stopController.signal,
+        (granted) => {
+          if (!granted || requiredScopes.some((scope) => !granted.includes(scope)))
+            throw new Error("SRE probe connection lacks required grants");
+        },
       );
       const client = probeClient;
       // Open root requests once a minute; the first sample is the in-load floor.

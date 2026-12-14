@@ -227,6 +227,8 @@ node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
 
 Short runs are explicitly labeled smoke, never performance evidence. Ordinary
 runs reject durations below ten minutes. Existing output directories are refused.
+For non-smoke runs, use an output directory outside the harness checkout or under
+an ignored directory such as `.local/`; unignored in-tree output is rejected before setup.
 On failure inspect the named controller/Gateway log; do not interpret partial
 output as a performance verdict. Interrupting the controller forwards termination
 to its owned workload; the workload tears down its Gateway and mock provider.
@@ -355,6 +357,8 @@ comparison campaigns record that tree identity too. Each selected Gateway build
 is checked against its recorded identity before the arm and after measurement;
 a rebuild invalidates the arm instead of silently reusing old hashes.
 A completed S0 is checked again before its measurements are labeled reusable.
+An ineligible anchor is recorded in `baselineIssues`, separately from replay
+validity: measured service failures and other target verdicts remain visible.
 
 To record a no-fault S0 for one build:
 
