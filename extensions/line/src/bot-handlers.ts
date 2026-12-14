@@ -74,8 +74,6 @@ import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 type JoinEvent = webhook.JoinEvent;
 type MessageEvent = webhook.MessageEvent;
 type PostbackEvent = webhook.PostbackEvent;
-type MessageEditEvent = Omit<MessageEvent, "type"> & { type: "messageEdited" };
-type WebhookEvent = webhook.Event | MessageEditEvent;
 
 type MediaRef = Pick<ChannelInboundMediaInput, "contentType" | "fileName"> & { path: string };
 
@@ -200,7 +198,7 @@ function isLineEventAdmitted(access: ResolvedChannelMessageIngress): boolean {
 }
 
 async function resolveLineEventAdmission(
-  event: MessageEvent | MessageEditEvent | PostbackEvent | JoinEvent,
+  event: MessageEvent | webhook.MessageEditedEvent | PostbackEvent | JoinEvent,
   context: LineHandlerContext,
 ) {
   const { cfg, account } = context;
@@ -404,7 +402,7 @@ function orderedLineSetMessages(
 }
 
 export async function handleLineWebhookEvents(
-  events: readonly WebhookEvent[],
+  events: readonly webhook.Event[],
   context: LineHandlerContext,
 ): Promise<void> {
   const [event, ...setParts] = events;

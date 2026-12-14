@@ -1,4 +1,7 @@
-import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  buildInboundHistoryFromEntries,
+  type HistoryEntry,
+} from "openclaw/plugin-sdk/reply-history";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 
 export type LineHistoryEntry = HistoryEntry & {
@@ -51,12 +54,7 @@ export function reserveLineGroupHistory(
   for (const entry of consumedEntries) {
     reservedEntries.add(entry);
   }
-  const inboundHistory = createChannelHistoryWindow({
-    historyMap: new Map([[historyKey, consumedEntries]]),
-  }).buildInboundHistory({
-    historyKey,
-    limit,
-  });
+  const inboundHistory = buildInboundHistoryFromEntries({ entries: consumedEntries, limit });
   const sources = new Map<HistoryEntry, LineHistoryEntry>();
   const senders = new WeakMap<HistoryEntry, readonly string[]>();
   const visible = consumedEntries.slice(-limit);
