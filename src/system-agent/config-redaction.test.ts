@@ -641,6 +641,9 @@ describe("configuration approval evidence", () => {
   ])("requires privileged inspection of $source identity", (ref) => {
     expect(configSet("models.providers.openai.apiKey", ref)).toEqual({ unavailable: true });
     expect(configSet("models.providers.openai", { apiKey: ref })).toEqual({ unavailable: true });
+    expect(configSet("messages.responsePrefix", ref)).toEqual({ unavailable: true });
+    expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", ref)).toBe(true);
+    expect(isSystemAgentSensitiveConfigValueImpl("messages", { responsePrefix: ref })).toBe(true);
     expect(
       describeSystemAgentConfigApproval({
         kind: "config-set-ref",

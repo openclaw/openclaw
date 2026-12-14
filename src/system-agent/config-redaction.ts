@@ -38,6 +38,7 @@ import {
   isSecretRef,
   isValidSecretRef,
   SINGLE_VALUE_FILE_REF_ID,
+  type SecretRef,
 } from "../secrets/ref-contract.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import { isValidHttpHeaderName } from "../shared/gateway-edge-auth-headers.js";
@@ -334,6 +335,15 @@ function redactConfigArgv(argv: readonly string[]): string[] {
   return redacted;
 }
 
+function isReviewableConfigSecretRef(ref: SecretRef): boolean {
+  return (
+    isValidSecretRef(ref) &&
+    (ref.source === "env" ||
+      ref.source === "store" ||
+      (ref.source === "file" && ref.id === SINGLE_VALUE_FILE_REF_ID))
+  );
+}
+
 function hasSensitiveConfigValue(
   path: string[],
   value: unknown,
@@ -348,6 +358,13 @@ function hasSensitiveConfigValue(
       return true;
     }
     return redactConfigArgv(value).some((entry, index) => entry !== value[index]);
+  }
+  if (
+    !isConfigRecordDestination(path, metadata) &&
+    isSecretRef(value) &&
+    !isReviewableConfigSecretRef(value)
+  ) {
+    return true;
   }
   if (
     isUnknownDynamicOwnerPath(path, metadata) ||
@@ -497,12 +514,7 @@ export function describeSystemAgentConfigApproval(
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     if (!recordDestination && isSecretRef(value)) {
-      if (
-        !isValidSecretRef(value) ||
-        (value.source !== "env" &&
-          value.source !== "store" &&
-          !(value.source === "file" && value.id === SINGLE_VALUE_FILE_REF_ID))
-      ) {
+      if (!isReviewableConfigSecretRef(value)) {
         unavailable = true;
         return "<redacted>";
       }

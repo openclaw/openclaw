@@ -385,6 +385,28 @@ describe("system agent operations", () => {
     },
   );
 
+  it.each(["exec", "file"] as const)(
+    "keeps an unsafe %s reference out of ordinary-field plans and history",
+    async (source) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-reference-credential";
+        const ref = {
+          source,
+          provider: "default",
+          id: source === "exec" ? `vault/${secret}` : `/${secret}`,
+        };
+        const command = `config set messages.responsePrefix ${JSON.stringify(ref)}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(redactSensitiveCommandText(command)).not.toContain(secret);
+        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
+        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
+        const history = new SystemAgentChatHistory();
+        history.seed([{ role: "user", text: command }]);
+        expect(JSON.stringify(history.since(0))).not.toContain(secret);
+      });
+    },
+  );
+
   it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
     "redacts failed structured JSON5 at %s before plans and history",
     async (path) => {
