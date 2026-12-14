@@ -1,10 +1,11 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
 import { createChangedCheckPlan, createChangedCiLintPlan } from "../../scripts/check-changed.mts";
 import { createCiCheckPlan } from "../../scripts/ci-check-plan.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -14,11 +15,7 @@ const profiles = ["github", "hybrid", "blacksmith"] as const;
 
 function fixture() {
   const cwd = tempDirs.make("ci-scripts-only-lint-");
-  const write = (file: string, contents: string) => {
-    const target = path.join(cwd, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, contents);
-  };
+  const { write } = fixtureFiles(cwd);
   write("package.json", '{"private":true,"type":"module"}');
   write("pnpm-workspace.yaml", "packages: [., ui, packages/*, extensions/*]\n");
   write(
