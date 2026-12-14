@@ -1,10 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-
-registerEnglishCatalog(registerChatSystemNoticeEnglish);
+import { t } from "../../../lib/reactive/i18n.ts";
 
 export function ChatRunFailureHeading(props: {
   title: JSX.Element;

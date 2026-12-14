@@ -216,9 +216,14 @@ it("keeps a rejected send's discarded failure retired across 21 distinct chats",
 
 it("keeps legacy run IDs and admitted inline facts readable after the queue settles", () => {
   const { host, switchAccount } = fixture();
-  const captured = capture(host, host.sessionKey, undefined, ["inline-one", "inline-two"]);
+  const captured = capture(host, host.sessionKey, undefined, [
+    "inline-one",
+    "inline-two",
+    "inline-one",
+  ]);
   const target = storageTargetForComposer(host);
   const scopeKey = storedChatOutboxScopeKey(captured.scope);
+  const otherKey = storedChatOutboxScopeKey(capture(host, "agent:main:other").scope);
   sessionStorage.setItem(
     target.key,
     JSON.stringify({
@@ -226,12 +231,28 @@ it("keeps legacy run IDs and admitted inline facts readable after the queue sett
       gatewayOwner: target.gatewayOwner,
       sessions: {},
       recovery: {},
-      retiredFailureRuns: { [scopeKey]: ["legacy-rich", { runId: "malformed", inline: false }] },
+      retiredFailureRuns: {
+        [scopeKey]: ["legacy-rich", "inline-one", { runId: "malformed", inline: false }],
+        [otherKey]: ["other-rich"],
+      },
     }),
   );
-  expect(admit(host, captured, { id: "next", text: "Continue the review", createdAt: 1 })).toBe(
-    "admitted",
-  );
+  expect(
+    admit(host, captured, {
+      id: "next",
+      text: "Continue the review",
+      createdAt: 1,
+      sendState: "failed",
+      supersededFailureRunId: "inline-one",
+    }),
+  ).toBe("admitted");
+  const expected = [
+    "legacy-rich",
+    { runId: "inline-one", inline: true },
+    { runId: "inline-two", inline: true },
+  ];
+  const readStoredFacts = () => JSON.parse(sessionStorage.getItem(target.key)!).retiredFailureRuns;
+  expect(readStoredFacts()).toEqual({ [scopeKey]: expected, [otherKey]: ["other-rich"] });
   const queued = loadChatComposerState(host, host.sessionKey).snapshot?.queue?.[0];
   assert(queued);
   expect(
@@ -240,15 +261,13 @@ it("keeps legacy run IDs and admitted inline facts readable after the queue sett
       host.sessionKey,
       [{ expected: queued, next: null }],
       captured.scope.agentId,
+      true,
     ),
   ).toBe(true);
   const reopened = fixture().host;
   expect(loadChatComposerState(reopened, reopened.sessionKey).snapshot?.queue ?? []).toEqual([]);
-  expect(readRetiredOutboxFailureRuns(reopened, captured.scope)).toEqual([
-    "legacy-rich",
-    { runId: "inline-one", inline: true },
-    { runId: "inline-two", inline: true },
-  ]);
+  expect(readStoredFacts()).toEqual({ [scopeKey]: expected, [otherKey]: ["other-rich"] });
+  expect(readRetiredOutboxFailureRuns(reopened, captured.scope)).toEqual(expected);
   switchAccount();
   expect(readRetiredOutboxFailureRuns(host, captured.scope)).toEqual([]);
 });

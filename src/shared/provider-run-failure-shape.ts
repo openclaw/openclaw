@@ -25,14 +25,9 @@ export const REQUEST_REASONS = [
 
 export type RequestFailureId = (typeof REQUEST_REASONS)[number] | (typeof OVERRIDE_CODES)[number];
 
-export const INLINE_PROVIDER_FAILURE_TITLES = {
-  auth: "Couldn't sign in to the AI service.",
-  auth_permanent: "The AI service isn't accepting your login.",
-  rate_limit: "The AI service needs a short break.",
-  tls_certificate: "Couldn't connect securely to the AI service.",
-  free_tier_client_restricted:
-    "You can use this model’s free tier only in the model provider’s own app.",
-};
+export const FREE_TIER_INLINE_TITLE =
+  "You can use this model’s free tier only in the model provider’s own app.";
+export const TLS_CERTIFICATE_INLINE_TITLE = "Couldn't connect securely to the AI service.";
 
 export const PROVIDER_MODELS_TITLES = {
   auth: "Sign-in failed",
@@ -46,11 +41,10 @@ const MODELS_TITLES: Partial<Record<RequestFailureId, string>> = PROVIDER_MODELS
 
 export type RequestFailureFacts = { reason?: unknown; status?: number; code?: unknown };
 
-export function readRequestFailureId({ reason, status, code }: RequestFailureFacts) {
-  const classified = reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason;
+export function readStoredRequestFailureId(reason: unknown, code: unknown) {
   return (
     OVERRIDE_CODES.find((candidate) => candidate === code) ??
-    REQUEST_REASONS.find((candidate) => candidate === classified)
+    REQUEST_REASONS.find((candidate) => candidate === reason)
   );
 }
 
@@ -64,5 +58,5 @@ export function readProviderModelsTitle(id: RequestFailureId) {
 }
 
 export function readTypedProviderInlineTitle(id: RequestFailureId) {
-  return id === "tls_certificate" ? INLINE_PROVIDER_FAILURE_TITLES[id] : undefined;
+  return id === "tls_certificate" ? TLS_CERTIFICATE_INLINE_TITLE : undefined;
 }

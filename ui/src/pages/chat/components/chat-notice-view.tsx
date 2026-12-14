@@ -10,14 +10,15 @@ export function ChatNotice(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
-  const retiredTitle = createMemo(() =>
-    retired()
-      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, retirement() === "inline")
-      : undefined,
-  );
+  const fallbackTitle = createMemo(() => {
+    const disposition = retirement();
+    return disposition
+      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, disposition === "inline")
+      : (failure()?.presentation?.title ?? t("chat.recovery.failedTitle"));
+  });
   const fallback = () => (
     <Show
-      when={!retired() || retiredTitle() !== undefined}
+      when={fallbackTitle() !== undefined}
       fallback={<span class="chat-retired-failure" hidden />}
     >
       <div
@@ -27,12 +28,7 @@ export function ChatNotice(props: ChatNoticeProps) {
       >
         <div class="chat-run-failure" role="status">
           <div class="chat-run-failure__body">
-            <ChatRunFailureHeading
-              title={
-                retiredTitle() ?? failure().presentation?.title ?? t("chat.recovery.failedTitle")
-              }
-              repeatCount={props.item.repeatCount}
-            />
+            <ChatRunFailureHeading title={fallbackTitle()} repeatCount={props.item.repeatCount} />
           </div>
         </div>
       </div>

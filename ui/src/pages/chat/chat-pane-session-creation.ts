@@ -33,7 +33,6 @@ import {
   resolveChatAgentId,
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
-import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerSessionNavigationEnglish();
 
@@ -226,26 +225,16 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     state: ChatPageHost,
     options: Parameters<typeof bindChatPaneRunRecovery>[2],
   ) {
-    const dismiss = {
-      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
-    };
-    const recovery = options.latestFailedRunId() ? readFailedReply() : undefined;
-    if (!recovery) {
-      return dismiss;
-    }
-    return {
-      ...dismiss,
-      ...recovery.bindChatPaneRunRecovery(
-        state,
-        this.context,
-        options,
-        options.canSend &&
-          !this.sessionCreation.creatingIncognito &&
-          !this.sessionCreation.creatingHarnessUpdate
-          ? this.createSession
-          : undefined,
-      ),
-    };
+    return readFailedReply()?.bindChatPaneRunRecovery(
+      state,
+      this.context,
+      options,
+      options.canSend &&
+        !this.sessionCreation.creatingIncognito &&
+        !this.sessionCreation.creatingHarnessUpdate
+        ? this.createSession
+        : undefined,
+    );
   }
 
   protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {

@@ -8,12 +8,13 @@ import {
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
-  INLINE_PROVIDER_FAILURE_TITLES,
+  FREE_TIER_INLINE_TITLE,
   PROVIDER_MODELS_TITLES,
   readProviderModelsTitle,
-  readRequestFailureId,
+  readStoredRequestFailureId,
   readTypedProviderInlineTitle,
   REQUEST_REASONS,
+  TLS_CERTIFICATE_INLINE_TITLE,
   type ProviderRunFailureCapabilities,
   type RequestFailureFacts,
   type RequestFailureId,
@@ -65,16 +66,16 @@ const FORMAT_REJECTION_COPY = {
 /** Keep the legacy channel string and the desktop presentation with the same classified cause. */
 const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   auth: {
-    title: INLINE_PROVIDER_FAILURE_TITLES.auth,
+    title: "Couldn't sign in to the AI service.",
     legacyDescription: SIGN_IN_GUIDANCE,
   },
   auth_permanent: {
-    title: INLINE_PROVIDER_FAILURE_TITLES.auth_permanent,
+    title: "The AI service isn't accepting your login.",
     legacyDescription: SIGN_IN_GUIDANCE,
   },
   format: FORMAT_REJECTION_COPY,
   rate_limit: {
-    title: INLINE_PROVIDER_FAILURE_TITLES.rate_limit,
+    title: "The AI service needs a short break.",
     // A provider deadline may be much later. The legacy owner renders it when known.
     legacyDescription: "Please try again in a few minutes.",
   },
@@ -107,7 +108,7 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     recoveries: ["retry"],
   },
   tls_certificate: {
-    title: INLINE_PROVIDER_FAILURE_TITLES.tls_certificate,
+    title: TLS_CERTIFICATE_INLINE_TITLE,
     legacyDescription: ERROR_DETAILS_HINT,
   },
   context_overflow: {
@@ -150,7 +151,7 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     legacyTitle: "The model provider rejected your API key.",
   },
   free_tier_client_restricted: {
-    title: INLINE_PROVIDER_FAILURE_TITLES.free_tier_client_restricted,
+    title: FREE_TIER_INLINE_TITLE,
   },
   item_conflict: {
     title: "Conversation state unavailable",
@@ -186,6 +187,13 @@ export function renderClassifiedAssistantRequestFailureCopy(
   return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
 }
 
+function readRequestFailureId({ reason, status, code }: RequestFailureFacts) {
+  return readStoredRequestFailureId(
+    reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
+    code,
+  );
+}
+
 function readProviderRunFailureShape(
   observation: unknown,
   available?: ProviderRunFailureCapabilities,
@@ -214,7 +222,7 @@ function readProviderRunFailureShape(
     case "free_tier_client_restricted":
       return modelsTitle || available?.chooseModelAvailable
         ? ({ kind: "card", id, modelsTitle } as const)
-        : ({ kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const);
+        : ({ kind: "text", title: FREE_TIER_INLINE_TITLE } as const);
     case "auth":
     case "auth_permanent":
     case "rate_limit":
@@ -225,7 +233,7 @@ function readProviderRunFailureShape(
       }
       return id === "billing"
         ? ({ kind: "card", id, modelsTitle: undefined } as const)
-        : ({ kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const);
+        : ({ kind: "text", title: REQUEST_FAILURE_COPY[id].title } as const);
     }
     default:
       return { kind: "card", id, modelsTitle } as const;
@@ -286,7 +294,7 @@ export function readProviderRunFailurePresentation(
   if (id === "free_tier_client_restricted") {
     return {
       title: PROVIDER_MODELS_TITLES.free_tier_client_restricted,
-      description: INLINE_PROVIDER_FAILURE_TITLES.free_tier_client_restricted,
+      description: FREE_TIER_INLINE_TITLE,
       recoveries: [
         ...(options?.chooseModelAvailable ? (["choose_model"] as const) : []),
         ...openModels,

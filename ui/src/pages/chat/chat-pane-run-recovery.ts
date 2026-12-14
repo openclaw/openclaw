@@ -16,6 +16,7 @@ import {
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import { chatFailureRunId, hasDirectSessionRun } from "./run-lifecycle.ts";
 
 export function bindChatPaneRunRecovery(
   state: ChatPageHost,
@@ -25,8 +26,17 @@ export function bindChatPaneRunRecovery(
   >,
   options: Omit<
     Parameters<typeof createChatPaneRunRecoveryActions>[1],
-    "canContinue" | "onStartNewSession" | "runFailureModelsAction" | "onRefreshRunFailure"
+    | "canContinue"
+    | "isCurrent"
+    | "latestFailedRunId"
+    | "onRefreshRunFailure"
+    | "onStartNewSession"
+    | "readConfirmedModel"
+    | "runFailureModelsAction"
   > & {
+    isCurrentAgent: () => boolean;
+    sessionId?: string;
+    cachedSessionStatePending: () => boolean;
     isArchived: () => boolean;
     modelSettingsAgentId?: string;
     refreshHistory?: () => void;
@@ -34,10 +44,20 @@ export function bindChatPaneRunRecovery(
   createSession: ((summary: string) => Promise<boolean>) | undefined,
 ) {
   const { modelSettingsAgentId, refreshHistory } = options;
+  const selected = () => selectedChatSessionRow(state);
   return createChatPaneRunRecoveryActions(state, {
     ...options,
+    isCurrent: () =>
+      options.isCurrentAgent() &&
+      !hasDirectSessionRun(state) &&
+      selected()?.sessionId === options.sessionId,
+    latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected()),
+    readConfirmedModel: () =>
+      state.chatModelSwitchPromises[state.sessionKey] || options.cachedSessionStatePending()
+        ? undefined
+        : selected(),
     canContinue: () => {
-      const row = selectedChatSessionRow(state);
+      const row = selected();
       return (
         !options.isArchived() &&
         row?.sharingRole !== "viewer" &&

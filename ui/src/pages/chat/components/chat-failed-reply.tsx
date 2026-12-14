@@ -4,7 +4,8 @@ import {
   HARNESS_UPDATE_REQUIRED_CODE,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
-import { getLocale, t } from "../../../lib/reactive/i18n.ts";
+import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
@@ -18,6 +19,8 @@ import {
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
 
 export { bindChatPaneRunRecovery } from "../chat-pane-run-recovery.ts";
+
+registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;

@@ -27,7 +27,7 @@ export function projectChatFailureRetirements(props: ChatProps, queue: readonly 
   const scope = state && resolveUiConversationIdentity(state, props.sessionKey);
   const stored = state && scope ? readRetiredOutboxFailureRuns(state, scope) : [];
   const inline = new Set<string>();
-  const sendBoundaries = new Set(
+  const retired = new Set(
     stored.map((entry) => {
       if (typeof entry === "string") {
         return entry;
@@ -38,12 +38,12 @@ export function projectChatFailureRetirements(props: ChatProps, queue: readonly 
   );
   for (const item of queue) {
     if (item.supersededFailureRunId) {
-      sendBoundaries.add(item.supersededFailureRunId);
+      retired.add(item.supersededFailureRunId);
     }
   }
   const latest = chatFailureRunId(props.runError, props.selectedSession);
-  const retired = new Set<string>();
   const failures: string[] = [];
+  let retireThrough = 0;
   let latestFailure: unknown;
   for (const entry of props.messages) {
     const message = asNullableRecord(entry);
@@ -58,15 +58,12 @@ export function projectChatFailureRetirements(props: ChatProps, queue: readonly 
         latestFailure = message;
       }
     }
-    if ((typeof runId === "string" && sendBoundaries.delete(runId)) || isRealUserInput(message)) {
-      for (const failure of failures) {
-        retired.add(failure);
-      }
-      failures.length = 0;
+    if ((typeof runId === "string" && retired.delete(runId)) || isRealUserInput(message)) {
+      retireThrough = failures.length;
     }
   }
-  for (const runId of sendBoundaries) {
-    retired.add(runId);
+  for (let index = 0; index < retireThrough; index++) {
+    retired.add(failures[index]!);
   }
   if (state && scope) {
     const session = chatOutboxDeliveryKey(state, scope);
@@ -107,7 +104,9 @@ export function projectChatFailureRetirements(props: ChatProps, queue: readonly 
       for (const runId of retired) {
         evidence.decision.delete(runId);
       }
-      evidence.pending = failures.filter((runId) => evidence.decision.get(runId));
+      evidence.pending = failures.filter(
+        (runId, index) => index >= retireThrough && evidence.decision.get(runId),
+      );
       if (evidence.decision.size === 0) {
         sessions?.delete(session);
       }

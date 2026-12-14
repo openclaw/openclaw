@@ -1,7 +1,7 @@
 import {
-  INLINE_PROVIDER_FAILURE_TITLES,
+  FREE_TIER_INLINE_TITLE,
   readProviderModelsTitle,
-  readRequestFailureId,
+  readStoredRequestFailureId,
   readTypedProviderInlineTitle,
 } from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
@@ -29,7 +29,7 @@ export function readCapabilityDependentInlineTitle(failure: RunFailureNotice) {
     failure.cause?.code === "free_tier_client_restricted" &&
     failure.cause.rateLimitResetAt === undefined
   ) {
-    return INLINE_PROVIDER_FAILURE_TITLES.free_tier_client_restricted;
+    return FREE_TIER_INLINE_TITLE;
   }
   return undefined;
 }
@@ -51,7 +51,7 @@ export function readRetiredChatFailureTitle(
       return undefined;
     }
   } else if (cause) {
-    const id = readRequestFailureId({ reason: cause.failoverReason, code: cause.code });
+    const id = readStoredRequestFailureId(cause.failoverReason, cause.code);
     if (id) {
       if (!summaryAsTitle) {
         return readTypedProviderInlineTitle(id);
