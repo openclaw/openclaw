@@ -670,7 +670,7 @@ export function createPluginNativeCaptureRoot(
           }
         };
         throwCollectedErrors(
-          collectSynchronousErrors([remove, instance.release], (run) => run()),
+          collectSynchronousErrors([remove, () => instance.release()], (run) => run()),
           "Plugin native capture removal and instance release failed",
         );
       },
@@ -681,9 +681,14 @@ export function createPluginNativeCaptureRoot(
         disposed = true;
         try {
           if (root.shouldRemove()) {
-            await fsPromises
-              .rm(root.directory, { recursive: true, force: true })
-              .then(root.clearPending, warn);
+            try {
+              await fsPromises.rm(root.directory, { recursive: true, force: true });
+              root.clearPending();
+            } catch (error) {
+              warn(
+                `files may remain in ${root.directory}. After the worker or session stops, check permissions and remove the retained directory: ${String(error)}`,
+              );
+            }
           }
         } finally {
           await instance.releaseAsync();

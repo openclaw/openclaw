@@ -379,13 +379,12 @@ it.each(["rotation", "invalidation", "shared dependency invalidation"] as const)
         if (shared) {
           // Evict the only receipt naming the dependency as the host takes the worker reply.
           const third = createFixture(state.path("third"), false);
-          const release = GenerationCodec.prototype.releaseReceivedHandles;
-          vi.spyOn(GenerationCodec.prototype, "releaseReceivedHandles").mockImplementationOnce(
-            function (this: GenerationCodec, handles) {
-              capturePluginGenerationArtifact(third.root).dispose();
-              release.call(this, handles);
-            },
-          );
+          const release = vi.spyOn(GenerationCodec.prototype, "releaseReceivedHandles");
+          release.mockImplementationOnce(function (this: GenerationCodec, handles) {
+            release.mockRestore();
+            capturePluginGenerationArtifact(third.root).dispose();
+            this.releaseReceivedHandles(handles);
+          });
         }
         const child = withPluginGenerationSourceCustody(async () => {
           await withPrepared(prepare(fixture), (artifact) => {
@@ -771,7 +770,7 @@ it("releases admission when shutdown interrupts a yielding host capture", async 
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const view = nativeAdmissionStateFor(cache);
-    const handoff = createDeferredCore<void>();
+    const handoff = createDeferredCore();
     const add = view.consumers.add.bind(view.consumers);
     vi.spyOn(view.consumers, "add").mockImplementation((consumer) => {
       const consumers = add(consumer);

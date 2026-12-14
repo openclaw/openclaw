@@ -781,7 +781,8 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
         }
       },
       async dispose() {
-        const pendingRetirements = Promise.allSettled(scopeRetiring.get(cache) ?? []);
+        const retiring = scopeRetiring.get(cache);
+        const pendingRetirements = retiring && Promise.allSettled(retiring);
         const results: PromiseSettledResult<void>[] = [];
         const ownedStates = [...held];
         held.clear();
@@ -800,7 +801,9 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
             results.push(...(await Promise.allSettled([retirement])));
           }
         }
-        results.push(...(await pendingRetirements));
+        if (pendingRetirements) {
+          results.push(...(await pendingRetirements));
+        }
         scopeRetiring.delete(cache);
         throwIfSettledRejected(results, "Plugin native admissions failed to retire");
       },

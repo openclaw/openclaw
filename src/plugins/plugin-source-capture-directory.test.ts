@@ -846,17 +846,30 @@ it.each(["dispose", "disposeAsync"] as const)(
   },
 );
 
-it("retries a failed native removal when the last sibling releases", async () => {
-  const { sibling, retired } = nativeCapturePair();
-  const failure = new Error("Native capture is busy");
-  vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
-    throw failure;
-  });
-  expect(() => retired.dispose()).toThrow(failure);
-  exists(retired.directory, true);
-  await sibling.disposeAsync();
-  exists(path.dirname(path.dirname(retired.directory)));
-});
+it.each(["dispose", "disposeAsync"] as const)(
+  "retries a failed native removal on last release after %s",
+  async (release) => {
+    const { sibling, retired } = nativeCapturePair();
+    const failure = new Error("Native capture is busy");
+    if (release === "dispose") {
+      vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+        throw failure;
+      });
+      expect(() => retired.dispose()).toThrow(failure);
+    } else {
+      using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+      vi.spyOn(fsPromises, "rm").mockRejectedValueOnce(failure);
+      await retired.disposeAsync();
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining(`files may remain in ${retired.directory}`),
+      );
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("check permissions"));
+    }
+    exists(retired.directory, true);
+    await sibling.disposeAsync();
+    exists(path.dirname(path.dirname(retired.directory)));
+  },
+);
 
 it("retries native instance retirement after the last staging reader leaves", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);

@@ -135,7 +135,7 @@ export function* createPluginGenerationArtifactSteps(
     nativeRecovery ?? retained?.source.native,
     sourceCapture.outputRoot,
   );
-  registerFailureCleanup?.(nativeAdmission.disposeAsync);
+  registerFailureCleanup?.(() => nativeAdmission.disposeAsync());
   const metadataCapture = createPluginPackageMetadataCapture({
     retainedManifest: (filename) =>
       retained?.packageManifests.get(path.relative(directory, filename)),
