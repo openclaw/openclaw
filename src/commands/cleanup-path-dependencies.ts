@@ -76,8 +76,8 @@ async function captureExistingEntry(entry: string, before: BigIntStats) {
     throw new CleanupPathIdentityError("Cleanup path parent is no longer a real directory.");
   }
   let selected = entry;
-  if (before.isDirectory()) {
-    // A known directory has no terminal link to preserve. Native realpath
+  if (before.isDirectory() || before.isFile()) {
+    // An ordinary file or directory has no terminal link to preserve. Native realpath
     // resolves its spelling without requiring read access to its parent.
     try {
       selected = await fs.realpath(entry);

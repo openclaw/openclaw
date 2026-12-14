@@ -115,7 +115,7 @@ it("records the actual case-equivalent link entry without following its leaf", a
   expect(captured.stat?.isSymbolicLink()).toBe(true);
 });
 
-it("refuses ambiguous case-equivalent hardlink identities", async (context) => {
+it("captures a case-equivalent file's actual name without conflating its other hardlink", async (context) => {
   const { external } = await fixture();
   const actual = path.join(external, "Config-File");
   const alias = path.join(external, "config-file");
@@ -128,15 +128,16 @@ it("refuses ambiguous case-equivalent hardlink identities", async (context) => {
     context.skip();
     return;
   }
-  await fs.link(actual, path.join(external, "other-hardlink"));
+  const other = path.join(external, "other-hardlink");
+  await fs.link(actual, other);
 
-  await expect(captureCleanupPath(alias)).rejects.toMatchObject({
-    message: expect.stringContaining("Use the exact on-disk entry spelling"),
-    cause: expect.objectContaining({ message: "Cleanup path has no unambiguous directory entry." }),
-  });
-  await expect(collectCleanupPathDependencies([alias])).rejects.toMatchObject({
-    cause: expect.objectContaining({ message: "Cleanup path has no unambiguous directory entry." }),
-  });
+  expect((await captureCleanupPath(alias)).entry).toBe(actual);
+  expect((await captureCleanupPath(other)).entry).toBe(other);
+  const captured = await collectCleanupPathDependencies([alias, other]);
+  expect(captured.inputs[0]?.entries.find((entry) => entry.requested === alias)?.entry).toBe(
+    actual,
+  );
+  expect(captured.inputs[1]?.entries.find((entry) => entry.requested === other)?.entry).toBe(other);
 });
 
 it("keeps distinct literal case names out of the same link cycle", async (context) => {
@@ -212,32 +213,37 @@ it("refuses a leaf replacement during directory-entry lookup", async () => {
   await expect(fs.readFile(retired, "utf8")).resolves.toBe("Original contents");
 });
 
-it("rejects a directory replacement after native realpath without listing its parent", async () => {
-  const { external } = await fixture();
-  const directory = path.join(external, "workspace");
-  const retired = path.join(external, "retired");
-  await fs.mkdir(directory);
-  const realpath = fs.realpath;
-  let replaced = false;
-  vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
-    const result = await realpath(target);
-    if (String(target) === directory && !replaced) {
-      replaced = true;
-      await fs.rename(directory, retired);
-      await fs.mkdir(directory);
-    }
-    return result;
-  });
-  const readdir = vi.spyOn(fs, "readdir");
+it.each(["file", "directory"] as const)(
+  "rejects a %s replacement after native realpath without listing its parent",
+  async (kind) => {
+    const { external } = await fixture();
+    const entry = path.join(external, "workspace");
+    const retired = path.join(external, "retired");
+    const createEntry = () =>
+      kind === "directory" ? fs.mkdir(entry) : fs.writeFile(entry, "Original file");
+    await createEntry();
+    const realpath = fs.realpath;
+    let replaced = false;
+    vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
+      const result = await realpath(target);
+      if (String(target) === entry && !replaced) {
+        replaced = true;
+        await fs.rename(entry, retired);
+        await createEntry();
+      }
+      return result;
+    });
+    const readdir = vi.spyOn(fs, "readdir");
 
-  await expect(collectCleanupPathDependencies([directory])).rejects.toMatchObject({
-    cause: expect.objectContaining({
-      message: "Cleanup path changed while resolving its directory entry.",
-    }),
-  });
-  expect(replaced).toBe(true);
-  expect(readdir).not.toHaveBeenCalled();
-});
+    await expect(collectCleanupPathDependencies([entry])).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: "Cleanup path changed while resolving its directory entry.",
+      }),
+    });
+    expect(replaced).toBe(true);
+    expect(readdir).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["hardlink", "missing child"] as const)(
   "refuses a parent replacement with %s",

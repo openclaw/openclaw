@@ -427,6 +427,51 @@ it.each([
   }
 });
 
+it.skipIf(process.platform === "win32")(
+  "removes workspaces while a retained config parent permits traversal but not listing",
+  async (context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory read permissions.");
+      return;
+    }
+    const state = await makeState();
+    const workspace = state.path("removable-workspace");
+    const marker = path.join(workspace, "notes.txt");
+    await fs.mkdir(workspace);
+    await fs.writeFile(marker, "Selected workspace contents");
+    await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+    const session = {
+      agentId: "main",
+      sessionKey: "agent:main:retained-config",
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    };
+    const entry = { sessionId: "retained-config-session", updatedAt: Date.now() };
+    await replaceSessionEntry(session, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
+    const config = await fs.readFile(state.configPath);
+    const configDir = path.dirname(state.configPath);
+    const mode = (await fs.stat(configDir)).mode & 0o777;
+    await fs.chmod(configDir, 0o111);
+    try {
+      await expect(fs.readdir(configDir)).rejects.toMatchObject({ code: "EACCES" });
+      for (const dryRun of [true, false]) {
+        await uninstallWorkspaces(dryRun);
+        expect(await fs.readFile(state.configPath)).toEqual(config);
+        expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
+        expect(loadSessionEntry(session)).toMatchObject(entry);
+        await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
+        if (dryRun) {
+          await expect(fs.readFile(marker, "utf8")).resolves.toBe("Selected workspace contents");
+        } else {
+          await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      }
+    } finally {
+      await fs.chmod(configDir, mode);
+    }
+  },
+);
+
 it.for(["include", "include-link", "relative-link", "absolute-link"] as const)(
   "honors stored configuration traversal dependencies during workspace-only uninstall (%s)",
   async (layout, context) => {
