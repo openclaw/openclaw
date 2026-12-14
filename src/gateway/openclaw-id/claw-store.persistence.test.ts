@@ -8,6 +8,8 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { getUpdateRunAsync } from "../../infra/update-run-reader.js";
+import { createUpdateRunAsync, finishUpdateRunAsync } from "../../infra/update-run-write.async.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
@@ -15,7 +17,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
-import { fullClaw } from "./claw-store.test-support.js";
+import { fullClaw, id, NOW } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
@@ -29,9 +31,23 @@ it("saves an escaped full-capacity claw and restores every section after reopeni
   state,
 }) => {
   state.applyEnv();
+  const { runId } = await createUpdateRunAsync({
+    trigger: "cli",
+    before: { version: "2026.9.37" },
+  });
   const record = fullClaw();
+  record.discovery.pending_mailbox_ack = {
+    cursor: "100",
+    incorrectEmail: Array.from({ length: 100 }, (_, n) => ({ id: id(n), expiresAt: NOW + n })),
+  };
   await writeStoredClaw(record);
   await closeOpenClawStateDatabaseAsync();
+  await finishUpdateRunAsync(runId, { status: "succeeded" });
+  await closeOpenClawStateDatabaseAsync();
+  expect(await getUpdateRunAsync(runId)).toMatchObject({
+    status: "succeeded",
+    before: { version: "2026.9.37" },
+  });
   expect(await readStoredClaw()).toMatchObject(record);
 });
 

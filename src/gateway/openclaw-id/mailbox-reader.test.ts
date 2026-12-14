@@ -51,9 +51,10 @@ describe("mailbox reader callbacks", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the wrong-email receipt across a failed ACK and expiry after the invited person submits", async () => {
+  it("retries a wrong-email ACK after invite expiry and restart", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();
+    const before = claw.authority.current()!.discovery;
     const invite = await ownerInvite(claw, { email: "invited@example.test" });
     await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
     const sink = createMailboxSink(claw.authority, claw.clawId);
@@ -92,10 +93,11 @@ describe("mailbox reader callbacks", () => {
     };
     vi.setSystemTime((invite.cap.body.expires_at - 2) * 1000);
     const signer = await generateEd25519Signer();
-    const first = Promise.withResolvers<Request>();
+    let ack = Promise.withResolvers<Request>();
     let available = false;
-    const ack = Promise.withResolvers<Request>();
-    reader = startMailboxReader({
+    const saved = Promise.withResolvers<void>();
+    let deliveries = 0;
+    const options = {
       clawId: claw.clawId,
       cursor: null,
       sink,
@@ -106,33 +108,46 @@ describe("mailbox reader callbacks", () => {
           const request = new Request(input, init);
           const url = new URL(request.url);
           if (url.pathname.endsWith("/ack")) {
-            if (!available) {
-              first.resolve(request);
-              return new Response(null, { status: 503 });
-            }
             ack.resolve(request);
-            return new Response(null, { status: 204 });
+            return new Response(null, { status: available ? 204 : 503 });
           }
-          return url.searchParams.has("after")
-            ? new Promise<Response>(() => {})
-            : Response.json({
-                messages: [older, message].filter((mail) => mail.expires_at > Date.now() / 1000),
-                cursor: "2",
-              });
+          if (url.searchParams.has("after")) {
+            saved.resolve();
+            return new Promise<Response>(() => {});
+          }
+          deliveries++;
+          return Response.json({
+            messages: [older, message].filter((mail) => mail.expires_at > Date.now() / 1000),
+            cursor: "2",
+          });
         },
       }),
       onEffects: vi.fn(),
       log: { info: vi.fn(), warn: vi.fn() },
-    });
-    const original = await first.promise;
+    };
+    reader = startMailboxReader(options);
+    const original = await ack.promise;
     expect(new URL(original.url).searchParams.getAll("incorrect_email")).toEqual([
       older.message_id,
       message.message_id,
     ]);
-    available = true;
+    ack = Promise.withResolvers<Request>();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(Date.now() / 1000).toBeGreaterThanOrEqual(invite.cap.body.expires_at);
     expect(Date.now() / 1000).toBeLessThan(message.expires_at);
+    expect(new URL((await ack.promise).url).searchParams.getAll("incorrect_email")).toEqual([
+      message.message_id,
+    ]);
+    reader.stop();
+    const restored = createOpenClawIdAuthority(claw.store);
+    const record = (await restored.load())!;
+    ack = Promise.withResolvers<Request>();
+    available = true;
+    reader = startMailboxReader({
+      ...options,
+      cursor: record.discovery.mailbox_cursor,
+      sink: createMailboxSink(restored, claw.clawId),
+    });
     const acknowledgment = await ack.promise;
     const url = new URL(acknowledgment.url);
     expect(url.searchParams.getAll("incorrect_email")).toEqual([message.message_id]);
@@ -145,7 +160,46 @@ describe("mailbox reader callbacks", () => {
         Math.floor(Date.now() / 1000),
       ),
     ).toEqual({ ok: true, keyid: formatEd25519PublicKey(signer.publicKey) });
-    expect(claw.authority.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
+    await saved.promise;
+    expect(deliveries).toBe(1);
+    expect(record.discovery).toEqual({
+      ...before,
+      pending_mailbox_ack: {
+        cursor: "2",
+        incorrectEmail: [{ id: message.message_id, expiresAt: message.expires_at }],
+      },
+    });
+    expect((await claw.store.read())?.discovery).toEqual({ ...before, mailbox_cursor: "2" });
+    expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
+  });
+
+  it("clears the last expired refusal during an outage without advancing the cursor", async () => {
+    vi.useFakeTimers();
+    const claw = await linkedClaw();
+    const sink = createMailboxSink(claw.authority, claw.clawId);
+    const expiresAt = Math.floor(Date.now() / 1000) + 2;
+    await sink.saveCursor("1", {
+      cursor: "2",
+      incorrectEmail: [{ id: "a".repeat(32), expiresAt }],
+    });
+    const failed = Promise.withResolvers<string>();
+    reader = startMailboxReader({
+      clawId: claw.clawId,
+      cursor: "1",
+      sink,
+      client: createDiscoveryClient({
+        baseUrl: "https://discovery.example.test",
+        signer: claw.device,
+        fetchImpl: async () => new Response(null, { status: 503 }),
+      }),
+      onEffects: vi.fn(),
+      log: { info: vi.fn(), warn: failed.resolve },
+    });
+    expect(await failed.promise).toContain("503");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const discovery = (await claw.store.read())!.discovery;
+    expect(discovery.mailbox_cursor).toBe("1");
+    expect(discovery).not.toHaveProperty("pending_mailbox_ack");
   });
 
   it("reports the first read and each recovery as connected, and refusals with their message", async () => {
