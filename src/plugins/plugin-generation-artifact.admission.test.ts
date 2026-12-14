@@ -230,14 +230,16 @@ it("keeps deferred native admission publication with its original state director
   });
 });
 
-it.each(["pending", "deferred"] as const)(
-  "publishes the replacement when cleanup of a %s native receipt fails",
+it.each(["pending", "deferred", "unindexed"] as const)(
+  "loads the replacement when %s native receipt cleanup fails",
   async (timing) => {
     await withOpenClawTestState({ label: "native-publication-cleanup" }, async (state) => {
       await using resources = captureResources();
       const fixture = createFixture(state.path("installed"), false);
       const cache = resources.cache();
-      preparePluginNativeAdmissions(fixture.index, cache);
+      if (timing !== "unindexed") {
+        preparePluginNativeAdmissions(fixture.index, cache);
+      }
       const view = nativeAdmissionStateFor(cache);
       const writes: string[] = [];
       using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
@@ -264,6 +266,7 @@ it.each(["pending", "deferred"] as const)(
           };
           fs.writeFileSync(fixture.filename, "updated native bytes");
           const replacement = resources.capture(cache, fixture.root);
+          expect(readText(replacement.resolve(fixture.filename))).toBe("updated native bytes");
           resources.keep(replacement.captureRecoverySource());
           replacement.dispose();
         },
@@ -272,8 +275,12 @@ it.each(["pending", "deferred"] as const)(
       invalidatePluginCacheMetadata(cache);
       await Promise.all([settlePluginNativeAdmissions(cache), retirePluginCache(cache)]);
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("old capture cleanup failed"));
-      expect(writes).toHaveLength(2);
-      expect(writes[1]).not.toBe(writes[0]);
+      if (timing === "unindexed") {
+        expect(writes).toHaveLength(0);
+      } else {
+        expect(writes).toHaveLength(2);
+        expect(writes[1]).not.toBe(writes[0]);
+      }
       expect(view.publications.size).toBe(0);
     });
   },

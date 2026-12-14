@@ -229,7 +229,8 @@ export function adoptPluginNativeAdmissions(
       consumer?.trackPath(contentPath);
     }
     if (replaced) {
-      disposeNativeRoots(
+      retireNativeRootsInBackground(
+        state,
         pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false),
       );
     }
@@ -239,7 +240,7 @@ export function adoptPluginNativeAdmissions(
       queuePluginNativeAdmissionPublication(state, publication, publish);
     }
   }
-  disposeNativeRoots(evictIdleUnindexedReceipts(state));
+  retireNativeRootsInBackground(state, evictIdleUnindexedReceipts(state));
 }
 
 export function updatePluginNativeAdmissionReceipt(
@@ -261,7 +262,7 @@ export function updatePluginNativeAdmissionReceipt(
   }
   state.receipts.delete(key);
   state.receipts.set(key, next);
-  disposeNativeRoots([
+  retireNativeRootsInBackground(state, [
     ...(replaced
       ? pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced]), false)
       : []),
@@ -530,6 +531,12 @@ function evictIdleUnindexedReceipts(state: AdmissionState): NativeSnapshot[] {
   return pruneObsoleteAdmissionState(state, collectReceiptCandidates(evicted), true);
 }
 
+function retireNativeRootsInBackground(state: AdmissionState, roots: NativeSnapshot[]): void {
+  if (roots.length > 0) {
+    void trackBackgroundPromise(state, disposeNativeRootsAsync(roots));
+  }
+}
+
 function warnNativeCaptureCleanup(error: unknown): void {
   process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
 }
@@ -704,14 +711,10 @@ export function queuePluginNativeAdmissionPublication(
   const replaced = state.publications.get(data.key);
   state.publications.set(data.key, publication);
   if (replaced) {
-    const obsolete = pruneObsoleteAdmissionState(
+    retireNativeRootsInBackground(
       state,
-      collectReceiptCandidates([replaced.data.receipt]),
-      false,
+      pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced.data.receipt]), false),
     );
-    if (obsolete.length > 0) {
-      void trackBackgroundPromise(state, disposeNativeRootsAsync(obsolete));
-    }
   }
   startNativeAdmissionPublication(state, data.key);
 }
