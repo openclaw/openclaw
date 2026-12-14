@@ -725,8 +725,17 @@ extension OpenClawChatViewModel {
     }
 
     static func dedupeMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        var seen = Set<String>()
-        return messages.filter { Self.isFirstOccurrence($0, seen: &seen) }
+        var seen = Set<String>(minimumCapacity: messages.count)
+        var kept: [OpenClawChatMessage] = []
+        var start = messages.startIndex
+        for index in messages.indices {
+            guard !Self.isFirstOccurrence(messages[index], seen: &seen) else { continue }
+            kept.append(contentsOf: messages[start..<index])
+            start = index + 1
+        }
+        guard start != messages.startIndex else { return messages }
+        kept.append(contentsOf: messages[start...])
+        return kept
     }
 
     private nonisolated static func isFirstOccurrence(
