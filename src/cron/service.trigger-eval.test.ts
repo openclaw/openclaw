@@ -872,11 +872,17 @@ describe("cron trigger evaluation", () => {
     expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
   });
 
-  it.each(["ok", "unknown", "error", "inherited"] as const)("delivery on %s", async (status) => {
+  const deliveryCases = [
+    { label: "ok", direct: undefined, scoped: false, status: "ok", armed: false },
+    { label: "unknown", direct: undefined, scoped: false, status: "unknown", armed: true },
+    { label: "error", direct: true, scoped: true, status: "error", armed: true },
+    { label: "inherited", direct: false, scoped: false, status: "ok", armed: true },
+    { label: "legacy grant error", direct: undefined, scoped: true, status: "error", armed: true },
+    { label: "legacy grant success", direct: undefined, scoped: true, status: "ok", armed: true },
+  ] as const;
+  it.each(deliveryCases)("delivery on $label", async ({ direct, scoped, status, armed }) => {
     const reset = Date.now() + 3_600_000;
-    const directGatewayCapture =
-      status === "ok" || status === "unknown" ? undefined : status === "error";
-    const operatorSource = directGatewayCapture ? grantedSource : gatewaySource;
+    const operatorSource = scoped ? grantedSource : gatewaySource;
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
@@ -904,13 +910,13 @@ describe("cron trigger evaluation", () => {
         trigger: { script: "fire", once: true },
         delivery: { mode: "announce", channel: "matrix", to: "old-room" },
       }),
-      { operatorSource, directGatewayCapture },
+      { operatorSource, directGatewayCapture: direct },
     );
     await runWhenDue(h.cron, job.id);
     const saved = h.cron.getJob(job.id)!;
     expect(saved.delivery?.to).toBe("new-room");
     expect(saved.state.lastRunStatus).toBe(status === "error" ? "error" : "ok");
-    expect(saved.enabled).toBe(status !== "ok");
+    expect(saved.enabled).toBe(armed);
     if (status === "error") {
       expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
     } else if (status === "unknown") {
@@ -918,9 +924,7 @@ describe("cron trigger evaluation", () => {
       expect(saved.state.nextRunAtMs).toBeTypeOf("number");
     } else {
       expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
-      expect(saved.state.nextRunAtMs).toEqual(
-        status === "inherited" ? expect.any(Number) : undefined,
-      );
+      expect(saved.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
     }
   });
 

@@ -46,47 +46,52 @@ function isIndependentOperator(source: NonNullable<CronStoredJob["operatorSource
   );
 }
 
-function sameWatcherSource(
+type WatcherMatch = "same" | "retry-only" | "replacement";
+
+function resolveWatcherSourceMatch(
   previous: CronStoredJob,
   saved: CronStoredJob,
   cadenceEdit: boolean,
   deliveryOnly: boolean,
-) {
+): WatcherMatch {
   const before = previous.operatorSource;
   const after = saved.operatorSource;
   if (isDeepStrictEqual(before?.source, after?.source)) {
-    return true;
+    return "same";
   }
   if (
     after?.source.kind !== "gateway" ||
     after.directGatewayCapture === false ||
     before?.directGatewayCapture === false
   ) {
-    return false;
+    return "replacement";
   }
   const intervalEdit = cadenceEdit && previous.schedule.kind === "every";
   if (!before) {
-    return (
-      cadenceEdit &&
+    return cadenceEdit &&
       (intervalEdit || after.directGatewayCapture === true) &&
       isIndependentOperator(after.source)
-    );
+      ? "same"
+      : "replacement";
   }
   if (before.source.kind !== "gateway" || before.source.agentId !== after.source.agentId) {
-    return false;
+    return "replacement";
   }
   const sameGrant = isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
   if (sameGrant && (intervalEdit || bothDirect)) {
-    return true;
+    return "same";
   }
-  return (
-    after.directGatewayCapture === true &&
+  if (deliveryOnly && sameGrant && after.directGatewayCapture && before.source.snapshot.grant) {
+    return "retry-only";
+  }
+  return after.directGatewayCapture &&
     isIndependentOperator(before.source) &&
     isIndependentOperator(after.source) &&
     before.source.snapshot.profileId === after.source.snapshot.profileId &&
-    (before.directGatewayCapture === true || (deliveryOnly && sameGrant))
-  );
+    (before.directGatewayCapture || (deliveryOnly && sameGrant))
+    ? "same"
+    : "replacement";
 }
 
 export async function persistUpdatedJob(params: {
@@ -128,11 +133,11 @@ export async function persistUpdatedJob(params: {
     previousJob.trigger?.once === true &&
     runningAtMs !== undefined &&
     isRecurringTimeSchedule(previousJob.schedule);
-  function matchesTask(saved: CronStoredJob, deliveryChanged: boolean) {
+  function resolveTaskMatch(saved: CronStoredJob, deliveryChanged: boolean): WatcherMatch {
     const profile =
       previousJob.operatorSource?.source.snapshot.profileId ?? previousJob.ownerProfileId;
     if (ownerChanged || (params.editorProfileId && profile && params.editorProfileId !== profile)) {
-      return false;
+      return "replacement";
     }
     const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
     const previous = previousJob.schedule;
@@ -154,15 +159,22 @@ export async function persistUpdatedJob(params: {
           schedule.expr !== previous.expr &&
           schedule.tz === previous.tz &&
           (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
-    return (
-      (!scheduleChanged || cadenceEdit) &&
-      sameWatcherSource(previousJob, saved, cadenceEdit, !scheduleChanged && deliveryChanged) &&
+    if (
+      (scheduleChanged && !cadenceEdit) ||
       resolveCronJobRunRevision({
         ...saved,
         name: previousJob.name,
         delivery: previousJob.delivery,
         schedule: previous,
-      }) === resolveCronJobRunRevision(previousJob)
+      }) !== resolveCronJobRunRevision(previousJob)
+    ) {
+      return "replacement";
+    }
+    return resolveWatcherSourceMatch(
+      previousJob,
+      saved,
+      cadenceEdit,
+      !scheduleChanged && deliveryChanged,
     );
   }
   const replacesPendingCheck =
@@ -170,10 +182,10 @@ export async function persistUpdatedJob(params: {
     !scheduleChanged &&
     nextRunAtMs !== undefined &&
     nextRunAtMs > runningAtMs &&
-    !matchesTask(
+    resolveTaskMatch(
       projectCronJobThroughStorageCodec(nextJob),
       !isDeepStrictEqual(previousJob.delivery, nextJob.delivery),
-    );
+    ) === "replacement";
   const messageSourceAuthorityChanged =
     !isDeepStrictEqual(previousJob.operatorSource, nextJob.operatorSource) ||
     !cronJobMessageActionAuthorityInputsEqual(previousJob, nextJob) ||
@@ -232,14 +244,16 @@ export async function persistUpdatedJob(params: {
       if (scheduleChanged || ownerChanged || runningOnce) {
         const committedJob = findJobOrThrow(state, nextJob.id);
         const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
-        const sameTask = runningOnce && matchesTask(committedJob, deliveryChanged);
-        if (scheduleChanged || !sameTask) {
+        const match = runningOnce ? resolveTaskMatch(committedJob, deliveryChanged) : "replacement";
+        if (scheduleChanged || match === "replacement") {
           noteActiveCronJobScheduleMutation(
             nextJob.id,
-            sameTask && !deliveryChanged ? committedJob.state.runningScheduleChangeId : undefined,
+            match === "same" && !deliveryChanged
+              ? committedJob.state.runningScheduleChangeId
+              : undefined,
           );
         } else if (deliveryChanged) {
-          noteActiveCronJobDeliveryMutation(nextJob.id);
+          noteActiveCronJobDeliveryMutation(nextJob.id, match);
         }
       }
       try {
