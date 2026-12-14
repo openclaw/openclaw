@@ -295,13 +295,30 @@ export function showMentionInviteDialog(params: {
           }
           setError(null);
           await retainInvite(
-            await retryInvitePublication(request, current, params.client.gatewayUrl, invite),
+            await retryInvitePublication(
+              request,
+              { ...current, roles: sessionRoles(current.roles ?? []) },
+              params.client.gatewayUrl,
+              invite,
+            ),
           );
         } catch (failure) {
           if (!modal.settled) {
+            const code = peopleErrorCode(failure);
+            if (
+              invite.publication === "unconfirmed" &&
+              (failure instanceof RoleClassificationChangedError || code === "role_undefined")
+            ) {
+              setError({
+                message: t("chat.mentions.inviteRoleUnavailable"),
+                diagnostic: "",
+                inviteEnded: true,
+              });
+              return;
+            }
             const issue = peopleError(failure, { retryInvite: invite.publication }, host.redact);
             if (
-              peopleErrorCode(failure) === "malformed" &&
+              code === "malformed" &&
               failure instanceof Error &&
               failure.message.startsWith("action must be ") &&
               failure.message.includes("register_invite") &&

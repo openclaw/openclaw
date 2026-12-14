@@ -276,7 +276,14 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   expect(url()).toBeUndefined();
 });
 
-const recoveryCases = ["Mention them", "Close", "Claim", "Claim during Retry", "Unsupported"];
+const recoveryCases = [
+  "Mention them",
+  "Close",
+  "Claim",
+  "Claim during Retry",
+  "Unsupported",
+  "Role unavailable",
+];
 
 it.each(recoveryCases)("same invite: %s", async (action) => {
   let link = await ownerLink();
@@ -290,6 +297,12 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
       throw new Error("Missing invitation");
     }
     authority.push(params);
+    if (action === "Role unavailable") {
+      if (params.action === "register_invite") {
+        throw Object.assign(new Error("Interrupted"), { gatewayCode: "UNAVAILABLE" });
+      }
+      return { status: "missing" };
+    }
     if (params.action === "register_invite") {
       throw Object.assign(new Error("Publication pending"), {
         details: { code: "invite_publication_pending" },
@@ -331,11 +344,18 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
-  if (action === "Unsupported") {
+  if (action === "Role unavailable") {
+    link.roles = [{ ...guest, sessions: "none" }];
+  }
+  if (action === "Unsupported" || action === "Role unavailable") {
     button("Retry")!.click();
     await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
     const message = document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
-    expect(message).toMatch(/recover/i);
+    expect(message).toMatch(action === "Unsupported" ? /recover/i : /close.*new invitation/i);
+    expect(authority.map((entry) => entry.action)).toEqual([
+      "register_invite",
+      "retry_invite_publication",
+    ]);
     expect(message).not.toMatch(/refresh|reload|retry/i);
     expect(document.activeElement).toBe(button("Close"));
     expect(copy()).toBeNull();
