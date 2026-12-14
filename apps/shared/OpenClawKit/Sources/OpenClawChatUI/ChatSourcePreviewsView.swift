@@ -5,6 +5,7 @@ struct ChatSourcePreviewsView: View {
     let sources: [ChatSourcePreview]
     #if os(iOS)
     @State private var showsSources = false
+    @ScaledMetric(relativeTo: .footnote) private var labelSize: CGFloat = 13
 
     var body: some View {
         Button {
@@ -14,7 +15,7 @@ struct ChatSourcePreviewsView: View {
                 Image(systemName: "globe")
                 Text(verbatim: Self.sourceCount(self.sources.count))
                 Image(systemName: "chevron.right")
-                    .font(OpenClawChatTypography.caption2)
+                    .font(.system(size: self.labelSize * 0.6, weight: .semibold))
                     .accessibilityHidden(true)
             }
             .font(OpenClawChatTypography.footnote)
