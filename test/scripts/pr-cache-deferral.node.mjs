@@ -341,8 +341,13 @@ if (process.argv[2] === "operation") {
       mkdirSync(stale, { recursive: true, mode: 0o700 });
       refused(inspect(f), /metadata is busy/);
       assert.equal(existsSync(stale), true);
-      rmSync(f.anchor.path, { recursive: true });
       const { path, dev, ino } = f.anchor;
+      refused(
+        run([owner, "inspect-anchor", path, dev, ino, "--wait-present-ms", "50"], f.env),
+        /metadata is busy/,
+      );
+      assert.equal(existsSync(stale), true);
+      rmSync(path, { recursive: true });
       refused(
         run([owner, "inspect-anchor", path, dev, ino, "--wait-ms", "50"], f.env),
         /metadata is busy/,
@@ -351,15 +356,27 @@ if (process.argv[2] === "operation") {
     },
   );
 
-  for (const outcome of ["released", "released at deadline", "deadline", "reappeared"]) {
+  for (const [presence, outcome] of [
+    ["absent", "released"],
+    ["absent", "released at deadline"],
+    ["absent", "deadline"],
+    ["absent", "reappeared"],
+    ["present", "released"],
+    ["present", "deadline"],
+    ["present", "disappeared"],
+    ["present", "replaced"],
+  ]) {
+    const expectPresent = presence === "present";
     test(
-      `absent anchor postcheck with a live metadata holder: ${outcome}`,
+      `${presence} anchor ${expectPresent ? "precheck" : "postcheck"} with a live metadata holder: ${outcome}`,
       { skip: process.platform === "win32" },
       async (t) => {
         const f = await inspectionFixture(t);
         const { path, dev, ino } = f.anchor;
         const moved = join(f.root, "moved");
-        renameSync(path, moved);
+        if (!expectPresent) {
+          renameSync(path, moved);
+        }
         const bytes = readFileSync(f.database);
         const holder = startInspectionFixtureProcess(
           [
@@ -407,7 +424,7 @@ if (process.argv[2] === "operation") {
               path,
               dev,
               ino,
-              "--wait-ms",
+              expectPresent ? "--wait-present-ms" : "--wait-ms",
               waitMs,
             ],
             f.env,
@@ -415,6 +432,11 @@ if (process.argv[2] === "operation") {
           await inspector.ready;
           if (outcome === "reappeared") {
             renameSync(moved, path);
+          } else if (outcome === "disappeared" || outcome === "replaced") {
+            renameSync(path, moved);
+            if (outcome === "replaced") {
+              mkdirSync(path, { mode: 0o700 });
+            }
           }
           if (outcome !== "deadline") {
             holder.input.end();
@@ -426,7 +448,7 @@ if (process.argv[2] === "operation") {
             succeeded(result);
             const receipt = JSON.parse(result.stdout);
             assert.deepEqual(receipt.anchor, f.anchor);
-            assert.equal(receipt.anchorPresent, false);
+            assert.equal(receipt.anchorPresent, expectPresent);
             assert.deepEqual(receipt.references, {
               holds: false,
               pending_lifetimes: false,
@@ -436,6 +458,8 @@ if (process.argv[2] === "operation") {
           } else if (outcome === "deadline") {
             refused(result, /metadata is busy/);
             assert.equal(existsSync(join(f.cache, ".metadata-lock")), true);
+          } else if (outcome === "replaced") {
+            refused(result, /directory identity differs/);
           } else {
             refused(result, /directory identity changed/);
           }
@@ -499,6 +523,21 @@ if (process.argv[2] === "operation") {
       const args = [owner, "inspect-anchor", path, f.anchor.dev, f.anchor.ino, "--wait-ms"];
       refused(run([...args, "10001"], f.env), /Expected inspect-anchor/);
       refused(run([...args, "1"], f.env), /requires an absent anchor/);
+      refused(
+        run(
+          [
+            owner,
+            "inspect-anchor",
+            join(f.root, "absent"),
+            f.anchor.dev,
+            f.anchor.ino,
+            "--wait-present-ms",
+            "1",
+          ],
+          f.env,
+        ),
+        /requires a present anchor/,
+      );
       refused(inspect(f, join(f.cache, "absent")), /outside the dependency cache/);
       const cacheAlias = join(f.root, "cache-alias");
       symlinkSync(f.cache, cacheAlias);

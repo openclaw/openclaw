@@ -1614,7 +1614,7 @@ function settleRetirement(context, anchor, snapshot) {
   });
 }
 
-function inspectAnchor(path, dev, ino, waitMs) {
+function inspectAnchor(path, dev, ino, waitMs, waitForPresent) {
   const decimal = /^(?:0|[1-9][0-9]{0,19})$/;
   if (
     !path ||
@@ -1677,8 +1677,12 @@ function inspectAnchor(path, dev, ino, waitMs) {
       return present;
     };
     const before = readAnchor();
-    if (waitMs && before) {
-      throw new Error("PR anchor inspection with --wait-ms requires an absent anchor");
+    if (waitMs && Boolean(before) !== waitForPresent) {
+      throw new Error(
+        waitForPresent
+          ? "PR anchor inspection with --wait-present-ms requires a present anchor"
+          : "PR anchor inspection with --wait-ms requires an absent anchor",
+      );
     }
     const assertAnchorStable = () => {
       const after = readAnchor();
@@ -1906,6 +1910,8 @@ export function sweepDependencyCaches() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const inspectUsage =
+    "inspect-anchor <path> <dev> <ino> [--wait-ms <ms> | --wait-present-ms <ms>]";
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
     process.stdout.write(
@@ -1916,16 +1922,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } else if (process.argv[2] === "inspect-anchor") {
     const [, , , path, dev, ino, flag, value] = process.argv;
     const waitMs = value === undefined ? undefined : Number(value);
+    const waitForPresent = flag === "--wait-present-ms";
     if (
       process.argv.length !== 6 &&
       (process.argv.length !== 8 ||
-        flag !== "--wait-ms" ||
+        (flag !== "--wait-ms" && !waitForPresent) ||
         !/^[1-9][0-9]{0,4}$/.test(value) ||
         waitMs > 10_000)
     ) {
-      throw new Error("Expected inspect-anchor <path> <dev> <ino> [--wait-ms <1–10000>]");
+      throw new Error(`Expected ${inspectUsage} with a wait of 1–10000 ms`);
     }
-    process.stdout.write(`${JSON.stringify(inspectAnchor(path, dev, ino, waitMs))}\n`);
+    process.stdout.write(
+      `${JSON.stringify(inspectAnchor(path, dev, ino, waitMs, waitForPresent))}\n`,
+    );
   } else if (process.argv[2] === "collect") {
     try {
       sweepDependencyCaches();
@@ -1933,8 +1942,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.error(`Warning: retaining PR dependency cache entries: ${error.message}`);
     }
   } else {
-    throw new Error(
-      "Expected create-lifetime, register-lifetime, inspect-anchor <path> <dev> <ino> [--wait-ms <1–10000>], or collect",
-    );
+    throw new Error(`Expected create-lifetime, register-lifetime, ${inspectUsage}, or collect`);
   }
 }

@@ -228,20 +228,22 @@ transitions. Shared cache paths are outside the scope of this inspection.
 
 Success prints one versioned JSON receipt with the anchor's observed presence,
 the cache and ledger identities, and one boolean per table under `references`.
-The command takes the native metadata mutex briefly and refuses a busy mutex
-even if its owner has exited. A missing parent, changed directory identity,
-missing or incompatible ledger, or any journal sidecar causes a nonzero exit
-without a receipt. The inspection creates no ledger and changes no rows.
+By default, the command attempts the native metadata mutex once. A missing
+parent, changed directory identity, missing or incompatible ledger, or any
+journal sidecar causes a nonzero exit without a receipt. The inspection
+creates no ledger and changes no rows.
 
-For an after-removal check, append `--wait-ms 2000` to wait up to 2,000 ms for
-the same mutex. Choose a budget from 1 to 10,000 ms. The anchor must be absent,
-and a directory that reappears during the checks causes refusal. The command
-leaves stale locks in place and exits without a receipt if its final attempt
-finds the mutex still busy.
+Append `--wait-present-ms 2000` for a before-removal check or `--wait-ms 2000`
+for an after-removal check. Both options wait for the same mutex with a budget
+of 1 to 10,000 ms. The before-removal check requires the exact directory to
+remain present. The after-removal check requires it to remain absent. The
+command leaves stale locks in place and exits without a receipt if its final
+attempt finds the mutex still busy.
 
-The receipt describes one point in time. Cleanup still requires separate
-holder checks, an owner-approved removal path, and current evidence at the time
-of that operation.
+The receipt describes one point in time. Cleanup requires separate holder
+checks and an owner-approved removal path. After waiting for a before-removal
+receipt, revalidate those checks and the reviewed scope, target identity, and
+removal proof before unlinking.
 
 ## Qualify the workspace before review
 
