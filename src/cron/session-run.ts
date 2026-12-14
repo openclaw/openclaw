@@ -81,7 +81,7 @@ export async function runCronSessionTurn(
   }
   const notices =
     params.sessionPreparation?.notices ??
-    (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs));
+    (await prepareAutomationSystemEvents(queueKey, job, job.state.runningAtMs));
   const { markExposure } = notices;
   let noticesStarted = false;
   let exposure: Promise<void> | undefined;

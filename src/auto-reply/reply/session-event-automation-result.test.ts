@@ -626,7 +626,7 @@ it.for(noticeExposureCases)(
       await restored.restoreDeferredSessionEvents(retry);
       const notices = await prepareAutomationSystemEvents(
         scope.sessionKey,
-        job.id,
+        retry,
         retry.state.runningAtMs,
       );
       let next: number | undefined;
@@ -639,7 +639,7 @@ it.for(noticeExposureCases)(
       notices.start();
       expect(notices.events.map((event) => event.text)).toEqual(read ? [] : [text]);
       if (next !== undefined) {
-        const later = await prepareAutomationSystemEvents(scope.sessionKey, job.id, next);
+        const later = await prepareAutomationSystemEvents(scope.sessionKey, retry, next);
         later.start();
         expect(later.events.map((event) => event.text)).toEqual(["Next import"]);
       }

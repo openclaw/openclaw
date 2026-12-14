@@ -240,10 +240,6 @@ function withOpenRouterCatalogThinking(
     return ctx;
   }
   if (ctx.catalogReasoningEfforts) {
-    // The row's effort metadata was copied from this catalog at preparation
-    // time; the loaded capabilities are the same catalog's current generation,
-    // so replace the derived fields while keeping operator-authored compat
-    // facts. Declared rows never carry the marker (#160758).
     const {
       supportedReasoningEfforts: _rowEfforts,
       supportsReasoningEffort: _rowSupportsEffort,
