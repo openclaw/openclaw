@@ -23,7 +23,6 @@ export type ChatPaneElement = HTMLElement & {
 const panes = new Set<ChatPaneElement>();
 const unboundPanes = new Set<HTMLElement>();
 
-/** Pane hosts span the retained page and assistant dock; each renderer owns its registration. */
 export function registerChatPane(pane: ChatPaneElement): () => void {
   panes.add(pane);
   return () => panes.delete(pane);

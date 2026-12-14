@@ -1,4 +1,3 @@
-// Synthetic owner proof: --expose-gc --import ./scripts/tsx.mjs; no provider/network access.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

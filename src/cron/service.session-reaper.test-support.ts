@@ -6,7 +6,6 @@ import {
 } from "./service/state.js";
 import { onTimer as runTimer } from "./service/timer.test-support.js";
 
-/** Join independent scheduler ticks before checking or deleting the reaper's stores. */
 export function createSessionReaperTimerHarness() {
   const scopes = new WeakMap<CronServiceState, AsyncWorkScope>();
   return {

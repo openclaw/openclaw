@@ -27,7 +27,6 @@ type BackfillParams = SessionRowTranscriptReadParams & {
   model?: { selectedProvider: string; selectedModel: string; config?: OpenClawConfig };
 };
 
-/** Runtime alias and selected-model policy remain with the host, not the durable cache. */
 export function presentSessionRowTranscriptFields(
   params: BackfillParams,
   fields: Pick<
@@ -64,10 +63,6 @@ export function presentSessionRowTranscriptFields(
   };
 }
 
-/**
- * Optional transcript facts are published by the resident row owner. Every read stops once the
- * Gateway drains or closes, so work that ends during shutdown cannot reopen a sealed store.
- */
 export async function backfillSessionRowTranscriptFields(params: BackfillParams) {
   const signal = AbortSignal.any([
     getGatewayRestartDrainSignal(),
@@ -115,14 +110,8 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
   }
 }
 
-/**
- * Unread follows the chat: a run end advances activity to its transcript's newest visible
- * assistant row. Silent, heartbeat and hidden replies are not visible rows. The read is
- * optional; on failure the run end leaves unread unchanged.
- */
 export async function readVisibleSessionActivityAt(params: BackfillParams) {
   const fields = await backfillSessionRowTranscriptFields(params).catch(() => undefined);
   const timestamp = fields?.lastAssistantMessage?.timestamp;
-  // Transcript timestamps can carry sub-millisecond precision; session rows cannot.
   return timestamp === undefined ? undefined : Math.trunc(timestamp);
 }

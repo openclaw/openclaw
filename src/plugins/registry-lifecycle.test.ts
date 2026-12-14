@@ -210,7 +210,6 @@ it.each([
   const observations: unknown[] = [];
   signal.addEventListener("abort", () => {
     const nextEpoch = captureEpoch(registry);
-    // Capture event-time registry, record, authority, old signal, and successor state.
     observations.push([
       epoch ? isEpochActive(registry, epoch) : false,
       isRecordActive(registry, record),

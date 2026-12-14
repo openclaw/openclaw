@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/requesty-provider",
-  "version": "2026.12.8",
+  "version": "2026.12.10",
   "description": "OpenClaw Requesty provider plugin.",
   "type": "module",
   "devDependencies": {

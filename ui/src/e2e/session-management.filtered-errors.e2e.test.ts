@@ -71,8 +71,6 @@ suite.define(() => {
         await page.clock.install();
         await pauseVirtualClock(page);
         await search.pressSequentially("observatory", { delay: 40 });
-        // Slow runners must not dispatch an intermediate prefix between keystrokes.
-        // Cross the search debounce and deliver its nested mock response timer.
         await flushSearch();
         const more = roster.getByRole("button", { name: "Load more", exact: true });
         await more.waitFor();

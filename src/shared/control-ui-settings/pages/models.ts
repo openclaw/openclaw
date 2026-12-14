@@ -30,7 +30,6 @@ export const MODELS_SETTINGS = defineSettingsPage({
     },
     "modelProviders.profileOrder.*": { label: "Account priority" },
     "providers.*": { label: "Provider" },
-    // Each app's switch is plugins.entries.acpx.config.nativeAgents.<app>, a plugin's own config.
     "modelProviders.installedAgents.*": { label: "Installed agent" },
     // Each row sets the plugged-in and on-battery value of its config object.
     "models.localModels.unloadAfterMs": { label: "Unload after" },

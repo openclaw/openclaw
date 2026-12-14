@@ -48,7 +48,6 @@ export type ModelCatalogPresentation = ModelCatalogResult & {
   retired: boolean;
 };
 
-/** Settings readers share the catalog's accepted display receipt and retirement boundary. */
 export function readModelCatalog(
   client: ModelCatalogClient | null | undefined,
   scope: ModelCatalogReadScope | null | undefined,
@@ -108,14 +107,12 @@ export function resolveModelCatalogState(
   };
 }
 
-/** A failed listing with no last-good rows leaves pickers without a choice. */
 export function modelCatalogUnavailableError(result: ModelCatalogResult): string | null {
   return result.refreshFailed && !result.models.length
     ? t("chat.modelControls.modelsUnavailable")
     : null;
 }
 
-/** A synchronous display read; the Gateway remains the authority for sending and mutations. */
 export function peekModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams,
@@ -137,7 +134,6 @@ export function peekModelCatalog(
   return entry?.result;
 }
 
-/** Cache exact Gateway projections; concurrent readers share deadline and refresh intent. */
 export async function loadModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams & Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs">,
@@ -156,8 +152,6 @@ export async function loadModelCatalog(
           agentId: snapshot.scope.agentId ?? params.agentId,
         }) === modelCatalogKey(params))
     ) {
-      // Short URLs acquire their scope from publication; the lookup below still
-      // requires the exact projection before reusing its result.
       await subscribeToSharedRequest(
         { promise: snapshot.promise, subscribers: new Set<object>() },
         {},
@@ -219,7 +213,6 @@ export async function loadModelCatalog(
         if (!isAgentDatabaseInspectionPendingError(error)) {
           throw error;
         }
-        // Agent preparation can take minutes after an ordinary Gateway restart.
         await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), controller.signal);
       }
     }
@@ -233,8 +226,6 @@ export async function loadModelCatalog(
     ) {
       return false;
     }
-    // Direct readers can outlive their catalog generation. Explicit discovery returns its
-    // own attempt's outcome, and a retired subscriber never starts another read.
     void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
       pending.resolve,
       pending.reject,

@@ -15,7 +15,6 @@ export function resolveAnthropicVertexRegionFromBaseUrl(baseUrl?: string): strin
   return endpoint.endpointClass === "google-vertex" ? endpoint.googleVertexRegion : undefined;
 }
 
-/** Resolve the client region from model base URL first, then env fallback. */
 export function resolveAnthropicVertexClientRegion(params?: {
   baseUrl?: string;
   env?: NodeJS.ProcessEnv;

@@ -4,7 +4,6 @@ import {
   MessageReferenceType,
   StickerFormatType,
 } from "discord-api-types/v10";
-// Discord tests cover message utils plugin behavior.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../internal/discord.js";
@@ -627,12 +626,7 @@ describe("resolveMediaList", () => {
     const attachment = attachmentFixture("att-total-timeout", "slow.png");
     const message = asMessage({ attachments: [attachment] });
     vi.useFakeTimers();
-    readRemoteMediaBuffer.mockImplementation(
-      () =>
-        new Promise(() => {
-          // never resolves
-        }),
-    );
+    readRemoteMediaBuffer.mockImplementation(() => new Promise(() => {}));
 
     try {
       const resultPromise = resolveMediaList(message, 512, { totalTimeoutMs: 100 });

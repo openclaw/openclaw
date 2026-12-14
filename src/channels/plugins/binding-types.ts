@@ -10,9 +10,6 @@ import type {
 } from "./types.adapters.js";
 import type { ChannelId } from "./types.public.js";
 
-/**
- * Stateful target descriptor produced by a binding consumer.
- */
 export type StatefulBindingTargetDescriptor = {
   kind: "stateful";
   driverId: string;
@@ -21,9 +18,6 @@ export type StatefulBindingTargetDescriptor = {
   label?: string;
 };
 
-/**
- * Materialized binding record plus the stateful target it points at.
- */
 export type ConfiguredBindingRecordResolution = {
   record: SessionBindingRecord;
   statefulTarget: StatefulBindingTargetDescriptor;
@@ -39,9 +33,6 @@ export type StatefulBindingTargetResetResult =
     }
   | { ok: false; skipped?: boolean; error?: string };
 
-/**
- * Compiled binding rule with provider matcher, target factory, and static target facts.
- */
 export type CompiledConfiguredBinding = {
   channel: ChannelId;
   accountPattern?: string;
@@ -59,9 +50,6 @@ export type CompiledConfiguredBinding = {
   };
 };
 
-/**
- * Full configured binding resolution used to rewrite routes and prepare target sessions.
- */
 export type ConfiguredBindingResolution = ConfiguredBindingRecordResolution & {
   conversation: ConversationRef;
   compiledBinding: CompiledConfiguredBinding;

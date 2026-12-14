@@ -27,7 +27,6 @@ function withCleanupDeleteFault(options: WorkerOptions | undefined): WorkerOptio
   const trigger = `CREATE TEMP TRIGGER IF NOT EXISTS fail_cleanup_session_window_delete
     BEFORE DELETE ON main.session_windows WHEN OLD.session_id = ${quote(fault.sessionId)}
     BEGIN SELECT RAISE(ABORT, ${quote(fault.message)}); END;`;
-  // Install on the deleting connection after admission, preserving the canonical main schema.
   const preload = `
     import { realpathSync } from "node:fs";
     import { DatabaseSync } from "node:sqlite";

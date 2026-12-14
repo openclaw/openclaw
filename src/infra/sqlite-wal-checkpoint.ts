@@ -47,14 +47,12 @@ const checkpointListeners = resolveGlobalSingleton(
   () => new Set<(observation: SqliteWalCheckpointObservation) => void>(),
 );
 
-/** Maintenance consumers receive observations after the checkpoint owner records its outcome. */
 export function onSqliteWalCheckpoint(
   listener: (observation: SqliteWalCheckpointObservation) => void,
 ): () => void {
   return registerListener(checkpointListeners, listener);
 }
 
-/** A relayed worker result adds host observations without claiming visibility into other threads. */
 function observeSqliteWalCheckpointHealth(
   databasePath: string,
   health: SqliteWalHealth,
@@ -92,13 +90,10 @@ function notifyCheckpoint(databasePath: string, snapshot: SqliteWalCheckpointSna
         observedAtNs: snapshot.observedAtNs,
         lastCompletedAtNs: snapshot.lastCompletedAtNs,
       });
-    } catch {
-      // Diagnostic consumers cannot change the native checkpoint's outcome.
-    }
+    } catch {}
   }
 }
 
-/** Worker result transport relays the recorded fact and returns its enriched diagnostic snapshot. */
 export function publishSqliteWalCheckpointObservation(
   databasePath: string,
   snapshot: SqliteWalCheckpointSnapshot,
@@ -137,7 +132,6 @@ function checkpoint(database: DatabaseSync, mode: SqliteWalCheckpointMode) {
   return database.prepare(`PRAGMA wal_checkpoint(${mode});`).get(); // sqlite-allow-raw -- WAL checkpoint primitive under caller-owned admission.
 }
 
-/** Offline maintenance must stop before compaction or recovery if truncation remains busy. */
 export class SqliteWalCheckpointBusyError extends Error {}
 
 export function truncateSqliteWal(database: DatabaseSync, sqlitePath: string): void {
@@ -153,7 +147,6 @@ export function truncateSqliteWal(database: DatabaseSync, sqlitePath: string): v
   }
 }
 
-/** The maintenance lifecycle owns this checkpoint result and its last observation. */
 export function createSqliteWalCheckpoint(
   database: DatabaseSync,
   options: SqliteWalCheckpointOptions,
@@ -202,7 +195,6 @@ export function createSqliteWalCheckpoint(
     row: Record<string, SQLOutputValue> | undefined,
     quiet: boolean,
   ): boolean => {
-    // Worker relays keep this same-process ordering fact even if the wall clock steps backward.
     const observedAtNs = process.hrtime.bigint();
     const observation = checkpointObservation();
     let busy: boolean;
@@ -212,7 +204,6 @@ export function createSqliteWalCheckpoint(
       busy = busyResult !== 0;
       observation.logFrames = logFrames;
       observation.checkpointedFrames = checkpointedFrames;
-      // PASSIVE reports busy=0 even when a reader prevents copying all frames.
       observation.state = busy || checkpointedFrames < logFrames ? "blocked" : "complete";
       if (observation.state === "complete") {
         observation.lastCompletedAtMs = observation.observedAtMs;
@@ -224,7 +215,6 @@ export function createSqliteWalCheckpoint(
           observation.databaseBytes = sqliteFileBytes(options.databasePath);
           observation.walBytes = sqliteFileBytes(`${options.databasePath}-wal`);
         } catch (error) {
-          // Size diagnostics must not change the native checkpoint's completion result.
           sizeError = error;
           observation.error = formatErrorMessage(error);
         }
@@ -255,9 +245,6 @@ export function createSqliteWalCheckpoint(
     if (observation.error !== undefined) {
       options.onCheckpointError?.(sizeError);
     }
-    // Frequent checkpoint ticks expect readers to block some passes; only an
-    // observation that reaches the warning policy reports them, while the
-    // health snapshot still records every blocked pass.
     if (observation.warning && !quiet) {
       const label = options.databaseLabel ?? "sqlite database";
       options.onCheckpointError?.(
@@ -309,8 +296,6 @@ export function createSqliteWalCheckpoint(
       const { busy, logFrames, checkpointedFrames } = readCheckpointResult(
         checkpoint(database, "PASSIVE"),
       );
-      // An incomplete PASSIVE checkpoint can belong to another connection's reader.
-      // A local native reader instead refuses the checkpoint; non-WAL results are negative.
       return (
         busy === 0 && logFrames >= 0 && checkpointedFrames >= 0 && checkpointedFrames <= logFrames
       );

@@ -1,4 +1,3 @@
-// Native identity inspection shared by Gateway lock admission and observation.
 import fsSync from "node:fs";
 import { readDarwinProcessCommand } from "../process/supervisor/darwin-process-command.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
@@ -33,8 +32,6 @@ export function readGatewayLockProcessCmdline(
       const command = readDarwinProcessCommand(pid);
       return command && "argv" in command ? command.argv : null;
     }
-  } catch {
-    // An inaccessible process has no observed command identity.
-  }
+  } catch {}
   return null;
 }

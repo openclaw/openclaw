@@ -29,7 +29,6 @@ import {
 
 const log = createSubsystemLogger("gateway/control-ui");
 
-// `session` is core-reserved; its widgets are scope-gated rather than plugin-gated.
 const CORE_CONTROL_UI_WIDGET_KINDS: readonly ControlUiPluginWidgetKind[] = [
   { pluginId: "session", kind: "session:progress", label: "Session progress" },
   { pluginId: "session", kind: BOARD_REPORT_WIDGET_KIND, label: "Report" },
@@ -68,7 +67,6 @@ function visibleDescriptors(
   );
 }
 
-/** Full descriptors and hello projections share the same scope admission. */
 export function listControlUiPluginDescriptors(
   scopes: readonly string[],
 ): WireControlUiDescriptor[] {
@@ -143,7 +141,6 @@ function projectControlUiPluginTabs(
       order: descriptor.order,
     });
   }
-  // Deterministic ordering keeps hello payloads stable across connects.
   // oxlint-disable-next-line unicorn/no-array-sort -- tabs is private to this projection.
   return tabs.sort(
     (left, right) =>
@@ -164,11 +161,8 @@ export function listControlUiPluginTabs(
   return projectControlUiPluginTabs(registry?.controlUiDescriptors ?? [], scopes).flatMap((tab) => {
     const route = registry ? findControlUiTabGatewayRoute(registry, tab) : undefined;
     if (route === null) {
-      // Dispatch authenticates against its first matching gateway route. Hide
-      // a descriptor whose owning plugin cannot receive that request.
       return [];
     }
-    // Project after registration so HTTP routes shadow slugs regardless of registration order.
     if (registry && tab.slug) {
       const pathname = `${basePath}/${tab.slug}`;
       const shadow = findRegisteredPluginHttpRoute(registry, pathname);
@@ -219,12 +213,14 @@ export function listControlUiPluginWidgetKinds(
   );
 }
 
-/** Grants read access to active native assets and visible same-plugin Gateway tabs. */
 export function listControlUiPluginTabAuthGrants(
   callerScopes: readonly string[],
 ): ControlUiPluginTabAuthGrant[] {
   const registry = getPluginRegistryForContext();
-  if (!registry || !authorizeOperatorScopesForRequiredScope(READ_SCOPE, callerScopes).allowed) {
+  if (
+    !registry ||
+    !authorizeOperatorScopesForRequiredScope(SESSION_READ_SCOPE, callerScopes).allowed
+  ) {
     return [];
   }
   const grants = new Map<string, ControlUiPluginTabAuthGrant>();
@@ -243,10 +239,13 @@ export function listControlUiPluginTabAuthGrants(
       pluginId: plugin.id,
       path: assetPath,
       match: "prefix",
-      scopes: [READ_SCOPE],
+      scopes: [SESSION_READ_SCOPE],
     });
   }
-  for (const tab of projectControlUiPluginTabs(registry.controlUiDescriptors ?? [], callerScopes)) {
+  const tabs = authorizeOperatorScopesForRequiredScope(READ_SCOPE, callerScopes).allowed
+    ? projectControlUiPluginTabs(registry.controlUiDescriptors ?? [], callerScopes)
+    : [];
+  for (const tab of tabs) {
     if (!tab.path) {
       continue;
     }
@@ -272,7 +271,6 @@ export function listControlUiPluginTabAuthGrants(
   return [...grants.values()];
 }
 
-/** Reader selection shares the request's actual dispatch snapshot and scope admission. */
 export function listControlUiLinkReaders(
   scopes: readonly string[],
   methods: GatewayMethodRegistryView | undefined,
@@ -285,7 +283,6 @@ export function listControlUiLinkReaders(
   ) {
     return [];
   }
-  // Never combine declarations from one generation with another generation's handlers.
   if (methods.pluginRegistry && methods.pluginRegistry !== registry) {
     return [];
   }

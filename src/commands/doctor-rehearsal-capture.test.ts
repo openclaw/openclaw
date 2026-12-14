@@ -44,7 +44,6 @@ function withDoctorRehearsalState<T>(run: (state: OpenClawTestState) => Promise<
   return withOpenClawTestState({ scenario: "minimal" }, (state) => {
     const cleanup = state.cleanup;
     let cleanupPromise: Promise<void> | undefined;
-    // Rehearsal TMPDIR contains the retained broker's socket. Keep it until native custody joins.
     state.cleanup = () =>
       (cleanupPromise ??= Promise.resolve().then(async () => {
         await state.restoreEnv();
@@ -108,8 +107,6 @@ it("keeps config and declared plugin resources while excluding disposable core i
         const sourceBytes = await Promise.all(
           [shared, agent, pluginDatabase, skill].map((file) => fs.readFile(file)),
         );
-        // Synthetic declarations isolate plugin execution; discovery, native custody,
-        // snapshots, file traversal, manifests and publication use production code.
         const warning = {
           kind: "undeclared-migration-resources" as const,
           pluginId: "synthetic-legacy",

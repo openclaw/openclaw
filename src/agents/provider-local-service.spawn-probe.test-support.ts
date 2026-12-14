@@ -17,8 +17,6 @@ export async function withSpawnReadyHealthProbe<T>(run: () => Promise<T>): Promi
         throw initialError;
       }
 
-      // Production probes before and after spawn. Once diagnostics prove the
-      // fixture child exists, wait for its real socket instead of its 250ms retry.
       const deadline = Date.now() + 1_000;
       let latestError = initialError;
       while (Date.now() < deadline) {

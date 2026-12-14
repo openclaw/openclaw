@@ -244,7 +244,6 @@ it("keeps protocol IDs unique while selecting independent physical targets", () 
 it("selects a chat's sources from a reader that holds the physical store path", () => {
   const source = reserve("physical-reader-run");
   const physicalStore = "/synthetic/rpc-source-contracts/openclaw-agent.sqlite";
-  // The controller captured the store locator; the reader's topology maps it to the database.
   const physicalPaths = (locator: string) => (locator === storeScope ? [physicalStore] : [locator]);
   const reader = (store: string, agentId: string) =>
     captureSessionTarget({ storeScope: store, physicalPaths, sessionKey, agentId });

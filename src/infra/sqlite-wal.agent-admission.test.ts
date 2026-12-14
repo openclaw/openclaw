@@ -56,14 +56,12 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
       const small = stats();
       expect(small).toBe("32 32 1");
       grow(33, 8192);
-      // Writes do not refresh planner statistics in their hot path.
       expect(stats()).toBe(small);
       await scheduled.periodic();
       expect(Number(String(stats()).split(" ")[0])).toBeGreaterThan(1000);
       expect(
         db.prepare("SELECT COUNT(*) AS n FROM cache_entries WHERE scope='planner'").get(),
       ).toEqual({ n: 8192 });
-      // The published main-thread handle must never execute planner maintenance.
       expect(exec.mock.calls.filter(([sql]) => /ANALYZE|optimize/i.test(sql))).toEqual([]);
     } finally {
       exec.mockRestore();
@@ -101,7 +99,6 @@ it.each(["keep", "close", "replace"] as const)(
         scheduled.restore();
       }
       const periodic = scheduled.periodic;
-      // Allocate SQLite's statistics pages before measuring vacuum's page budget.
       database.db.exec("ANALYZE");
       database.db
         .prepare(
@@ -153,7 +150,6 @@ it.each(["keep", "close", "replace"] as const)(
         let initialPeriodicWork: Promise<unknown> | undefined;
         try {
           initialPeriodicWork = Promise.resolve(periodic());
-          // Retire queued maintenance only after sidecar inspection has released its guard.
           await queued.promise;
           expect(vacuumCalls()).toHaveLength(0);
           expect(checkpointCalls()).toHaveLength(0);
@@ -222,7 +218,6 @@ it.each(["keep", "close", "replace"] as const)(
                 stop();
                 await periodicWork;
               }
-              // Let the original scheduler settle before triggering the next interval.
               await runOpenClawAgentWriteAdmission(options, () => undefined);
             }
             expect(checkpointCalls()).toEqual([]);

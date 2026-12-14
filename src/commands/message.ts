@@ -85,7 +85,6 @@ async function runOwnedGatewaySend(
       ? (normalizeMessageChannel(requestedChannel) ?? requestedChannel)
       : scopedChannel) ?? (await resolveGatewaySendChannel(requestOwner));
   const to = normalizeOptionalString(opts.target) ?? "";
-  // Relative CLI attachments are relative to the caller, not the Gateway process.
   const mediaUrls = Array.isArray(opts.mediaUrls)
     ? opts.mediaUrls.map((source: unknown) =>
         typeof source === "string"
@@ -180,8 +179,6 @@ export async function messageCommand(
     scope.accountId = explicitAccountId;
     opts.accountId = explicitAccountId;
   }
-  // The message CLI wrapper preloads configured channel plugins before this
-  // command runs, so the operation-local plan sees the canonical registry.
   const broadcastAccountPlan =
     normalizedActionInput === "broadcast" && !scope.channel && explicitAccountId
       ? await resolveMessageBroadcastAccountPlan({
@@ -215,16 +212,12 @@ export async function messageCommand(
       )}. Example: ${formatCliCommand("openclaw message send --channel <channel> --target <id> --text <message>")}.`,
     );
   }
-  // The CLI pins config synchronously; media policy resolution also needs the
-  // consent facts that Gateway startup normally prepares for this config.
   if (collectTemplateToolPolicyCandidates(cfg).length > 0) {
     (await prepareTemplateInstallSchemaVersions({ artifactPreservingReadOnly: false })).publish();
     prepareCapturedTemplateToolPolicyConsent(cfg, {});
   }
   const outboundDeps: OutboundSendDeps = createOutboundSendDeps(deps);
 
-  // Keep the gateway client identity explicit so channel plugins can distinguish
-  // CLI-originated owner actions from background gateway work.
   const run = async () =>
     await runMessageAction({
       cfg,

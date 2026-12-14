@@ -47,7 +47,7 @@ export function DevicesView(props: DevicesProps) {
   );
   return (
     <SettingsPage wide={true}>
-      {/* Inventory belongs above policy; wait for its first snapshot before painting either. */}
+      {}
       <Show when={props.initialInventoryReady} fallback={<SettingsLoadingSkeleton />}>
         {props.connected && (!props.canManagePairing || !props.canAdmin) ? (
           <InlineAlert tone="info" role="note">
@@ -151,10 +151,8 @@ function resolveBindingsState(input: DevicesProps) {
   };
 }
 
-/** Bindings autosave like the rest of config; the settings save indicator reports them. */
 function Bindings(props: BindingState) {
   const supportsBinding = () => props.nodes.length > 0;
-  // Until the first node inventory lands, "no devices" is unknown rather than true.
   const nodesPending = () => props.loading && props.inventory.length === 0;
   const hasBinding = () =>
     props.defaultBinding !== null || props.agents.some((agent) => agent.binding !== null);
@@ -228,11 +226,8 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        // Resolve the complete inventory before capability filtering, just like exec.
         resolvedId = resolveNodeIdFromCandidates(props.inventory, value);
-      } catch {
-        // Unknown and ambiguous references stay visible without changing configuration.
-      }
+      } catch {}
     }
     const result = props.nodes.map((node) => ({
       ...node,

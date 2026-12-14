@@ -95,7 +95,6 @@ export function resolveReplyToolAuthorityContext(
     operatorAuthority: snapshot.operatorAuthority ?? null,
     config: execution.config,
     sessionId: execution.sessionId,
-    // Capability identity follows execution, not the independent sandbox policy owner.
     sessionKey: execution.sessionKey,
     preparedSessionCapabilityStore,
     sandboxSessionKey: execution.runtimePolicySessionKey ?? execution.sessionKey,
@@ -129,7 +128,6 @@ export function resolveReplyToolAuthorityContext(
   return { provider, model, capabilityProfile: { policy } };
 }
 
-/** Screen needs browser control; theme remains requester-scoped without it. */
 export function resolveReplyPersonalToolTargets(
   input: ReplyToolAuthorityInput,
   preparedProfile: Pick<ResolvedConversationCapabilityProfile, "policy">,
@@ -162,7 +160,6 @@ const operatorAuthorityIdentities = resolveGlobalSingleton(
   () => ({ keys: new WeakMap<object, number>(), nextId: 1 }),
 );
 
-/** Compare original live owners without treating profile labels as authority. */
 export function resolveReplyOperatorAuthorityKey(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): string {
@@ -187,7 +184,6 @@ export function resolveReplyOperatorAuthorityKey(
   ]);
 }
 
-/** Fingerprints the complete model-facing tool authority owned by one queued turn. */
 function resolveFollowupRunToolAuthorityFingerprint(
   snapshot: ReplyToolAuthorityInput,
   preparedContext: ReturnType<typeof resolveReplyToolAuthorityContext>,
@@ -210,8 +206,6 @@ function resolveFollowupRunToolAuthorityFingerprint(
       provider,
       model,
       policy: capabilityProfile.policy,
-      // Main's tools retain originating credit. Without explicit collaboration,
-      // a different requester uses the followup path instead of those closures.
       gitContributorProfileId: isMainGitContributorScope({
         agentId: execution.agentId ?? parseAgentSessionKey(execution.sessionKey)?.agentId ?? "main",
         config: execution.config ?? {},
@@ -247,13 +241,11 @@ function resolveFollowupRunToolAuthorityFingerprint(
       elevatedLevel: execution.elevatedLevel,
       bashElevated: execution.bashElevated,
       traceAuthorized: execution.traceAuthorized === true,
-      // Automatic credential rotation retains the turn; explicit account pins stay exact.
       authProfile:
         execution.authProfileIdSource === "auto"
           ? { source: "auto" }
           : { id: execution.authProfileId },
       clientCaps: [...new Set(execution.clientCaps ?? [])].toSorted(),
-      // Own-profile targets retain the running turn's original bindings.
       gatewayUiCommandTarget:
         authority && screenTarget?.profileId === authority.profileId
           ? { ownProfile: true }
@@ -292,7 +284,6 @@ export type ReplyToolAuthorityNarrow = (
   sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
 ) => ReplyToolAuthorityInput;
 
-/** Capture execution policy once; incoming overlays replace only caller-owned facts. */
 function resolvePreparedReplyToolAuthorityFingerprint(
   input: ReplyToolAuthorityInput,
   route: ReplyToolAuthorityRoute | undefined,
@@ -316,7 +307,6 @@ function resolvePreparedReplyToolAuthorityFingerprint(
   );
 }
 
-/** Capture original execution settings when the reply owner admits the turn. */
 export function prepareReplyRunToolAuthority(
   input: ReplyToolAuthorityInput,
   sessionEntry: SessionEntry | undefined,
@@ -351,8 +341,6 @@ export function prepareReplyToolAuthority(
     messageChannel: snapshot.originatingChannel,
     operatorAuthority: snapshot.operatorAuthority,
   });
-  // Historical identity follows this selected policy binding, not the browser
-  // connection or causal initiator that may have delegated to another requester.
   const directRequester = readTransferredRequesterProfile(run);
   const selectedProfileId = snapshot.run.requesterOrigin
     ? snapshot.run.requesterOrigin.operatorProfileId
@@ -498,7 +486,6 @@ export function prepareReplyToolAuthority(
     }
     return prepareEntry(input, route, entry);
   };
-  // The peer policy key classifies the mode; the run session's own row keeps its required sandbox.
   const readGrant = async () =>
     (grantRead ??= {
       grant: await resolveRunSessionSandboxGrant(
@@ -552,8 +539,6 @@ export function prepareReplyToolAuthority(
   const result = {
     close,
     requesterPrincipalKey,
-    // Only genuine human channel ingress opts into strict native answers. The
-    // delivery route can point at a channel even for a Gateway client turn.
     questionAnswerPrincipalKey:
       inputChannel &&
       isDeliverableMessageChannel(inputChannel) &&
@@ -627,11 +612,21 @@ export function prepareReplyToolAuthority(
       prepare: async () => {
         const projected = projectInput(caller, continuationKind !== undefined);
         const policyInputs = projected === snapshot ? [snapshot] : [snapshot, projected];
+        const callerModelPolicy =
+          caller && "kind" in caller && !continuationKind
+            ? caller.caller.operatorAuthority?.modelPolicy
+            : undefined;
         const assertCallerCurrent = () => {
           assertCurrent();
           const participant = caller && "kind" in caller ? caller.caller : caller;
           if (participant && !("requesterOrigin" in participant)) {
             assertIssuedOperatorAuthority(participant.operatorAuthority);
+          }
+          if (callerModelPolicy && (!route || !callerModelPolicy.allows(route))) {
+            throw new MessageInjectionPolicyMismatchError(
+              "tool_authority_mismatch",
+              "The caller's model policy does not allow the active route",
+            );
           }
         };
         const grant = await readGrant();
@@ -668,7 +663,6 @@ export function prepareReplyToolAuthority(
           });
           return prepared;
         }
-        // The consuming phase rereads this plan's original sources before checking policy.
         if (!captured) {
           await prepare(snapshot, route);
         }

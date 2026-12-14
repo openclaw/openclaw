@@ -3,7 +3,6 @@ import type { QueueDropPolicy } from "../config/types.queue.js";
 import { isFastTestRuntimeEnv } from "../infra/env.js";
 import { sleep } from "./sleep.js";
 
-/** Count identities that are still pending in the queue, excluding active deliveries. */
 export function countPendingQueueItems<T>(items: readonly T[], inFlight?: ReadonlySet<T>): number {
   if (!inFlight || inFlight.size === 0) {
     return items.length;
@@ -11,10 +10,6 @@ export function countPendingQueueItems<T>(items: readonly T[], inFlight?: Readon
   return items.reduce((count, item) => count + (inFlight.has(item) ? 0 : 1), 0);
 }
 
-/**
- * Apply overflow policy before enqueueing another item. Removed items go to
- * `onDrop`; the caller decides whether they still reach the model.
- */
 export function applyQueueDropPolicy<T>(params: {
   queue: {
     items: T[];
@@ -33,28 +28,24 @@ export function applyQueueDropPolicy<T>(params: {
   if (params.queue.dropPolicy === "new") {
     return false;
   }
-  const dropCount = pendingCount - cap + 1;
-  // Collect victim indices first. In-flight identities stay until delivery
-  // succeeds; protected priority runs (e.g. stranded-reply retries) also stay.
-  // Only mutate the queue when enough victims exist so a partial drop cannot
-  // admit overflow when the queue is full of in-flight/protected work.
-  const victimIndices: number[] = [];
+  const requiredDrops = pendingCount - cap + 1;
+  const dropIndices: number[] = [];
   for (const [index, item] of params.queue.items.entries()) {
     if (params.inFlight?.has(item) || params.isProtected?.(item) === true) {
       continue;
     }
-    victimIndices.push(index);
-    if (victimIndices.length === dropCount) {
+    dropIndices.push(index);
+    if (dropIndices.length === requiredDrops) {
       break;
     }
   }
-  if (victimIndices.length < dropCount) {
+  if (dropIndices.length < requiredDrops) {
     return false;
   }
   const dropped: T[] = [];
-  for (let i = victimIndices.length - 1; i >= 0; i -= 1) {
+  for (let i = dropIndices.length - 1; i >= 0; i -= 1) {
     dropped.unshift(
-      ...params.queue.items.splice(expectDefined(victimIndices[i], "victim indices entry at i"), 1),
+      ...params.queue.items.splice(expectDefined(dropIndices[i], "victim indices entry at i"), 1),
     );
   }
   params.onDrop?.(dropped);
@@ -69,7 +60,6 @@ export async function waitForQueueDebounce(
   abortSignal?: AbortSignal,
 ): Promise<void> {
   if (isFastTestRuntimeEnv()) {
-    // Tests use this escape hatch so debounce logic does not slow deterministic queue specs.
     return;
   }
   const debounceMs = Math.max(0, queue.debounceMs);
@@ -77,24 +67,21 @@ export async function waitForQueueDebounce(
     return;
   }
   let observedEnqueuedAt: number | undefined;
-  let observedAtMs = 0;
+  let observedMonoMs = 0;
   while (true) {
-    const nowMs = performance.now();
+    const monoNowMs = performance.now();
     if (queue.lastEnqueuedAt !== observedEnqueuedAt) {
       observedEnqueuedAt = queue.lastEnqueuedAt;
-      observedAtMs = nowMs;
+      observedMonoMs = monoNowMs;
     }
-    // Wall time counts quiet time before this wait; elapsed time keeps a
-    // backward wall-clock step from extending the window until wall time catches up.
-    const since = Math.max(Date.now() - queue.lastEnqueuedAt, nowMs - observedAtMs);
-    if (abortSignal?.aborted || since >= debounceMs) {
+    const quietMs = Math.max(Date.now() - queue.lastEnqueuedAt, monoNowMs - observedMonoMs);
+    if (abortSignal?.aborted || quietMs >= debounceMs) {
       return;
     }
-    await sleep(debounceMs - since, abortSignal).catch(() => undefined);
+    await sleep(debounceMs - quietMs, abortSignal).catch(() => undefined);
   }
 }
 
-/** Render a collect prompt from queued items. */
 export function buildCollectPrompt<T>(params: {
   title: string;
   items: T[];

@@ -403,8 +403,11 @@ files you need from them by hand; OpenClaw does not restore them.
 | A skill was split into references  | The daily [skill diet](#skill-diet) shrank it. Run `openclaw skills workshop restore <name>` to undo.                                                                                                                                           |
 
 In `auto` and `propose` modes, `openclaw doctor` runs the `skill-workshop/tool-policy`
-check for each agent. It names the sandbox setting or the config layer that
-hides `skill_workshop` and the exact `allow` or `alsoAllow` change to make.
+check for each agent. A sandbox default alone is informational: unsandboxed
+sessions can still use `skill_workshop`. To see these notices, run
+`openclaw doctor --lint --severity-min info`. Doctor still warns if a profile
+or allowlist blocks review even outside the sandbox. An explicit deny opts
+the agent out. Allowing the tool does not make it available inside the sandbox.
 
 ## Related
 

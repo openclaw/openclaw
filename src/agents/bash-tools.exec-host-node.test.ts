@@ -309,8 +309,6 @@ function expectSystemRunInvoke(params: {
   runTimeoutMs: number;
 }) {
   const call = requireGatewayCommand("system.run");
-  // Three ordered budgets: node program runtime < Gateway invocation deadline <
-  // caller wait, so the Gateway deadline answer wins over a caller giving up.
   expect(requireRunParams(call).timeoutMs).toBe(params.runTimeoutMs);
   expect(call.params?.timeoutMs).toBe(params.invokeDeadlineMs);
   expect(call.options.timeoutMs).toBe(params.invokeWaitMs);
@@ -913,7 +911,6 @@ describe("executeNodeHostCommand", () => {
     const message = followupMock.mock.calls[0]?.[1];
     expect(message).toContain(`[stdout]\n${stdout}`);
     expect(message).toContain(`[stderr]\n${stderr}`);
-    // The compact notify formatter would have collapsed every run of whitespace.
     expect(message).not.toContain("first line indented last line");
     expect(message).toContain(`\n\n${pathWarning}`);
   });
@@ -1204,7 +1201,6 @@ describe("executeNodeHostCommand", () => {
     },
   ] as const)("does not use fallback-full when node auto-review $name", async ({ decision }) => {
     const autoReviewer = vi.fn<ExecAutoReviewer>(async () => {
-      // Exercise the runtime boundary against a contradictory custom reviewer response.
       return decision as unknown as ExecAutoReviewDecision;
     });
     setHostPolicy("allowlist", "on-miss", "full");

@@ -4,7 +4,6 @@ import { encodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { BrokerResourceClaims } from "./resource-host.js";
 import type { BrokerResourceRequest, BrokerResourceResponse } from "./resource-protocol.js";
 
-// Exercise both capacity dimensions without reserving the production 256 MiB budget.
 vi.mock("./ipc.js", () => ({ MAX_PENDING_BYTES: 1024, MAX_PENDING_MESSAGES: 4 }));
 
 function fixture() {
@@ -65,7 +64,6 @@ it.each(capacityCases)(
       }
       expect(() => lease.ownerMessage(payload)).toThrow(/delivery capacity exceeded/);
       expect(claims.size).toBe(1);
-      // No attach/ready receipt and no transmission: this fixture owns no-dispatch proof.
       expect(transmit).not.toHaveBeenCalled();
       lease.abandonUnattached();
       expect(claims.size).toBe(0);
@@ -148,7 +146,6 @@ it("keeps pending cleanup when an earlier resource failure arrives through paren
   await Promise.resolve();
   const close = closeRequest();
   const failure = new Error("original resource import failure");
-  // The socket already observed this failure; parent IPC can arrive after close starts.
   lease.receive({ type: "resource-failed", id: 1, error: encodeNativeWorkerFailure(failure) });
   await Promise.resolve();
   expect(callbacks.failed).toHaveBeenCalledExactlyOnceWith(
@@ -268,7 +265,6 @@ it("drops unsent owner delivery when native close precedes its acknowledgment", 
   const lease = capture(1);
   lease.ownerMessage("x".repeat(700));
   lease.receive({ type: "resource-ready", id: 1, pid: 42, generation: 1 });
-  // Ready schedules the sender; native close arrives before that continuation can transmit.
   lease.receive({ type: "resource-closed", id: 1, requestId: 0 });
   await Promise.resolve();
   expect(transmit).not.toHaveBeenCalled();
@@ -277,7 +273,6 @@ it("drops unsent owner delivery when native close precedes its acknowledgment", 
   await expect(lease.close()).resolves.toBeUndefined();
   expect(transmit).not.toHaveBeenCalled();
 
-  // Closing frees packet credit even while the closed claim is awaiting release.
   const sibling = capture(2);
   sibling.ownerMessage("y".repeat(700));
   sibling.abandonUnattached();

@@ -19,7 +19,7 @@ import { OpenClawStateLeaseError } from "../state/openclaw-state-lease.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { publishGitHubWorktree } from "./github-publication-publish.js";
-import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   ensureGitHubPublicationStoreFixture as ensureGitHubPublicationStore,
   claimGitHubPublicationExecutionFixture as claimGitHubPublicationExecution,
@@ -117,7 +117,6 @@ it.each([
       git(state.root, "clone", "--bare", "--quiet", source, bare);
       git(state.root, "clone", "--quiet", bare, cloud);
       const url = "https://github.com/example/handoff-fixture.git";
-      // The fork's upstream and the origin share one local bare remote.
       const toBare = (arg: string) =>
         arg === url || arg === "https://github.com/upstream/handoff-fixture.git" ? bare : arg;
       git(source, "remote", "add", "origin", url);
@@ -244,7 +243,7 @@ it.each([
         assertCurrent: () => {},
       });
       const settlePrior = () => {
-        prior.recordEffect("push", { headCommit: publishedHead });
+        prior.recordPush(publishedHead);
         prior.complete({
           requestId: row.request_id,
           status: "published",
@@ -254,7 +253,6 @@ it.each([
           headCommit: publishedHead,
         });
       };
-      prior.recordEffect("push");
       if (scenario !== "unsettled") {
         settlePrior();
       }
@@ -328,9 +326,7 @@ it.each([
           },
         });
       if (scenario === "unsettled" || scenario === "foreign head") {
-        await expect(move()).rejects.toThrow(
-          scenario === "unsettled" ? "awaiting a GitHub effect" : "differs from its recorded push",
-        );
+        await expect(move()).rejects.toThrow("differs from its recorded push");
         expect(loadSessionEntry(scope)?.repositoryWorkspaceId).toBe(repository.workspaceId);
         expect(await managedWorktrees.findLiveByOwner("session", scope.sessionKey)).toBeUndefined();
         if (scenario === "foreign head") {
@@ -406,14 +402,13 @@ it.each([
         }),
       );
       const initial = claimGitHubPublicationExecution(requestId, "local-instance");
-      const requester = await restoreGitHubPublicationRequester(
-        readGitHubPublicationSessionLifecycle(
+      const requester = await admitGitHubPublicationRequester(scope, {
+        stored: readGitHubPublicationSessionLifecycle(
           { publicationKind: "shared", requestId },
           openOpenClawStateDatabase().db,
         )?.requester_authority_json,
-        scope,
-        () => cfg,
-      );
+        getCommittedRuntimeConfig: () => cfg,
+      });
       const loaded = loadSessionEntry(scope)!;
       const target = await prepareGitHubPublicationTarget({ worktree, identity });
       const published = await publishGitHubWorktree({
@@ -424,7 +419,7 @@ it.each([
         identity,
         target,
         assertWorkflowChangesAllowed: () =>
-          assertGitHubPublicationWorkflowChangesAllowed(requester),
+          assertGitHubPublicationWorkflowChangesAllowed(requester.requester),
       }).finally(requester.release);
       const localHead = git(worktree.path, "rev-parse", "HEAD");
       expect(published.url).toBe("https://github.com/example/handoff-fixture/pull/2");

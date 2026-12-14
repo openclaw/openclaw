@@ -173,7 +173,6 @@ it.each(["unknown-version", "artifact"] as const)(
     if (target === "unknown-version") {
       context.target.version = null;
     } else if (target === "artifact") {
-      // Assembled at runtime: a literal credential URL trips the PR input-safety scanner.
       const artifactUrl = new URL("https://registry.example/package.tgz?token=fixture-token");
       artifactUrl.username = "fixture-user";
       artifactUrl.password = "fixture-password";
@@ -336,7 +335,6 @@ it.each([
 );
 
 it("bounds and redacts the stdout excerpt when a debug line precedes the verdict", async () => {
-  // The synthetic JWT's payload straddles the excerpt bound; a pre-redaction cut leaks its header.
   const jwt = `eyJhbGciOiJub25lIn0.${"c".repeat(40)}.${"s".repeat(20)}`;
   const line = `[state/sqlite] SQLite read-only snapshot token=synthetic-secret ${"x".repeat(40)} ${jwt}`;
   fixture = { code: 0, stdout: `${line}\n${verdictJson()}`, stderr: "cannot inspect state\n" };

@@ -23,6 +23,7 @@ import {
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { readChatHistoryDelta } from "./server-methods/chat-history-delta.js";
+import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import { createPreparedSessionHistorySubagentProjection } from "./session-history-delta-visibility.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import { readSessionHistorySnapshotKernel } from "./session-history-snapshot.js";
@@ -196,6 +197,11 @@ describe("subagent coordination history", () => {
       expect
         .soft(page.history.messages.map(readChatHistoryMessageId))
         .toEqual(["cross-peer", "peer-answer"]);
+      const recap = await readActivitySummarySource({ scope, assertCurrent() {} });
+      expect(recap?.notes).toEqual([
+        "assistant: Worker integration checkpoint",
+        "assistant: Independent peer decision",
+      ]);
       const sse = SessionHistorySseState.fromSnapshot({
         target: { ...scope, sessionEntry: entry },
         snapshot: page,
@@ -256,7 +262,6 @@ describe("subagent coordination history", () => {
   });
 
   it("keeps message-tool replies from a hidden child coordination run in history and live", async () => {
-    // A private coordination turn reaches the human only through message(action=send).
     const reply = (runId: string, text: string, callId = "call-1") => ({
       role: "assistant",
       content: [{ type: "text", text }],
@@ -279,6 +284,8 @@ describe("subagent coordination history", () => {
           limit: 10,
         });
         expect(page.history.messages.map(readChatHistoryMessageId)).toEqual(["user-update"]);
+        const recap = await readActivitySummarySource({ scope, assertCurrent() {} });
+        expect(recap?.notes).toEqual(["assistant: Update for the human"]);
         const sse = SessionHistorySseState.fromSnapshot({
           target: { ...scope, sessionEntry: entry },
           snapshot: page,

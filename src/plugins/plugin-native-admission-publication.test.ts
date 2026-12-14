@@ -31,7 +31,6 @@ it.each(["pending", "settled", "different prototype"] as const)(
       if (kind === "settled") {
         await settlePluginNativeAdmissions(cache);
       } else if (kind === "different prototype") {
-        // structuredClone normalizes this dictionary before comparing it with the published receipt.
         live.members = { ...live.members };
         Object.setPrototypeOf(live.members, null);
       }

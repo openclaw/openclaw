@@ -51,10 +51,6 @@ function readSidebarNativeGateway(host: AppSidebarRenderHost): NativeGateway | n
   return snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId) ?? null;
 }
 
-/**
- * The saved collapse choice. The page decides whether a sidebar shows at all, so a page
- * without one reads as collapsed; only this choice may expand or collapse the sidebar.
- */
 export function sidebarCollapsedByChoice(host: AppSidebarRenderHost): boolean {
   return host.navigationCollapsedByChoice ?? host.navigationCollapsed;
 }
@@ -135,7 +131,6 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
     const avatarGateway = useAvatarGatewayContext();
     const avatar = () => {
       const url = avatarUrl();
-      // Keep the sidebar's canonical-route policy; the avatar owns image loading.
       return url?.startsWith("/") ? resolveTrustedAvatarUrl(url, avatarGateway().origin) : url;
     };
     const menuLabel = () =>
@@ -170,8 +165,6 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
             }}
             onPointerLeave={() => host.sidebarMenus.handleAgentMenuTriggerPointerLeave()}
             onPointerDown={(event: PointerEvent) => {
-              // The portaled menu has a hidden trigger; keep its outside-click
-              // handler from dismissing hover-open state before click can pin it.
               event.stopPropagation();
             }}
             onClick={(event) => {
@@ -427,7 +420,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
         setFlagOpen(false);
         return;
       }
-      // Measure only new open requests, not exits held open by another input.
       if (
         previous &&
         request.kind === previous.kind &&
@@ -439,7 +431,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
       }
       const anchor = identityAnchor.getBoundingClientRect();
       const { width, height } = flag.getBoundingClientRect();
-      // The hidden flag has a box; anchor its resting rect without the slide transform.
       const overlaps = request.footerControlsOverlap?.({
         left: anchor.right,
         right: anchor.right + width,
@@ -600,7 +591,6 @@ export function sidebarNavigationDestinations(host: AppSidebarRenderHost): Navig
   );
 }
 
-/** Prefer the registered link with its live actions, falling back to the saved display row. */
 export function renderAppSidebarPluginEntry(
   host: AppSidebarRenderHost,
   key: string,

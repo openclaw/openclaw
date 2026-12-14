@@ -47,7 +47,6 @@ export type ChromeCdpDiagnostic =
       wsUrl?: string;
       message: string;
       elapsedMs: number;
-      /** Nothing is listening, as distinct from a listener that has not answered yet. */
       connectionRefused?: true;
     };
 
@@ -61,7 +60,6 @@ function elapsedSince(startedAt: number): number {
   return Math.max(0, Date.now() - startedAt);
 }
 
-/** Convert an error and optional cause to redacted diagnostic text. */
 export function safeChromeCdpErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const cause = error instanceof Error ? error.cause : undefined;
@@ -107,7 +105,6 @@ async function readChromeVersion(
   }
 }
 
-/** Preserve providers that expose only Playwright's trailing-slash route. */
 export async function readChromeVersionWithCredentialFallback(
   cdpUrl: string,
   timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
@@ -251,8 +248,6 @@ export function formatChromeCdpDiagnostic(diagnostic: ChromeCdpDiagnostic): stri
   return `CDP diagnostic: ${diagnostic.code} after ${diagnostic.elapsedMs}ms; cdp=${redactedCdpUrl}${websocket}; ${diagnostic.message}.${wslPortproxyHint}`;
 }
 
-// The WSL-side error cannot identify which Windows loopback Chrome owns.
-// Send operators to the host listeners before they change the proxy family.
 const WSL_EMPTY_REPLY_PORTPROXY_HINT =
   " In WSL2-to-Windows Chrome setups, an empty CDP reply can mean netsh is forwarding to the" +
   " wrong loopback address. On Windows, inspect `netstat -ano | findstr :9222` and" +

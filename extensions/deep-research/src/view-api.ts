@@ -4,7 +4,7 @@ import { researchRequestSchema } from "./contract.js";
 import { hash, ResearchStartRejectedError } from "./job-state.js";
 import type { ResearchJobs } from "./jobs.js";
 import { parseValue } from "./validation.js";
-import { projectResearchJob } from "./view-projection.js";
+import { projectResearchJob, projectResearchJobSummary } from "./view-projection.js";
 
 const identity = {
   sessionKey: Type.String({ minLength: 1, maxLength: 512 }),
@@ -28,7 +28,6 @@ const schemas = {
   resume: Type.Object({ ...selector, ...incarnationSelector }, { additionalProperties: false }),
 };
 
-/** No saved descriptors confer authority. Every call enters the native session gate. */
 export function registerResearchViewApi(
   api: OpenClawPluginApi,
   getJobs: () => ResearchJobs | undefined,
@@ -61,7 +60,6 @@ export function registerResearchViewApi(
             });
             return;
           }
-          // Jobs follow the conversation key; only a new job store needs a refresh.
           const incarnation = hash(JSON.stringify([authority.target.sessionId]));
           if (
             action !== "list" &&
@@ -79,19 +77,7 @@ export function registerResearchViewApi(
               version: 1,
               sessionId: authority.target.sessionId,
               incarnation,
-              jobs: entries.map((job) => {
-                const { jobId, title, state, phase, summary, createdAt, counts } =
-                  projectResearchJob(job);
-                return {
-                  jobId,
-                  title,
-                  state,
-                  phase,
-                  summary,
-                  createdAt,
-                  counts,
-                };
-              }),
+              jobs: entries.map(projectResearchJobSummary),
             });
             return;
           }
@@ -133,7 +119,6 @@ export function registerResearchViewApi(
         }
       },
       {
-        // The current native session gate requires operator.write, including pure reads.
         scope: "operator.write",
         sessionAccess: { mode: "write", requiredTool: "deep_research" },
       },

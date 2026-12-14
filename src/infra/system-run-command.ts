@@ -31,7 +31,6 @@ type ResolvedSystemRunCommand =
       details?: Record<string, unknown>;
     };
 
-/** Extract the inline shell payload carried by a shell wrapper argv. */
 export function extractShellCommandFromArgv(argv: string[]): string | null {
   return extractShellWrapperCommand(argv).command;
 }
@@ -100,7 +99,6 @@ function resolveNushellInlineCommandValueTokenIndex(argv: string[]): number | nu
   }).valueTokenIndex;
 }
 
-/** Resolve request command fields while accepting the legacy shell-preview text. */
 export function resolveSystemRunCommandRequest(params: {
   command?: unknown;
   rawCommand?: unknown;
@@ -141,8 +139,6 @@ export function resolveSystemRunCommandRequest(params: {
       : null;
 
   if (raw) {
-    // rawCommand is display-only metadata. Reject mismatches so approvals cannot
-    // show one command while executing a different argv.
     const matchesCanonicalArgv = raw === commandText;
     const matchesLegacyShellText = previewText !== null && raw === previewText;
     if (!matchesCanonicalArgv && !matchesLegacyShellText) {

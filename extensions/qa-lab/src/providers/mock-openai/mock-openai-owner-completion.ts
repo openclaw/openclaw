@@ -14,17 +14,10 @@ function inputText(content: unknown): string {
     : "";
 }
 
-/**
- * Scripts a channel turn that starts a background command, then the command's
- * completion turn, which asks the owner-only automations tool to create a
- * disabled job. The scenario asserts which requesters' completions persist it.
- */
 export function planOwnerCompletionTurn(params: {
   input: ResponsesInputItem[];
   buildToolCall: (name: string, args: Record<string, unknown>) => StreamEvent[];
 }): StreamEvent[] | null {
-  // The latest start request and the latest completion event decide the step; a
-  // completion newer than its start is the background command's continuation.
   const latest = (pattern: RegExp) => {
     for (let index = params.input.length - 1; index >= 0; index -= 1) {
       const item = params.input[index];

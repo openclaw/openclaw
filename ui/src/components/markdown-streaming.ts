@@ -123,9 +123,7 @@ function findCompletedStreamingContainerBoundary(
   markdown: string,
   start: number,
 ): { boundary: number; containerOffset: number | null } | undefined {
-  // An unfinished line can still become another item or an indented continuation.
   const source = markdown.slice(start, markdown.lastIndexOf("\n") + 1);
-  // Progress rendering can remove HTML separators and join their surrounding lists.
   if (source.includes("<")) {
     return undefined;
   }
@@ -201,8 +199,6 @@ function scanStableStreamingMarkdown(
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
   const detailsStack: MarkdownDetailsFrame[] = [];
-  // Completed literal blocks cannot gain indentation ownership from later prose. Keep
-  // open containers and unfinished fences intact when parsing the retained suffix.
   const codeStart = cursor.openFence
     ? 0
     : Math.min(cursor.lastLiteralOffset, cursor.containerOffset ?? cursor.lastLiteralOffset);
@@ -260,8 +256,6 @@ function scanStableStreamingMarkdown(
         }
       }
     } else if (mathCloser) {
-      // Native block parsing removes indentation, not quote/list markers.
-      // Container-owned formulas retain their suffix rather than guessing here.
       const content = line.trimStart();
       const closeIndex = findUnescapedMathDelimiter(content, mathCloser, 0);
       if (
@@ -283,7 +277,6 @@ function scanStableStreamingMarkdown(
         LIST_ITEM_OPEN_RE.test(line) &&
         (!rawHtmlRange || rawHtmlRange[0] === index)
       ) {
-        // A list-looking line can belong to preceding prose or a disclosure.
         containerOffset = boundary;
       }
       if (rawHtmlLine) {
@@ -323,7 +316,6 @@ function scanStableStreamingMarkdown(
       }
     }
     index = lineEnd;
-    // A raw token at EOF can extend on append; resume only after a later nonliteral line.
     if (
       detailsStack.length === 0 &&
       !rawHtmlLine &&
@@ -357,17 +349,12 @@ function scanStableStreamingMarkdown(
     }
   }
 
-  // A bracket-leading line can start a multiline or escaped reference label.
-  // Keep its complete document together rather than guessing label boundaries.
   if (hasLinkReferenceDefinition) {
     boundary = 0;
   } else if (containerOffset !== null) {
-    // Loose list items and quoted blocks can continue across blank lines.
     boundary = Math.min(boundary, containerOffset);
   }
 
-  // Blank lines inside indented code do not retire the block, and prose repair
-  // must never complete punctuation in any parser-owned code block.
   let lastLiteralEnd = lastLiteralOffset;
   for (const region of codeRegions) {
     if (!region.block) {
@@ -392,7 +379,6 @@ function scanStableStreamingMarkdown(
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
   const content = stripMarkdownContainerPrefixes(line).content;
   const first = content.charAt(0);
-  // A lone prefix can become a display-math opener on the next delta.
   if (!first || (!fence && (content === "$" || content === "\\"))) {
     return false;
   }
@@ -411,8 +397,6 @@ export function splitStableStreamingMarkdown(
   const stableMarkdown = markdownLocal.slice(0, stablePrefixLength);
   const cached = state.split;
   const append = cached && stableMarkdown.startsWith(cached.markdown);
-  // Appending within an established literal line cannot change its container.
-  // A new line or an ambiguous opener goes back through the native block parser.
   const scanned =
     append && cached.rawTail && !/[\r\n]/u.test(stableMarkdown.slice(cached.markdown.length))
       ? {
@@ -422,18 +406,13 @@ export function splitStableStreamingMarkdown(
         }
       : scanStableStreamingMarkdown(stableMarkdown, append ? cached.cursor : undefined);
   state.split = { ...scanned, markdown: stableMarkdown };
-  // Truncation notices change on every chunk even after their capped content is
-  // fixed; retain the immutable checkpoint and rescan only that short suffix.
   return stablePrefixLength === markdownLocal.length
     ? scanned.result
     : scanStableStreamingMarkdown(markdownLocal, scanned.cursor).result;
 }
 
-// Streaming-tail repair config: math is not rendered by this pipeline, so
-// completing `$$` would inject visible characters into ordinary prose.
 const streamingRemendOptions = { katex: false, linkMode: "text-only" } satisfies RemendOptions;
 
-// repairStart is the splitter-owned literal boundary relative to this tail.
 export function repairStreamingMarkdownTail(tail: string, repairStart: number): string {
   if (repairStart === tail.length) {
     return tail;

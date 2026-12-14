@@ -62,8 +62,6 @@ describe("config form integrity", () => {
         ),
       }),
     );
-    // Zod emits `format` for .url()/.email(); the form must keep those fields
-    // editable instead of forcing the whole section into Raw mode.
     expect(analysis.unsupportedPaths).toEqual([]);
     renderAnalyzedFormFixture(container, analysis, {
       value: {
