@@ -293,6 +293,7 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
           ? provider.isConfiguredAsync({
               cfg: params.config,
               providerConfig,
+              surface: "talk",
               selectedExplicitly: normalizedConfigured !== undefined,
             })
           : (provider.isConfigured?.({ cfg: params.config, providerConfig }) ?? false),

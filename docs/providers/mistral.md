@@ -128,7 +128,7 @@ For Control UI dictation, set `talk.transcription.provider` to `"mistral"` to
 reuse `models.providers.mistral.apiKey` (including a resolved SecretRef).
 OpenClaw checks the streaming key, `MISTRAL_API_KEY`, and saved API-key profiles
 first. This fallback requires the official Mistral API and streaming endpoints.
-It does not enable automatic selection.
+It does not enable automatic selection or supply credentials to Voice Call.
 
 Use Voxtral for batch audio transcription through the media understanding pipeline:
 

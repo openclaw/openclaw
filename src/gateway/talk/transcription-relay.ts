@@ -394,6 +394,7 @@ export function createTalkTranscriptionRelaySession(
     "file" in params
       ? createTalkFileTranscriptionSession(params.file, callbacks, assertCurrent)
       : params.provider.createSession({
+          surface: "talk",
           cfg: params.context.getRuntimeConfig(),
           providerConfig: params.providerConfig,
           ...callbacks,

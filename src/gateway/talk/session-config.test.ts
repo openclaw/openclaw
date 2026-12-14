@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => {
     label: id,
     autoSelectOrder,
     isConfigured: () => keyed,
-    isConfiguredAsync: async (ctx) => keyed || ctx.selectedExplicitly === true,
+    isConfiguredAsync: async (ctx) =>
+      keyed || (ctx.surface === "talk" && ctx.selectedExplicitly === true),
     createSession: () => {
       throw new Error("not used");
     },

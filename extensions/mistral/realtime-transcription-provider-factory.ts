@@ -117,9 +117,13 @@ function normalizeMistralApiKey(value: unknown): string | undefined {
   return normalizeSecretInput(resolved) || undefined;
 }
 
-function resolveTalkModelKey(cfg: OpenClawConfig | undefined, baseUrl: string) {
+function resolveTalkModelKey(
+  { cfg, surface }: { cfg?: OpenClawConfig; surface?: "talk" },
+  baseUrl: string,
+) {
   const mistral = cfg?.models?.providers?.mistral;
   if (
+    surface !== "talk" ||
     cfg?.talk?.transcription?.provider?.trim().toLowerCase() !== "mistral" ||
     baseUrl !== MISTRAL_REALTIME_DEFAULT_BASE_URL ||
     !mistral ||
@@ -191,7 +195,7 @@ export function buildMistralRealtimeTranscriptionProvider({
         })) ||
         Boolean(
           resolveTalkModelKey(
-            ctx.cfg,
+            ctx,
             normalizeMistralRealtimeBaseUrl(normalizeProviderConfig(ctx.providerConfig).baseUrl),
           ),
         )
@@ -252,7 +256,7 @@ export function buildMistralRealtimeTranscriptionProvider({
                 profileTypes: ["api_key"],
               }),
             ) ||
-            resolveTalkModelKey(req.cfg, baseUrl);
+            resolveTalkModelKey(req, baseUrl);
           if (!apiKey) {
             throw new Error("Mistral API key missing");
           }

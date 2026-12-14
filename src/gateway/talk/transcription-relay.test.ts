@@ -169,6 +169,7 @@ describe("talk transcription gateway relay", () => {
       },
     );
 
+    expect(sttRequest?.surface).toBe("talk");
     expectRecordFields(session, "session", {
       provider: "stt-test",
       mode: "transcription",

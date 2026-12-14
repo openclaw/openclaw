@@ -10,12 +10,14 @@ export type RealtimeTranscriptionProviderResolveConfigContext = {
 };
 
 export type RealtimeTranscriptionProviderConfiguredContext = {
+  surface?: "talk";
   cfg?: OpenClawConfig;
   providerConfig: RealtimeTranscriptionProviderConfig;
   selectedExplicitly?: boolean;
 };
 
 export type RealtimeTranscriptionSessionCreateRequest = RealtimeTranscriptionSessionCallbacks & {
+  surface?: "talk";
   cfg?: OpenClawConfig;
   providerConfig: RealtimeTranscriptionProviderConfig;
 };

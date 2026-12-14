@@ -101,6 +101,95 @@ async function createRealtimeServer(
   };
 }
 
+function modelKeyConfig() {
+  const mistral = { baseUrl: "https://api.mistral.ai/v1", apiKey: "model-key", models: [] };
+  const cfg: OpenClawConfig = {
+    talk: { transcription: { provider: "mistral" } },
+    models: { providers: { mistral } },
+  };
+  return { cfg, mistral };
+}
+
+it("uses the model provider key only for explicit hosted Mistral dictation", async () => {
+  vi.stubEnv("MISTRAL_API_KEY", "");
+  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
+  const { cfg, mistral } = modelKeyConfig();
+  const request = { surface: "talk" as const, cfg, providerConfig: {}, selectedExplicitly: true };
+  expect(await provider.isConfiguredAsync?.(request)).toBe(true);
+  expect(
+    await provider.isConfiguredAsync?.({ cfg, providerConfig: {}, selectedExplicitly: true }),
+  ).toBe(false);
+  expect(await provider.isConfiguredAsync?.({ ...request, selectedExplicitly: false })).toBe(false);
+  expect(await provider.isConfiguredAsync?.({ ...request, cfg: { models: cfg.models } })).toBe(
+    false,
+  );
+  expect(
+    await provider.isConfiguredAsync?.({
+      ...request,
+      providerConfig: { baseUrl: "wss://proxy.example" },
+    }),
+  ).toBe(false);
+  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "ws://api.mistral.ai");
+  expect(await provider.isConfiguredAsync?.(request)).toBe(false);
+  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
+  mistral.baseUrl = "https://proxy.example/v1";
+  expect(await provider.isConfiguredAsync?.(request)).toBe(false);
+});
+
+it("does not treat an unresolved Models SecretRef as a key", async () => {
+  vi.stubEnv("MISTRAL_API_KEY", "");
+  const cfg: OpenClawConfig = {
+    talk: { transcription: { provider: "mistral" } },
+    models: {
+      providers: {
+        mistral: {
+          baseUrl: "https://api.mistral.ai/v1",
+          models: [],
+          apiKey: { source: "file", provider: "default", id: "/mistral" },
+        },
+      },
+    },
+  };
+  expect(
+    await provider.isConfiguredAsync?.({
+      surface: "talk",
+      cfg,
+      providerConfig: {},
+      selectedExplicitly: true,
+    }),
+  ).toBe(false);
+});
+
+it("checks saved credentials before the Models key on each connection", async () => {
+  vi.stubEnv("MISTRAL_API_KEY", "");
+  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
+  const headers: (() => Record<string, string> | Promise<Record<string, string>>)[] = [];
+  const client = buildMistralRealtimeTranscriptionProvider({
+    isProviderAuthProfileConfiguredAsync: async () => false,
+    resolveProviderAuthProfileApiKey: savedKey,
+    createRealtimeTranscriptionWebSocketSession(options) {
+      if (typeof options.headers === "function") {
+        headers.push(options.headers);
+      }
+      return createRealtimeTranscriptionWebSocketSession(options);
+    },
+  });
+  const { cfg } = modelKeyConfig();
+  client.createSession({ surface: "talk", cfg, providerConfig: {} });
+  const readHeaders = headers[0]!;
+  await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer model-key" });
+  savedKey.mockResolvedValueOnce("profile-key");
+  await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer profile-key" });
+  client.createSession({
+    surface: "talk",
+    cfg,
+    providerConfig: { baseUrl: "wss://proxy.example" },
+  });
+  await expect(headers[1]!()).rejects.toThrow("Mistral API key missing");
+  client.createSession({ cfg, providerConfig: {} });
+  await expect(headers[2]!()).rejects.toThrow("Mistral API key missing");
+});
+
 afterEach(async () => {
   vi.useRealTimers();
   await cleanup?.();
@@ -255,79 +344,4 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
   expect(partialCalls).toBe(count);
   expect(typeof last === "number" ? lastPartial.length : lastPartial).toBe(last);
   expect(onTranscript).not.toHaveBeenCalled();
-});
-
-function modelKeyConfig() {
-  const mistral = { baseUrl: "https://api.mistral.ai/v1", apiKey: "model-key", models: [] };
-  const cfg: OpenClawConfig = {
-    talk: { transcription: { provider: "mistral" } },
-    models: { providers: { mistral } },
-  };
-  return { cfg, mistral };
-}
-
-it("uses the model provider key only for explicit hosted Mistral dictation", async () => {
-  vi.stubEnv("MISTRAL_API_KEY", "");
-  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
-  const { cfg, mistral } = modelKeyConfig();
-  const request = { cfg, providerConfig: {}, selectedExplicitly: true };
-  expect(await provider.isConfiguredAsync?.(request)).toBe(true);
-  expect(await provider.isConfiguredAsync?.({ ...request, selectedExplicitly: false })).toBe(false);
-  expect(await provider.isConfiguredAsync?.({ ...request, cfg: { models: cfg.models } })).toBe(
-    false,
-  );
-  expect(
-    await provider.isConfiguredAsync?.({
-      ...request,
-      providerConfig: { baseUrl: "wss://proxy.example" },
-    }),
-  ).toBe(false);
-  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "ws://api.mistral.ai");
-  expect(await provider.isConfiguredAsync?.(request)).toBe(false);
-  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
-  mistral.baseUrl = "https://proxy.example/v1";
-  expect(await provider.isConfiguredAsync?.(request)).toBe(false);
-});
-
-it("does not treat an unresolved Models SecretRef as a key", async () => {
-  vi.stubEnv("MISTRAL_API_KEY", "");
-  const cfg: OpenClawConfig = {
-    talk: { transcription: { provider: "mistral" } },
-    models: {
-      providers: {
-        mistral: {
-          baseUrl: "https://api.mistral.ai/v1",
-          models: [],
-          apiKey: { source: "file", provider: "default", id: "/mistral" },
-        },
-      },
-    },
-  };
-  expect(
-    await provider.isConfiguredAsync?.({ cfg, providerConfig: {}, selectedExplicitly: true }),
-  ).toBe(false);
-});
-
-it("checks saved credentials before the Models key on each connection", async () => {
-  vi.stubEnv("MISTRAL_API_KEY", "");
-  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
-  const headers: (() => Record<string, string> | Promise<Record<string, string>>)[] = [];
-  const client = buildMistralRealtimeTranscriptionProvider({
-    isProviderAuthProfileConfiguredAsync: async () => false,
-    resolveProviderAuthProfileApiKey: savedKey,
-    createRealtimeTranscriptionWebSocketSession(options) {
-      if (typeof options.headers === "function") {
-        headers.push(options.headers);
-      }
-      return createRealtimeTranscriptionWebSocketSession(options);
-    },
-  });
-  const { cfg } = modelKeyConfig();
-  client.createSession({ cfg, providerConfig: {} });
-  const readHeaders = headers[0]!;
-  await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer model-key" });
-  savedKey.mockResolvedValueOnce("profile-key");
-  await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer profile-key" });
-  client.createSession({ cfg, providerConfig: { baseUrl: "wss://proxy.example" } });
-  await expect(headers[1]!()).rejects.toThrow("Mistral API key missing");
 });
