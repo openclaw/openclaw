@@ -543,6 +543,7 @@ describe("enableConsoleCapture", () => {
           "Authorization: Bearer fake-bearer; marker=([a-z-]+)",
           "x-openclaw-token",
           "(fake-overlap suffix)",
+          "tag=(internal)",
         ],
       });
       setLoggerOverride({ level: "silent", consoleStyle, consoleLevel: "trace" });
@@ -551,12 +552,12 @@ describe("enableConsoleCapture", () => {
       enableConsoleCapture();
 
       console.log(
-        "Authorization: Bearer fake-bearer; marker=fake-marker\nx-openclaw-token: fake-token\n--token fake-overlap suffix",
+        "Authorization: Bearer fake-bearer; marker=fake-marker\nx-openclaw-token: fake-token\n--token fake-overlap suffix\nx-pomerium-jwt-assertion=fake&region=west&tag=internal",
       );
 
       const line = String(mockCall(log)[0]);
       expect(consoleStyle === "json" ? JSON.parse(line).message : line).toBe(
-        "Authorization: Bearer ***; marker=***\n***: ***\n--token ***",
+        "Authorization: Bearer ***; marker=***\n***: ***\n--token ***\nx-pomerium-jwt-assertion=***&region=west&tag=***",
       );
     },
   );

@@ -28,7 +28,7 @@ import {
   maskSecretFieldValue,
   maskSecretValue,
   splitSecretValueForMask,
-  splitFormAwareCredentialValue,
+  getFormCredentialValue,
 } from "./redact-mask.js";
 import {
   getSecretCaptureStart,
@@ -499,16 +499,16 @@ function prepareRedactionCapture(
     return undefined;
   }
   const start = sourceOffset + offset + tokenIndex;
+  const value = formAwareEqualsAssignmentPatterns.has(pattern)
+    ? getFormCredentialValue(selected.value)
+    : selected.value;
   return {
     start,
-    end: start + selected.value.length,
-    value: selected.value,
+    end: start + value.length,
+    value,
     redact: (target) => {
       const token = target.value;
-      const formAwareValue = formAwareEqualsAssignmentPatterns.has(pattern)
-        ? splitFormAwareCredentialValue(token)
-        : { secret: token, suffix: "" };
-      if (splitSecretValueForMask(formAwareValue.secret).maskable === "***") {
+      if (splitSecretValueForMask(token).maskable === "***") {
         return undefined;
       }
       const isShellReferencePattern = shellReferencePreservingPatterns.has(pattern);
@@ -520,10 +520,7 @@ function prepareRedactionCapture(
         return undefined;
       }
       const masked =
-        policyReplacement ??
-        (isShellReferencePattern
-          ? maskToken(token)
-          : `${maskSecretValue(formAwareValue.secret)}${formAwareValue.suffix}`);
+        policyReplacement ?? (isShellReferencePattern ? maskToken(token) : maskSecretValue(token));
       return { start: target.start, end: target.end, replacement: masked };
     },
   };
@@ -1112,7 +1109,9 @@ export function redactLogRecordForTransport(
               patterns: preparationPatterns,
               visitMatches(input, pattern, visit) {
                 const text =
-                  !tail && pattern.source === "URL query assignments" && input.includes("\\")
+                  independentPatterns &&
+                  pattern.source === "URL query assignments" &&
+                  input.includes("\\")
                     ? input.replace(/\\(\\|[nrt])/gu, (escape) =>
                         escape === "\\\\" ? escape : "  ",
                       )
