@@ -1339,6 +1339,7 @@
   "src/shared/automation-creation.ts",
   "src/shared/automation-saved-definition.ts",
   "src/shared/clawhub-recommendations.ts",
+  "src/shared/context-handoff-fact.ts",
   "src/shared/html-escape.ts",
   "src/shared/model-fallback-notice.ts",
   "src/shared/plugin-inline-view.ts",
