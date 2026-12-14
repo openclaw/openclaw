@@ -73,6 +73,7 @@ import * as systemdExec from "./systemd-exec.js";
 import { isSystemdServiceAbsent } from "./systemd-scope.js";
 import * as systemdServiceFiles from "./systemd-service-files.js";
 import { resolveSystemdUnitPath } from "./systemd-service-files.js";
+import { buildSystemdUnit } from "./systemd-unit.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "./systemd-user-transport.js";
 import {
   findInstalledSystemdGatewayScope,
@@ -164,11 +165,16 @@ function mockUninstalledManager() {
           .join("\n"),
       );
     }
-    if (args.includes("LoadUnit") && args.at(-1) === "clawdbot-gateway.service") {
+    if (
+      args.includes("LoadUnit") &&
+      [GATEWAY_SERVICE, "clawdbot-gateway.service"].includes(args.at(-1) ?? "")
+    ) {
       return nativeExit(
         JSON.stringify({
           type: "o",
-          data: ["/org/freedesktop/systemd1/unit/clawdbot_2dgateway_2eservice"],
+          data: [
+            `/org/freedesktop/systemd1/unit/${args.at(-1) === GATEWAY_SERVICE ? "openclaw" : "clawdbot"}_2dgateway_2eservice`,
+          ],
         }),
       );
     }
@@ -1908,6 +1914,150 @@ describe("systemd service install and uninstall", () => {
     expect(
       execFileMock.mock.calls.some(([, args]) => args.includes("stop") || args.includes("disable")),
     ).toBe(false);
+  });
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "ExecStop",
+      "ExecStopPost",
+      "RequiredBy",
+      "FailureAction",
+      "StopWhenUnneeded",
+      "owned-legacy",
+      "safe",
+    ])("preflights all current-unit removal effects (%s)", async (effect) => {
+    const { env, stateDir, unitPath } = await fixture("user");
+    const safe = effect === "safe";
+    const ownedLegacy = effect === "owned-legacy";
+    const unitDir = path.dirname(unitPath);
+    const legacy = path.join(unitDir, "clawdbot-gateway.service");
+    const foreign = ownedLegacy ? path.join(unitDir, "foreign.service") : legacy;
+    const foreignName = path.basename(foreign);
+    const link = path.join(unitDir, "default.target.wants", foreignName);
+    const data = path.join(stateDir, "workspace/retained.txt");
+    const foreignDefinition = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
+    const legacyDefinition = ownedLegacy ? legacyCleanupUnit() : foreignDefinition;
+    const currentObject = "/org/freedesktop/systemd1/unit/openclaw_2dgateway_2eservice";
+    const dependency = safe ? "network-online.target" : foreignName;
+    const hook = ownedLegacy ? "ExecStopPost" : effect;
+    const definition = buildSystemdUnit({ programArguments: gatewayArguments }).replace(
+      "[Service]\n",
+      "[Service]\nUnsetEnvironment=NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN\n" +
+        (hook === "ExecStop" || hook === "ExecStopPost"
+          ? hook + "=/usr/bin/systemctl --user disable " + foreignName + "\n"
+          : ""),
+    );
+    await writeUnit(unitPath, definition);
+    await writeUnit(legacy, legacyDefinition);
+    await writeUnit(legacy + ".bak", "retained recovery bytes");
+    if (ownedLegacy) {
+      await writeUnit(foreign, foreignDefinition);
+    }
+    await writeUnit(data, "retained workspace bytes");
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink("../" + foreignName, link);
+    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockImplementation(
+      async (readEnv) =>
+        readEnv.OPENCLAW_SYSTEMD_UNIT === "clawdbot-gateway.service"
+          ? { programArguments: legacyGatewayArguments, sourcePath: legacy }
+          : {
+              programArguments: gatewayArguments,
+              sourcePath: unitPath,
+              definitionPaths: [unitPath],
+            },
+    );
+    const manager = vi.mocked(systemdExec.execBusctlUser);
+    const query = expectDefined(manager.getMockImplementation(), "manager fixture");
+    manager.mockImplementation(async (readEnv, args, ...rest) => {
+      if (args.includes(currentObject) && args.includes("ExecStopPost")) {
+        return nativeExit(
+          ["ExecStop", "ExecStopPost"]
+            .map((name) =>
+              JSON.stringify({
+                type: "a(sasbttttuii)",
+                data:
+                  name === hook
+                    ? [
+                        [
+                          "/usr/bin/systemctl",
+                          ["systemctl", "--user", "disable", foreignName],
+                          false,
+                          0,
+                          0,
+                          0,
+                          0,
+                          0,
+                          0,
+                          0,
+                        ],
+                      ]
+                    : [],
+              }),
+            )
+            .join("\n"),
+        );
+      }
+      if (args.includes(currentObject) && args.includes("RequiredBy")) {
+        return nativeExit(
+          args
+            .slice(args.indexOf("org.freedesktop.systemd1.Unit") + 1)
+            .map((name) =>
+              JSON.stringify({
+                type: name.endsWith("Action") ? "s" : "as",
+                data: name.endsWith("Action")
+                  ? name === effect
+                    ? "exit"
+                    : "none"
+                  : name === effect || ((effect === "StopWhenUnneeded" || safe) && name === "Wants")
+                    ? [dependency]
+                    : [],
+              }),
+            )
+            .join("\n"),
+        );
+      }
+      if (
+        args.includes("GetUnit") &&
+        args.at(-1) === dependency &&
+        (safe || effect === "StopWhenUnneeded")
+      ) {
+        return nativeExit(
+          JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/dependency"] }),
+        );
+      }
+      if (args.includes("GetUnitProcesses") && args.at(-1) === dependency) {
+        return nativeExit(JSON.stringify({ type: "a(sus)", data: [[]] }));
+      }
+      if (args.includes("StopWhenUnneeded")) {
+        return nativeExit(JSON.stringify({ type: "b", data: !safe }));
+      }
+      return await query(readEnv, args, ...rest);
+    });
+    execFileMock.mockImplementation(async (_command, args) => {
+      if (!safe && args.includes("stop") && args.includes(GATEWAY_SERVICE)) {
+        await fs.unlink(link);
+      }
+      return nativeExit();
+    });
+
+    const removal = uninstallSystemdService({ env, stdout: captureOutput().stdout });
+    if (safe) {
+      await expect(removal).resolves.toBeUndefined();
+    } else {
+      await expect(removal).rejects.toThrow("while preserving other services");
+    }
+    await expectFiles({
+      [unitPath]: safe ? null : definition,
+      [legacy]: legacyDefinition,
+      [legacy + ".bak"]: "retained recovery bytes",
+      [foreign]: foreignDefinition,
+      [data]: "retained workspace bytes",
+    });
+    await expect(fs.readlink(link)).resolves.toBe("../" + foreignName);
+    expect(
+      execFileMock.mock.calls.some(([, args]) => args.includes("stop") || args.includes("disable")),
+    ).toBe(safe);
   });
 
   it.skipIf(process.platform === "win32").each(["foreign-link", "foreign-directory"])(

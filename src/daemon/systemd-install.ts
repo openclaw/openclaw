@@ -56,7 +56,7 @@ import {
   systemdInspectionError,
 } from "./systemd-exec.js";
 import {
-  assertSystemdUnitHasNoInstallCompanions,
+  assertSystemdUnitRemovalScope,
   assertSystemdUserUnitRuntimeQuiescent,
   prepareSystemdUnitDisable,
   uninstallLegacySystemdUnits,
@@ -691,7 +691,7 @@ export async function uninstallSystemdService({
       if (current.isSymbolicLink() && (await fs.realpath(unitPath)) === "/dev/null") {
         await assertSystemdUserUnitRuntimeQuiescent(env, unitName);
       } else {
-        await assertSystemdUnitHasNoInstallCompanions(env, {
+        await assertSystemdUnitRemovalScope(env, {
           scope: "user",
           unitName,
           unitPath,

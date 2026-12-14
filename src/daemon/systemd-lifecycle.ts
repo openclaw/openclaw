@@ -521,31 +521,28 @@ async function isLegacySystemdGatewayChild(
   }
 }
 
-async function assertLegacySystemdMutationScope(
+async function assertSystemdUnitMutationScope(
   env: GatewayServiceEnv,
-  unit: LegacySystemdCandidate,
+  target: SystemdServiceReadTarget,
   command: GatewayServiceCommandConfig,
+  unavailable: () => Error,
 ): Promise<void> {
   let hasUnverifiedUpholds = false;
-  for (const file of command.definitionPaths ?? [unit.unitPath]) {
-    const contents = file === unit.unitPath ? unit.definition : await fs.readFile(file, "utf8");
+  for (const file of command.definitionPaths ?? [target.unitPath]) {
+    const contents = await fs.readFile(file, "utf8");
     let section = "";
-    for (const line of splitSystemdLogicalLines(contents ?? "")) {
+    for (const line of splitSystemdLogicalLines(contents)) {
       const trimmed = line.trim();
       if (trimmed.startsWith("[")) {
         section = trimmed;
       } else if (section === "[Unit]" && /^Upholds\s*=\s*\S/.test(trimmed)) {
         hasUnverifiedUpholds = true;
-      } else if (
-        (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) ||
-        (section === "[Service]" && /^UnsetEnvironment\s*=\s*\S/.test(trimmed))
-      ) {
-        throw legacySystemdOwnershipError(`${unit.name}.service`);
+      } else if (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) {
+        throw unavailable();
       }
     }
   }
-  const unitName = `${unit.name}.service`;
-  const unavailable = () => legacySystemdOwnershipError(unitName);
+  const { unitName } = target;
   const { query, binding, destination, close } = await createSystemdCommandQuery(
     env,
     unitName,
@@ -679,13 +676,13 @@ async function assertLegacySystemdMutationScope(
   }
 }
 
-export async function assertSystemdUnitHasNoInstallCompanions(
+export async function assertSystemdUnitRemovalScope(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
 ): Promise<void> {
   const unavailable = () =>
     new Error(
-      `Cannot safely disable ${target.unitName} while preserving other services. Inspect its [Install] Also= settings and pending configuration changes, then retry uninstall before deleting Gateway data.`,
+      `Cannot safely disable ${target.unitName} while preserving other services. Inspect its [Install] Also= settings, shutdown commands, actions, stop dependencies, and pending configuration changes, then retry uninstall before deleting Gateway data.`,
     );
   const command = await readSystemdServiceExecStart(
     { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName },
@@ -694,17 +691,7 @@ export async function assertSystemdUnitHasNoInstallCompanions(
   if (!command || command.reloadPending || command.sourcePath !== target.unitPath) {
     throw unavailable();
   }
-  for (const file of command.definitionPaths ?? [target.unitPath]) {
-    let section = "";
-    for (const line of splitSystemdLogicalLines(await fs.readFile(file, "utf8"))) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("[")) {
-        section = trimmed;
-      } else if (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) {
-        throw unavailable();
-      }
-    }
-  }
+  await assertSystemdUnitMutationScope(env, target, command, unavailable);
 }
 
 export async function prepareSystemdUnitDisable(
@@ -913,7 +900,24 @@ async function removeLegacySystemdUnits(
     if (backup.present && !ownedBackup) {
       preserve(backupPath);
     }
-    await assertLegacySystemdMutationScope(env, unit, command);
+    for (const file of command.definitionPaths ?? [unit.unitPath]) {
+      const contents = file === unit.unitPath ? unit.definition : await fs.readFile(file, "utf8");
+      let section = "";
+      for (const line of splitSystemdLogicalLines(contents ?? "")) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("[")) {
+          section = trimmed;
+        } else if (section === "[Service]" && /^UnsetEnvironment\s*=\s*\S/.test(trimmed)) {
+          throw legacySystemdOwnershipError(unitName);
+        }
+      }
+    }
+    await assertSystemdUnitMutationScope(
+      env,
+      { scope: "user", unitName, unitPath: unit.unitPath },
+      command,
+      () => legacySystemdOwnershipError(unitName),
+    );
     await assertLegacySystemdProcessOwnership(env, unitName, command);
     const installEnvironment = await prepareSystemdUnitDisable(env, unit.unitPath);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName, installEnvironment);
