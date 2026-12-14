@@ -283,6 +283,7 @@ export async function initializeDurableProcesses(
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
   const restoredTasks = new Map<string, DurableProcessRecord>();
+  const restoredResults: Promise<void>[] = [];
   for (const record of records) {
     if (record.kind === "ordinary") {
       if (canWakeRestoredChat(record)) {
@@ -335,7 +336,7 @@ export async function initializeDurableProcesses(
       void session.durable?.setTaskRunId?.(undefined).catch(warn);
     }
     addSession(session);
-    void run
+    const settle = run
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
@@ -365,7 +366,16 @@ export async function initializeDurableProcesses(
         }
       })
       .catch(warn);
+    if (finishedOnRestore) {
+      restoredResults.push(
+        session
+          .durable!.observe()
+          .then(() => settle)
+          .catch(warn),
+      );
+    }
   }
+  await Promise.all(restoredResults);
   setDurableProcessObserver(observe);
   for (const [taskRunId, record] of restoredTasks) {
     taskCleanup?.reconcileRestoredSubagentProcesses(taskRunId, record);
@@ -645,7 +655,7 @@ function bind(
     observe: observeStatus,
     setTaskRunId: (task) =>
       enqueue(async () => {
-        if (!terminal) {
+        if (!removal && !evictedBeforeNotification) {
           await persistence.upsert({ ...record, startedByTaskRunId: task });
           record.startedByTaskRunId = task;
         }

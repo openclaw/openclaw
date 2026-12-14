@@ -547,60 +547,91 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
-void it("reports a restored finished follow-up without trying to cancel it", async () => {
-  await scenario(async (state, managerFile) => {
-    const taskRunId = "restored-terminal-followup";
-    const records = createDurableProcessStore();
-    const findRecord = async (id: string) => (await records.list()).find((row) => row.id === id);
-    await initializeDurableProcesses();
-    const { id } = await launch(state, false, undefined, undefined, "printf worker");
-    const source = getSession(id)!;
-    await source.durable!.setTaskRunId!(taskRunId);
-    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
-    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-    await source.durable!.observe();
-    await waitForExecSession(source);
-    const written = await findRecord(id);
-    assert.equal(written?.result?.exitCode, 7);
-    assert.equal(written?.startedByTaskRunId, taskRunId);
-    assert.equal(source.terminalStatus, "completed");
-    await disposeDurableProcesses();
-    resetProcessRegistryForTests();
-
-    seedSubagentRunForReadTest({
-      runId: taskRunId,
-      childAgentId: "main",
-      childSessionKey: sessionKey,
-      childSessionIdentity: { sessionId },
-      spawnMode: "session",
-      endedAt: Date.now(),
-      outcome: { status: "ok" },
-    });
-    try {
+for (const assignment of ["before-exit", "after-exit"] as const) {
+  void it(`reports a restored finished follow-up without trying to cancel it (${assignment})`, async () => {
+    await scenario(async (state, managerFile) => {
+      const taskRunId = "restored-terminal-followup";
+      const records = createDurableProcessStore();
+      const findRecord = async (id: string) => (await records.list()).find((row) => row.id === id);
       await initializeDurableProcesses();
-      const adopted = getSession(id) ?? getFinishedSession(id);
-      assert.ok(adopted && adopted !== source);
-      stopEndedSubagentProcesses({ runIds: [taskRunId] });
-      await adopted.durable!.observe();
-      await waitForExecSession(adopted);
-      await adopted.durable!.drain();
+      const { id } = await launch(state, false, undefined, undefined, "printf worker");
+      const source = getSession(id)!;
+      if (assignment === "before-exit") {
+        await source.durable!.setTaskRunId!(taskRunId);
+      }
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+      const observed = source.durable!.observe();
+      if (assignment === "after-exit") {
+        await Promise.all([observed, source.durable!.setTaskRunId!(taskRunId)]);
+      } else {
+        await observed;
+      }
+      await waitForExecSession(source);
+      const written = await findRecord(id);
+      assert.equal(written?.result?.exitCode, 7);
+      assert.equal(written?.startedByTaskRunId, taskRunId);
+      assert.equal(source.terminalStatus, "completed");
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
 
-      const restored = await findRecord(id);
-      assert.deepEqual(restored?.result, written?.result);
-      assert.equal(restored?.cancellationRequested, undefined);
-      assert.equal(adopted.cancellationRequested, undefined);
-      assert.equal(adopted.terminalStatus, source.terminalStatus);
-      assert.equal(adopted.exitCode, 7);
-      assert.match(adopted.aggregated, /worker ready/);
-      assert.equal(restored?.startedByTaskRunId, taskRunId, "saved terminal task link");
-      assert.equal(adopted.startedByTaskRunId, taskRunId, "restored terminal task link");
-      const notice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
-      assert.match(notice ?? "", /- Durable background \(code 7\)/);
-    } finally {
-      subagentRuns.clear();
-    }
+      seedSubagentRunForReadTest({
+        runId: taskRunId,
+        childAgentId: "main",
+        childSessionKey: sessionKey,
+        childSessionIdentity: { sessionId },
+        spawnMode: "session",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      });
+      try {
+        const restoreStartedAt = performance.now();
+        await initializeDurableProcesses();
+        const restoreMs = performance.now() - restoreStartedAt;
+        const adopted = getSession(id) ?? getFinishedSession(id);
+        assert.ok(adopted && adopted !== source);
+        const immediateNotice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
+        console.log(
+          "STARTUP_TERMINAL_RESTORE",
+          JSON.stringify({
+            records: 1,
+            terminalRecords: 1,
+            restoreMs: Number(restoreMs.toFixed(2)),
+            hadResultAtInitialization: adopted.exited,
+            hadTaskAtInitialization: adopted.startedByTaskRunId === taskRunId,
+            reportAtInitialization: Boolean(immediateNotice),
+          }),
+        );
+        assert.match(immediateNotice ?? "", /- Durable background \(code 7\)/);
+        stopEndedSubagentProcesses({ runIds: [taskRunId] });
+        await adopted.durable!.observe();
+        await waitForExecSession(adopted);
+        await adopted.durable!.drain();
+
+        const restored = await findRecord(id);
+        assert.deepEqual(restored?.result, written?.result);
+        assert.equal(restored?.cancellationRequested, undefined);
+        assert.equal(adopted.cancellationRequested, undefined);
+        assert.equal(adopted.terminalStatus, source.terminalStatus);
+        assert.equal(adopted.exitCode, 7);
+        assert.match(adopted.aggregated, /worker ready/);
+        assert.equal(restored?.startedByTaskRunId, taskRunId, "saved terminal task link");
+        assert.equal(adopted.startedByTaskRunId, taskRunId, "restored terminal task link");
+        const notice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
+        assert.match(notice ?? "", /- Durable background \(code 7\)/);
+        await createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey }).execute(
+          "remove-finished-task",
+          { action: "remove", sessionId: id },
+        );
+        await adopted.durable!.setTaskRunId!("late-after-remove");
+        await adopted.durable!.drain();
+        assert.equal(await findRecord(id), undefined);
+      } finally {
+        subagentRuns.clear();
+      }
+    });
   });
-});
+}
 
 void it("keeps a running durable process removed across restart", async () => {
   await scenario(async (state) => {
