@@ -56,16 +56,22 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       },
     ]);
 
-    const readPage = (messageIds: string[]) => {
+    const readPage = (
+      messageIds: string[],
+      cursor?: Parameters<typeof readSessionTranscriptSourcePageFromProjection>[1]["cursor"],
+    ) => {
       const result = withOpenClawAgentDatabaseReadOnly((database) => {
         const tracker = trackSqliteStatementExecutions(
           requireNativeSqliteDatabase(database.db),
-          ["fallbackScan", "activeLookup"],
+          ["coverageProbe", "fallbackScan", "activeLookup"],
           (sql) => {
+            if (sql.includes('as "identities"')) {
+              return "coverageProbe";
+            }
             if (sql.includes('not exists (select "identity"."seq"')) {
               return "fallbackScan";
             }
-            if (sql.startsWith('select "event"."seq", "active"."active_position"')) {
+            if (sql.includes('with "matched_active" as materialized')) {
               return "activeLookup";
             }
             return null;
@@ -77,11 +83,14 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
               mode: "page",
               includeOffPathMessages: true,
               messageIds,
+              ...(cursor ? { cursor } : {}),
             }),
           );
           assert(snapshot.kind === "value");
           return {
             ids: snapshot.value.events.map((entry) => (entry.event as { id?: string }).id),
+            nextCursor: snapshot.value.nextCursor,
+            snapshot: snapshot.value.snapshot,
             counts: { ...tracker.counts },
           };
         } finally {
@@ -94,15 +103,18 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
 
     const matched = readPage(["msg-42", "off-path-msg", "absent-id"]);
     expect(matched.ids).toEqual(["msg-42", "off-path-msg"]);
+    expect(matched.counts.coverageProbe).toBe(1);
     expect(matched.counts.fallbackScan).toBe(0);
     expect(matched.counts.activeLookup).toBe(1);
 
     const missing = readPage(["absent-id"]);
     expect(missing.ids).toEqual([]);
+    expect(missing.counts.coverageProbe).toBe(1);
     expect(missing.counts.fallbackScan).toBe(0);
     expect(missing.counts.activeLookup).toBe(0);
 
-    // Removing one identity row forces the fallback path so unindexed events remain visible.
+    // Removing one identity row forces the fallback path so unindexed events remain visible,
+    // and continuation pages do not repeat the whole-transcript coverage count.
     runOpenClawAgentWriteTransaction(({ db }) => {
       db.prepare(
         "DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
@@ -111,6 +123,17 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
 
     const withUnindexed = readPage(["msg-42"]);
     expect(withUnindexed.ids).toEqual(["msg-15", "msg-42"]);
+    expect(withUnindexed.counts.coverageProbe).toBe(1);
     expect(withUnindexed.counts.fallbackScan).toBeGreaterThan(0);
+
+    const continuation = readPage(["msg-42"], {
+      kind: "active",
+      position: 20,
+      messageSeq: 1,
+      snapshot: withUnindexed.snapshot,
+    });
+    expect(continuation.ids).toEqual(["msg-42"]);
+    expect(continuation.counts.coverageProbe).toBe(0);
+    expect(continuation.counts.fallbackScan).toBeGreaterThan(0);
   });
 });
