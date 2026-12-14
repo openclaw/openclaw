@@ -9,6 +9,7 @@ import {
   startSreFaultModes,
   resolveRefusedCallStormOptions,
   usabilityMeasurementsForRun,
+  probeEvidenceProblem,
 } from "../../scripts/perf/team-shape-sre.ts";
 import {
   createTeamStressFanoutReceipts,
@@ -763,6 +764,30 @@ it("never awards passing latency for failed probes or a Stop without positive id
   );
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  const customWindow = { start: 1, end: 1001 };
+  const customSpan = {
+    first: 1,
+    last: 501,
+    completed: 503,
+    longestGapMs: 498,
+    calls: 2,
+    lastDurationMs: 2,
+  };
+  expect(
+    probeEvidenceProblem(
+      {
+        window: customWindow,
+        intervalMs: 500,
+        coverage: { health: customSpan, "chat.abort": customSpan },
+        byMethod: {
+          health: { count: 0, p99Ms: null, codes: { RPC_TRANSPORT: 2 } },
+          "chat.abort": good("IDLE"),
+        },
+      },
+      customWindow,
+      500,
+    ),
+  ).toBeUndefined();
   for (const probes of [{ intervalMs: 500 }, { failure: "chat.abort probe: NOT_IDLE" }]) {
     save(good("OK"), good("IDLE"), probes);
     expect(usabilityMeasurementsForRun(run).invalidFault).toBeTruthy();
