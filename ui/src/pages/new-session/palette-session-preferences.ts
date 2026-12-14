@@ -31,6 +31,7 @@ export class PaletteSessionPreferences {
     private readonly read: () => {
       draft: NewSessionDraft | undefined;
       context: ApplicationContext | undefined;
+      hasPrompt: boolean;
     },
     private readonly restore: (preference: PaletteSessionPreference | null) => void,
     private readonly notify: () => void,
@@ -55,7 +56,7 @@ export class PaletteSessionPreferences {
   }
 
   synchronize() {
-    const { draft, context } = this.read();
+    const { draft, context, hasPrompt } = this.read();
     if (!draft || !context) {
       return;
     }
@@ -99,6 +100,7 @@ export class PaletteSessionPreferences {
     if (this.observed === preference || binding?.mode === "loading" || !draft.agentsReady()) {
       return;
     }
+    const preserveDraft = this.edited || (hasPrompt && this.observed !== undefined);
     this.observed = preference;
     if (
       draft.submission.submitting ||
@@ -107,7 +109,7 @@ export class PaletteSessionPreferences {
     ) {
       return;
     }
-    if (this.edited) {
+    if (preserveDraft) {
       if (
         this.remember &&
         !this.saving &&

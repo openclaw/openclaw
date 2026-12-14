@@ -622,6 +622,30 @@ function holdPaletteSave(fixture: Awaited<ReturnType<typeof mountPreferences>>) 
 }
 
 describe("palette-only remembered settings", () => {
+  it("keeps a typed prompt with its agent when another tab remembers a different agent", async () => {
+    const fixture = await mountPreferences();
+    const { host, select, entries } = fixture;
+    expect(select().value).toBe("main");
+    host.draft.setMessage("For main");
+    const reads = fixture.prefsGetCalls();
+    entries[PALETTE_PREFERENCE_KEY] = {
+      agentId: "other",
+      selection: { workspace: "/other", folder: "/other", where: { kind: "local" } },
+    };
+    fixture.emitEvent("users.prefs.changed", {
+      profileId: "alice",
+      keys: [PALETTE_PREFERENCE_KEY],
+    });
+    await vi.waitFor(() => expect(fixture.prefsGetCalls()).toBeGreaterThan(reads));
+    await host.updateComplete;
+    expect(select().value).toBe("main");
+    expect(host.draft.message).toBe("For main");
+    expect(fixture.writes).toEqual([]);
+
+    reopen(host);
+    await vi.waitFor(() => expect(select().value).toBe("other"));
+  });
+
   it("never borrows or consumes the foreground draft's one-use worktree name", async () => {
     const ordinary = { folder: "/workspace", worktree: true, worktreeName: "foreground-task" };
     const fixture = await mountPreferences({

@@ -145,7 +145,7 @@ export class PaletteIdentityPreferences {
       this.palettePreference = next;
       this.publish("changed");
     } catch {
-      // Keep the current palette preference if a background refresh fails.
+      return;
     }
   }
 
