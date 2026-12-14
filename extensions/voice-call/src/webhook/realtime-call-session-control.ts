@@ -262,7 +262,7 @@ export function createRealtimeCallActivityController(params: {
           ].join(" "),
           delivery,
         )
-        .then(resetIdle, (error: unknown) => {
+        .catch((error: unknown) => {
           if (closed) {
             return;
           }

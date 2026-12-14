@@ -497,8 +497,11 @@ it.each([
         await vi.advanceTimersByTimeAsync(1_700);
         await first.acknowledgePlayback();
       } else if (scenario === "playing inbound") {
+        firstRequest.onResponseDone?.({ status: "completed" });
+        firstRequest.onEvent?.({ direction: "client", type: "response.create" });
         firstRequest.onAudio(modelAudio(3_000));
         await vi.advanceTimersByTimeAsync(500);
+        await first.acknowledgePlayback();
       } else if (scenario === "delivery gap inbound") {
         firstRequest.onAudio(modelAudio(100));
         await vi.advanceTimersByTimeAsync(2_000);

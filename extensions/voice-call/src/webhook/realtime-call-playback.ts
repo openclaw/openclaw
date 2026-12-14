@@ -141,7 +141,11 @@ export function createRealtimeCallPlayback(params: {
     };
     const completePlayback = (definitive: boolean) => {
       const current = pending;
-      if (!current?.checkIn || current.playbackMark) {
+      if (
+        !current?.checkIn ||
+        current.playbackMark ||
+        (!current.checkIn.audible && !audioPacer.hasPendingAudio())
+      ) {
         return;
       }
       const markName = `openclaw-host-speech-${randomUUID()}`;
