@@ -37,6 +37,7 @@ type MinimaxTextModelDefinition = Omit<ModelDefinitionConfig, "input"> & {
 const MINIMAX_API_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
   [MINIMAX_M31_MODEL_ID, { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
   [MINIMAX_M31_PREVIEW_MODEL_ID, MINIMAX_HOSTED_COST],
+  ["MiniMax-M4-Highspeed", { input: 1.6, output: 6.2, cacheRead: 0.1, cacheWrite: 0 }],
 ]);
 
 export function buildMinimaxModelDefinition(params: {
