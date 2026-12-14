@@ -17,9 +17,11 @@ import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import type { ChatExportResult } from "./export.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatScrollHost } from "./scroll.ts";
+import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 
 export type ChatCommandDispatchResult =
   | "completed"
@@ -188,7 +190,13 @@ export async function dispatchChatSlashCommand(
           runId,
         )
       : undefined;
-  const requestOrder = name === "steer" ? host.chatSubmissions?.reserveOrder() : undefined;
+  const requestOrder =
+    name === "steer"
+      ? host.chatSubmissions?.reserveOrder(
+          transcriptMessageSourceKey(host.chatMessages[lastUserMessageIndex(host.chatMessages)]),
+          host.chatRunId ?? undefined,
+        )
+      : undefined;
   let runtimeOwnsRequest = false;
   try {
     const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(

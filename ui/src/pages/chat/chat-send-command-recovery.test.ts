@@ -14,7 +14,7 @@ import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { groupsOf, messagesOf } from "./chat-thread-fixtures.test-support.ts";
+import { groupsOf, messagesOf, nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
@@ -72,6 +72,15 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     });
     await handleSendChat(host);
     const cached = host.chatMessages;
+    if (mode === "unknown target") {
+      host.chatRunId = "original";
+      const prompt = nativeMessage("user", "Prompt", 1, {
+        idempotencyKey: "original:user",
+        seq: 1,
+      });
+      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt] });
+      expect(host.chatMessages).toEqual([prompt, ...cached]);
+    }
     if (mode === "history first") {
       expect(messagesOf(groupsOf(buildItems({ messages: cached })))).toEqual(cached);
       const earlier = {
@@ -151,6 +160,30 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     expect(reopened.chatMessages).toEqual([saved]);
   },
 );
+
+it("keeps a correction before a turn saved while its acknowledgment is delayed", async () => {
+  const prompt = nativeMessage("user", "Prompt", 1, { idempotencyKey: "run:user", seq: 1 });
+  const next = nativeMessage("user", "Next", 3, { idempotencyKey: "next:user", seq: 3 });
+  const runId = "edit";
+  const host = makeChatHost({
+    chatMessages: [prompt],
+    chatRunId: "run",
+    chatMessage: "/steer Change",
+    requestHandlers: {
+      "chat.send": () => {
+        reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt, next] });
+        return { runId, status: "started" };
+      },
+    },
+  });
+  await handleSendChat(host);
+  const expected = [prompt, { content: [{ text: "Change" }] }, next];
+  expect(host.chatMessages).toMatchObject(expected);
+  reconcileChatInputCustody(host, undefined, [
+    { runId, state: "consumed", consumedByEventId: "saved" },
+  ]);
+  expect(host.chatMessages).toMatchObject(expected);
+});
 
 it("keeps submission order when the second correction is acknowledged first", async () => {
   const first = createDeferred<{ runId: string; status: "started" }>();

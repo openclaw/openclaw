@@ -182,7 +182,8 @@ export function chatInputSuccessors<T>(
   const inputPositions = new Map<string, number>();
   const runPositions = new Map<string, number>();
   const added: string[] = [];
-  let followsHistory = order.every(isPending);
+  const onlyPending = order.every(isPending);
+  let followsHistory = false;
   for (const [key, item] of current) {
     if (observed.has(key) && !isPending(key)) {
       followsHistory = true;
@@ -198,7 +199,7 @@ export function chatInputSuccessors<T>(
       runPositions.set(identity.runId, index);
     }
     const saved = identity.id !== null || identity.sequence !== null;
-    if (!observed.has(key) && (saved ? followsHistory : identity.sendId)) {
+    if (!observed.has(key) && (saved ? onlyPending || followsHistory : identity.sendId)) {
       added.push(key);
     }
   }
@@ -209,7 +210,8 @@ export function chatInputSuccessors<T>(
     }
     const target = targetRunId ? (runPositions.get(targetRunId) ?? -1) : -1;
     const follows = (candidate: string) => (inputPositions.get(candidate) ?? -1) > target;
-    return order.slice(position + 1).find(follows) ?? added.find(follows);
+    const anchored = followsHistory || target >= 0 || !current.has(key);
+    return order.slice(position + 1).find(follows) ?? (anchored ? added.find(follows) : undefined);
   };
 }
 
@@ -241,9 +243,15 @@ function retainChatInputOrder(
     if (order.includes(key)) {
       return projection;
     }
-    const successor = order.findIndex((candidate) => {
-      const id = inputs.get(candidate)?.identity?.sendId;
-      return id && (submissions?.deliveredInScope(id)?.requestOrder ?? position) > position;
+    const after = position.afterKey ?? (position.targetRunId && `send:${position.targetRunId}`);
+    const boundary = after ? order.indexOf(after) : -1;
+    const successor = order.findIndex((candidate, index) => {
+      const identity = inputs.get(candidate)?.identity;
+      if (identity?.role !== "user" || identity.isImported) {
+        return false;
+      }
+      const other = identity.sendId && submissions?.deliveredInScope(identity.sendId)?.requestOrder;
+      return other ? other.sequence > position.sequence : boundary >= 0 && index > boundary;
     });
     if (successor < 0) {
       return projection;

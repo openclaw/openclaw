@@ -1,3 +1,4 @@
+import type { ChatSubmissionOrder } from "../../app/chat-submissions.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
@@ -53,7 +54,7 @@ export async function dispatchCapturedChatSlashCommand(
   isCurrent: () => boolean,
   runId: string | undefined,
   request: ChatCommandAdmission | undefined,
-  requestOrder: number | undefined,
+  requestOrder: ChatSubmissionOrder | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
     case "new":
@@ -136,7 +137,6 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
-  const steerTargetRunId = host.chatRunId ?? undefined;
   const submittedAt = Date.now();
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
@@ -195,7 +195,7 @@ export async function dispatchCapturedChatSlashCommand(
           undefined,
         attachments,
         runId: pendingRunId,
-        steerTargetRunId,
+        steerTargetRunId: requestOrder?.targetRunId,
         pending: { state: "sending" },
         createdAt: submittedAt,
       },
