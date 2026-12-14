@@ -676,15 +676,14 @@ private struct ChatActivityProgressPage: View {
             if let plan {
                 if !plan.steps.isEmpty {
                     Section {
-                        self.summary(plan)
-                    }
-                    Section {
                         ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
                             ChatActivityStepRow(
                                 step: step,
                                 isCurrent: index == plan.currentIndex && !plan.isComplete,
                                 isRunning: plan.runActive)
                         }
+                    } header: {
+                        self.ending(plan)
                     }
                 }
                 if let note = plan.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
@@ -712,10 +711,20 @@ private struct ChatActivityProgressPage: View {
                     }
                 }
             } else {
-                ChatActivityEmptyRow(text: String(localized: "No plan"))
+                ContentUnavailableView {
+                    Label {
+                        Text(verbatim: String(localized: "No plan"))
+                            .font(OpenClawChatTypography.settingsBody)
+                    } icon: {
+                        Image(systemName: "checklist")
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("chat-activity-progress-empty")
             }
         }
         .navigationTitle(Text("Task progress"))
+        .modifier(ChatActivityProgressSubtitle(text: plan.flatMap(Self.count)))
         // The Goal sheet's floating actions: the destructive one alone on the leading side, the rest trailing.
         .modifier(ChatSafeAreaBar(edge: .bottom) {
             if let plan { self.actions(plan) }
@@ -723,17 +732,26 @@ private struct ChatActivityProgressPage: View {
         .modifier(ChatActivitySoftBottomEdge())
         .toolbar {
             // The web chat's task progress menu: turning it off is this device's choice, undone in Settings › Chat.
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        self.showsTaskProgress = false
-                        self.onTurnOff()
-                    } label: { Label("Don’t show task progress again", systemImage: "eye.slash") }
-                } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
-                    .tint(.primary)
-                    .accessibilityIdentifier("chat-activity-progress-menu")
+            // Without a plan the sheet offers no actions at all.
+            if plan != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            self.showsTaskProgress = false
+                            self.onTurnOff()
+                        } label: { Label("Don’t show task progress again", systemImage: "eye.slash") }
+                    } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
+                        .tint(.primary)
+                        .accessibilityIdentifier("chat-activity-progress-menu")
+                }
             }
         }
+    }
+
+    /// The count the checklist already implies, under the title. No bar, percentage or estimate.
+    private static func count(_ plan: ChatActivityPlan) -> String? {
+        guard !plan.steps.isEmpty else { return nil }
+        return String(format: String(localized: "%lld of %lld completed"), plan.completed, plan.steps.count)
     }
 
     private func actions(_ plan: ChatActivityPlan) -> some View {
@@ -789,38 +807,33 @@ private struct ChatActivityProgressPage: View {
         .padding(.bottom, 8)
     }
 
-    /// The checklist already counts the steps, so the bar carries no count. A spinner shows only while the agent
-    /// works on the plan; an idle or finished plan shows no mark, and a reply that ended badly keeps its words.
-    private func summary(_ plan: ChatActivityPlan) -> some View {
-        let total = plan.steps.count
-        let completed = plan.completed
-        let outcome = ChatActivityRules.progress(plan).badge
-        let working = plan.outcome == .running || plan.outcome == .updating
-        let ended = [.timedOut, .failed, .stopped].contains(plan.outcome) ? outcome : nil
-        var spoken = String(format: String(localized: "%lld of %lld completed"), completed, total)
-        if let outcome, plan.outcome != .waiting { spoken += ", " + outcome.label }
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ProgressView(value: Double(completed), total: Double(max(total, 1)))
-                    .tint(OpenClawChatTheme.assistantText)
-                if working, let outcome {
-                    ChatActivityStatusMark(badge: outcome, size: 16)
-                        .accessibilityIdentifier("chat-activity-progress-working")
-                }
+    /// A reply that ended badly keeps its words above the steps. Running work shows on the current step instead.
+    @ViewBuilder
+    private func ending(_ plan: ChatActivityPlan) -> some View {
+        if [.timedOut, .failed, .stopped].contains(plan.outcome), let ended = ChatActivityRules.progress(plan).badge {
+            HStack(spacing: 6) {
+                ChatActivityStatusMark(badge: ended, size: 14)
+                Text(verbatim: ended.label)
             }
-            if let ended {
-                HStack(spacing: 6) {
-                    ChatActivityStatusMark(badge: ended, size: 14)
-                    Text(verbatim: ended.label)
-                }
-                .font(OpenClawChatTypography.settingsFootnote)
-                .foregroundStyle(ChatActivityStatusMark.ink(ended.tone))
-            }
+            .font(OpenClawChatTypography.settingsFootnote)
+            .foregroundStyle(ChatActivityStatusMark.ink(ended.tone))
+            .textCase(nil)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat-activity-progress-ended")
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: spoken))
-        .accessibilityIdentifier("chat-activity-progress-summary")
+    }
+}
+
+/// iOS 26 puts the count under the sheet's title, as Settings does for an agent's skills.
+private struct ChatActivityProgressSubtitle: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *), let text {
+            content.navigationSubtitle(Text(verbatim: text))
+        } else {
+            content
+        }
     }
 }
 
