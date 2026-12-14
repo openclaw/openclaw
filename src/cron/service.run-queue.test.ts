@@ -820,3 +820,95 @@ it("contains recovered scheduled launch failures without an unhandled rejection"
     await scheduler.stop();
   }
 });
+
+it("waits for a concurrently admitted manual run before admitting runOnExit", async ({
+  signal,
+}) => {
+  const schedule = { kind: "on-exit", command: "build" } as const;
+  const job = { ...commandJob("on-exit-race"), schedule };
+  const storePath = await storeJobs([job]);
+  const firstRunStarted = createDeferred();
+  const releaseFirstRun = createDeferred();
+  let runCount = 0;
+  const runCommandJob = vi.fn(async () => {
+    runCount += 1;
+    if (runCount === 1) {
+      firstRunStarted.resolve();
+      await releaseFirstRun.promise;
+    }
+    return { status: "ok" as const, summary: `run-${runCount}` };
+  });
+  const { cron } = service(storePath, { runCommandJob });
+  const abort = new AbortController();
+  try {
+    const manualPromise = cron.run(job.id, "force");
+    const onExitPromise = cron.runOnExit(job.id, {
+      schedule,
+      signal: abort.signal,
+      commitGuard: () => {},
+      onReserved: () => {},
+      event: {
+        exitCode: 0,
+        signal: null,
+        pid: 12345,
+        command: "build",
+        startedAtMs: NOW - 1_000,
+        exitedAtMs: NOW,
+      },
+    });
+    await withinTest(firstRunStarted.promise, signal);
+    releaseFirstRun.resolve();
+    const [manualResult, onExitResult] = await withinTest(
+      Promise.all([manualPromise, onExitPromise]),
+      signal,
+    );
+    expect(manualResult).toEqual({ ok: true, ran: true });
+    expect(onExitResult).toEqual({ ok: true, ran: true });
+    expect(runCommandJob).toHaveBeenCalledTimes(2);
+  } finally {
+    releaseFirstRun.resolve();
+    abort.abort();
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
+it("returns already-running without spinning when runOnExit sees a stale running marker with no live context", async ({
+  signal,
+}) => {
+  const schedule = { kind: "on-exit", command: "build" } as const;
+  const job = {
+    ...commandJob("on-exit-stale"),
+    schedule,
+    state: { runningAtMs: NOW },
+  };
+  const storePath = await storeJobs([job]);
+  const runCommandJob = successfulCommand();
+  const { cron } = service(storePath, { runCommandJob });
+  const abort = new AbortController();
+  try {
+    const onExitResult = await withinTest(
+      cron.runOnExit(job.id, {
+        schedule,
+        signal: abort.signal,
+        commitGuard: () => {},
+        onReserved: () => {},
+        event: {
+          exitCode: 0,
+          signal: null,
+          pid: 12345,
+          command: "build",
+          startedAtMs: NOW - 1_000,
+          exitedAtMs: NOW,
+        },
+      }),
+      signal,
+    );
+    expect(onExitResult).toEqual({ ok: true, ran: false, reason: "already-running" });
+    expect(runCommandJob).not.toHaveBeenCalled();
+  } finally {
+    abort.abort();
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
