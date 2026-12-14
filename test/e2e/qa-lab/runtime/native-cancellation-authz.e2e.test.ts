@@ -1,4 +1,3 @@
-// Native cancellation E2E covers child owner/generation fences and real ACP process interrupts.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
@@ -469,7 +468,6 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
           },
         });
         const queuedCancelPromise = cancelAcp(queuedAcpChild, queuedAcpRunId, queuedTargetContext);
-        // Cancellation joins the native interrupt and target turn; the fixture traces before replying.
         await withinTest(queuedCancelPromise, signal);
         const interruptsAfterTargetCancel = await traceEntries("turn/interrupt");
         const targetInterrupts = interruptsAfterTargetCancel.slice(interruptsBeforeQueuedCancel);
