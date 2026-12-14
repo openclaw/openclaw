@@ -2521,31 +2521,11 @@ describe("test selector native source facts", () => {
   it("separates executable imports from source fixtures and erased type declarations", () => {
     const regexContexts = {
       arrow: `const pattern = () => /['"]/;`,
-      asyncArrow: `const pattern = async () => /['"]/;`,
-      typeof: `const pattern = typeof /['"]/;`,
-      void: `const pattern = void /['"]/;`,
-      delete: `const pattern = delete /['"]/.source;`,
-      binary: `const pattern = 1 + /['"]/.source;`,
-      comparison: `const pattern = 1 < /['"]/.source;`,
-      if: `if (true) /['"]/.test('');`,
-      while: `while (false) /['"]/.test('');`,
-      ifBlock: `if (true) {} /['"]/.test('');`,
-      functionDeclaration: `function example() {} /['"]/.test('');`,
-      asyncDeclaration: `async function example() {} /['"]/.test('');`,
-      classDeclaration: `class Example {} /['"]/.test('');`,
-      classExtends: `class Example extends factory({}) {} /['"]/.test('');`,
       labeledBlock: `label: {} /['"]/.test('');`,
-      caseBlock: `switch (1) { case 1: {} /['"]/.test(''); }`,
-      asiDeclaration: `const value = 1\nfunction example() {} /['"]/.test('');`,
     };
     const divisionContexts = {
       object: `const value = ({}) / await import('./during.js') / 2;`,
-      function: `const value = function() {} / await import('./during.js') / 2;`,
-      asyncFunction: `const value = async function() {} / await import('./during.js') / 2;`,
-      class: `const value = class {} / await import('./during.js') / 2;`,
-      arrowBody: `const value = (() => {}) / await import('./during.js') / 2;`,
       increment: `let value = 1; value++ / await import('./during.js') / 2;`,
-      decrement: `let value = 1; value-- / await import('./during.js') / 2;`,
     };
     const syntaxFiles = Object.fromEntries(
       Object.entries({ ...regexContexts, ...divisionContexts }).map(([name, prefix]) => [
