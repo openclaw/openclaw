@@ -1419,16 +1419,18 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
       visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
     },
-    ...[
-      ["Starting now.\n\nNO_REPLY\n\nAll done.", "Starting now.\n\nAll done."],
-      ["Done.\n\nnO_rEpLy \n", "Done."],
-      ["Done.\n\nNO_REPLY\n    code\n", "Done.\n\n    code\n"],
-      // Single-newline lines and the first reply keep the terminal reply contract.
-      ["answer\nNO_REPLY\nMore", "answer\nNO_REPLY\nMore"],
-      ["NO_REPLY\nNO_REPLY", "NO_REPLY\nNO_REPLY"],
-      ["Say\n\nNO_REPLY when idle. ", "Say\n\nNO_REPLY when idle. "],
-      ["```\nprint()\n\nNO_REPLY\n```\n", "```\nprint()\n\nNO_REPLY\n```\n"],
-    ].flatMap(([raw, text]) =>
+    ...(
+      [
+        ["Starting now.\n\nNO_REPLY\n\nAll done.", "Starting now.\n\nAll done."],
+        ["Done.\n\nnO_rEpLy \n", "Done."],
+        ["Done.\n\nNO_REPLY\n    code\n", "Done.\n\n    code\n"],
+        // Single-newline lines and the first reply keep the terminal reply contract.
+        ["answer\nNO_REPLY\nMore", "answer\nNO_REPLY\nMore"],
+        ["NO_REPLY\nNO_REPLY", "NO_REPLY\nNO_REPLY"],
+        ["Say\n\nNO_REPLY when idle. ", "Say\n\nNO_REPLY when idle. "],
+        ["```\nprint()\n\nNO_REPLY\n```\n", "```\nprint()\n\nNO_REPLY\n```\n"],
+      ] satisfies [string, string][]
+    ).flatMap(([raw, text]) =>
       Array.from({ length: raw.length }, (_, split) => ({
         name: `${JSON.stringify(raw)} split at ${split}`,
         events: split ? [chunk(raw.slice(0, split)), chunk(raw.slice(split))] : [chunk(raw)],
