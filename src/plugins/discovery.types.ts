@@ -3,6 +3,7 @@ import type {
   PluginDiagnostic,
   PluginFormat,
   PluginManifest,
+  PluginManifestBackupResource,
 } from "./manifest-types.js";
 import type { OpenClawPackageManifest, PackageManifest } from "./package-manifest.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
@@ -39,6 +40,15 @@ export type PluginCandidate = {
 export type PluginDiscoveryResult = {
   candidates: PluginCandidate[];
   diagnostics: PluginDiagnostic[];
+  resourceDeclarations?: PluginResourceDeclaration[];
+};
+
+export type PluginResourceDeclaration = {
+  pluginId: string;
+  rootDir: string;
+  manifestPath: string;
+  origin: PluginOrigin;
+  resources: readonly PluginManifestBackupResource[];
 };
 
 export type PluginDirectoryDiscoveryParams = {
