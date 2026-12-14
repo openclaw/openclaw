@@ -324,21 +324,14 @@ export async function prepareUpdate(params: {
           "No local Gateway can activate a release trial on this node-only installation. Nothing was staged. Rerun openclaw update to use its package installer.",
         );
       }
-      try {
-        const ownership = {
-          root: runningRoot,
-          installKind: install.kind,
-          timeoutMs: remainingMs(),
-        };
-        await assertGlobalUpdateOwner(ownership);
-        if (missingGit) {
-          await assertMacosGitForUnownedCheckout(ownership, { missingGit });
-        }
-      } catch (error) {
-        if (error instanceof UpdatePreMutationError) {
-          return await fail(error.reason, error.message);
-        }
-        throw error;
+      const ownership = {
+        root: runningRoot,
+        installKind: install.kind,
+        timeoutMs: remainingMs(),
+      };
+      await assertGlobalUpdateOwner(ownership);
+      if (missingGit) {
+        await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
       const nodeNpm =
         isBunRuntime(node) || (node === process.execPath && process.versions.bun)
