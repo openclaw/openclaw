@@ -113,4 +113,5 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
     cacheOnly?: boolean;
     signal?: AbortSignal;
   }>;
+  reportProgress?: (detail?: string) => void;
 };
