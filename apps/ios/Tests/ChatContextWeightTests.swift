@@ -30,4 +30,18 @@ struct ChatContextWeightTests {
         #expect(categories.map(\.tokens) == [nil, nil, 3000, 2000, nil])
         #expect(categories[1].entries.map(\.tokens) == [nil, 900])
     }
+
+    @Test func `the meter keeps the full total when some categories are unverified`() throws {
+        let meter = try ChatContextCategory.meter(self.weight(agentsChars: "null").categories(used: 50000), used: 50000)
+        #expect(meter.map(\.kind) == [.tools, .skills, nil])
+        #expect(meter.map(\.tokens) == [3000, 2000, 45000])
+    }
+
+    @Test func `the meter adds no neutral part when every category is known`() throws {
+        let meter = try ChatContextCategory.meter(
+            self.weight(agentsChars: "12400").categories(used: 50000),
+            used: 50000)
+        #expect(meter.map(\.kind) == [.messages, .files, .tools, .skills, .system])
+        #expect(ChatContextCategory.meter(nil, used: 50000).map(\.tokens) == [50000])
+    }
 }

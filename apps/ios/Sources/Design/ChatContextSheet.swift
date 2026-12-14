@@ -113,6 +113,19 @@ extension ChatContextWeight {
     }
 }
 
+extension ChatContextCategory {
+    static func meter(_ categories: [ChatContextCategory]?, used: Int) -> [(kind: Kind?, tokens: Int)] {
+        var segments: [(kind: Kind?, tokens: Int)] = (categories ?? []).compactMap { category in
+            category.tokens.map { (category.kind, $0) }
+        }
+        let rest = used - segments.reduce(0) { $0 + $1.tokens }
+        if rest > used / 200 {
+            segments.append((nil, rest))
+        }
+        return segments
+    }
+}
+
 extension ChatContextCategory.Kind {
     var label: String {
         switch self {
@@ -210,9 +223,14 @@ struct ChatContextSheet: View {
     let compact: () -> Void
     @Environment(NodeAppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var outcome: ChatContextWeightRead.Outcome?
+    @State private var loaded: (read: ChatContextWeightRead, outcome: ChatContextWeightRead.Outcome)?
     @State private var attempt = 0
     @State private var expanded: Set<ChatContextCategory.Kind> = []
+
+    private var outcome: ChatContextWeightRead.Outcome? {
+        guard let loaded, loaded.read == self.read else { return nil }
+        return loaded.outcome
+    }
 
     private var categories: [ChatContextCategory]? {
         guard case let .loaded(weight) = self.outcome else { return nil }
@@ -272,22 +290,29 @@ struct ChatContextSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-context-sheet")
-        .task(id: self.attempt) { await self.reload() }
+        .task(id: ReloadKey(read: self.read, attempt: self.attempt)) { await self.reload() }
+    }
+
+    private struct ReloadKey: Hashable {
+        let read: ChatContextWeightRead
+        let attempt: Int
     }
 
     private func reload() async {
-        let outcome = await self.read.load(in: self.app)
-        guard !Task.isCancelled else { return }
-        self.outcome = outcome
+        let read = self.read
+        let outcome = await read.load(in: self.app)
+        guard !Task.isCancelled, read == self.read else { return }
+        self.loaded = (read, outcome)
     }
 
     private var meter: some View {
         let window = self.usage.contextWindowTokens.flatMap { $0 > 0 ? $0 : nil }
         let scale = Double(window ?? max(1, self.usage.usedTokens))
-        let segments: [(Color, Double)] = self.categories.map { categories in
-            categories.compactMap { category in category.tokens.map { (category.kind.color, Double($0)) } }
-        } ?? [(ChatContextCategory.Kind.total, Double(self.usage.usedTokens))]
-        let used = ChatCompactTokenCountFormatter.string(Double(self.usage.usedTokens))
+        let used = Double(self.usage.usedTokens)
+        let segments = ChatContextCategory.meter(self.categories, used: self.usage.usedTokens).map {
+            ($0.kind?.color ?? ChatContextCategory.Kind.total, Double($0.tokens))
+        }
+        let usedLabel = ChatCompactTokenCountFormatter.string(used)
         return VStack(alignment: .leading, spacing: 9) {
             GeometryReader { proxy in
                 HStack(spacing: 1) {
@@ -305,14 +330,14 @@ struct ChatContextSheet: View {
                 if let window {
                     Text(verbatim: String(
                         format: String(localized: "%@ of %@ tokens"),
-                        used,
+                        usedLabel,
                         ChatCompactTokenCountFormatter.string(Double(window))))
                     Spacer(minLength: 8)
                     Text(verbatim: String(
                         format: String(localized: "%@ free"),
                         ChatCompactTokenCountFormatter.string(Double(max(0, window - self.usage.usedTokens)))))
                 } else {
-                    Text(verbatim: String(format: String(localized: "%@ tokens used"), used))
+                    Text(verbatim: String(format: String(localized: "%@ tokens used"), usedLabel))
                 }
             }
             .font(OpenClawType.footnote).foregroundStyle(.secondary).monospacedDigit()
@@ -330,7 +355,7 @@ struct ChatContextSheet: View {
             Text("Couldn’t load the context breakdown.").font(OpenClawType.subhead)
         } actions: {
             Button {
-                self.outcome = nil
+                self.loaded = nil
                 self.attempt += 1
             } label: { Text("Try Again").font(OpenClawType.subheadMedium) }
                 .buttonStyle(.bordered)
