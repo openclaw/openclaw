@@ -359,6 +359,111 @@ describe("cleanup path removals", () => {
     },
   );
 
+  it.each(["state", "workspace"] as const)(
+    "handles an absent credentials leaf beneath a file owned by %s cleanup",
+    async (location) => {
+      const { stateDir, configPath, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace");
+      const parent = path.join(location === "state" ? stateDir : workspace, "credentials");
+      const notes = path.join(workspace, "MEMORY.md");
+      await fs.mkdir(workspace);
+      await fs.writeFile(notes, "Retained workspace notes");
+      await fs.writeFile(parent, "Existing file, not a credentials directory");
+      const selected = { oauthDir: path.join(parent, "provider"), oauthInsideState: true };
+      const options = { preservePaths: [workspace] };
+
+      await expect(remove(selected, { ...options, dryRun: true })).resolves.toBe(true);
+      await expect(fs.readFile(parent, "utf8")).resolves.toBe(
+        "Existing file, not a credentials directory",
+      );
+      await expect(remove(selected, options)).resolves.toBe(true);
+      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+      if (location === "state") {
+        await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        await expect(fs.readFile(parent, "utf8")).resolves.toBe(
+          "Existing file, not a credentials directory",
+        );
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["direct", "alias"] as const)(
+    "retains strict admission for an external blocked credentials leaf through a %s path",
+    async (kind) => {
+      const { tmpRoot, configPath, remove } = await cleanupFixture();
+      const external = path.join(tmpRoot, "external");
+      const parent = path.join(external, "credentials");
+      await fs.mkdir(external);
+      await fs.writeFile(parent, "External file remains untouched");
+      let base = external;
+      if (kind === "alias") {
+        base = path.join(tmpRoot, "external-alias");
+        await fs.symlink(external, base, "dir");
+      }
+      for (const dryRun of [true, false]) {
+        await expect(
+          remove(
+            { oauthDir: path.join(base, "credentials", "provider"), oauthInsideState: false },
+            { dryRun },
+          ),
+        ).rejects.toMatchObject({ code: "ENOTDIR" });
+        await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+        await expect(fs.readFile(parent, "utf8")).resolves.toBe("External file remains untouched");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not treat permission-denied in-state credentials as an absent leaf",
+    async (context) => {
+      if (process.getuid?.() === 0) {
+        context.skip("Root bypasses directory read permissions.");
+        return;
+      }
+      const { stateDir, configPath, remove } = await cleanupFixture();
+      const parent = path.join(stateDir, "credentials");
+      const selected = path.join(parent, "provider");
+      await fs.mkdir(parent);
+      await fs.writeFile(selected, "Selected credentials");
+      const mode = (await fs.stat(parent)).mode & 0o777;
+      await fs.chmod(parent, 0);
+      try {
+        for (const dryRun of [true, false]) {
+          await expect(
+            remove({ oauthDir: selected, oauthInsideState: true }, { dryRun }),
+          ).rejects.toMatchObject({ code: "EACCES" });
+          await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+        }
+      } finally {
+        await fs.chmod(parent, mode);
+      }
+      await expect(fs.readFile(selected, "utf8")).resolves.toBe("Selected credentials");
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["state", "workspace"] as const)(
+    "removes a dangling credentials link inside %s instead of treating it as missing",
+    async (location) => {
+      const { stateDir, tmpRoot, remove } = await cleanupFixture();
+      const workspace = path.join(stateDir, "workspace");
+      const notes = path.join(workspace, "MEMORY.md");
+      const link = path.join(location === "state" ? stateDir : workspace, "credentials");
+      await fs.mkdir(workspace);
+      await fs.writeFile(notes, "Retained workspace notes");
+      await fs.symlink(path.join(tmpRoot, "missing-credentials"), link, "dir");
+      const selected = { oauthDir: link, oauthInsideState: true };
+      const options = { preservePaths: [workspace] };
+
+      await expect(remove(selected, { ...options, dryRun: true })).resolves.toBe(true);
+      await expect(fs.lstat(link).then((entry) => entry.isSymbolicLink())).resolves.toBe(true);
+      await expect(remove(selected, options)).resolves.toBe(true);
+      await expect(fs.lstat(link)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+    },
+  );
+
   it.skipIf(process.platform === "win32").for(["inside", "outside"] as const)(
     "preserves workspaces below a non-listable ancestor with selected config %s state",
     async (location, context) => {

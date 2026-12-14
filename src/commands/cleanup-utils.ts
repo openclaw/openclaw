@@ -27,6 +27,7 @@ import {
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
 import {
+  lstatIfExists,
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
@@ -424,8 +425,12 @@ async function resolveStateCleanupLockPaths(lock: GatewayLockHandle): Promise<st
   );
 }
 
-async function resolveLinkedCleanupEntry(target: string, lockPaths: readonly string[]) {
-  if (!(await pathExists(target))) {
+async function resolveLinkedCleanupEntry(
+  target: string,
+  lockPaths: readonly string[],
+  missingErrors: Parameters<typeof lstatIfExists>[1] = "ENOENT",
+) {
+  if (!(await lstatIfExists(target, missingErrors))) {
     return undefined;
   }
   const captured = await captureCleanupPath(path.resolve(target));
@@ -479,6 +484,9 @@ async function resolveSelectedStateEntries(
   const candidateEntry = await resolveLinkedCleanupEntry(
     cleanup.oauthDir,
     cleanup.oauthInsideState ? [] : lockPaths,
+    // A file blocking an in-state credentials leaf belongs to the state
+    // walker. Missing external paths retain their stricter admission policy.
+    cleanup.oauthInsideState ? "ENOENT_OR_ENOTDIR" : "ENOENT",
   );
   const candidate = candidateEntry?.entry;
   if (

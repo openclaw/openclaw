@@ -466,7 +466,11 @@ it.skipIf(process.platform === "win32")(
 
 it.skipIf(process.platform === "win32")(
   "follows raw dependencies of unlisted links and terminates their cycles",
-  async () => {
+  async (context) => {
+    if (process.getuid?.() === 0) {
+      context.skip("Root bypasses directory read permissions.");
+      return;
+    }
     const { state, external } = await fixture();
     const nested = path.join(external, "nested");
     const target = path.join(external, "config.json");
@@ -478,29 +482,29 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink(nested, pivot);
     await fs.symlink("pivot/../config.json", link);
     await fs.symlink("loop/child", loop);
-    const readdir = fs.readdir;
-    vi.spyOn(fs, "readdir").mockImplementation((entry) =>
-      String(entry) === state
-        ? Promise.reject(Object.assign(new Error("Search-only parent"), { code: "EACCES" }))
-        : readdir(entry, { recursive: false }),
-    );
+    const mode = (await fs.stat(state)).mode & 0o777;
+    try {
+      await fs.chmod(state, 0o111);
+      await expect(fs.readdir(state)).rejects.toMatchObject({ code: "EACCES" });
+      const dependencies = await collectCleanupPathDependencies([link, loop]);
 
-    const dependencies = await collectCleanupPathDependencies([link, loop]);
-
-    expect(dependencies.inputs[0]?.resolution).toEqual({ kind: "resolved", path: target });
-    expect(dependencies.inputs[0]?.links).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "unlisted", lookup: link }),
-        expect.objectContaining({ kind: "unlisted", lookup: pivot }),
-      ]),
-    );
-    expect(dependencies.inputs[0]?.unresolved).toEqual([]);
-    expect(
-      dependencies.inputs[1]?.links.some((entry) => entry.kind === "unlisted" && entry.cycle),
-    ).toBe(true);
-    expect(dependencies.inputs[1]?.resolution).toMatchObject({
-      kind: "unresolved",
-      reason: "link-loop",
-    });
+      expect(dependencies.inputs[0]?.resolution).toEqual({ kind: "resolved", path: target });
+      expect(dependencies.inputs[0]?.links).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: "unlisted", lookup: link }),
+          expect.objectContaining({ kind: "unlisted", lookup: pivot }),
+        ]),
+      );
+      expect(dependencies.inputs[0]?.unresolved).toEqual([]);
+      expect(
+        dependencies.inputs[1]?.links.some((entry) => entry.kind === "unlisted" && entry.cycle),
+      ).toBe(true);
+      expect(dependencies.inputs[1]?.resolution).toMatchObject({
+        kind: "unresolved",
+        reason: "link-loop",
+      });
+    } finally {
+      await fs.chmod(state, mode);
+    }
   },
 );
