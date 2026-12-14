@@ -229,7 +229,8 @@ it("retains nested publication facts across real transcript writes without hidin
           },
         ],
       });
-    await append();
+    let previousUpdatedAt = (await append()).sessionEntry?.updatedAt;
+    expect(previousUpdatedAt).toEqual(expect.any(Number));
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
     const read = async (unchanged = false) => {
       await projection.ensureMaterialized();
@@ -275,7 +276,12 @@ it("retains nested publication facts across real transcript writes without hidin
     for (let update = 0; update < 3; update++) {
       await collectForRetentionCheck("session-row-fingerprint-sample", 1);
       clock.mockReturnValue(Date.now() + 1);
-      await append();
+      const { messages, sessionEntry } = await append();
+      expect(messages).toMatchObject([{ appended: true }]);
+      // Use the committed storage clock; the publication clock only stamps snapshotAt.
+      const updatedAt = sessionEntry?.updatedAt;
+      expect(updatedAt).toEqual(expect.any(Number));
+      const updatedAtDelta = updatedAt === previousUpdatedAt ? {} : { updatedAt };
       vi.mocked(hash).mockClear();
       const current = await read(true);
       expect(
@@ -288,11 +294,10 @@ it("retains nested publication facts across real transcript writes without hidin
       current.forEach(({ row, fields }, index) => {
         expect(
           JSON.stringify(createSessionRowDeltaDiffer()(previous[index]!.fields, fields, row).patch),
-        ).toBe(
-          JSON.stringify({ set: { updatedAt: Date.now(), snapshotAt: Date.now() }, remove: [] }),
-        );
+        ).toBe(JSON.stringify({ set: { ...updatedAtDelta, snapshotAt: Date.now() }, remove: [] }));
       });
       previous = current;
+      previousUpdatedAt = updatedAt;
     }
     expect(initial.map(({ delivery }) => delivery.payload)).toMatchObject(
       [true, true, false].map((canEnsure) => ({
@@ -300,14 +305,27 @@ it("retains nested publication facts across real transcript writes without hidin
       })),
     );
     const replacement = { mcpToolsDeny: { synthetic: ["replacement-tool"] } };
-    await updateSessionEntry(target, () => ({ toolOverrides: replacement }), {
-      skipMaintenance: true,
-    });
+    const replacementEntry = await updateSessionEntry(
+      target,
+      () => ({ toolOverrides: replacement }),
+      {
+        skipMaintenance: true,
+      },
+    );
+    const replacementUpdatedAt = replacementEntry?.updatedAt;
+    expect(replacementUpdatedAt).toEqual(expect.any(Number));
+    const replacementUpdatedAtDelta =
+      replacementUpdatedAt === previousUpdatedAt ? {} : { updatedAt: replacementUpdatedAt };
     const changed = await read();
     changed.forEach(({ row, fields }, index) => {
       expect(
         JSON.stringify(createSessionRowDeltaDiffer()(previous[index]!.fields, fields, row).patch),
-      ).toBe(JSON.stringify({ set: { toolOverrides: replacement }, remove: [] }));
+      ).toBe(
+        JSON.stringify({
+          set: { ...replacementUpdatedAtDelta, toolOverrides: replacement },
+          remove: [],
+        }),
+      );
     });
     setUserProfileRole(profiles[2]!.id, "write");
     prepareGatewayRecipientProfile(clients[2]!);
