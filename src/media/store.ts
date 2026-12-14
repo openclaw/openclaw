@@ -35,7 +35,7 @@ import { createWorkerMutationAuthority } from "../infra/worker-mutation-authorit
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
-import { getMediaDir } from "./store-path.js";
+import { getMediaDir, parseSavedMediaId } from "./store-path.js";
 import { deleteInboundImageDerivatives } from "./store.image-derivatives.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
 
@@ -118,17 +118,8 @@ export function extractOriginalFilename(filePath: string): string {
     return "file.bin";
   }
 
-  const ext = extnameFromAnyPath(basename);
-  const nameWithoutExt = path.basename(basename, ext);
-
-  const match = nameWithoutExt.match(
-    /^(.+)---[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i,
-  );
-  if (match?.[1]) {
-    return `${match[1]}${ext}`;
-  }
-
-  return basename;
+  const id = parseSavedMediaId(basename);
+  return id?.name ? `${id.name}${id.ext}` : basename;
 }
 
 export async function ensureMediaDir() {

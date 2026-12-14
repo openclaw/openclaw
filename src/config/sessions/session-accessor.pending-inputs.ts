@@ -22,6 +22,7 @@ import {
   preparePendingInputRequest,
   resolveCommittedPendingInputRequestHash,
   resolvePendingInputReplayRequest,
+  matchRedeliveredSourceTurnMedia,
   matchesSessionPendingInputRequest,
   type PendingInputRequest,
 } from "./session-accessor.pending-input-request.js";
@@ -445,13 +446,23 @@ async function stagePreparedPendingInput(
         );
       }
     };
-    const reclaimsCancelledSourceTurn =
+    const cancelledSourceTurn =
       options.reclaimCancelledSourceTurn === true &&
       !previous &&
       existing?.state === "cancelled" &&
       isRetryableSessionPendingInputEndCause(existing.end_cause) &&
-      existing.consumed_event_id == null &&
-      existing.request_hash === requestHash;
+      existing.consumed_event_id == null
+        ? existing
+        : undefined;
+    if (
+      cancelledSourceTurn &&
+      cancelledSourceTurn.request_hash !== requestHash &&
+      !options.requestFingerprint
+    ) {
+      requestHash =
+        matchRedeliveredSourceTurnMedia(message, cancelledSourceTurn, scope.env) ?? requestHash;
+    }
+    const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
     const reopensCancelled =
       existing?.state === "cancelled" &&
       ((options.retryCancelled === true && existing.end_cause !== "user-stop") ||
