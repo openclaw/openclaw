@@ -1,3 +1,4 @@
+import { hasPermanentSignInFailure } from "../../../src/shared/failure-causes.js";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
@@ -20,7 +21,7 @@ export function planDeadlineItems(
       if (
         profile.type !== "oauth" ||
         profile.reasonCode === "refresh_failed" ||
-        profile.disabledReason === "auth_permanent" ||
+        hasPermanentSignInFailure(profile) ||
         deadline === undefined ||
         deadline <= now ||
         deadline - now > WARNING_WINDOW_MS

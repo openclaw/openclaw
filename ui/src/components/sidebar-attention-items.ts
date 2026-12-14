@@ -1,3 +1,4 @@
+import { hasPermanentSignInFailure } from "../../../src/shared/failure-causes.js";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { routeSearch } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
@@ -84,7 +85,7 @@ export function buildSidebarAttentionEntries(params: {
       if (
         !profile.externallyManaged &&
         profile.source !== "external" &&
-        (profile.disabledReason === "auth_permanent" ||
+        (hasPermanentSignInFailure(profile) ||
           (profile.status === "expired" && !isOAuthRefreshPending(profile)))
       ) {
         reconnect(

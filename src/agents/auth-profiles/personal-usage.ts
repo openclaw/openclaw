@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { hasPermanentSignInFailure } from "../../shared/failure-causes.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { personalSignInChanges } from "./personal-store.js";
@@ -26,9 +27,9 @@ export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profile
             input: { profileId, reduction },
           });
           if (result && isDeepStrictEqual(store.profiles[profileId], reduction.expectedProfile)) {
-            const wasRejected = store.usageStats?.[profileId]?.disabledReason === "auth_permanent";
+            const wasRejected = hasPermanentSignInFailure(store.usageStats?.[profileId]);
             store.usageStats = { ...store.usageStats, [profileId]: result };
-            if (wasRejected !== (result.disabledReason === "auth_permanent")) {
+            if (wasRejected !== hasPermanentSignInFailure(result)) {
               personalSignInChanges.publish();
             }
           }

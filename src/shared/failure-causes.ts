@@ -13,3 +13,10 @@ export const FAILURE_CAUSES = {
 
 export type ProviderFailureReason = keyof typeof FAILURE_CAUSES;
 export type ProviderFailureRecovery = (typeof FAILURE_CAUSES)[ProviderFailureReason]["recovery"];
+
+export function hasPermanentSignInFailure(status?: {
+  disabledReason?: string;
+  cooldownReason?: string;
+}): boolean {
+  return status?.disabledReason === "auth_permanent" || status?.cooldownReason === "auth_permanent";
+}

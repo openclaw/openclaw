@@ -290,13 +290,15 @@ describe("sidebar attention source publication", () => {
         {
           provider: "openai",
           displayName: "OpenAI",
-          status: "expired",
+          status: broken.includes("work") ? "expired" : "ok",
           profiles: broken.map((name) => ({
             profileId: `openai:${name}`,
             email: `${name}@example.test`,
             type: "oauth",
-            status: "expired",
-            reasonCode: "refresh_failed",
+            status: name === "work" ? "expired" : "ok",
+            reasonCode: name === "work" ? "refresh_failed" : undefined,
+            cooldownReason: name === "studio" ? "auth_permanent" : undefined,
+            cooldownUntil: name === "studio" ? Date.now() + 60_000 : undefined,
           })),
         },
       ],

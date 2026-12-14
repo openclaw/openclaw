@@ -7,6 +7,7 @@ import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-o
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { hasPermanentSignInFailure } from "../../shared/failure-causes.js";
 import { createChangeListeners } from "../../shared/listeners.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
@@ -43,7 +44,7 @@ export function personalSignInStatus({ credential, usageStats }: UserModelAuthPr
         : undefined;
   const rejected =
     (credential.type === "oauth" && isFailedOAuthRefreshFence(credential)) ||
-    usageStats?.disabledReason === "auth_permanent";
+    hasPermanentSignInFailure(usageStats);
   return { expiresAt, rejected };
 }
 
