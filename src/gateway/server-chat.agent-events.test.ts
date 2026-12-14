@@ -34,6 +34,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { internalTurnRunProjection } from "../sessions/input-provenance.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
 
 const persistGatewaySessionLifecycleEventMock = vi.fn();
@@ -1981,6 +1982,43 @@ describe("agent event handler", () => {
     }
   });
 
+  it("publishes the settled rewrite without the original error preview", async () => {
+    const runId = "plugin-rewrite";
+    const sessionKey = "agent:main:rewrite";
+    const notice = createDeferred<string>();
+    const h = createHarness({
+      lifecycleErrorRetryGraceMs: 0,
+      delegateChatError: () => notice.promise,
+    });
+    onTestFinished(() => h.handler.dispose());
+    h.register(runId, sessionKey, runId);
+    await h.emit(runId, "lifecycle", {
+      phase: "error",
+      error: "Fixture private error",
+      errorObservation: {
+        provider: "openai",
+        failoverReason: "server_error",
+        providerErrorMessagePreview: "Fixture private error",
+      },
+    });
+    const errors = () => h.chat().filter(([, payload]) => payload.state === "error");
+    expect(errors()).toHaveLength(0);
+    const title = "Please try this request again later.";
+    notice.resolve(title);
+    await expect.poll(errors).toEqual([
+      expect.arrayContaining([
+        "chat",
+        expect.objectContaining({
+          runId,
+          state: "error",
+          errorMessage: title,
+          errorDetail: { provider: "openai", failoverReason: "server_error" },
+        }),
+      ]),
+    ]);
+    expect(JSON.stringify(errors())).not.toContain("Fixture private error");
+  });
+
   it.each([false, true])(
     "projects active chat.send errors only with a chat link (linked=%s)",
     async (linked) => {
@@ -2487,6 +2525,38 @@ describe("agent event handler", () => {
       }
     },
   );
+
+  it("shows only the permission notice from an internal plugin turn in chat", async () => {
+    const h = createHarness();
+    const sessionKey = "agent:main:shipping";
+    const runId = "plugin-check";
+    registerAgentRunContext(runId, {
+      sessionKey,
+      ...internalTurnRunProjection({
+        kind: "internal_system",
+        sourceTool: "plugin",
+        internalPluginId: "fixture",
+      }),
+    });
+    h.sessionMessageSubscribers.subscribe("conn-selected", sessionKey);
+    const permissionMissing = {
+      nodeId: "paired-node",
+      command: "screen.capture",
+      capabilities: ["screenRecording"],
+      state: "denied",
+    };
+    await h.emitMany(runId, [
+      ["notice", { phase: "warning", message: "Background check" }],
+      ["notice", { phase: "warning", kind: "permission_missing", permissionMissing }],
+      ["assistant", { text: "Checked." }],
+    ]);
+    await h.handler.dispose();
+    expect(h.agent().map(([, event]) => event)).toMatchObject([
+      { sessionKey, stream: "notice", data: { permissionMissing } },
+    ]);
+    expect(h.chat()).toHaveLength(0);
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+  });
 
   it("does not project maintenance child events onto its selected parent session", async () => {
     const runId = "run-maintenance-child";

@@ -24,7 +24,6 @@ const chatInteractionEntries = new Set([
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/tool-stream.ts",
   "ui/src/pages/chat/chat-command-dispatch.runtime.ts",
-  "ui/src/pages/chat/chat-pane-session-operations.runtime.ts",
 ]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",
