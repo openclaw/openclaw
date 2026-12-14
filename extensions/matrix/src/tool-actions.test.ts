@@ -253,6 +253,23 @@ describe("Matrix public message actions", () => {
     expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
   });
 
+  it("rejects pageToken on history reads and accepts the same cursor as before", async () => {
+    const nextBatch = "s123_456";
+    await expect(runScoped("read", { roomId, limit: 30, pageToken: nextBatch })).rejects.toThrow(
+      "Matrix read does not support pageToken. Pass nextBatch as before",
+    );
+    expect(mocks.withAuthorizedMatrixReadTarget).not.toHaveBeenCalled();
+    expect(mocks.readMatrixMessages).not.toHaveBeenCalled();
+
+    mocks.readMatrixMessages.mockResolvedValueOnce({ messages: [], nextBatch: null });
+    await runScoped("read", { roomId, limit: 30, before: nextBatch });
+    expect(mocks.readMatrixMessages).toHaveBeenCalledWith(roomId, {
+      ...authorizedOpts,
+      limit: 30,
+      before: nextBatch,
+    });
+  });
+
   it("applies account action overrides before authorizing or fetching exact reads", async () => {
     await expect(
       runMatrixAction(

@@ -259,6 +259,11 @@ export async function handleMatrixAction(
     const limit = readPositiveIntegerParam(params, "limit", {
       message: "limit must be a positive integer.",
     });
+    if (readStringParam(params, "pageToken")) {
+      throw new Error(
+        "Matrix read does not support pageToken. Pass nextBatch as before for older messages, or prevBatch as after for newer messages.",
+      );
+    }
     const roomId = readRoomId(params);
     const before = readStringParam(params, "before");
     const after = readStringParam(params, "after");
