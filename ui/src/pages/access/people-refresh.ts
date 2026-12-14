@@ -50,15 +50,17 @@ export function observePeople(
       return;
     }
     const activityOnly = isRecord(payload) && payload.activityOnly === true;
-    if (activityOnly && (activity === "ignore" || timer !== undefined)) {
+    if (activityOnly && activity === "ignore") {
       return;
     }
     if (!activityOnly && onInvalidate) {
       generation += 1;
       onInvalidate();
     }
+    if (pending) {
+      return;
+    }
     pending = true;
-    cancelTimer();
     timer = setTimeout(() => {
       timer = undefined;
       void refresh();
