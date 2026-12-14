@@ -40,23 +40,11 @@ export function matchingImportEntries(lines: readonly string[], text: string) {
 }
 
 const calendarDate =
-  /(?<![\p{L}\d/-]|\d\.)\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d/-]|\.\d)/gu;
+  /(?<![\p{L}\d_./\\-])\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d_/\\-]|\.[\p{L}\d_])/gu;
 
-function validityTimestamps(text: string) {
-  return (text.match(calendarDate) ?? []).filter((value) => value.includes("T"));
-}
-
-function matchesSingleDate(text: string, value: string, datedEntry: boolean) {
-  const [match, extra] = text.matchAll(calendarDate);
-  if (!match) {
-    return datedEntry;
-  }
-  if (extra) {
-    return false;
-  }
-  const [token] = match;
+function calendarValue(text: string, token: string, index: number) {
   if (token.length === 4) {
-    const prefix = text.slice(0, match.index).trimEnd().toLowerCase();
+    const prefix = text.slice(0, index).trimEnd().toLowerCase();
     const parts = prefix.match(/[\p{L}\d]+/gu) ?? [];
     const last = parts.at(-1) ?? "";
     const previous = parts.at(-2) ?? "";
@@ -64,16 +52,16 @@ function matchesSingleDate(text: string, value: string, datedEntry: boolean) {
       (months.has(previous) && /^\d+\p{L}/u.test(last)) ||
       (months.has(last) && /^\d+\p{L}/u.test(previous))
     ) {
-      return false;
+      return undefined;
     }
     const month = months.get(last) ?? (/^\d{1,2}$/u.test(last) ? months.get(previous) : undefined);
     if (month) {
       const day = months.has(last) ? previous : last;
       const period = token + "-" + String(month).padStart(2, "0");
-      return value === (/^\d{1,2}$/u.test(day) ? period + "-" + day.padStart(2, "0") : period);
+      return /^\d{1,2}$/u.test(day) ? period + "-" + day.padStart(2, "0") : period;
     }
   }
-  return token === value;
+  return token;
 }
 
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
@@ -113,15 +101,28 @@ export function memoryImportDates(
       return item;
     }
     const text = item.text.replace(listMarker, "").replace(/\r?\n/gu, " ");
+    const dates = Array.from(text.matchAll(calendarDate), (match) =>
+      calendarValue(text, match[0], match.index),
+    );
     const unique = sentences.filter((sentence) => sentence === text).length === 1;
     if (valid_from != null || expires_at != null) {
       const bounds = [valid_from, expires_at].filter((bound) => bound != null);
-      const timestamps = validityTimestamps(text);
+      const timestamps = dates.filter((date) => date && date.length >= 10);
+      const separateTime = /\b\d{1,2}:\d{2}\b/u.test(text.replace(calendarDate, " "));
       if (
         unique &&
         timestamps.length === bounds.length &&
         bounds.every(
-          (bound) => bound.endsWith("Z") && validSourceDate(bound) && timestamps.includes(bound),
+          (bound) =>
+            bound.endsWith("Z") &&
+            validSourceDate(bound) &&
+            timestamps.some(
+              (date) =>
+                date === bound ||
+                (!separateTime &&
+                  date === bound.slice(0, 10) &&
+                  Date.parse(date) === Date.parse(bound)),
+            ),
         ) &&
         (valid_from == null ||
           expires_at == null ||
@@ -154,7 +155,11 @@ export function memoryImportDates(
       Array.from(segmenter.segment(item.text)).length === 1 &&
       (entries.includes(value + " — " + item.text) ||
         entries.includes("- " + value + " — " + item.text));
-    if ((structured || unique) && matchesSingleDate(text, value, structured)) {
+    if (
+      dates.length === 0
+        ? structured
+        : (structured || unique) && dates.length === 1 && dates[0] === value
+    ) {
       item[key] = value;
     }
     return item;
@@ -168,12 +173,12 @@ export function unverifiedValidityWindow(
   if (saved.valid_from || saved.expires_at) {
     return false;
   }
-  const hasStart = proposal.valid_from != null;
-  const hasExpiry = proposal.expires_at != null;
   return (
-    (hasStart && hasExpiry) ||
-    ((hasStart || hasExpiry || (proposal.kind === "fact" && !saved.occurred_at)) &&
-      validityTimestamps(proposal.text).length > 0)
+    proposal.valid_from != null ||
+    proposal.expires_at != null ||
+    (proposal.kind === "fact" &&
+      !saved.occurred_at &&
+      (proposal.text.match(calendarDate) ?? []).some((value) => value.includes("T")))
   );
 }
 

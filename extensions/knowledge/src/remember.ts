@@ -18,6 +18,7 @@ import {
   occurrenceSource,
 } from "./occurrence-evidence.js";
 import {
+  NOTHING_SAVED,
   REMEMBER_EXCERPT_MAX_BYTES,
   type RememberItem,
   type RememberOutput,
@@ -458,6 +459,11 @@ export function planRemember(
     }
     const existing = current ?? correction ?? otherAttribution ?? retained;
     const unresolved = retained && retained === existing ? datedImport : omitted;
+    if (unresolved && existing && (item.valid_from || item.expires_at)) {
+      throw new Error(
+        `${NOTHING_SAVED} Review the undated claim ${existing.id} before importing this validity window. Leave the file pending.`,
+      );
+    }
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
     const batchAssertion = proposedAssertion ?? assertion;

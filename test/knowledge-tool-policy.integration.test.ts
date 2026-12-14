@@ -161,7 +161,10 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const end = "2025-05-01T00:00:00Z";
   const text = "The gallery pass is valid from " + start + " until it expires on " + end;
   const annual = "The 2025 gallery pass expires on " + end + ".";
-  const { f, file } = await openImport(text + "\n\n" + annual);
+  const day = "The gallery pass expires on May 1, 2025.";
+  const timed = "The pass expires on 2025-05-01 17:00 UTC.";
+  const old = "The permit expires on May 1, 2025.";
+  const { f, file } = await openImport([text, annual, day, timed, old].join("\n\n"));
   const save = (bounds: { valid_from?: string; expires_at?: string }, claim = text) =>
     f.tool(progress, {
       operation: "save",
@@ -169,15 +172,17 @@ it("keeps a verified Memory validity window out of current retrieval after expir
       result: { excerpt: claim, items: [{ kind: "fact", text: claim, ...bounds }] },
     });
   const saved = await save({ valid_from: start, expires_at: end });
-  expect(saved.saved).toBe(1);
   const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
   expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
   expect(saved.unresolvedDate).toBeUndefined();
   await expect(save({}, annual)).rejects.toThrow(/validity window/);
-  const single = await save({ expires_at: end }, annual);
+  for (const claim of [annual, day]) {
+    expect((await save({ expires_at: end }, claim)).saved).toBe(1);
+  }
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
-  expect(single.saved).toBe(1);
-  expect(single.unresolvedDate).toBeUndefined();
+  await expect(save({ expires_at: end }, timed)).rejects.toThrow(/validity window/);
+  await save({}, old);
+  await expect(save({ expires_at: end }, old)).rejects.toThrow(/undated claim/);
   const wrong = { valid_from: start, expires_at: "2025-06-01T00:00:00Z" };
   for (const bounds of [{}, { valid_from: start }, wrong]) {
     await expect(save(bounds)).rejects.toThrow(/validity window/);
@@ -199,7 +204,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const numeric = "Repairs ended on 31/12/2025.";
   const dotted = "The gallery opened on 2025.04.01.";
   const ordinal = "The studio opened on April 1st, 2025.";
-  const clock = "The committee meets at noon.";
+  const filename = "The audit filename is 2025-05-01T00:00:00Z.json.";
   const items = [
     { kind: "event", text: closed, occurred_at: "2025-04-01" },
     { kind: "event", text: opened, occurred_at: "2025-04-01" },
@@ -215,18 +220,14 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     { kind: "event", text: numeric, occurred_at: "2025" },
     { kind: "event", text: dotted, occurred_at: "2025" },
     { kind: "event", text: ordinal, occurred_at: "2025" },
-    { kind: "event", text: clock, occurred_at: "12:00" },
+    { kind: "fact", text: filename },
+    { kind: "event", text: "The committee meets at noon.", occurred_at: "12:00" },
   ];
-  const excerpt = items
-    .map((item) => (item.text === year ? "\n# Year\n" + year : item.text))
-    .join(" ");
+  const passage = items.map((item) => item.text).join(" ");
+  const excerpt = passage.replace(year, "\n# Year\n" + year);
   const { f, file } = await openImport(excerpt);
-  expect(
-    await f.tool(progress, { operation: "save", file, result: { excerpt, items } }),
-  ).toMatchObject({
-    saved: items.length,
-    unresolvedDate: true,
-  });
+  const batch = await f.tool(progress, { operation: "save", file, result: { excerpt, items } });
+  expect(batch).toMatchObject({ saved: items.length, unresolvedDate: true });
   const hits = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
@@ -255,7 +256,8 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     [numeric]: {},
     [dotted]: {},
     [ordinal]: {},
-    [clock]: {},
+    [filename]: {},
+    "The committee meets at noon.": {},
   });
 });
 

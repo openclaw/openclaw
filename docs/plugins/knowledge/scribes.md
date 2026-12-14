@@ -107,10 +107,13 @@ checks.
   the sentence, the date stays unresolved. A filename dates the note only.
   For a validity window, Knowledge keeps the start and expiry together so
   expired claims stay out of current results. A year in a name does not
-  override an explicit start or expiry. If the quoted timestamps do not match
-  the proposed bounds, the file stays pending. This also applies to a fact
-  with a timestamp and no supplied date. Other unmatched dates are left off
-  the saved claim.
+  override an explicit start or expiry. A full calendar date without a time
+  can verify a supplied start or expiry at midnight UTC on that day. Timestamps
+  inside filenames are ignored. An unverified validity bound leaves the file
+  pending, as does a fact with a standalone timestamp and no supplied date.
+  If the same claim was already saved without a date, review it before
+  applying a new validity period. Import leaves the old claim unchanged.
+  Other unmatched dates are left off the saved claim.
   Check dates in sentences about several events. A date can be assigned to
   the wrong event within a sentence.
   Importing a note leaves existing memories intact.
