@@ -264,6 +264,7 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
     id: string,
     input: WorkboardReviewRequestUpsertInput,
     scope?: WorkboardMutationScope,
+    controlUiBasePath?: string,
   ): Promise<WorkboardReviewRequestMutationResult> {
     const now = Date.now();
     return await this.enqueueMutation(async () => {
@@ -275,6 +276,7 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
           existing.metadata?.reviewRequests,
           input,
           now,
+          controlUiBasePath,
         );
         changed = upserted.changed;
         entry = upserted.entry;

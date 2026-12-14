@@ -47,7 +47,7 @@ function makeResponse(): {
   };
 }
 
-describe("OpenReview Control UI route", () => {
+describe("OpenReview standalone route", () => {
   let root: string;
   let service: DocReviewService;
   let documentId: string;
@@ -91,7 +91,7 @@ describe("OpenReview Control UI route", () => {
     });
 
   it("serves the page with the tool wave, state hooks and the speech toggle", async () => {
-    const response = await call("GET", BASE + "/");
+    const response = await call("GET", BASE);
     expect(response.status()).toBe(200);
     const html = response.body();
     expect(html).toContain("OpenReview");
@@ -133,51 +133,50 @@ describe("OpenReview Control UI route", () => {
     expect(hostile.body()).toContain("\\u003c/script");
   });
 
-  it("loads the review named by the deep link when the page script runs", async () => {
-    const { JSDOM } = await import("jsdom");
-    const deepLink = BASE + "/?documentId=" + encodeURIComponent(documentId);
-    const html = (await call("GET", deepLink)).body();
-    const requested: string[] = [];
-    const review = {
-      document: { id: documentId, name: "notes.txt", format: "text" },
-      revisionId: "rev_original",
-      annotations: [],
-      revisions: [],
-      speechMode: "off",
-      text: "Der Vertrag laeuft bis Dezember.\n",
-    };
-    const dom = new JSDOM(html, {
-      url: "http://127.0.0.1" + deepLink,
-      runScripts: "dangerously",
-      beforeParse(window) {
-        Object.defineProperty(window, "fetch", {
-          value: (input: unknown) => {
-            requested.push(String(input));
-            const payload = String(input).includes("/api/review") ? review : { documents: [] };
-            return Promise.resolve({
-              ok: true,
-              status: 200,
-              text: () => Promise.resolve(JSON.stringify(payload)),
-            });
-          },
-        });
-      },
-    });
-    try {
-      await vi.waitFor(() => {
-        expect(requested).toContain(
-          BASE + "/api/review?documentId=" + encodeURIComponent(documentId),
-        );
-        const region = dom.window.document.querySelector('[data-region="review"]');
-        expect(region?.getAttribute("data-state")).toBe("ready");
+  it.each(["", "#/review/other"])(
+    "loads the bookmarked review, giving the hash precedence (%s)",
+    async (hash) => {
+      const { JSDOM } = await import("jsdom");
+      const deepLink = BASE + "/?documentId=" + encodeURIComponent(documentId);
+      const html = (await call("GET", deepLink)).body();
+      const requested: string[] = [];
+      const review = {
+        document: { id: documentId, name: "notes.txt", format: "text" },
+        revisionId: "rev_original",
+        annotations: [],
+        revisions: [],
+        speechMode: "off",
+        text: "Der Vertrag laeuft bis Dezember.\n",
+      };
+      const dom = new JSDOM(html, {
+        url: "http://127.0.0.1" + deepLink + hash,
+        runScripts: "dangerously",
+        beforeParse(window) {
+          Object.defineProperty(window, "fetch", {
+            value: (input: unknown) => {
+              requested.push(String(input));
+              const payload = String(input).includes("/api/review") ? review : { documents: [] };
+              return Promise.resolve(Response.json(payload));
+            },
+          });
+        },
       });
-      expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
-        "notes.txt",
-      );
-    } finally {
-      dom.window.close();
-    }
-  });
+      try {
+        await vi.waitFor(() => {
+          expect(requested).toContain(
+            BASE + "/api/review?documentId=" + (hash ? "other" : encodeURIComponent(documentId)),
+          );
+          const region = dom.window.document.querySelector('[data-region="review"]');
+          expect(region?.getAttribute("data-state")).toBe("ready");
+        });
+        expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
+          "notes.txt",
+        );
+      } finally {
+        dom.window.close();
+      }
+    },
+  );
 
   it("lists documents with status counts and reads one review with its speech mode", async () => {
     const list = await call("GET", BASE + "/api/documents");

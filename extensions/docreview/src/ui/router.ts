@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseDecision } from "../domain/verdict.js";
 import { DocReviewError } from "../errors.js";
@@ -113,10 +114,14 @@ function annotationRequest(body: Record<string, unknown>): CreateAnnotationReque
   return request;
 }
 
-export type ReviewHttpOptions = { basePath?: string; service: () => DocReviewService };
+export type ReviewHttpOptions = {
+  basePath?: string;
+  editorPath?: string;
+  service: () => DocReviewService;
+};
 
 /**
- * HTTP surface of the OpenReview Control UI page: the page plus the JSON endpoints it uses.
+ * Standalone OpenReview HTTP surface: the page plus the JSON endpoints it uses.
  * Registered with auth "gateway" so the route inherits the gateway token check.
  */
 export function createReviewHttpHandler(options: ReviewHttpOptions) {
@@ -140,6 +145,10 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
           res,
           renderReviewPage({
             basePath,
+            editorScript: await readFile(
+              options.editorPath ?? new URL("./editor.js", import.meta.url),
+              "utf8",
+            ),
             ...(requestedId ? { initialDocumentId: requestedId } : {}),
           }),
         );

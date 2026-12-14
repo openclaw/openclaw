@@ -78,8 +78,9 @@ function normalizeLink(value: unknown): string {
 }
 
 /** The deterministic deep link the docreview UI owns; used when the caller names none. */
-function defaultReviewRequestLink(documentId: string): string {
-  return `/plugins/docreview?documentId=${encodeURIComponent(documentId)}`;
+function defaultReviewRequestLink(documentId: string, basePath?: string): string {
+  const base = basePath?.trim().replace(/^\/+|\/+$/gu, "");
+  return `${base ? "/" + base : ""}/openreview?p.documentId=${encodeURIComponent(documentId)}`;
 }
 
 /**
@@ -263,6 +264,7 @@ export function upsertWorkboardReviewRequest(
   entries: readonly WorkboardReviewRequest[] | undefined,
   input: WorkboardReviewRequestUpsertInput,
   now: number,
+  controlUiBasePath?: string,
 ): WorkboardReviewRequestUpsertResult {
   const documentId = strictText(input.documentId, MAX_REVIEW_REQUEST_ID, "documentId");
   if (!documentId) {
@@ -288,7 +290,7 @@ export function upsertWorkboardReviewRequest(
   const link =
     strictText(input.link, MAX_REVIEW_REQUEST_LINK, "link") ??
     existing?.link ??
-    defaultReviewRequestLink(documentId);
+    defaultReviewRequestLink(documentId, controlUiBasePath);
   if (!isSafeWorkboardReviewRequestLink(link)) {
     throw new Error(
       `review request link must be a site-relative path or an http(s) URL (got ${JSON.stringify(link)}).`,
