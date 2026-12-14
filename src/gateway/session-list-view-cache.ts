@@ -43,7 +43,8 @@ function selectionRefs(value: SessionEntrySelection | SessionListFilteredEntries
     value.ownerFacet.length +
     (value.ownerSessionCounts?.length ?? 0) +
     (value.ownerSessionProfiles?.size ?? 0) +
-    (value.people?.length ?? 0)
+    (value.people?.length ?? 0) +
+    ("peopleCandidates" in value ? (value.peopleCandidates?.size ?? 0) : 0)
   );
 }
 
@@ -68,19 +69,19 @@ class SelectionPartitions extends Map<object, SessionListFilteredEntries> {
   }
 }
 
-export function retainCurrentSessionListPartitions(
+export function retainCurrentSessionListPartitions<T extends { entries: { size: number } }>(
   retained: Map<object, SessionListFilteredEntries>,
-  partitions: Iterable<{ revision: object; invitedRevision?: object; entries: { size: number } }>,
-  invited?: boolean,
+  partitions: Iterable<T>,
+  revisionFor: (partition: T) => object,
 ) {
-  const revisions = new Set<object>();
+  const current = new Set<object>();
   for (const partition of partitions) {
     if (partition.entries.size) {
-      revisions.add((invited && partition.invitedRevision) || partition.revision);
+      current.add(revisionFor(partition));
     }
   }
   for (const revision of retained.keys()) {
-    if (!revisions.has(revision)) {
+    if (!current.has(revision)) {
       retained.delete(revision);
     }
   }
@@ -123,6 +124,7 @@ export type SessionListView = {
   rowHistory?: SessionRowGeneration[];
   conditional?: boolean;
   selection?: SessionEntrySelection;
+  activityFacetRevision?: object;
   rowKeys?: Set<string>;
   selectedAt?: number;
   activityExpiresAt?: number;
@@ -153,9 +155,9 @@ export class SessionListViewCache {
     return this.rowEncodings.has(row);
   }
 
-  invalidateSelections(invitedOnly = false) {
+  invalidateSelections(invitedOnly = false, residentRowsChanged = false) {
     for (const view of this.selections) {
-      if (invitedOnly && !view.invited) {
+      if ((invitedOnly && !view.invited) || (residentRowsChanged && view.activityFacetRevision)) {
         continue;
       }
       view.selection = undefined;

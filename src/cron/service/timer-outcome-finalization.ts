@@ -171,6 +171,24 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
+        const toMs = plan.job.state.nextRunAtMs;
+        const previous = outcome.job.state.nextRunAtMs;
+        let from: number | ReadonlySet<string> | undefined =
+          outcome.activeJobMarker?.deferredNoticeIds;
+        if (outcome.request?.preserveCadence) {
+          const recovered = outcome.status === "ok" && previous !== undefined;
+          from = recovered && toMs !== undefined && toMs < previous ? previous : undefined;
+        }
+        if (toMs !== undefined && from !== undefined && !outcome.activeJobMarker?.scheduleMutated) {
+          try {
+            await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, from, toMs);
+          } catch (error) {
+            state.deps.log.warn(
+              { jobId: plan.job.id, err: String(error) },
+              "cron: deferred notices could not follow the next check",
+            );
+          }
+        }
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
@@ -218,33 +236,6 @@ export async function finalizeCompletedCronRunOutcomes(
         return !committedSuccessfully && canRetry();
       },
     );
-    for (const plan of committed.eventPlans) {
-      const outcome = outcomes[plan.outcomeIndex]!;
-      const toMs = plan.job.state.nextRunAtMs;
-      const previous = outcome.job.state.nextRunAtMs;
-      const provisional = outcome.activeJobMarker?.deferredNoticeCutoffMs;
-      if (toMs === undefined) {
-        continue;
-      }
-      const fromMs =
-        outcome.request?.preserveCadence &&
-        outcome.status === "ok" &&
-        previous !== undefined &&
-        toMs < previous
-          ? previous
-          : provisional;
-      if (fromMs !== undefined && fromMs !== toMs) {
-        try {
-          await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, fromMs, toMs);
-        } catch (error) {
-          state.deps.log.warn(
-            { jobId: plan.job.id, err: String(error) },
-            "cron: deferred notice reschedule failed",
-          );
-        }
-      }
-    }
-
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: post-run notification failed");
     });

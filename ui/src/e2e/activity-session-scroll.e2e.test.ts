@@ -184,7 +184,8 @@ suite.define(() => {
           await gateway.setSessionsListResponse(
             chatSessionListResponse([match, ...sessions.slice(0, 18)]),
           );
-          await page.getByRole("button", { name: "Last 24 hours", exact: true }).click();
+          await page.locator(".activity-feed__period-trigger").click();
+          await page.getByRole("menuitemradio", { name: "Last 15 days" }).click();
           await expect.poll(() => page.locator("[data-activity-session]").count()).toBe(19);
           await expect
             .poll(() => page.locator("[data-activity-session]").first().textContent())
@@ -193,4 +194,74 @@ suite.define(() => {
       );
     },
   );
+
+  it("moves held rows between Running and Recent while the reader is scrolled", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 700 }, locale: "en-US" },
+      async ({ page }) => {
+        const now = new Date().setHours(12, 0, 0, 0);
+        const sessions = Array.from({ length: 30 }, (_, index) => ({
+          key: "agent:main:held-" + index,
+          sessionId: "held-" + index,
+          agentId: "main",
+          kind: "direct" as const,
+          label: "Held session " + (index + 1),
+          updatedAt: now - index * 60_000,
+          snapshotAt: now,
+          ...(index < 2
+            ? { hasActiveRun: true, status: "running", activeRunIds: ["run-" + index] }
+            : {}),
+          activitySummary: { state: "current" as const, text: "Working.", updatedAt: now },
+        }));
+        const gateway = await installMockGateway(page, {
+          sessionKey: sessions[0]!.key,
+          methodResponses: { "sessions.list": chatSessionListResponse(sessions) },
+        });
+        await page.goto(suite.server.baseUrl + "activity");
+        await waitForControlUiRoute(page, { routeId: "activity", search: "" });
+        const reading = page.locator('[data-activity-session="' + sessions[12]!.key + '"]');
+        await reading.waitFor();
+        await reading.evaluate((element) => element.scrollIntoView({ block: "start" }));
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }),
+        );
+        const before = (await reading.boundingBox())!;
+        const group = (key: string) =>
+          page
+            .locator('[data-activity-session="' + key + '"]')
+            .evaluate(
+              (element) =>
+                element.closest(".activity-feed__day")?.querySelector("h3")?.textContent ?? null,
+            );
+        const emit = (session: (typeof sessions)[number], fields: Record<string, unknown>) =>
+          gateway.emitGatewayEvent("sessions.changed", {
+            agentId: "main",
+            reason: "patch",
+            ancestorSessions: [],
+            session: { ...session, snapshotAt: now + 1_000, ...fields },
+          });
+        await emit(sessions[0]!, { hasActiveRun: false, status: "done", activeRunIds: [] });
+        await expect.poll(() => group(sessions[0]!.key)).toBe("Recent");
+        await emit(sessions[20]!, {
+          hasActiveRun: true,
+          status: "running",
+          activeRunIds: ["run-20"],
+        });
+        await expect.poll(() => group(sessions[20]!.key)).toBe("Running");
+        expect(await group(sessions[1]!.key)).toBe("Running");
+        const order = await page
+          .locator(".activity-feed__day")
+          .last()
+          .locator("[data-activity-session]")
+          .evaluateAll((rows) =>
+            rows.slice(0, 3).map((row) => row.getAttribute("data-activity-session")),
+          );
+        expect(order).toEqual([sessions[0]!.key, sessions[2]!.key, sessions[3]!.key]);
+        expect(Math.abs((await reading.boundingBox())!.y - before.y)).toBeLessThan(80);
+      },
+    );
+  });
 });

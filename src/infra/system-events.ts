@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import type { CronJob } from "../cron/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -89,7 +90,7 @@ type AutomationNoticeOwner = {
   receiverKey?: string;
   notBeforeRunAtMs?: number;
   durableKey?: string;
-  onOverflow?: (runAtMs: number) => Promise<void>;
+  restored?: boolean;
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -437,7 +438,7 @@ export function enqueueAutomationSystemEvent(
   text: string,
   options: SystemEventOptions,
   automation: AutomationNoticeOwner,
-  mode: "admit" | "restore" = "admit",
+  pacedNoticeIds?: ReadonlySet<string>,
 ): "queued" | "coalesced" {
   automation.assertCurrent();
   if (
@@ -449,7 +450,7 @@ export function enqueueAutomationSystemEvent(
     return "coalesced";
   }
   const coalescing = automation.separateTurn ? undefined : automation.coalescing;
-  if (mode === "admit" && coalescing) {
+  if (coalescing && !automation.restored) {
     coalescing.assertCurrent();
     for (const event of getSessionQueue(requireSessionKey(options.sessionKey))?.queue ?? []) {
       const owner = turnOwners.get(event);
@@ -473,13 +474,14 @@ export function enqueueAutomationSystemEvent(
     }
   }
   let pendingChars = estimateStringChars(text.trim());
-  if (mode === "admit" && !automation.separateTurn) {
+  if (!automation.restored && !automation.separateTurn) {
     for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
       const owner = turnOwners.get(pending)?.automation;
       if (
         !owner?.separateTurn &&
         owner?.jobId === automation.jobId &&
-        owner.notBeforeRunAtMs === automation.notBeforeRunAtMs
+        owner.notBeforeRunAtMs === automation.notBeforeRunAtMs &&
+        (!pacedNoticeIds || !owner.durableKey || pacedNoticeIds.has(owner.durableKey))
       ) {
         pendingChars += 1 + estimateStringChars(pending.text);
       }
@@ -495,23 +497,6 @@ export function enqueueAutomationSystemEvent(
   });
   if (!event) {
     throw new Error("Deferred automation event was not accepted");
-  }
-  const durableKey = automation.durableKey;
-  if (durableKey !== undefined) {
-    const queue = getSessionQueue(options.sessionKey)?.queue;
-    const at = queue?.findIndex((pending) => {
-      const owner = turnOwners.get(pending)?.automation;
-      return (
-        owner?.jobId === automation.jobId &&
-        owner.receiverKey === automation.receiverKey &&
-        owner.durableKey !== undefined &&
-        owner.durableKey > durableKey
-      );
-    });
-    if (queue && at !== undefined && at >= 0) {
-      queue.splice(queue.indexOf(event), 1);
-      queue.splice(at, 0, event);
-    }
   }
   turnOwners.set(event, { cancel: () => {}, started: false, automation });
   if (automation.onSettled) {
@@ -529,39 +514,51 @@ export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKe
   }
 }
 
+export function automationEndsAfterSuccess(job: Pick<CronJob, "schedule" | "trigger">) {
+  return job.schedule.kind === "at" || job.trigger?.once === true;
+}
+
 export async function prepareAutomationSystemEvents(
   sessionKey: string,
-  jobId: string,
+  job: Pick<CronJob, "id" | "schedule" | "trigger">,
   runAtMs?: number,
 ) {
   let selected: SystemEvent[] = [];
-  const overflow: AutomationNoticeOwner[] = [];
+  let overflowIds: Set<string> | undefined;
   let promptChars = 0;
+  const due: { event: SystemEvent; owner: AutomationNoticeOwner }[] = [];
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
     if (
-      owner?.jobId !== jobId ||
+      owner?.jobId !== job.id ||
       owner.separateTurn ||
       (owner.notBeforeRunAtMs !== undefined &&
         (runAtMs === undefined || runAtMs < owner.notBeforeRunAtMs))
     ) {
       continue;
     }
+    due.push({ event, owner });
+  }
+  if (due.length > 1 && due.every(({ owner }) => owner.durableKey !== undefined)) {
+    due.sort((a, b) => a.owner.durableKey!.localeCompare(b.owner.durableKey!));
+  }
+  const singleOccurrence =
+    automationEndsAfterSuccess(job) &&
+    due.every(({ owner }) => owner.notBeforeRunAtMs === due[0]!.owner.notBeforeRunAtMs);
+  for (const { event, owner } of due) {
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
-    if (overflow.length || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-      if (selected.length === 0) {
+    if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
+      if (selected.length === 0 || singleOccurrence) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
-      overflow.push(owner);
+      overflowIds ??= new Set();
+      if (owner.durableKey) {
+        overflowIds.add(owner.durableKey);
+      }
       continue;
     }
     selected.push(event);
     promptChars = nextChars;
-  }
-  if (runAtMs !== undefined) {
-    for (const owner of overflow) {
-      await owner.onOverflow?.(runAtMs);
-    }
   }
   const leases: PreparedAutomationNotice[] = [];
   let creationChecks: Array<() => void> | undefined;
@@ -617,6 +614,7 @@ export async function prepareAutomationSystemEvents(
   }
   return {
     events: selected.map(cloneSystemEvent),
+    overflowIds,
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {

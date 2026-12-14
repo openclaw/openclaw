@@ -33,6 +33,7 @@ import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescrip
 import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents.mjs";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import { resolveRunVitestSpawnEnv } from "../../scripts/lib/vitest-process-env.mts";
+import nativeProtocolInputs from "../../scripts/native-protocol-inputs.json" with { type: "json" };
 import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
@@ -4706,7 +4707,7 @@ server.listen(0, "127.0.0.1", () => {
         "persist-credentials": false,
         "sparse-checkout": expect.stringMatching(/\S/u),
         "sparse-checkout-cone-mode": false,
-        filter: "blob:none",
+        filter: depth === 0 ? "tree:0" : "blob:none",
       });
       const patterns = String(inputs?.["sparse-checkout"]).trim().split("\n");
       const matches = runGit(process.cwd(), [
@@ -4717,6 +4718,69 @@ server.listen(0, "127.0.0.1", () => {
       ]);
       expect(matches, name).toBe(files.join("\n"));
     }
+  });
+
+  it("keeps native locale worker inputs without fetching unrelated assets or translation memories", () => {
+    const { steps } = readWorkflow(NATIVE_APP_LOCALE_REFRESH_WORKFLOW).jobs.refresh;
+    const checkout = requiredWorkflowStep(steps, "Checkout");
+    expect(checkout).toMatchObject({
+      uses: CHECKOUT_V6,
+      with: {
+        ref: "${{ needs.resolve-base.outputs.sha }}",
+        "fetch-depth": 1,
+        filter: "blob:none",
+        "sparse-checkout-cone-mode": false,
+        "persist-credentials": false,
+        submodules: false,
+      },
+    });
+    const patterns = String(checkout.with?.["sparse-checkout"]).trim().split("\n");
+    const required = [
+      ".github/actions/setup-node-env",
+      ".github/actions/setup-pnpm-store-cache",
+      ".npmrc",
+      ".oxfmtrc.jsonc",
+      "**/package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      // esbuild needs the inherited path aliases to resolve workspace source before dist exists.
+      "config/tsconfig",
+      ":(glob)src/**/tsconfig.json",
+      "ui/tsconfig.json",
+      "patches",
+      // Match the inventory scanner and the existing per-locale translation files.
+      "apps/*.json",
+      "apps/*.kt",
+      "apps/*.kts",
+      "apps/*.plist",
+      "apps/*.swift",
+      "apps/*.xml",
+      "packages",
+      "scripts",
+      ...nativeProtocolInputs.directories,
+      ...nativeProtocolInputs.files,
+      "src/state/*-schema.sql",
+      "ui/src/pages/chat/chat-transcript-metadata.ts",
+      ...collectRuntimeImportClosure(process.cwd(), [
+        "scripts/native-app-i18n.ts",
+        "scripts/control-ui-i18n.ts",
+      ]),
+    ];
+    const selected = runGit(process.cwd(), [
+      "ls-files",
+      "--cached",
+      "--ignored",
+      ...patterns.map((line) => `--exclude=${line}`),
+      "--",
+      ...required,
+      "*.tm.jsonl",
+      "apps/*.png",
+      "apps/*.ttf",
+      "apps/*.xcstrings",
+      "test/*.test.ts",
+      "docs/*.md",
+    ]);
+    expect(selected).toBe(runGit(process.cwd(), ["ls-files", "--", ...required]));
   });
 
   it("keeps shared Mantis reaction ownership stable", () => {

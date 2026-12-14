@@ -247,8 +247,15 @@ describe("wake (cron timer)", () => {
     });
     const { state, deferSessionEvent } = createState([interval, earlier]);
     state.deps.nowMs = () => 15 * hour + 60_000;
-    await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" });
+    const opts = { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" } as const;
+    await wake(state, opts);
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(earlier.id);
+    state.store!.jobs = [interval];
+    interval.activeHours = { start: "08:00", end: "09:00", timezone: "UTC" };
+    expect(await wake(state, opts)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/try again/i),
+    });
   });
 
   it.each([
@@ -312,6 +319,23 @@ describe("wake (cron timer)", () => {
     );
     await wake(state, opts);
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("fallback");
+  });
+
+  it("checks the next weekly slot across zones even after a missed opening", async () => {
+    const next = Date.parse("2026-07-06T09:00:00Z");
+    const job = receiverJob({
+      schedule: { kind: "cron", expr: "0 9 * * 1", tz: "UTC", staggerMs: 0 },
+      activeHours: { start: "13:15", end: "13:45", timezone: "Asia/Kolkata" },
+      state: { nextRunAtMs: next },
+    });
+    const { state } = createState([job]);
+    state.deps.nowMs = () => next - 60_000;
+    const opts = { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" } as const;
+    expect(await wake(state, opts)).toEqual(noReceiver);
+    job.schedule = { kind: "cron", expr: "0 8,9 * * 1", tz: "UTC", staggerMs: 0 };
+    job.pacing = { max: "24h" };
+    job.state.lastRunAtMs = next - 3_600_000;
+    expect(await wake(state, opts)).toEqual({ ok: true });
   });
 
   it.each(["cron", "every"] as const)(

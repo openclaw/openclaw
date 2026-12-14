@@ -84,7 +84,7 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason">,
+  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
   opts: {
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
@@ -241,6 +241,7 @@ export function applyJobResult(
       opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
+    !result.hasNoticeOverflow &&
     job.deleteAfterRun === true &&
     completionStatus === "succeeded";
   let terminalOneShot = false;

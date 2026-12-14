@@ -309,8 +309,6 @@ describe("Gateway chat RPCs", () => {
       const requests = requestSnapshotsSchema.parse(
         await readMockJson(mock.baseUrl, `/debug/requests?after=${cursor}`),
       );
-      // Pin by request identity before checking content: a later retry must not
-      // hide a damaged initial prompt, and mock convenience fields trim text.
       const request = expectDefined(
         requests
           .filter((entry) => entry.model === "gpt-5.6-luna")
@@ -349,7 +347,6 @@ describe("Gateway chat RPCs", () => {
           typeof content === "string" ? content : expectDefined(content[0], "history text").text;
         expectWhitespaceInterior([recorded], recorded, expected.marker, expected.interior);
       }
-      // The first-sent model prompt replays as projected, so its directive stays stripped.
       expect(userTexts[0]).not.toContain("/think high");
     }
   });
@@ -429,12 +426,9 @@ describe("Gateway chat RPCs", () => {
             { timeout: 10_000, interval: 250 },
           )
           .toBe(true);
-        // A directive acknowledgement may finish before the model's separate final delivery.
         await expect
           .poll(() => finals.get(runId)?.some((text) => text.includes(reply)), { timeout: 10_000 })
           .toBe(true);
-        // The terminal session projection follows persistence and dispatch cleanup; no trailing
-        // diagnostic payload can arrive after the negative trace assertions below.
         await expect.poll(() => settledRunIds.has(runId), { timeout: 10_000 }).toBe(true);
         const text = expectDefined(finals.get(runId), "settled chat finals").join("\n");
         expect(text).toContain(reply);
@@ -550,7 +544,6 @@ describe("Gateway chat RPCs", () => {
           runId: started.runId,
           status: "ok",
         });
-        // Exercise the other explicit owner even when the first run fails before execution.
         if (terminal.status !== "ok") {
           continue;
         }
@@ -587,7 +580,6 @@ describe("Gateway chat RPCs", () => {
           (otherHistory.messages ?? []).some((message) => messageContains(message, reply)),
         ).toBe(false);
       }
-      // Plain-local turn claims are owner-only; a leaked final claim rejects the next turn.
       for (const agentId of [first, second]) {
         const reply = `GLOBAL_OWNER_CLAIM_RELEASED_${agentId}`;
         const started = (await gateway.call(
@@ -604,8 +596,6 @@ describe("Gateway chat RPCs", () => {
         const terminal = await waitForRun(gateway, started.runId);
         expect(terminal, JSON.stringify(terminal)).toMatchObject({ status: "ok" });
       }
-      // Plain-local placements live with the Gateway placement owner, not in SQL rows.
-      // The terminal event can precede the final session row projection.
       await expect
         .poll(() =>
           Promise.all(

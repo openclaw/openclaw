@@ -59,6 +59,10 @@ function containsMinute({ start, end }: CronActiveHours, minute: string) {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
 
+function clockMs(time: string) {
+  return (Number(time.slice(0, 2)) * 60 + Number(time.slice(3))) * 60_000;
+}
+
 function intervalPhaseStepMs(everyMs: number) {
   let periodMs = 86_400_000;
   let intervalMs = Math.floor(everyMs);
@@ -108,8 +112,6 @@ export function canCronScheduleReachActiveHours(
   if (schedule.kind !== "every" && schedule.kind !== "cron") {
     return true;
   }
-  const clockMs = (time: string) =>
-    (Number(time.slice(0, 2)) * 60 + Number(time.slice(3))) * 60_000;
   const startMs = clockMs(active.start);
   const endMs = clockMs(active.end);
   const windowMs = (endMs > startMs ? endMs : endMs + 86_400_000) - startMs;
@@ -176,9 +178,24 @@ export function firstCronActiveTimeInRange(
     return undefined;
   }
   const formatter = activeHoursFormatter(active, userTimezone);
-  for (let at = fromMs; at <= throughMs; at = (Math.floor(at / 60_000) + 1) * 60_000) {
-    const minute = formatter.format(at);
-    if (containsMinute(active, minute)) {
+  if (fromMs > throughMs) {
+    return undefined;
+  }
+  const minute = formatter.format(fromMs);
+  if (containsMinute(active, minute)) {
+    return fromMs;
+  }
+  const minuteStart = Math.floor(fromMs / 60_000) * 60_000;
+  if (minuteStart + 60_000 > throughMs) {
+    return undefined;
+  }
+  const delay = (clockMs(active.start) - clockMs(minute) + 86_400_000) % 86_400_000;
+  const opening = asDateTimestampMs(minuteStart + delay);
+  if (opening !== undefined && formatter.format(opening) === active.start) {
+    return opening <= throughMs ? opening : undefined;
+  }
+  for (let at = minuteStart + 60_000; at <= throughMs; at += 60_000) {
+    if (containsMinute(active, formatter.format(at))) {
       return at;
     }
   }

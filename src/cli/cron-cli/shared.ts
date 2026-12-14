@@ -47,8 +47,12 @@ export async function assertCronCliJobSpec(job: Parameters<typeof assertSupporte
   }
 }
 
-export function parseCronStringOption(value: unknown, flag: string): string | undefined {
-  const parsed = normalizeOptionalString(value);
+export function parseCronStringOption(
+  value: unknown,
+  flag: string,
+  read = normalizeOptionalString,
+): string | undefined {
+  const parsed = read(value);
   if (typeof value === "string" && !parsed) {
     throw new CronCliError(`${flag} must not be blank`);
   }

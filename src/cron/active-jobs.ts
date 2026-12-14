@@ -92,8 +92,8 @@ export type CronActiveJobMarker = {
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
-  deferredNoticeCutoffMs?: number;
   scheduleMutated?: true;
+  deferredNoticeIds?: Set<string>;
   onceIntervalChangeId?: string;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
@@ -215,11 +215,13 @@ export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) 
   notifyGatewayWorkMetricsChanged();
 }
 
-export function noteActiveCronJobDeferredNotice(jobId: string, cutoffMs: number): void {
+export function activeCronJobNoticeIds(jobId: string): Set<string> | undefined {
   const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    marker.deferredNoticeCutoffMs = cutoffMs;
+  if (!marker) {
+    return undefined;
   }
+  marker.deferredNoticeIds ??= new Set();
+  return marker.deferredNoticeIds;
 }
 
 export function noteActiveCronJobScheduleMutation(

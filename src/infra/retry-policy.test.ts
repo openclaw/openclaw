@@ -86,7 +86,6 @@ describe("createChannelApiRetryRunner", () => {
 
   it.each([
     [1, 1_000, undefined, 1_000],
-    [45, 30_000, undefined, 30_000],
     [45, 30_000, 60_000, 45_000],
   ] as const)(
     "honors nested retry_after=%s with delay cap=%s/%s",
@@ -97,6 +96,17 @@ describe("createChannelApiRetryRunner", () => {
         delay,
       ),
   );
+
+  it("surfaces a channel rate limit when its server minimum exceeds the retry cap", async () => {
+    const error = Object.assign(new Error("429 Too Many Requests"), {
+      response: { parameters: { retry_after: 45 } },
+    });
+    await runRetryCase({
+      runnerOptions: { retry: { ...ZERO_DELAY_RETRY, maxDelayMs: 30_000 } },
+      error,
+      expectedCalls: 1,
+    });
+  });
 
   it("uses an injected retry-after reader instead of the Telegram body default", async () => {
     const retryAfterMs = vi.fn(() => 250);
