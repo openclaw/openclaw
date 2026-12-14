@@ -650,7 +650,9 @@ jobs:
           google_ultra_scheduled=false
           if [[ "${GITHUB_REPOSITORY:-}" == openclaw/openclaw && "$live_e2e_scheduled" == true &&
                 -z "$live_suite_filter" && "$release_profile" != beta &&
-                "${VALIDATION_PURPOSE_INPUT:-publish}" != main-qualification ]]; then
+                "${VALIDATION_PURPOSE_INPUT:-publish}" == publish &&
+                "${GITHUB_REF:-}" =~ ^refs/heads/release-ci/[0-9a-f]{12}-[0-9]+$ &&
+                "$GITHUB_REF" == "refs/heads/release-ci/${GITHUB_SHA:0:12}-"* ]]; then
             google_ultra_scheduled=true
           fi
           if [[ "$phase" == "candidate" ]]; then run_maturity_scorecard=false; fi

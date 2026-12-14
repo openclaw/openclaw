@@ -67,6 +67,8 @@ describe("Google AI Ultra stable release validation", () => {
           live_e2e_scheduled: live,
           live_suite_filter: filter,
           GITHUB_REPOSITORY: repo,
+          GITHUB_REF: "refs/heads/release-ci/aaaaaaaaaaaa-1",
+          GITHUB_SHA: "a".repeat(40),
         },
       },
     );
@@ -74,7 +76,12 @@ describe("Google AI Ultra stable release validation", () => {
     expect(result.stdout).toBe(expected);
   });
 
-  it("does not select Ultra for unattended main qualification", () => {
+  it.each([
+    ["main-qualification", "refs/heads/release-ci/aaaaaaaaaaaa-1"],
+    ["postpublish-confidence", "refs/heads/release-ci/aaaaaaaaaaaa-1"],
+    ["publish", "refs/heads/main"],
+    ["publish", "refs/heads/release-ci/bbbbbbbbbbbb-1"],
+  ])("does not select Ultra for purpose=%s on %s", (purpose, ref) => {
     const result = spawnSync(
       "bash",
       ["-eu", "-c", select + '\nprintf "%s" "$google_ultra_scheduled"'],
@@ -85,7 +92,9 @@ describe("Google AI Ultra stable release validation", () => {
           live_e2e_scheduled: "true",
           live_suite_filter: "",
           GITHUB_REPOSITORY: "openclaw/openclaw",
-          VALIDATION_PURPOSE_INPUT: "main-qualification",
+          VALIDATION_PURPOSE_INPUT: purpose,
+          GITHUB_REF: ref,
+          GITHUB_SHA: "a".repeat(40),
         },
       },
     );

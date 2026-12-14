@@ -209,7 +209,9 @@ export function resolveQualificationCoverage(policy, inputs) {
     if (!child) {
       throw new Error("Qualification profile names an unknown child: " + key);
     }
-    child.requiredJobs.push(...qualificationProfileAdditionalJobs(policy, profile, key));
+    if ((envelope.validationPurpose ?? "publish") === "publish") {
+      child.requiredJobs.push(...qualificationProfileAdditionalJobs(policy, profile, key));
+    }
     names(child.requiredJobs, "qualification child requiredJobs");
     return child;
   });

@@ -1339,7 +1339,7 @@ not token or billing measurements. No timing claim is made. The existing
 
 ## Google AI Ultra in stable release checks
 
-Unfiltered live E2E on the `stable` and `full` release profiles requires a real OpenClaw Google AI Ultra sign-in. The lane refreshes the same host-bound OAuth profile and makes one text request to `google/gemini-3.5-flash-lite`. It does not use the Gemini CLI, Gemini API keys, media, or the shared live-auth hydrator. Beta, filtered reruns, and unattended nightly main qualification do not run this lane and cannot attest to Ultra. Nightly is excluded until it can authorize each new exact Q without broadening access to the credentialed runner.
+Unfiltered publication live E2E on the `stable` and `full` release profiles dispatched through the admitted exact-Q transport requires a real OpenClaw Google AI Ultra sign-in. The lane refreshes the same host-bound OAuth profile and makes one text request to `google/gemini-3.5-flash-lite`. It does not use the Gemini CLI, Gemini API keys, media, or the shared live-auth hydrator. Beta, filtered reruns, postpublication confidence, direct main dispatches, and unattended nightly main qualification do not run this lane and cannot attest to Ultra. Nightly is excluded until it can authorize each new exact Q without broadening access to the credentialed runner.
 
 Before landing or enabling the workflow in production:
 

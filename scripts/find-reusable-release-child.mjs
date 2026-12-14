@@ -52,10 +52,16 @@ const source = readFileSync(sourcePath, "utf8");
 let selection;
 try {
   const inputs = releaseChildDispatchInputs(source, args);
+  const transportRef = process.env.GITHUB_REF ?? "";
   const requiredJobs =
     role === "releaseChecksIndependent" &&
+    process.env.GITHUB_REPOSITORY === "openclaw/openclaw" &&
     ["stable", "full"].includes(inputs.release_profile) &&
-    inputs.validation_purpose !== "main-qualification" &&
+    (inputs.validation_purpose || "publish") === "publish" &&
+    /^refs\/heads\/release-ci\/[0-9a-f]{12}-[0-9]+$/u.test(transportRef) &&
+    transportRef.startsWith(
+      "refs/heads/release-ci/" + process.env.PARENT_WORKFLOW_SHA?.slice(0, 12) + "-",
+    ) &&
     ["all", "live-e2e"].includes(inputs.rerun_group) &&
     !inputs.live_suite_filter
       ? qualificationProfileAdditionalJobs(

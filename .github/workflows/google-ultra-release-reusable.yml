@@ -65,6 +65,7 @@ jobs:
   probe:
     name: Refresh OAuth and run one Gemini text turn
     needs: [admit]
+    if: startsWith(github.ref, 'refs/heads/release-ci/') && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on:
       group: ${{ vars.OPENCLAW_GOOGLE_ULTRA_RELEASE_RUNNER_GROUP }}
       labels: openclaw-google-ultra-release
