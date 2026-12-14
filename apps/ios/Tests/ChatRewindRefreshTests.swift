@@ -278,13 +278,19 @@ final class ChatRewindRefreshTests: XCTestCase {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, outbox: store)
         defer { model.detachTransport() }
         model.hasRestoredOutboxMessages = true
+        model.sessionBranches = [.init(
+            leafEntryId: "old", headline: "Previous", messageCount: 2, updatedAt: nil, active: true)]
+        transport.includePreviousBranch = true
         model.historyOlderCursor = "old-page"
         transport.beforeNextHistory = { [weak model] in _ = await model?.loadOlderHistory() }
         await model.rewindToMessage(self.target)
         XCTAssertEqual(transport.pageCursors, ["old-page"])
         let state = await store.branchState(for: .init(sessionKey: "main", agentID: nil))
         XCTAssertNil(try XCTUnwrap(state).switchPendingSince)
-        XCTAssertTrue(state?.needsReconciliation == true || state?.lastActiveLeafEntryID == "local")
+        XCTAssertEqual(state?.lastActiveLeafEntryID, "local")
+        XCTAssertEqual(model.sessionBranches.map(\.leafEntryId), ["local", "old"])
+        XCTAssertEqual(model.sessionBranches.map(\.active), [true, false])
+        XCTAssertEqual(transport.requests.filter { $0 == .branches }.count, 1)
     }
 
     func testFailedLocalOperationDoesNotConsumeRemoteChange() async throws {
@@ -352,6 +358,7 @@ final class ChatRewindRefreshTests: XCTestCase {
         var emptyPath = false
         var pageCursors: [String] = []
         var failNextListing = false
+        var includePreviousBranch = false
 
         func record(_ step: Phase) throws {
             self.requests.append(step)
@@ -404,9 +411,18 @@ final class ChatRewindRefreshTests: XCTestCase {
                 self.beforeFirstBranchResponse = nil
                 await beforeFirstBranchResponse()
             }
-            return .init(branches: [.init(
+            var branches = [OpenClawChatSessionBranch(
                 leafEntryId: leaf, headline: "Current", messageCount: 1, updatedAt: nil,
-                active: !self.emptyPath)])
+                active: !self.emptyPath)]
+            if self.includePreviousBranch {
+                branches.append(.init(
+                    leafEntryId: "old",
+                    headline: "Previous",
+                    messageCount: 2,
+                    updatedAt: nil,
+                    active: false))
+            }
+            return .init(branches: branches)
         }
 
         func sendMessage(

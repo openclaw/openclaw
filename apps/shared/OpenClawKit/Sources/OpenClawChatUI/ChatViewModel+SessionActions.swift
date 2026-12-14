@@ -705,17 +705,13 @@ extension OpenClawChatViewModel {
 
     func finishRewindRefresh(_ request: HistoryRequest, ownsMutation: Bool = false) async {
         #if os(iOS)
-        guard request.cursorGeneration == self.historyCursorGeneration else {
-            if ownsMutation {
-                await self.recoverOutboxAfterSessionMutationRefreshFailure(request.session, branchingUnsupported: false)
-            }
-            return
-        }
+        let generation = self.historyCursorGeneration
+        guard ownsMutation || request.cursorGeneration == generation else { return }
         let rewind = self.pendingRewind
         let revision = rewind?.historyRevision
         if await self.refreshSessionBranches(confirmingBranchChange: true), let revision {
             rewind?.revisions.remove(revision)
-            if self.pendingRewind === rewind, request.cursorGeneration == self.historyCursorGeneration {
+            if self.pendingRewind === rewind, generation == self.historyCursorGeneration {
                 self.appliedRewindRevision = revision
             }
         }
