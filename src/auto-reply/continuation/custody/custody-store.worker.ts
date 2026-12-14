@@ -17,7 +17,7 @@ import {
   type ContinuationSpawnAttempt,
 } from "../../../shared/continuation-run-key.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
-import { tableExists } from "../../../state/openclaw-state-db-schema-helpers.js";
+import { ensureColumn, tableExists } from "../../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../../state/openclaw-state-feature-schema.js";
 import type { WorkerOperationContext } from "../../../state/worker-operation-registry.js";
@@ -78,7 +78,7 @@ const installContinuationCustodySchema = createSqliteSchemaEnsurer(
   () =>
     getOpenClawStateFeatureSchemaSql(CONTINUATION_RECORDS_TABLE, {
       endMarker:
-        "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))\n) STRICT, WITHOUT ROWID;\n",
+        "  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1)),\n  target_agent_id TEXT\n) STRICT, WITHOUT ROWID;\n",
       errorMessage: "Canonical state schema markers are missing for continuation_records",
     }),
   {
@@ -119,6 +119,19 @@ export function ensureContinuationCustodySchema(
     }
   }
   installContinuationCustodySchema(database, runWrite);
+  if (
+    !isPostgresSqlConnection(database) &&
+    tableExists(database, CONTINUATION_FOLD_COHORT_TARGETS_TABLE)
+  ) {
+    const ensureTargetAgentIdColumn = (conn: EngineConnection) => {
+      ensureColumn(conn, CONTINUATION_FOLD_COHORT_TARGETS_TABLE, "target_agent_id TEXT");
+    };
+    if (runWrite) {
+      runWrite(ensureTargetAgentIdColumn);
+    } else {
+      ensureTargetAgentIdColumn(database);
+    }
+  }
 }
 
 function withFoldCohorts(db: EngineConnection, record: ContinuationRecord): ContinuationRecord {

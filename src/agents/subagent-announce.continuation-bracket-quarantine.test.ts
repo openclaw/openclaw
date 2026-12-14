@@ -1235,6 +1235,132 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     });
   });
 
+  it("upgrades a populated B-era 3-column continuation_fold_cohort_targets table idempotently, visibly holds ownerless global rows without inferring main, and reconciles addressed ops/global", async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
+         const { openOpenClawStateDatabase, closeOpenClawStateDatabaseForTestAsync } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-state-db.ts")).href);
+         const { upgradeStateOnGatewayStart } = await import(pathToFileURL(path.join(process.cwd(), "src/state/state-upgrade-startup.ts")).href);
+         const { ensureContinuationCustodySchema } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.worker.ts")).href);
+         const { annotateContinuationFoldCohort, hydrateContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { maintainContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
+         const { payContinuationFoldCohorts, continuationFoldEventCohortId, continuationFoldRequesterCohortId } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+
+         const opsStore = resolveSessionStorePathCore(undefined, { agentId: "ops" });
+         const mainStore = resolveSessionStorePathCore(undefined, { agentId: "main" });
+         const childStore = resolveSessionStorePathCore(undefined, { agentId: "research" });
+         replaceSessionEntrySync({ agentId: "ops", storePath: opsStore, sessionKey: "global" }, {
+           sessionId: "sess-ops-global", lifecycleRevision: "ops-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 100,
+         });
+         replaceSessionEntrySync({ agentId: "main", storePath: mainStore, sessionKey: "global" }, {
+           sessionId: "sess-main-global", lifecycleRevision: "main-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 50,
+         });
+         replaceSessionEntrySync({ agentId: "research", storePath: childStore, sessionKey: "agent:research:subagent:b-era-r2" }, {
+           sessionId: "sess-child-r2", lifecycleRevision: "child-r2-rev", updatedAt: 1,
+           continuationChainId: "qr", continuationChainCount: 1, continuationChainTokens: 0,
+         });
+
+         // Seed exact B-era (e52f7658) 3-column continuation_fold_cohort_targets populated with an unpaid ownerless "global" row.
+         const st = openOpenClawStateDatabase({ env: process.env });
+         ensureContinuationCustodySchema(st.db);
+         st.db.exec("DROP TABLE continuation_fold_cohort_targets;");
+         st.db.exec(\`CREATE TABLE continuation_fold_cohort_targets (
+           cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
+           target_lifecycle_revision TEXT,
+           amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))
+         ) STRICT, WITHOUT ROWID;\`);
+         const legacyCohortId = continuationFoldEventCohortId("global", "b-era-ownerless-run");
+         const createdAt = Date.now() - 10_000;
+         st.db.prepare(
+           "INSERT INTO continuation_fold_cohorts (cohort_id, owner_session_key, amount, origin, state, payer, target_session_id, target_chain_id, created_at, updated_at) VALUES (?, ?, ?, 'event', 'unpaid', NULL, ?, ?, ?, ?)"
+         ).run(legacyCohortId, "global", 250, "sess-ops-global", "qr", createdAt, createdAt);
+         st.db.prepare(
+           "INSERT INTO continuation_fold_cohort_targets (cohort_id, target_lifecycle_revision, amount_unknown) VALUES (?, ?, 0)"
+         ).run(legacyCohortId, "ops-rev");
+         await closeOpenClawStateDatabaseForTestAsync?.();
+
+         // Upgrade through gateway-start + repeated custody schema ensure (idempotent).
+         await upgradeStateOnGatewayStart(process.env, () => true);
+         const st2 = openOpenClawStateDatabase({ env: process.env });
+         ensureContinuationCustodySchema(st2.db);
+         ensureContinuationCustodySchema(st2.db);
+         const cols = (st2.db.prepare("PRAGMA table_info(continuation_fold_cohort_targets)").all() as Array<{ name: string }>).map((c) => c.name);
+         await hydrateContinuationCustody();
+
+         // Also write a new addressed ops/global cohort to prove new-column writes work on the upgraded table.
+         const childCohortId = continuationFoldEventCohortId("agent:research:subagent:b-era-r2", "b-era-run-2");
+         const reqCohortId = continuationFoldRequesterCohortId("agent:research:subagent:b-era-r2", "b-era-run-2");
+         await annotateContinuationFoldCohort({
+           cohortId: childCohortId,
+           ownerSessionKey: "agent:research:subagent:b-era-r2",
+           amount: 500,
+           targetSessionId: "sess-child-r2",
+           targetChainId: "qr",
+           targetLifecycleRevision: "child-r2-rev",
+           targetAgentId: "research",
+           requesterCohort: {
+             cohortId: reqCohortId,
+             ownerSessionKey: "global",
+             targetSessionId: "sess-ops-global",
+             targetChainId: "qr",
+             targetLifecycleRevision: "ops-rev",
+             targetAgentId: "ops",
+           },
+           records: [],
+           now: Date.now() - 5_000,
+         });
+         await payContinuationFoldCohorts({
+           scope: { agentId: "research", sessionKey: "agent:research:subagent:b-era-r2", storePath: childStore },
+           cohortIds: [childCohortId],
+           expectedTarget: { sessionId: "sess-child-r2", chainId: "qr", lifecycleRevision: "child-r2-rev" },
+         });
+
+         await maintainContinuationCustody({ aliveSince: Date.now(), now: Date.now() });
+
+         const legacyState = (st2.db.prepare("SELECT state FROM continuation_fold_cohorts WHERE cohort_id = ?").get(legacyCohortId) as { state: string } | undefined)?.state;
+         const legacyTargetRow = st2.db.prepare("SELECT target_lifecycle_revision, target_agent_id FROM continuation_fold_cohort_targets WHERE cohort_id = ?").get(legacyCohortId);
+         const ops = loadSessionEntry({ sessionKey: "global", storePath: opsStore, readConsistency: "latest", hydrateSkillPromptRefs: false });
+         const main = loadSessionEntry({ sessionKey: "global", storePath: mainStore, readConsistency: "latest", hydrateSkillPromptRefs: false });
+         console.log("B_ERA_UPGRADE_RESULT=" + JSON.stringify({
+           hasTargetAgentIdCol: cols.includes("target_agent_id"),
+           legacyState,
+           legacyTargetRow,
+           opsTokens: ops?.continuationChainTokens,
+           opsReceipts: ops?.continuationChainFoldReceipts?.length ?? 0,
+           mainTokens: main?.continuationChainTokens,
+           mainReceipts: main?.continuationChainFoldReceipts?.length ?? 0,
+         }));
+         process.exit(0);`,
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        encoding: "utf8",
+      },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("B_ERA_UPGRADE_RESULT="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("B_ERA_UPGRADE_RESULT=".length))).toEqual({
+      hasTargetAgentIdCol: true,
+      legacyState: "held",
+      legacyTargetRow: { target_lifecycle_revision: "ops-rev", target_agent_id: null },
+      opsTokens: 600,
+      opsReceipts: 1,
+      mainTokens: 50,
+      mainReceipts: 0,
+    });
+  });
+
   it.for<{ fault: string; arm: (run: Run) => void }>([
     {
       fault: "its receipt cannot be armed for delivery",

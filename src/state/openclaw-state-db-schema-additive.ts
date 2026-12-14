@@ -271,6 +271,9 @@ export function hasAdditiveStateSchemaRepairWork(db: DatabaseSync): boolean {
 export function ensureAdditiveStateColumns(db: DatabaseSync, scope: "runtime" | "repair"): void {
   const repairHistoricalRows = scope === "repair";
   ensureWorkerSessionToolStateSchema(db);
+  if (tableExists(db, "continuation_fold_cohort_targets")) {
+    ensureColumn(db, "continuation_fold_cohort_targets", "target_agent_id TEXT");
+  }
   for (const {
     columnName,
     dataType,

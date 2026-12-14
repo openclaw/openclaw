@@ -4,6 +4,7 @@
 // intent is then settled. Recovery decides a dead payer's intent only by that
 // exact receipt, never by the token count.
 import crypto from "node:crypto";
+import { SessionStoreAgentIdRequiredError } from "../../config/sessions/paths.js";
 import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -757,6 +758,19 @@ export async function reconcileContinuationFoldPayments(params: {
       scope = params.resolveScope(owner, targetAgentId);
       entry = readEntry(scope);
     } catch (error) {
+      if (error instanceof SessionStoreAgentIdRequiredError) {
+        await releaseContinuationFoldPayment({
+          cohortIds: cohorts.map((cohort) => cohort.cohortId),
+          from: "paying",
+          to: "held",
+          now: Date.now(),
+        });
+        totals.held += cohorts.length;
+        log.warn(
+          `[continuation:fold-cohort-held] session=${owner} cohorts=${cohorts.length}: unaddressed unprefixed owner cannot be proven; held visibly`,
+        );
+        continue;
+      }
       totals.pending += cohorts.length;
       log.warn(
         `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next pass`,
@@ -819,6 +833,19 @@ export async function reconcileContinuationFoldPayments(params: {
         settledAny += payment.charged.length;
         totals.pending += payment.uncharged.length;
       } catch (error) {
+        if (error instanceof SessionStoreAgentIdRequiredError) {
+          await releaseContinuationFoldPayment({
+            cohortIds: cohorts.map((cohort) => cohort.cohortId),
+            from: "unpaid",
+            to: "held",
+            now: Date.now(),
+          });
+          totals.held += cohorts.length;
+          log.warn(
+            `[continuation:fold-cohort-held] session=${owner} cohorts=${cohorts.length}: unaddressed unprefixed owner cannot be proven; held visibly`,
+          );
+          continue;
+        }
         totals.pending += cohorts.length;
         log.warn(
           `[continuation:fold-reconcile-unreadable] session=${owner} cohorts=${cohorts.length} error=${formatErrorMessage(error)}: kept for the next pass`,

@@ -1824,8 +1824,8 @@ CREATE INDEX IF NOT EXISTS idx_continuation_fold_cohort_members_cohort
 CREATE TABLE IF NOT EXISTS continuation_fold_cohort_targets (
   cohort_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
   target_lifecycle_revision TEXT,
-  target_agent_id TEXT,
-  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1))
+  amount_unknown INTEGER NOT NULL DEFAULT 0 CHECK (amount_unknown IN (0, 1)),
+  target_agent_id TEXT
 ) STRICT, WITHOUT ROWID;
 
 -- Durable meeting-capture sessions are gateway-global rather than agent-session
