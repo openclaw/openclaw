@@ -608,7 +608,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const recovery = panel.closeRecovery;
       const close = { confirmed: false, offerStart: false };
       const closeRemoteTab = async (client: BrowserRequestClient) => {
-        const epoch = operations.epoch;
+        const closeEpoch = operations.epoch;
         await closeBrowserTab(client, targetId);
         close.confirmed = true;
         operations.forgetNavigation(client, targetId);
@@ -616,10 +616,15 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           return;
         }
         operations.invalidateSnapshots();
-        if (epoch !== operations.epoch) {
+        if (closeEpoch !== operations.epoch) {
           await panel.refreshAll(recovery);
           return;
         }
+        if (panel.activeTargetId === targetId) {
+          invalidateViewOperations();
+          panel.setState("view", null);
+        }
+        const epoch = operations.epoch;
         panel.setState(
           "tabs",
           panel.tabs.filter((tab) => tab.id !== targetId),

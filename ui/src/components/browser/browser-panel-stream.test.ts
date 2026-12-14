@@ -468,8 +468,12 @@ describe("Browser panel streaming", () => {
     const second = createDeferred<unknown>();
     const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
     const survivor = { running: true, tabs: [third] };
-    const lists = [{ running: true, tabs: [...both.tabs, third] }, first.promise, second.promise];
-    const { controller, calls } = setup(async ({ path }) => {
+    const initial = { running: true, canAutoResizeViewport: true, tabs: [...both.tabs, third] };
+    const lists = [initial, first.promise, second.promise];
+    const { controller, calls } = setup(async ({ path, body }) => {
+      if (body?.kind === "resize" && body.targetId === "tab-a") {
+        throw new Error("Tab not found");
+      }
       if (path === "/tabs") {
         const list = lists.shift();
         if (!list) {
@@ -480,17 +484,20 @@ describe("Browser panel streaming", () => {
       return path === "/screencast" ? {} : undefined;
     });
     await controller.refreshAll();
+    controller.handleViewportResize(640, 480);
     const closeA = controller.closeTab("tab-a");
     await flush();
     const closeB = controller.closeTab("tab-b");
     await flush();
     first.resolve({ running: true, tabs: [both.tabs[1], third] });
     await closeA;
+    await vi.advanceTimersByTimeAsync(400);
     second.resolve(survivor);
     await closeB;
     expect(controller.activeTargetId).toBe("tab-c");
     expect(calls("/tabs")).toHaveLength(3);
     expect(controller.view?.targetId).toBe("tab-c");
+    expect(controller.errorText).toBeNull();
   });
 
   it("allows dismissal after both closes confirm while an older list is pending", async () => {
