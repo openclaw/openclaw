@@ -2685,6 +2685,27 @@ describe("short-term promotion", () => {
     });
   });
 
+  it("keeps ordinary Dreaming rejections in the ranked promotion window", async (workspaceDir) => {
+    const snippet = "Keep the archive contract in the team vault.";
+    await writeDailyMemoryNote(workspaceDir, "2026-04-29", [snippet]);
+    const candidates = [
+      promotionCandidateFixture({
+        path: "memory/2026-04-28.md",
+        snippet,
+        provenance: { originClass: "untrusted", sessionKind: "unknown", observedAt: 0 },
+      }),
+      promotionCandidateFixture({ path: "memory/2026-04-29.md", snippet }),
+    ];
+    const result = await applyAllCandidates(workspaceDir, candidates, {
+      limit: 1,
+      readSource: (file) => fs.readFile(file, "utf8"),
+    });
+    expect(result).toMatchObject({
+      applied: 0,
+      rejectedCandidates: [{ candidate: { path: "memory/2026-04-28.md" }, category: "origin" }],
+    });
+  });
+
   it("does not promote a note changed after reading it for rehydration", async (workspaceDir) => {
     const snippet = "Keep the archive contract in the team vault.";
     await writeDailyMemoryNote(workspaceDir, "2026-04-29", [snippet]);

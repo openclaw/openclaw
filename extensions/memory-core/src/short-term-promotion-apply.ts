@@ -254,7 +254,7 @@ export async function applyShortTermPromotions(
       reason: "candidate changed during apply",
     }),
   });
-  const eligible = currentCandidates.filter((candidate) => {
+  const isEligible = (candidate: PromotionCandidate) => {
     const latest = store.entries[candidate.key];
     return isPromotionOriginBlocked(candidate)
       ? reject(candidate.key, "origin", `origin filter (${candidate.provenance?.originClass})`)
@@ -295,17 +295,28 @@ export async function applyShortTermPromotions(
                         `age threshold (${candidate.ageDays.toFixed(1)}d > ${maxAgeDays}d)`,
                       )
                     : true;
-  });
+  };
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
   const { readSource } = options;
+  const ranked = readSource ? currentCandidates : currentCandidates.filter(isEligible);
+  const considered = readSource ? [] : currentCandidates;
   let slotsUsed = 0;
-  for (const candidate of eligible) {
+  for (const candidate of ranked) {
     if (slotsUsed >= limit) {
+      if (readSource) {
+        break;
+      }
       reject(candidate.key, "selection limit", `selection limit (${limit})`);
       continue;
     }
     slotsUsed += 1;
+    if (readSource) {
+      considered.push(candidate);
+      if (!isEligible(candidate)) {
+        continue;
+      }
+    }
     let malformed = false;
     let unavailable = false;
     let sourceFingerprintBefore = readSource
@@ -352,7 +363,7 @@ export async function applyShortTermPromotions(
       appended: 0,
       reconciledExisting: 0,
       appliedCandidates: [],
-      rejectedCandidates: currentCandidates.map(describeRejection),
+      rejectedCandidates: considered.map(describeRejection),
       compactedSections: 0,
       compactedDates: [],
     };
@@ -672,7 +683,7 @@ export async function applyShortTermPromotions(
     appended: appendedCandidates,
     reconciledExisting: alreadyWritten.length,
     appliedCandidates: committedCandidates,
-    rejectedCandidates: currentCandidates
+    rejectedCandidates: considered
       .filter((candidate) => !committedCandidates.some((applied) => applied.key === candidate.key))
       .map(describeRejection),
     compactedSections: compactedDates.length,
