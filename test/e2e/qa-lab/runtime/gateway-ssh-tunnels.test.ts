@@ -226,7 +226,6 @@ describeOnTestbox("Gateway SSH tunnel QA producer", () => {
         const pid = Number.parseInt(await fs.readFile(processPath, "utf8"), 10);
         expect(pid).toBeGreaterThan(1);
         await failed.kill();
-        // SIGKILL removes the namespace's ChildProcess owner; only its PID remains.
         await waitForDead(pid, signal);
       } else {
         await expect(failed.completion).rejects.toThrow(

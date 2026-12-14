@@ -99,7 +99,6 @@ suite.define(() => {
           );
         }
         const observed = await shifts.evaluate((observer) => observer.read());
-        // Count even recent-input shifts: the same reply may arrive after the input window.
         expect(observed.entries.reduce((sum, entry) => sum + entry.value, 0)).toBe(0);
         await shifts.evaluate((observer) => observer.stop());
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {

@@ -154,7 +154,6 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
       });
       try {
         if (!proxyCaptureSdk.isDebugProxyGlobalFetchPatchInstalled()) {
-          // Finalization retains capture failures; observe the Promise returned by the SDK view.
           void proxyCaptureSdk
             .captureHttpExchangeAsync({
               url,
@@ -198,7 +197,6 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
         await release();
       }
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

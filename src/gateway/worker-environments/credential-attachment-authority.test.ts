@@ -27,8 +27,6 @@ vi.mock("../../infra/sqlite-worker-operation-admission.js", async (importOrigina
       attachment?: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[1],
     ) =>
       actual.createSqliteWorkerOperationAdmission((request, grant) => {
-        // The real worker is waiting at COMMIT. Retire the source before the
-        // existing synchronous host decision; do not replace the store or grant.
         nativeAdmission.before?.(request.stage);
         admit(request, grant);
       }, attachment),
@@ -128,7 +126,6 @@ describe("attachment precommit authority and committed custody", () => {
           : bundleGate(phase === "queue" ? new Error("predecessor build unavailable") : undefined);
       let predecessor: Promise<unknown> | undefined;
       if (phase === "queue") {
-        // The predecessor owns the queue and fails packaging without changing ownership.
         predecessor = captureRejection(
           service.attachSession({ environmentId, ownerEpoch: 1, sessionId: "predecessor" }),
         );
@@ -138,7 +135,6 @@ describe("attachment precommit authority and committed custody", () => {
           mintedWhileLive.push(source.isCurrent());
           return support.CREDENTIAL;
         });
-        // Exclude startup recovery from the native admission interception.
         await service.ready();
         nativeAdmission.before = (stage) => {
           if (stage === "commit") {
@@ -177,7 +173,6 @@ describe("attachment precommit authority and committed custody", () => {
             : "Attachment caller closed",
       });
       if (phase === "commit") {
-        // Minting precedes the native wait; revocation must prevent persistence.
         expect(mintedWhileLive).toEqual([true]);
       } else {
         expect(generate).not.toHaveBeenCalled();

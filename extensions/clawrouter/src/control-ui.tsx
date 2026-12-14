@@ -81,9 +81,7 @@ const mountPool: ControlUiView = (container, initialContext) => {
         const format = new Intl.NumberFormat(host.locale, { style: "currency", currency });
         const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
         return format.format(value / 10 ** digits);
-      } catch {
-        // An unknown currency still has a useful, unambiguous minor-unit value.
-      }
+      } catch {}
     }
     const amount = integer.format(value);
     return currency
@@ -99,7 +97,6 @@ const mountPool: ControlUiView = (container, initialContext) => {
     if (value === "5h" || value === "5_hour" || value === "five_hour") {
       return t("clawrouter.windows.fiveHour");
     }
-    // ClawRouter scopes per-model weekly windows (for example Fable) to model families.
     const families = window.models?.filter(Boolean) ?? [];
     if (families.length) {
       const names = families.map((family) => family.charAt(0).toUpperCase() + family.slice(1));
@@ -125,7 +122,6 @@ const mountPool: ControlUiView = (container, initialContext) => {
     publish();
     const pending = readPool(id);
     void setCompletion(pending);
-    // The view can be retired before its admitted request settles.
     void pending.catch(() => undefined);
   }
 
@@ -137,7 +133,6 @@ const mountPool: ControlUiView = (container, initialContext) => {
       }
     } catch {
       if (isCurrent(id)) {
-        // The view can recover with Refresh but cannot diagnose a rejected RPC.
         throw new Error("ClawRouter pool request failed");
       }
     } finally {

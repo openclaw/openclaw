@@ -254,7 +254,6 @@ export function registerMemoryWikiGatewayMethods(params: {
   registerResultMethod("wiki.search", READ_SCOPE, async (requestParams, memoryContext) => {
     const { agentId, appConfig, config, signal } = resolveRequestContext(requestParams);
     if (!signal) {
-      // One-shot hosts have no service to own background work.
       await syncMemoryWikiImportedSources({ config, appConfig });
     }
     const query = readStringParam(requestParams, "query", { required: true });
@@ -262,7 +261,6 @@ export function registerMemoryWikiGatewayMethods(params: {
     const searchBackend = readEnumParam(requestParams, "backend", WIKI_SEARCH_BACKENDS);
     const searchCorpus = readEnumParam(requestParams, "corpus", WIKI_SEARCH_CORPORA);
     const mode = readEnumParam(requestParams, "mode", WIKI_SEARCH_MODES);
-    // Refresh after the search: a cold read owner activates through the vault queue.
     return await searchMemoryWiki({
       memoryContext,
       config,
@@ -278,7 +276,6 @@ export function registerMemoryWikiGatewayMethods(params: {
 
   registerResultMethod("wiki.apply", WRITE_SCOPE, async (requestParams) => {
     const { appConfig, config, signal } = resolveRequestContext(requestParams);
-    // Source sync can write imported pages and indexes, so validate first.
     const mutation = normalizeMemoryWikiMutationInput(requestParams);
     await syncMemoryWikiImportedSources({ config, appConfig, ...(signal ? { signal } : {}) });
     return await applyMemoryWikiMutation({

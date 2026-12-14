@@ -69,8 +69,6 @@ export function createFileWriteTool(): AnyAgentTool {
       const overwrite = asBoolean(raw.overwrite) ?? false;
       const createParents = asBoolean(raw.createParents) ?? false;
 
-      // Compute the integrity hash from the sent bytes rather than trusting a
-      // caller-supplied expectedSha256 that could reject an otherwise valid write.
       const sourceBytes = await readSourceBytes({ contentBase64, sourceMediaId });
       const buffer = sourceBytes.buffer;
       const expectedSha256 = crypto.createHash("sha256").update(buffer).digest("hex");

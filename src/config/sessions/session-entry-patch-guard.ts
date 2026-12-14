@@ -33,7 +33,6 @@ export function readSessionEntryPatchPredicate(
     { agentId: database.agentId, path: database.path, sessionKey, sessionId: predicate.sessionId },
     (snapshot) => isOnActivePathInProjection(snapshot, leafEntryId),
   );
-  // A stale predicate retries through its host reader, which owns projection repair.
   return {
     matches: projection.kind === "value" && projection.value,
     transcriptPredicate,

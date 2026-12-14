@@ -5,7 +5,6 @@ import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-ident
 import type { SessionActorStorageChange } from "./session-actor-storage-contract.js";
 import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 
-/** The owner installs all state before publishing its complete committed facts. */
 export function publishSessionActorMemoryChanges(
   owner: { agentId: string; path: string; incarnation: string },
   changes: readonly SessionActorStorageChange[],

@@ -377,7 +377,6 @@ describe("probeGateway", () => {
     const oldestUrl = nextProbeUrl("cache-oldest");
     const newestUrl = nextProbeUrl("cache-newest");
     const hint = "check short-circuited by recent device-required rejections";
-    // Expiry must not masquerade as capacity eviction.
     using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     await primeDeviceRequiredProbeFailures(oldestUrl);
     for (let i = 0; i < 499; i += 1) {

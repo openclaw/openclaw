@@ -505,6 +505,9 @@ Runtime send helpers also live on `channel-outbound`:
 to `durability: "required"`: failure to persist the send intent stops delivery
 before the platform call. With `durability: "best_effort"`, a queue-write
 failure can fall through to a logged, live-only send without crash recovery.
+Once the queue owns a delivery with completion retention, it must record the
+start of the send before calling the platform. If this write fails, the
+delivery stays pending so recovery can retry without a false success receipt.
 These durable helpers do not accept `durability: "disabled"`.
 
 `sendDurableMessageBatch(...)` returns one explicit outcome:

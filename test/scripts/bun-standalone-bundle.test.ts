@@ -28,6 +28,42 @@ function runBundleFixture(
   expect(result.stdout.trim()).toBe(expectedOutput);
 }
 
+it.skipIf(!hasBun)("bundles staged packages when the output is inside the checkout", () => {
+  runBundleFixture(
+    "standalone-bundle-checkout-",
+    (root) => {
+      // Bun caches directories at startup, so the checkout must exist before it runs.
+      fs.writeFileSync(
+        path.join(root, "tsconfig.json"),
+        '{"compilerOptions":{"paths":{"example/*":["./src/*.ts"]}}}',
+      );
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src/value.ts"), 'export const value = "checkout source";');
+      return `import fs from "node:fs";
+import path from "node:path";
+import { bundleStandaloneModules } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-bundle.mjs", import.meta.url).href)};
+import { createStandaloneStagingRoot } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-snapshot.mjs", import.meta.url).href)};
+const write = (filename, contents) => {
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, contents);
+  return filename;
+};
+const stage = createStandaloneStagingRoot(${JSON.stringify(path.join(root, "standalone-aot"))});
+const modules = path.join(stage, "runtime/node_modules/example");
+write(path.join(modules, "package.json"), '{"name":"example","type":"module","exports":{"./value":"./value.js"}}');
+write(path.join(modules, "value.js"), 'export const value = "staged package";');
+const entry = write(path.join(stage, "runtime/dist/entry.js"), 'export { value } from "example/value";');
+const built = await bundleStandaloneModules(
+  { root: stage, entrypoints: [entry], outdir: path.join(stage, "modules"), target: "bun", metafile: true },
+  Bun.build,
+);
+console.log((await import(built.outputs[0].path)).value);
+`;
+    },
+    "staged package",
+  );
+});
+
 it.skipIf(!hasBun)(
   "excludes orphan dynamic chunks while rejecting reachable unrendered module URLs",
   () => {

@@ -7,7 +7,6 @@ export function disposeTerminalController(
   try {
     controller.dispose();
   } catch {
-    // A partially initialized controller may fail during best-effort teardown.
   } finally {
     host.remove();
   }

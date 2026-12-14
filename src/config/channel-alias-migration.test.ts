@@ -1,4 +1,3 @@
-// Tests for the declarative channel doctor alias-migration DSL.
 import { describe, expect, it } from "vitest";
 import { defineChannelAliasMigration } from "./channel-alias-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -161,8 +160,6 @@ describe("defineChannelAliasMigration normalizeChannelConfig", () => {
       streaming: { defaultMode: "partial", deliveryOnly: true },
     });
 
-    // Scalar `streaming` is a validation error for delivery-only channels, not
-    // a migratable legacy shape, so the migration must not touch it.
     const scalarOnly = cfgWith("imessage", { streaming: "partial" });
     expect(migration.normalizeChannelConfig({ cfg: scalarOnly }).config).toBe(scalarOnly);
 

@@ -6,7 +6,6 @@ import { resolveTwitchToken } from "./token.js";
 describe("token", () => {
   const originalAccessToken = process.env.OPENCLAW_TWITCH_ACCESS_TOKEN;
 
-  // Simplified single-account config
   const mockSimplifiedConfig = makeTwitchChannelTestConfig({
     username: "testbot",
     accessToken: "oauth:config-token",
@@ -26,7 +25,6 @@ describe("token", () => {
 
       const result = resolveTwitchToken(mockSimplifiedConfig, "default");
 
-      // Config token should be used even if env var exists
       expect(result.token).toBe("oauth:config-token");
     });
 
@@ -57,7 +55,6 @@ describe("token", () => {
 
       const result = resolveTwitchToken(configWithoutToken, "secondary");
 
-      // Non-default accounts shouldn't use env var
       expect(result.token).toBe("");
     });
   });
