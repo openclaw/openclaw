@@ -11,20 +11,13 @@ import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 
 export const PKG_INSPECTION_TIMEOUT_MS = 30_000;
 
-// Each check asks the manager who owns a few paths. With -q, both managers print
-// one owner per owned path on stdout and nothing else there. `notOwned` recognizes
-// a completed query that owns none of them; any other result leaves ownership unknown.
 const PACKAGE_OWNERS = [
   {
     platform: "freebsd",
     manager: "pkg",
     label: "FreeBSD pkg",
-    // -N prevents the base-system pkg launcher from bootstrapping. Pin the builtin
-    // which: pkg expands aliases once, and plugin initialization precedes dispatch.
     command: ["/usr/sbin/pkg", "-N", "which", "-q"],
     env: { ALIAS: "which=which", PKG_ENABLE_PLUGINS: "no" },
-    // pkg which matches registered paths literally and exits with the status of the
-    // last path; an unregistered one exits 1 silently, errors go to stderr (src/which.c).
     notOwned: (code: number | null, stderr: string) => code === 1 && stderr === "",
     guidance: "Update it through pkg or the Ports deployment that owns it",
   },
@@ -34,9 +27,6 @@ const PACKAGE_OWNERS = [
     label: "pacman",
     command: ["pacman", "-Qqo"],
     env: { LC_ALL: "C" },
-    // pacman -Qo exits with the number of unowned paths and reports each one as
-    // "No package owns <path>" (src/pacman/query.c); LC_ALL=C pins that text. Its
-    // warnings, such as a missing sync database, may precede the answer.
     notOwned: (code: number | null, stderr: string, paths: string[]) => {
       const lines = stderr.split("\n");
       return (
@@ -81,17 +71,14 @@ export type SystemPackageOwnershipInspection = ReturnType<
 
 const ownershipRuns = new AsyncLocalStorage<{ unavailable: boolean }>();
 
-/** Stop asking an absent or failed manager until this update operation settles. */
 export function withSystemPackageOwnershipRun<T>(run: () => Promise<T>): Promise<T> {
   return ownershipRuns.run({ unavailable: false }, run);
 }
 
-// Like pacman, ask about the lexical path when a path cannot be canonicalized.
 const canonicalPath = (file: string) => fs.realpath(file).catch(() => file);
 
 const log = createSubsystemLogger("update");
 
-/** One planning snapshot; create a fresh inspection before installation effects. */
 export function createSystemPackageOwnershipInspection(
   timeoutMs = PKG_INSPECTION_TIMEOUT_MS,
   options: {
@@ -104,8 +91,6 @@ export function createSystemPackageOwnershipInspection(
   const budget = Number.isFinite(timeoutMs)
     ? Math.min(PKG_INSPECTION_TIMEOUT_MS, Math.max(1, timeoutMs))
     : PKG_INSPECTION_TIMEOUT_MS;
-  // All queries of this inspection share one short budget, independent of the
-  // package manager's potentially much longer installation timeout.
   let deadline: number | undefined;
   const assertUnowned = async (
     manager: NonNullable<typeof owner>,
@@ -113,8 +98,6 @@ export function createSystemPackageOwnershipInspection(
     entryOnly: boolean,
     deadlineAt: number,
   ) => {
-    // pkg matches paths literally, so ask about the lexical and the canonical entry.
-    // pkg registers no directories; every installation has its own package.json.
     const entry = path.join(await canonicalPath(path.dirname(root)), path.basename(root));
     const paths = new Set([root, entry]);
     if (!entryOnly) {

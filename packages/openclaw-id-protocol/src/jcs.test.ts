@@ -3,7 +3,6 @@ import { canonicalize } from "./jcs.js";
 
 describe("canonicalize (RFC 8785)", () => {
   it("sorts keys by UTF-16 code units and serializes numbers the ECMAScript way", () => {
-    // RFC 8785 section 3.2.3 sorting example and section 3.2.2.3 number forms.
     expect(
       canonicalize({
         "\u20ac": 1,

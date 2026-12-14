@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Check Openclaw Package Tarball tests cover check openclaw package tarball script behavior.
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -565,8 +564,6 @@ syncBuiltinESMExports();
     checkCraftedTarball(entries, error);
   });
 
-  // Keep the two Unicode spellings in separate extraction roots because some
-  // filesystems treat them as the same file.
   it.each([
     "package/reserved|pipe.txt",
     "package/reserved<less.txt",
@@ -582,7 +579,6 @@ syncBuiltinESMExports();
     const extractedRoot = join(root, "extracted");
     mkdirSync(extractedRoot);
     extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
-    // Read the reserved-character mapping from disk, not from the key under test.
     const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
       file.replaceAll(sep, "/").normalize("NFC").toLowerCase(),
     );
@@ -1289,7 +1285,7 @@ syncBuiltinESMExports();
       status: 0,
       successText: true,
     },
-    ...["internal/tool-schema"].map((missingEntry): NamedTarballCheck => ({
+    ...["internal/tool-schema", "internal/env-api-keys"].map((missingEntry): NamedTarballCheck => ({
       name: `rejects a missing required bundled AI runtime entry (${missingEntry})`,
       files: {
         "dist/index.js": "export {};\n",
@@ -1300,7 +1296,7 @@ syncBuiltinESMExports();
           "export {};\n",
         "node_modules/@openclaw/ai/dist/internal/runtime.mjs": "export {};\n",
         ...Object.fromEntries(
-          ["providers", "internal/tool-schema"]
+          ["providers", "internal/tool-schema", "internal/env-api-keys"]
             .filter((entry) => entry !== missingEntry)
             .map((entry) => [`node_modules/@openclaw/ai/dist/${entry}.mjs`, "export {};\n"]),
         ),

@@ -1,4 +1,3 @@
-// Vitest ui e2e config wires the ui e2e test shard.
 import { fileURLToPath } from "node:url";
 import { defineConfig, type TestUserConfig } from "vitest/config";
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
@@ -24,8 +23,6 @@ const uiE2eIncludePatterns = [
   ),
 ];
 
-// These files own their server instead of leasing the global production bundle.
-// Keep any shared source-module optimizer cache under one worker.
 export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/access-recovery-uses.e2e.test.ts",
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
@@ -33,6 +30,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/agents-settings-delete.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
   "ui/src/e2e/boot-module-boundaries.e2e.test.ts",
+  "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
   "ui/src/e2e/build-info-unicode.e2e.test.ts",
@@ -41,6 +39,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-composer-websearch-kill-switch.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-context-ring.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-files-refresh.e2e.test.ts",
   "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
@@ -58,6 +57,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-companion-private.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-session-file-names.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
@@ -79,6 +79,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
   "ui/src/e2e/config-raw-save.e2e.test.ts",
   "ui/src/e2e/connected-apps-settings.e2e.test.ts",
+  "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
   "ui/src/e2e/control-ui-shell-routing.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-human-owner.real-gateway.e2e.test.ts",
@@ -143,8 +144,6 @@ export const uiE2eRuntimeBudgetTestFile = resolveUiTypeScriptPath(
   "ui/src/e2e/chat-stream-runtime-budgets.e2e.test.ts",
 );
 
-// These independent fixture/build owners do not share the source optimizer cache.
-// New files stay bundled unless they own every UI server they use.
 export const uiE2eProductionArtifactTestFiles = [
   "ui/src/e2e/gateway-fresh-visit.http.e2e.test.ts",
   "ui/src/e2e/service-worker-update.e2e.test.ts",
@@ -162,14 +161,11 @@ const uiE2eStandaloneTestFiles = [
   "ui/src/lib/openclaw-id/onepassword-save.retention.e2e.test.ts",
 ].map((file) => resolveUiTypeScriptPath(file));
 
-// Real Gateways never overlap the parallel phase when the CI skip is absent.
 export const uiE2eSerialTestFiles = [
   ...new Set([
     ...uiE2ePrivateServerTestFiles.filter((file) => !uiE2eStandaloneTestFiles.includes(file)),
     ...uiE2eRealGatewayTestFiles,
-    // Native paste spans multiple gestures; sibling contexts share Chromium's clipboard.
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
-    // The WebKit flick advances once per animation frame and can time out under CPU contention.
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-reading-position.e2e.test.ts"),
     uiE2eRuntimeBudgetTestFile,
@@ -205,7 +201,7 @@ export function createUiE2eVitestConfig(
     includeFromEnv ??
     narrowIncludePatternsForCli(uiE2eIncludePatterns, argv) ??
     uiE2eIncludePatterns;
-  // ui-e2e-production-artifact-contract-v1: older frozen targets keep these tests in ordinary shards.
+  // ui-e2e-production-artifact-contract-v1
   const include = env.OPENCLAW_UI_E2E_PRODUCTION_ARTIFACT_ROOT
     ? (intersectIncludePatterns(
         uiE2eProductionArtifactTestFiles,
@@ -217,16 +213,12 @@ export function createUiE2eVitestConfig(
     intersectIncludePatterns(uiE2eSerialTestFiles, include, matchesVitestGlob) ?? []
   ).toSorted();
   const chromiumSetup = "test/vitest/vitest.ui-e2e.global-setup.ts";
-  // Vitest resolves dependency directories per project even though ProjectConfig
-  // narrows that type. Keep the shared cached dependency roots intact.
   const projectTest: TestUserConfig = {
     ...baseTest,
     environment: "node",
-    // Polls await Chromium renders; all projects retain the loaded-CI budget.
     expect: { poll: { interval: 100, timeout: 15_000 } },
     globalSetup: [chromiumSetup],
     isolate: true,
-    // Pin the root cap explicitly; native CLI overrides still apply to every project.
     maxWorkers,
     pool: "forks",
     runner: undefined,
@@ -249,24 +241,17 @@ export function createUiE2eVitestConfig(
     test: {
       ...baseTest,
       exclude,
-      // Only a selected bundle consumer acquires the invocation's shared preview.
       globalSetup: [],
-      // Keep the root inventory visible to config discovery. Vitest runs only
-      // the inline projects when `projects` is present.
       include,
       maxWorkers,
-      // A partial plan containing only delegated fixtures legitimately has no
-      // ordinary tests; all other empty selections retain Vitest's failure.
       passWithNoTests:
         env.OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT === "1" &&
         include.length > 0 &&
         include.every((file) => uiE2eProductionArtifactTestFiles.includes(file)),
-      // ui-e2e-projects-contract-v1: frozen-target preflight may select these projects.
-      // Each project already composes the complete shared config and must not inherit it again.
+      // ui-e2e-projects-contract-v1
       projects: [
         {
           ...base,
-          // Each resource owner supplies its complete inventory and setup.
           extends: false,
           cacheDir: ".artifacts/vite-ui-e2e-bundled",
           test: {
@@ -317,7 +302,6 @@ export function createUiE2eVitestConfig(
           },
         },
       ],
-      // Refit needs native file totals; verbose still reports cases to the output watchdog.
       reporters: [
         ...baseTest.reporters,
         "default",

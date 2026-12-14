@@ -1,5 +1,3 @@
-// Prompt-build hook context must carry the turn's typed input provenance so
-// plugins can distinguish inter-session deliveries from human messages.
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -258,7 +256,6 @@ describe("prompt-build hook context input provenance", () => {
       context,
       prompts,
       runtimeContext,
-      // Worker turns send the boundary prompt plus the same runtime context.
       worker: [context.llmBoundaryPromptForPrecheck, runtimeContext].join("\n"),
     };
   }
@@ -289,7 +286,6 @@ describe("prompt-build hook context input provenance", () => {
         prompt,
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // Embedded: the provider sees the stored user turn (replay restores its envelope).
       const [userTurn] = normalizeMessagesForLlmBoundary([
         {
           role: "user",
@@ -319,7 +315,6 @@ describe("prompt-build hook context input provenance", () => {
         "Reply with RECEIVED.",
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // The stored turn keeps the bare text; the model gets the envelope as runtime context.
       expect(context.promptForSession).toBe("Reply with RECEIVED.");
       expectOneEnvelope([context.promptForModel, runtimeContext].join("\n"));
       expectOneEnvelope(worker);

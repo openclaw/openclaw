@@ -49,7 +49,6 @@ afterEach(async () => {
       lease.receive({ type: "resource-closed", id: lease.attachment.id, requestId: 0 });
       lease.release();
     }
-    // Unwind even on a failed assertion; no real broker or native operation was started.
     fixture.exit();
     fixture.close();
     await fixture.host.close();
@@ -319,7 +318,6 @@ it.each([
       expect(callbacks.failed).not.toHaveBeenCalled();
       expect(() => fixture.capture()).toThrow();
     }
-    // Proxy rejection and failed write delivery are not native settlement receipts.
     await failed.promise;
     await child.waitForClose();
     expect(fixture.disconnect).toHaveBeenCalledOnce();
@@ -334,7 +332,6 @@ it.each([
       "Native resource claims must close before broker shutdown",
     );
 
-    // Only an independently observed native close, not proxy failure, releases the claim.
     lease.receive({ type: "resource-closed", id, requestId: 0 });
     lease.release();
     const hostClosed = vi.fn();

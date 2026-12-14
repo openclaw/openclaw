@@ -63,7 +63,6 @@ it.each([
         await state.writeConfig({
           gateway: {
             mode: "local",
-            // Keep rollback size checks from masking the route-drift assertion.
             controlUi: {
               enabled: false,
               allowedOrigins: [
@@ -88,7 +87,6 @@ it.each([
         vi.spyOn(setupAccess, "withSetupCredentialAccess").mockImplementation(
           async (params, run) => {
             if (restoreAfterCommit && committing && !edited) {
-              // Like the probe artifact replacement, mutate the real fixture at the ownership boundary.
               await fs.writeFile(state.configPath, originalBytes, "utf8");
               edited = true;
             }
@@ -126,8 +124,6 @@ it.each([
         }
         let trustedRecord: PluginInstallRecord | undefined;
         prepareProvider.mockImplementation(async (params, consume) => {
-          // Acquisition and auth are synthetic. Discovery, runtime registration,
-          // owner fingerprints, activation checks, and final promotion are real.
           await fs.mkdir(pluginRoot, { recursive: true });
           await writeJson(path.join(projectRoot, "package.json"), {
             private: true,
@@ -272,7 +268,6 @@ it.each([
               expect(await fs.readFile(state.configPath, "utf8")).toBe(originalBytes);
             } else {
               expect(result).toMatchObject({ ok: true, modelRef });
-              // The running generation intentionally retains its pre-install cache.
               const records = await withPluginLifecycleLease(
                 {},
                 async () =>

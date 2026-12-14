@@ -15,7 +15,6 @@ export type McpEventRequestMethod =
   | "events/subscribe"
   | "events/unsubscribe";
 
-/** Preserve protocol dispositions without exposing remote diagnostic bodies or credentials. */
 class McpEventRequestError extends Error {
   constructor(
     readonly code: number,
@@ -36,17 +35,12 @@ function encodeMcpHeaderValue(value: string): string {
   return plain ? value : "=?base64?" + Buffer.from(value, "utf8").toString("base64") + "?=";
 }
 
-/** Transport failures may carry credentials beyond their message; expose only redacted diagnostics. */
 class McpEventTransportError extends Error {
   constructor(diagnostic: string) {
     super(diagnostic, { cause: diagnostic });
   }
 }
 
-/**
- * MCP 2 requests have their own metadata and no initialize handshake. Reuse the
- * existing bounded JSON/SSE transport and auth owner rather than a second HTTP client.
- */
 export async function requestMcpEvent(params: {
   serverName: string;
   server: unknown;
@@ -94,7 +88,6 @@ export async function requestMcpEvent(params: {
   transport.setProtocolVersion(MCP_EVENTS_PROTOCOL_VERSION);
   const id = randomUUID();
   const response = createDeferredCore<unknown>();
-  // start/authority can fail before the response is awaited.
   void response.promise.catch(() => undefined);
   const callbacks = {
     onmessage: (message: JSONRPCMessage) => {
@@ -118,7 +111,6 @@ export async function requestMcpEvent(params: {
     onerror: (error: Error) => response.reject(error),
     onclose: () => response.reject(new Error("MCP Events connection closed.")),
   } satisfies Pick<Transport, "onmessage" | "onerror" | "onclose">;
-  // SDK transports use a single owned callback set rather than EventTarget listeners.
   Object.assign(transport, callbacks);
   const onAbort = () => response.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
@@ -151,7 +143,6 @@ export async function requestMcpEvent(params: {
     throw new McpEventTransportError(redactMcpDiagnosticError(error));
   } finally {
     signal.removeEventListener("abort", onAbort);
-    // Closing cancels a still-open SSE response after its final JSON-RPC result.
     try {
       await transport.close();
       await sending?.catch(() => undefined);

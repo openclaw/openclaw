@@ -50,7 +50,6 @@ export function createCallbackHandler(
       return true;
     }
     try {
-      // Preserve invalid UTF-8: replacement decoding must not change the authenticated bytes.
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: MAX_EVENT_BYTES,
         timeoutMs: 5_000,
@@ -87,7 +86,6 @@ export function createCallbackHandler(
   };
 }
 
-/** Called only after bounded raw-body admission by the registered HTTP route. */
 async function receiveCallback(
   service: McpEventsService,
   bindingId: string,

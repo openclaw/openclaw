@@ -46,7 +46,6 @@ export function prepareOwnedPluginMetadataSnapshotParams(
   };
 }
 
-/** Resolves and attaches the plugin facts owned by one prepared workspace generation. */
 export function prepareOwnedPluginLoadContext(
   input: PreparedPluginContextInput,
   env: NodeJS.ProcessEnv,
@@ -85,13 +84,10 @@ export function prepareOwnedPluginLoadContext(
     });
     return metadataSnapshot;
   }
-  // The prepared owner already selected the exact metadata generation for this runtime.
-  // Missing discovery facts stay empty here instead of reopening cold plugin discovery.
   const discoverySnapshot = metadataSnapshot.discovery
     ? metadataSnapshot
     : { ...metadataSnapshot, discovery: emptyPluginDiscovery };
   const context = {
-    // Setup code belongs to the selected inventory; probes still evaluate current inputs.
     ...withPluginMetadataSnapshotScope(metadataSnapshot, () =>
       resolvePluginRuntimeLoadContext({
         config,
@@ -104,7 +100,6 @@ export function prepareOwnedPluginLoadContext(
     ),
     metadataSnapshot,
   };
-  // The prepared registry is the lifecycle-owned carrier; standalone callers keep the cold path.
   setPluginRuntimeLoadContext(registry, context);
   return metadataSnapshot;
 }

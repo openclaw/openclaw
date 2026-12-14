@@ -204,8 +204,6 @@ export async function runAgentResetPhase(params: {
     return { ...next, stop: true, accepted: true };
   } catch (err) {
     const error = errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err));
-    // The reset committed, but its requested reply failed. Cleanup and restart
-    // replay must retain that outcome without repeating either side effect.
     if (params.request.deliver === true) {
       params.setCommittedResetCompletion({ ...completion, replyError: error });
     }

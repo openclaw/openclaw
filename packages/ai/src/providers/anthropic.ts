@@ -107,8 +107,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;
     const maxTokens = options.maxTokens ?? model.maxTokens;
     if (!(budgetTokens >= ANTHROPIC_MIN_THINKING_BUDGET_TOKENS && budgetTokens < maxTokens)) {
-      // Manual thinking is one request-wide mode: replay, sampling, tool choice,
-      // headers, and payload construction must all observe the disabled state.
       requestOptions = { ...options, thinkingEnabled: false, thinkingBudgetTokens: undefined };
     }
   }
@@ -124,7 +122,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
-      // Injected clients own their headers, so they cannot opt into beta-gated fallbacks.
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
         const dynamicHeaders =
@@ -139,8 +136,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           Boolean(requestContext.tools?.length) &&
           !getAnthropicCompat(model).supportsEagerToolInputStreaming;
         const optionsHeaders = resolveOpencodeSessionHeaders(model, requestOptions);
-        // Adaptive thinking models (Opus 4.6, Sonnet 4.6) have interleaved thinking built-in.
-        // The beta header is deprecated on Opus 4.6 and redundant on Sonnet 4.6, so skip it.
         const needsInterleavedBeta = interleavedThinking && !supportsClaudeAdaptiveThinking(model);
         const betaFeatures: string[] = [];
         if (useFineGrainedToolStreamingBeta) {
@@ -153,7 +148,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           /^kimi(?:-|$)/.test(model.provider) && thinkingEnabled
             ? { sanitizeSse: false as const }
             : undefined;
-        // Anthropic supports custom fetch, so sentinels stay opaque until guarded egress.
         const modelFetch = getAiTransportHost().buildModelFetch(model, undefined, fetchOptions);
         const clientOptions = {
           baseURL: model.baseUrl,
@@ -218,7 +212,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
             model.headers,
             optionsHeaders,
           );
-          // Binding controls are verified only on direct API-key requests, not OAuth or proxies.
           if (isDirectAnthropicModel(model)) {
             directApiKeyBetaHeader =
               Object.entries(defaultHeaders).findLast(
@@ -234,8 +227,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           defaultHeaders,
         });
       }
-      // Provider discovery needs no SSE reader. Resolve it before opening a response,
-      // including when the caller supplies its own client.
       const { Stream } = await import("@anthropic-ai/sdk/core/streaming.js");
       return {
         isOAuthToken,

@@ -1,18 +1,3 @@
-/**
- * Native multi-block reasoning: two messages, each with 2,048 64-byte appends,
- * three completed summaries (4 KiB each), commentary, and a tool-call block.
- * Run five interleaved base/candidate processes per mode (timing / allocation):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/assistant-thinking-measure.ts \
- *   --owner-dir .local/base --mode timing
- * owner-dir contains stream-rendering.ts and messages.update.ts under their full
- * embedded-agent-subscribe.* filenames, plus embedded-agent-utils.ts.
- * Omit it for the checkout's owners.
- * --single-block also checks the previously optimized one-block stream.
- * --serialize consumes every cumulative event as JSON, including rope flattening.
- * Imports and warmup are excluded; subscription/fixture setup is included.
- * A win reduces owner
- * allocation/CPU with identical emitted summaries/deltas and untouched content.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -197,7 +182,6 @@ if (values.mode === "allocation") {
 }
 
 await new Promise<void>((resolve) => {
-  // GC entries arrive asynchronously; drain after stopping the measured window.
   setTimeout(resolve, 50);
 });
 observer.disconnect();

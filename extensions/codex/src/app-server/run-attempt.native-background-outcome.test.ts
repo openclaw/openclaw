@@ -27,6 +27,11 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import {
+  readCodexAppServerBinding,
+  testCodexAppServerBindingStore,
+} from "./session-binding.test-helpers.js";
+import { withCodexSessionDescendantCancellation } from "./session-cancellation.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 import { writeNativeCatalogFixture } from "./thread-lifecycle.test-fixtures.js";
 
@@ -81,14 +86,11 @@ describe("Codex app-server skill catalog delivery", () => {
         params.bootstrapContextRunKind = "cron";
       }
       if (index === 3) {
-        // Allow the real before_compaction history worker to start.
         params.timeoutMs = 60_000;
       }
       const run = runCodexAppServerAttempt(params);
       await run.waitForTurnAccepted();
       if (index === 3) {
-        // Native compaction rebuilds from the creation catalog; the relay still carries
-        // the edit on the continuation request of this turn.
         await harness.notify(
           itemNotification("item/started", { type: "contextCompaction", id: "compact-1" }),
         );
@@ -106,7 +108,6 @@ describe("Codex app-server skill catalog delivery", () => {
         );
       }
     }
-    // The relay carries the current catalog only while the native one differs.
     expect(received[0]).not.toContain("available_skills");
     expect(received[2]).toContain("refreshable thread instructions are empty");
     for (const text of [received[1], received[2], received[3], received[4]]) {
@@ -122,7 +123,6 @@ describe("Codex app-server skill catalog delivery", () => {
         ["thread/start", "thread/resume", "thread/inject_items"].includes(method) &&
         !isCodexTurnContextHandoff(params),
     );
-    // Creation, two refreshes, then the edit again and its post-compaction restore.
     expect(nativeRequests.map(({ method }) => method)).toEqual([
       "thread/start",
       "thread/inject_items",
@@ -163,7 +163,6 @@ describe("Codex app-server skill catalog delivery", () => {
       ).length;
     const runTurn = async (runId: string, catalog: string, options: { compact?: boolean } = {}) => {
       const params = createParams(sessionFile, workspaceDir, { sessionKey, runId });
-      // Allow the real before_compaction history worker to start.
       params.timeoutMs = 60_000;
       params.skillsSnapshot = { prompt: catalog, skills: [] };
       const run = runCodexAppServerAttempt(params);
@@ -184,8 +183,6 @@ describe("Codex app-server skill catalog delivery", () => {
     await runTurn("run-2", SECOND_CATALOG);
     expect(injectCount()).toBe(1);
 
-    // A failed restore leaves the thread on the creation-time catalog. Recording
-    // the refresh as still delivered would strand it there for the whole session.
     failNextInject = true;
     await runTurn("run-3", SECOND_CATALOG, { compact: true });
     expect(injectCount()).toBe(2);
@@ -348,7 +345,6 @@ it.each([
     try {
       for (const [index, catalog] of [FIRST_CATALOG, SECOND_CATALOG, SECOND_CATALOG].entries()) {
         if (index === 2) {
-          // The listener ends: the first unprotected turn must make the edit native.
           listenerRunning = false;
           await harness.notify(
             itemNotification("item/completed", { ...command, status: "completed", exitCode: 0 }),
@@ -367,7 +363,6 @@ it.each([
           retainSourceAuthority: retainSourceAuthority(source.signal),
         };
         const run = runCodexAppServerAttempt(params);
-        // A refused cold resume rejects the run before any turn is accepted.
         await Promise.race([run.waitForTurnAccepted(), run]);
         if (index === 0) {
           await harness.notify(itemNotification("item/started", command));
@@ -385,7 +380,6 @@ it.each([
       expect(threadRequests.map(({ method }) => method)).toEqual([
         "thread/start",
         "thread/inject_items",
-        // Cold resume makes the edited catalog native, then hands the current policy over.
         "thread/unsubscribe",
         "thread/resume",
         "thread/inject_items",
@@ -520,5 +514,123 @@ it.each([
     abort.abort(new Error("fixture cleanup"));
     harness.close();
     await Promise.allSettled([run]);
+  }
+});
+
+it("session Stop ends a native command a finished turn left running so follow-ups continue", async () => {
+  const sessionFile = path.join(tempDir, "retained-command.jsonl");
+  const agentDir = path.join(tempDir, "wire-agent");
+  const codexHome = resolveCodexAppServerHomeDir(agentDir);
+  const rolloutPath = path.join(codexHome, "sessions", "retained-command.jsonl");
+  let nativeTools: unknown;
+  const source = new AbortController();
+  const requestCustody = Object.freeze({});
+  const command = runningCommand("socks-tunnel", "synthetic-never-exiting-tunnel", "49413");
+  let alive = true;
+  let confirmTermination = false;
+  const harness = createStartedThreadHarness(
+    async (method, request) => {
+      if (method === "account/read") {
+        return { account: { type: "apiKey" } };
+      }
+      if ((method === "thread/start" || method === "thread/resume") && isJsonObject(request)) {
+        nativeTools = request.dynamicTools ?? nativeTools;
+        const result = threadStartResult("thread-1");
+        return { ...result, thread: { ...result.thread, path: rolloutPath } };
+      }
+      if (method === "turn/start") {
+        await writeNativeCatalogFixture(rolloutPath, "thread-1", nativeTools);
+      }
+      if (method === "thread/backgroundTerminals/list") {
+        return {
+          data: alive ? [{ itemId: command.id, processId: command.processId }] : [],
+          nextCursor: null,
+        };
+      }
+      if (method === "thread/backgroundTerminals/terminate") {
+        expect(request).toEqual({ threadId: "thread-1", processId: "49413" });
+        if (!confirmTermination) {
+          return { terminated: false };
+        }
+        alive = false;
+        void harness.notify(
+          itemNotification("item/completed", { ...command, status: "failed", exitCode: 143 }),
+        );
+        return { terminated: true };
+      }
+      return undefined;
+    },
+    { persistedThreads: [], codexHome },
+  );
+  ownCodexInferenceClient(harness.client);
+  const paramsFor = (runId: string, extraSystemPrompt?: string) => {
+    const params = createParams(sessionFile, tempDir, { runId });
+    params.agentDir = agentDir;
+    params.extraSystemPrompt = extraSystemPrompt;
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      captureRequestCustody: () => requestCustody,
+      retainSourceAuthority: retainSourceAuthority(source.signal),
+    };
+    return params;
+  };
+  const stop = (acceptsRequest: (custody: unknown) => boolean) =>
+    withCodexSessionDescendantCancellation(
+      testCodexAppServerBindingStore,
+      {
+        agentId: "main",
+        sessionKey: "agent:main:session-1",
+        sessionId: "session-1",
+        acceptsRequest,
+        assertCurrent: () => {},
+      },
+      (cancel) => cancel(),
+    );
+  try {
+    const first = runCodexAppServerAttempt(paramsFor("start-tunnel"));
+    await first.waitForTurnAccepted();
+    await harness.notify(itemNotification("item/started", command));
+    await harness.notify(answerCompleted("The tunnel is running."));
+    await first;
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
+
+    const refused = runCodexAppServerAttempt(paramsFor("follow-up", "Changed operator policy."));
+    await expect(refused).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      message:
+        "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
+    });
+
+    expect((await stop(() => false)).killed).toBe(0);
+    expect(alive).toBe(true);
+    const incomplete = await stop((custody) => custody === requestCustody);
+    expect(incomplete.killed).toBe(0);
+    expect(incomplete.errors).toEqual([
+      expect.objectContaining({
+        message: "Codex native command socks-tunnel termination was not confirmed",
+      }),
+    ]);
+    expect(alive).toBe(true);
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
+    await expect(
+      runCodexAppServerAttempt(paramsFor("still-refused", "Changed operator policy.")),
+    ).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      message: expect.stringContaining("still has background work"),
+    });
+    confirmTermination = true;
+    expect((await stop((custody) => custody === requestCustody)).killed).toBe(1);
+    expect(alive).toBe(false);
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(false);
+
+    const followUp = runCodexAppServerAttempt(paramsFor("follow-up-2", "Changed operator policy."));
+    await followUp.waitForTurnAccepted();
+    await harness.notify(answerCompleted("Continued."));
+    await followUp;
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
+    expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(2);
+  } finally {
+    source.abort(new Error("fixture cleanup"));
+    harness.close();
   }
 });

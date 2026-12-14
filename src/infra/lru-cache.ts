@@ -1,4 +1,3 @@
-/** Process-local LRU storage; callers own freshness and lifecycle. */
 export class LruCache<T> {
   readonly #maxEntries: number;
   readonly #maxBytes: number;
@@ -43,12 +42,10 @@ export class LruCache<T> {
     }
   }
 
-  /** Reads without promoting a value whose revalidation is still pending. */
   peek(cacheKey: string): T | undefined {
     return this.#entries.get(cacheKey);
   }
 
-  /** Returns a cached value and refreshes its recency when present. */
   get(cacheKey: string): T | undefined {
     if (!this.#entries.has(cacheKey)) {
       return undefined;
@@ -60,7 +57,6 @@ export class LruCache<T> {
     return cached;
   }
 
-  /** Stores a value as the newest entry and evicts oldest entries past capacity. */
   set(cacheKey: string, value: T): void {
     this.delete(cacheKey);
     this.#entries.set(cacheKey, value);

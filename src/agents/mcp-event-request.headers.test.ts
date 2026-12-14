@@ -18,7 +18,7 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 });
 // mock-isolation: Exercise the real guarded transport with deterministic external HTTP responses.
 vi.mock("../infra/net/undici-runtime.js", () => ({
-  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {} }),
+  createHttp1Agent: () => ({ close: async () => {}, destroy: async () => {}, dispatch: vi.fn() }),
   createHttp1EnvHttpProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
   createHttp1ProxyAgent: () => ({ close: async () => {}, destroy: async () => {} }),
   loadUndiciRuntimeDeps: () => ({ fetch: mocks.fetch }),

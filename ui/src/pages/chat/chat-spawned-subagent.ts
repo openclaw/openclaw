@@ -18,20 +18,14 @@ import {
   isSubagentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 
-/** The session's direct children as the pane holds them. */
 export type SubagentRoster = {
-  /** Owner-qualified ancestry key from the pane's admitted read target. */
   subagentParentKey?: string;
   subagentSessions?: readonly GatewaySessionRow[];
-  /** True once the pane's own child query answered; seeded rows can be partial. */
   subagentSessionsHydrated?: boolean;
-  /** The optional child read settled unsuccessfully; live parent facts still apply. */
   subagentSessionsUnavailable?: boolean;
-  /** A newly named child is still awaiting a covering read before the wait can count it. */
   subagentSessionsPending?: boolean;
 };
 
-/** A child query can be hydrated before it observes its own parent. */
 export function hasLoadedDetailsSubagents(
   details: SubagentRoster & { selectedSession?: GatewaySessionRow },
 ) {
@@ -44,14 +38,11 @@ export function hasLoadedDetailsSubagents(
   );
 }
 
-/** What a launch row needs to show its subagent's session and open it. */
 export type SubagentRowContext = Pick<
   SubagentRoster,
   "subagentSessions" | "subagentParentKey" | "subagentSessionsHydrated" | "subagentSessionsPending"
 > & {
-  /** Shows a subagent the Subagents panel lists. */
   onOpenSubagent?: (sessionKey: string) => void;
-  /** Opens a session; any other subagent opens this way. */
   onOpenSession?: (sessionKey: string) => void;
   recordedStopNames?: ReadonlyMap<string, string>;
 };
@@ -60,12 +51,6 @@ export type SpawnedSubagent = NonNullable<ReturnType<typeof resolveSpawnedSubage
 
 type LaunchCard = Pick<ToolCard, "name" | "args" | "details" | "outputText" | "runId" | "callId">;
 
-/**
- * What one `sessions_spawn` call started. It opened a session in its own right,
- * an ordinary operation and not a subagent's, when it was asked to with
- * `visible` or was answered with a dashboard session.
- */
-// Collector details contain only routing metadata; their complete receipt stays in text.
 function readReceipt(card: LaunchCard) {
   return {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
@@ -96,7 +81,6 @@ function readLaunch(card: LaunchCard) {
   };
 }
 
-/** A launch receipt proves creation; the child roster separately owns its later work. */
 export function resolveSessionLaunchPresentation(
   card: ToolCard,
   outcome: ToolCardOutcome = resolveToolCardOutcome(card, undefined),
@@ -110,7 +94,6 @@ export function resolveSessionLaunchPresentation(
   const kind = (launch.childKey ? isDashboardSessionKey(launch.childKey) : launch.ownSession)
     ? "chat"
     : "subagent";
-  // Existing transcripts store the per-session rejection as the tool's error text.
   const capacity =
     kind === "subagent" && result.status === "forbidden"
       ? /^sessions_spawn has reached max active children for this session \((\d+)\/(\d+); agents\.defaults\.subagents\.maxChildrenPerAgent\)\.$/u.exec(
@@ -146,7 +129,6 @@ export function resolveSessionLaunchPresentation(
   } as const;
 }
 
-/** A cancellation request and its own receipt, independent of later child activity. */
 export function readSubagentCancellation(card: LaunchCard & Pick<ToolCard, "isError">) {
   const call = unwrapToolCallForDisplay(card);
   const args = asRecord(call.args);
@@ -185,17 +167,12 @@ export function readSubagentCancellation(card: LaunchCard & Pick<ToolCard, "isEr
   };
 }
 
-/** The calls among `cards` that a count of subagents must leave out. */
 export function ownSessionLaunchCalls(cards: readonly ToolCard[]): Set<string> {
   return new Set(
     cards.flatMap((card) => (card.callId && readLaunch(card)?.ownSession ? [card.callId] : [])),
   );
 }
 
-/**
- * The session a call starts or addresses by key: a launch, a message, a history
- * read, or a steer or stop. Undefined when the call names no session by key.
- */
 function readAddressedSessionKey(card: LaunchCard): string | undefined {
   const launch = readLaunch(card);
   if (launch) {
@@ -210,7 +187,6 @@ function readAddressedSessionKey(card: LaunchCard): string | undefined {
       : tool === "subagents" && (args?.action === "steer" || args?.action === "kill")
         ? text(args?.target)
         : undefined;
-  // Steer and stop also take labels, run ids and list indexes; those already read as names.
   return tool === "sessions_send" || tool === "sessions_history"
     ? key
     : key?.includes(":")
@@ -218,11 +194,6 @@ function readAddressedSessionKey(card: LaunchCard): string | undefined {
       : undefined;
 }
 
-/**
- * What a call that addresses a session by key is about: the roster names the
- * session, else the call's own label. The key is routing, never a name, so an
- * unresolved session leaves `name` empty and the caller keeps the action.
- */
 export function addressedSession(
   card: LaunchCard & Pick<ToolCard, "recordedStopName">,
   rows: readonly GatewaySessionRow[] | undefined,
@@ -309,11 +280,6 @@ export function endedWithoutFinishing(row: GatewaySessionRow): "failed" | "stopp
   return row.status === "killed" || row.status === "interrupted" ? "stopped" : undefined;
 }
 
-/**
- * Only the session its own result names is this launch's subagent. A launch
- * still in flight, or one that was refused, has none: its label alone can
- * belong to an earlier subagent or to a retry.
- */
 export function resolveSpawnedSubagent(
   card: LaunchCard,
   rows: readonly GatewaySessionRow[] | undefined,
@@ -333,13 +299,10 @@ export function resolveSpawnedSubagent(
   const ended = running ? undefined : endedWithoutFinishing(row);
   return {
     label,
-    // Present only when the roster holds this session.
     session: {
       key: row.key,
-      // Whether the Subagents panel lists it.
       listed: isSubagentsPanelSession(row),
       running,
-      // Runtime is shown only once the session finishes.
       runtimeMs: running ? null : finishedRuntimeMs(row),
       ...(ended ? { ended } : {}),
     },
@@ -348,11 +311,6 @@ export function resolveSpawnedSubagent(
 
 const rosterKeys = new WeakMap<readonly GatewaySessionRow[], string>();
 
-/**
- * Everything launch rows draw from the roster. Settled rows repaint when a
- * subagent starts or finishes, not when its activity patches or the roster's
- * order change.
- */
 export function spawnedSubagentsRenderKey(rows: readonly GatewaySessionRow[] | undefined): string {
   if (!rows || rows.length === 0) {
     return "";
@@ -377,7 +335,6 @@ export function spawnedSubagentsRenderKey(rows: readonly GatewaySessionRow[] | u
   return key;
 }
 
-/** Historical display names come from the completion receipt, never the current roster. */
 export function subagentCompletionNames(entries: readonly SubagentCompletion[]): string {
   if (entries.some((entry) => !entry.label)) {
     return t(
@@ -401,7 +358,6 @@ const COMPLETION_SENTENCE_KEYS = {
   interrupted: "agentsTrackingInterrupted",
 } as const satisfies Record<NonNullable<SubagentCompletion["outcome"]> | "finished", string>;
 
-/** One sentence per settled outcome, finished first, each in receipt order. */
 export function groupSubagentCompletions(entries: readonly SubagentCompletion[]) {
   return Object.entries(COMPLETION_SENTENCE_KEYS).flatMap(([outcome, key]) => {
     const group = entries.filter((entry) => (entry.outcome ?? "finished") === outcome);
@@ -419,7 +375,6 @@ export function subagentCompletionText(entries: readonly SubagentCompletion[]): 
     .join("\n");
 }
 
-/** A historical name belongs to this exact parent invocation, not another use of its ID. */
 export function subagentStopIdentity(card: Pick<ToolCard, "runId" | "callId">) {
   return card.runId && card.callId ? JSON.stringify([card.runId, card.callId]) : undefined;
 }

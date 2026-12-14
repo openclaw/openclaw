@@ -1,4 +1,3 @@
-// Control UI E2E tests cover chat composer catalog discovery.
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../api/types.ts";
@@ -194,8 +193,6 @@ suite.define(() => {
         .toEqual(["OpenAI"]);
       await expectText(composer.locator('[data-chat-model-provider-group="openai"]'), "GPT-5.5");
       await expectCount(composer.locator('[data-chat-model-provider-group="codex"]'), 0);
-      // The advertised default stays visible but disabled while the usable
-      // model remains selectable.
       const unavailableDefault = composer.locator('[data-chat-model-default="true"]');
       await expectCount(unavailableDefault, 1);
       await expect.poll(() => unavailableDefault.isDisabled()).toBe(true);
@@ -548,7 +545,6 @@ suite.define(() => {
             if (!details.open) {
               throw new Error("Expected native reopen activation to open the picker");
             }
-            // A catalog publication must preserve native open before its queued toggle publishes.
             mockGateway.resolveDeferred(
               "models.list",
               { models },

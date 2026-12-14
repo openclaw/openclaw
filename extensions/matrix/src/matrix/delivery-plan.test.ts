@@ -297,7 +297,6 @@ it.each(["scope-1", "old-scope"])(
   async (scope) => {
     const partCount = 129;
     const plans: Array<Awaited<ReturnType<typeof persist>>> = [];
-    // Storage order deliberately differs from the required numeric delivery order.
     for (let partIndex = partCount - 1; partIndex >= 0; partIndex -= 1) {
       plans.unshift(
         await persist({

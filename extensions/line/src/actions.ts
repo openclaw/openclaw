@@ -239,7 +239,6 @@ function normalizeNestedContent(
     }
   }
   if (warnings && value.type === "video") {
-    // LINE requires a Box or Image alternative even when the video itself is valid.
     const altContent = normalized.altContent ?? {
       type: "box",
       layout: "vertical",
@@ -274,8 +273,6 @@ function normalizeFlexBubble(value: unknown, maxBytes = LINE_FLEX_BUBBLE_MAX_BYT
         ? { ...body, contents: [...body.contents, warning] }
         : { type: "box", layout: "vertical", contents: [warning] },
   };
-  // Removing a short invalid URL can save fewer bytes than its optional warning.
-  // Keep the user's content deliverable within both bubble and carousel limits.
   return Buffer.byteLength(JSON.stringify(withWarning), "utf8") <=
     Math.min(maxBytes, LINE_FLEX_BUBBLE_MAX_BYTES)
     ? withWarning
@@ -400,7 +397,6 @@ export function normalizeLineMessage(message: Message): Message {
         : template.type === "buttons"
           ? [template]
           : [];
-    // Template carousel columns must agree on image presence; a partial strip is invalid.
     if (columns.some((column) => !isHttpsUrl(column.thumbnailImageUrl))) {
       for (const column of columns) {
         delete column.thumbnailImageUrl;
@@ -411,8 +407,6 @@ export function normalizeLineMessage(message: Message): Message {
     const actions = message.actions.map(normalizeImagemapAction);
     const videoResult = message.video ? normalizeImagemapVideo(message.video) : undefined;
     if (videoResult?.fallbackAction) {
-      // At LINE's 50-action cap, silently drop the invalid video link so its
-      // warning never displaces a valid action.
       if (actions.length < LINE_IMAGEMAP_ACTION_LIMIT) {
         actions.push(videoResult.fallbackAction);
       }
@@ -444,7 +438,6 @@ export function normalizeLineMessage(message: Message): Message {
         type: "action",
         action: normalizeMessageSurfaceAction(item.action, 20, "quick-reply", true),
       });
-      // Invalid items do not consume a provider slot.
       if (items.length === LINE_QUICK_REPLY_ITEM_LIMIT) {
         break;
       }
@@ -475,7 +468,6 @@ export function normalizeLineAction(action: Action, labelLimit = LINE_ACTION_LAB
       action.altUri !== undefined &&
       (!isRecord(action.altUri) || !isValidLineUri(action.altUri.desktop))
     ) {
-      // Optional desktop metadata must not disable the primary link.
       delete normalized.altUri;
     }
     return normalized;
@@ -486,8 +478,6 @@ export function normalizeLineAction(action: Action, labelLimit = LINE_ACTION_LAB
       return unavailableAction("Action", "callback data or picker mode is missing.");
     }
     if (action.data !== undefined && action.data.length > LINE_ACTION_DATA_LIMIT) {
-      // Callback data is opaque and echoed back by LINE. Never dispatch a value
-      // whose identity changed merely to satisfy the transport cap.
       return unavailableAction("Action", "callback data exceeds LINE's limit.");
     }
     if (action.type === "datetimepicker") {

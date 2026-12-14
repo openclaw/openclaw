@@ -1,6 +1,7 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { isTelegramTopicNotModifiedError } from "./network-errors.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
@@ -51,7 +52,19 @@ export async function editForumTopicTelegram(
         ...(trimmedName ? { name: trimmedName } : {}),
         ...(trimmedIconCustomEmojiId ? { icon_custom_emoji_id: trimmedIconCustomEmojiId } : {}),
       };
-      await request(() => api.editForumTopic(chatId, messageThreadId, payload), "editForumTopic");
+      try {
+        await request(
+          () => api.editForumTopic(chatId, messageThreadId, payload),
+          "editForumTopic",
+          {
+            shouldLog: (err) => !isTelegramTopicNotModifiedError(err),
+          },
+        );
+      } catch (err) {
+        if (!isTelegramTopicNotModifiedError(err)) {
+          throw err;
+        }
+      }
       return {
         ok: true as const,
         chatId,
@@ -83,9 +96,7 @@ export async function renameForumTopicTelegram(
 
 type TelegramCreateForumTopicOpts = TelegramApiCallOpts &
   Pick<TelegramMessageActionOpts, "assertPlatformSendAuthorized"> & {
-    /** Icon color for the topic (must be one of 0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2, 0xFB6F5F). */
     iconColor?: TelegramCreateForumTopicParams["icon_color"];
-    /** Custom emoji ID for the topic icon. */
     iconCustomEmojiId?: string;
   };
 
@@ -95,7 +106,6 @@ type TelegramCreateForumTopicResult = {
   chatId: string;
 };
 
-/** Requires the bot's can_manage_topics permission. */
 export async function createForumTopicTelegram(
   chatId: string,
   name: string,
@@ -114,7 +124,6 @@ export async function createForumTopicTelegram(
     { ...opts, assertPlatformSendAuthorized },
     async (context): Promise<TelegramCreateForumTopicResult> => {
       const { cfg, account, api, ownerAgentId } = context;
-      // Creating a topic always targets the base chat and retains raw Bot API errors.
       const { chatId: normalizedChatId, request: requestWithDiag } = await prepareTelegramOutbound({
         to: chatId,
         context,

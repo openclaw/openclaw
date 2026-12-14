@@ -5,7 +5,6 @@ import type {
 } from "./host-hook-cleanup.types.js";
 import type { PluginInstanceDisposalResult } from "./plugin-instance.types.js";
 
-/** Terminal retirement reports failures only after all admitted cleanup has settled. */
 export function summarizePluginRetirementResults(
   results: readonly PromiseSettledResult<PluginHostCleanupResult>[],
   message: string,
@@ -20,7 +19,6 @@ export function summarizePluginRetirementResults(
   };
 }
 
-/** Merge raw instance outcomes without duplicating their existing host or instance report. */
 export function appendPluginInstanceCleanupFailures(
   failures: PluginHostCleanupFailure[],
   pluginId: string,

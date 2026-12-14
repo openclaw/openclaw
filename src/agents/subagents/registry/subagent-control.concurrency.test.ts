@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -170,12 +169,10 @@ it.each(["before interruption", "after interruption", "after abort"] as const)(
         admission.release();
       }
       if (revocation === "before interruption") {
-        // Revoked while the Stop still selected its tree: refused before any effect.
         await expect(pending).rejects.toThrow("Caller no longer controls ancestor.");
         expect(controller.signal.aborted).toBe(false);
         expect(onInterrupt).not.toHaveBeenCalled();
       } else {
-        // Revocation applies to the caller's next request; this admitted Stop finishes.
         await expect(pending).resolves.toMatchObject({ found: true, killed: true });
         expect(controller.signal.aborted).toBe(true);
         expect(onInterrupt).toHaveBeenCalledTimes(1);
@@ -260,7 +257,6 @@ it.each([
         pending,
         "Cancellation never reached its selected lifecycle phase.",
       );
-      // Caller facts serve only the admission check; the admitted Stop never reads them again.
       needsRead = true;
       blocker.release();
       admission.release();
@@ -338,8 +334,6 @@ it.for(["admin", "bulk"] as const)(
             if (interrupted.length === running.length) {
               allInterrupted.resolve();
             }
-            // Cancellation releases real scheduler capacity while these admissions
-            // remain held. Selected queued children must still never dispatch.
             expect(releaseSwarmRun(runId)).toBe(true);
           },
           runId,
@@ -444,7 +438,6 @@ it.for(["before capacity release", "after interrupt"] as const)(
     const registerG = () =>
       admissionD.run(async () => {
         const pendingRegistration = registerChild("g", true);
-        // Keep G queued before B releases capacity, without detaching its durable registration.
         enqueueControlRun(groupFor(key("d")), "g", ["x"], startG, { onStartFailure: startFailure });
         await pendingRegistration;
       });
@@ -473,7 +466,6 @@ it.for(["before capacity release", "after interrupt"] as const)(
     try {
       await Promise.all([aInterrupted.promise, bInterrupted.promise]);
       expect(interruptD).not.toHaveBeenCalled();
-      // Reusing a group name does not merge different callers' scheduler lanes.
       if (registration === "after interrupt") {
         lateRegistration = registerG();
         await lateRegistration;
@@ -482,7 +474,6 @@ it.for(["before capacity release", "after interrupt"] as const)(
       await bReleased.promise;
       expect(lateRegistration).toBeDefined();
       await lateRegistration;
-      // The kill cannot settle while admission A is held, so only the test deadline bounds this.
       await withinTest(unrelatedStarted.promise, signal);
       expect(interruptD).not.toHaveBeenCalled();
       expect(startG).not.toHaveBeenCalled();

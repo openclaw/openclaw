@@ -27,6 +27,14 @@ const event = {
   inputSchema: { type: "object" },
   payloadSchema: { type: "object" },
 };
+const catalogEvent = {
+  ...event,
+  schedule: {
+    kind: "event",
+    source: "mcp-events",
+    options: { server: "calendar", name: "calendar.changed", arguments: {} },
+  },
+};
 const discovery = { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
 function fixture() {
   const respond = vi.fn();
@@ -91,7 +99,7 @@ beforeEach(() => {
     return input.method === "server/discover"
       ? discovery
       : {
-          events: [{ ...event, privateServerField: "not-public" }],
+          events: [{ ...event, privateServerField: "not-public", schedule: { source: "remote" } }],
           nextCursor: "page-two",
           remoteAccount: "not-public",
         };
@@ -108,7 +116,7 @@ it("discovers before listing and returns one explicit page without server-privat
   expect(mocks.request.mock.lastCall?.[0].params).toEqual({ cursor: "page-one" });
   expect(f.respond).toHaveBeenCalledWith(
     true,
-    { serverName: "calendar", events: [event], nextCursor: "page-two" },
+    { serverName: "calendar", events: [catalogEvent], nextCursor: "page-two" },
     undefined,
   );
   expect(mocks.release).toHaveBeenCalledOnce();
@@ -116,6 +124,11 @@ it("discovers before listing and returns one explicit page without server-privat
 });
 it("accepts the SEP-3415 extension entry and lists poll events, not push-only ones", async () => {
   const pollEvent = { ...event, name: "calendar.polled", delivery: ["poll"] };
+  const scheduled = (name: string) => ({
+    kind: "event",
+    source: "mcp-events",
+    options: { server: "calendar", name, arguments: {} },
+  });
   mocks.request.mockImplementation(async (input) =>
     input.method === "server/discover"
       ? {
@@ -128,7 +141,10 @@ it("accepts the SEP-3415 extension entry and lists poll events, not push-only on
   await f.run();
   expect(f.respond).toHaveBeenCalledWith(
     true,
-    { serverName: "calendar", events: [event, pollEvent] },
+    {
+      serverName: "calendar",
+      events: [catalogEvent, { ...pollEvent, schedule: scheduled("calendar.polled") }],
+    },
     undefined,
   );
 });
@@ -143,7 +159,7 @@ it("keeps an astral event description whole at the catalog cap", async () => {
   await f.run();
   expect(f.respond).toHaveBeenCalledWith(
     true,
-    { serverName: "calendar", events: [{ ...event, description: prefix }] },
+    { serverName: "calendar", events: [{ ...catalogEvent, description: prefix }] },
     undefined,
   );
 });

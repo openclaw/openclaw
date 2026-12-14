@@ -1,4 +1,3 @@
-// Covers approval-not-found error detection.
 import { describe, expect, it } from "vitest";
 import { isApprovalNotFoundError, isApprovalStaleError } from "./approval-errors.js";
 

@@ -1,8 +1,3 @@
-/**
- * Normalize npm <=11 entry/array JSON and npm 12 name-keyed JSON.
- * Keep pack consumers on one dependency-contract boundary so a package-manager
- * upgrade cannot silently bypass release, installer, or security checks.
- */
 export function resolveNpmJsonEntries(value: unknown): unknown[] {
   if (Array.isArray(value)) {
     return value;
@@ -25,7 +20,6 @@ export function resolveNpmJsonEntries(value: unknown): unknown[] {
   return [value];
 }
 
-/** npm 12 keeps scalar view results in an array; exact-package reads require one value. */
 export function resolveNpmJsonString(value: unknown): string {
   const entries = resolveNpmJsonEntries(value);
   const entry = entries.length === 1 ? entries[0] : undefined;

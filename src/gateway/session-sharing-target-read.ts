@@ -46,7 +46,6 @@ export function isSameSessionSharingTarget(
   );
 }
 
-/** Read one session's committed sharing facts by key; never waits for the projected roster. */
 export function prepareSessionSharingRead(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -77,7 +76,6 @@ export const readProjectedSessionMutationTarget = (
     return { status: state.status === "pending" ? "pending" : "unavailable" };
   }
   const readSource = projection.readSource({ ...query, storePath: state.target.storePath });
-  // Legacy selectors and filesystem aliases retain the native candidate-selection contract.
   if (!readSource || readSource.path !== state.target.storePath) {
     return { status: "unavailable" };
   }
@@ -133,7 +131,6 @@ export function readSessionMutationTarget(params: {
     const projected =
       projection &&
       readProjectedSessionMutationTarget(params.targetRef, params.cfg, projection, admission);
-    // Prepared callers retain logical locators; resident rows expose physical store paths.
     if (
       projected?.status === "ready" &&
       (!params.expectedTarget || projected.target.storePath === params.expectedTarget.storePath)

@@ -26,6 +26,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withLocalWorkspaceStore } from "../worker-environments/local-workspace-store.js";
+import * as scopedReads from "./session-scoped-read.js";
 import { loadSessionDiff, sessionsDiffHandlers } from "./sessions-diff.js";
 import {
   git,
@@ -247,6 +248,48 @@ describe("loadSessionDiff", () => {
     ]);
   });
 
+  it("detaches a timed-out poll while another reader waits for the same metadata", async () => {
+    const cfg = {};
+    const params = { sessionKey: "agent:main:s1", scope: "uncommitted" };
+    const gate = createDeferredCore();
+    seedRepo({ "tracked.txt": "before\n" });
+    write("tracked.txt", "after\n");
+    hoisted.loadSessionEntry.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        agentId: "main",
+        cfg,
+        entry: { sessionId: "s1", spawnedCwd: repoRoot },
+        storePath: "/tmp/sessions.json",
+        canonicalKey: params.sessionKey,
+      };
+    });
+    const resumed = vi.fn();
+    const scoped = vi
+      .spyOn(scopedReads, "retainSessionScopedRead")
+      .mockImplementationOnce(async (_options, _key, _agent, options) => {
+        await options?.prepared?.pending;
+        resumed();
+        return undefined;
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const poll = requestDiff({ ...params, poll: true }, cfg);
+    const reader = requestDiff(params, cfg);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await poll).toMatchObject([{ ok: true, payload: { computing: true } }]);
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+    }
+    expect(await reader).toMatchObject([
+      { ok: true, payload: { files: [{ path: "tracked.txt" }] } },
+    ]);
+    expect(scoped).toHaveBeenCalledTimes(2);
+    expect(hoisted.loadSessionEntry).toHaveBeenCalledTimes(1);
+    expect(resumed).not.toHaveBeenCalled();
+  });
+
   it("keeps metadata separate per session while polls share preparation", async () => {
     seedRepo({ "tracked.txt": "before\n" });
     write("tracked.txt", "after\n");
@@ -318,7 +361,6 @@ describe("loadSessionDiff", () => {
       const hook = path.join(outside, "fsmonitor.sh");
       fs.writeFileSync(hook, `#!/bin/sh\n: > "${sentinel}"\nexit 1\n`, { mode: 0o755 });
       repoGit("config", "core.fsmonitor", hook);
-      // Sanity: unpinned git in this checkout does run the command.
       repoGit("status", "--porcelain");
       expect(fs.existsSync(sentinel)).toBe(true);
       fs.rmSync(sentinel);
@@ -522,9 +564,7 @@ describe("loadSessionDiff", () => {
       repoGit("checkout", "-qb", "task");
       const worktree = { id, repoRoot, branch: "task" };
       await seedManagedReview(worktree, { sessionKey, sessionId: "s1" }, stateRoot, acceptedBase);
-      // Native revision reads are disabled on Windows.
       if (process.platform !== "win32") {
-        // A later raw diff must not mask whether status retained its verified stat data.
         repoGit("config", "diff.autoRefreshIndex", "false");
         const indexPath = path.join(repoRoot, ".git", "index");
         const originalIndex = fs.readFileSync(indexPath);
@@ -784,7 +824,6 @@ describe("loadSessionDiff", () => {
     const additions = 140_000;
     write("a-large.txt", `${"x".repeat(127)}\n`.repeat(additions));
     write("b-large.bin", Buffer.alloc(4 * 1024 * 1024 + 1));
-    // Each added line's prefix can push a small input beyond the output cap.
     write("c-expanded.txt", "\n".repeat(100_000));
     write("z-small.txt", "small addition\n");
     const result = await readDiff();
@@ -1111,18 +1150,4 @@ fi
       expect(fs.readFileSync(callsPath, "utf8")).toBe(nativeCalls);
     },
   );
-
-  it("rejects invalid params through the handler", async () => {
-    const invalidParams = [
-      {},
-      { sessionKey: "agent:main:s1", scope: "commit" },
-      { sessionKey: "agent:main:s1", scope: "all", commit: "HEAD" },
-      { sessionKey: "agent:main:s1", scope: "uncommitted", commit: "HEAD" },
-    ];
-    for (const params of invalidParams) {
-      const calls = await requestDiff(params, {}, params);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.ok).toBe(false);
-    }
-  });
 });

@@ -117,7 +117,6 @@ check(
   JSON.stringify(Object.keys(registry).toSorted()) === JSON.stringify([...seen].toSorted()),
   "registry must contain exactly the derived and supplemental owner keys",
 );
-// Keep source-export enumeration separate from supplemental owner order.
 check(
   JSON.stringify(Object.keys(derived)) === JSON.stringify(expectedDerived) &&
     JSON.stringify(Object.keys(registry)) === JSON.stringify(expectedKeys),
@@ -153,7 +152,6 @@ check(
   schemaModulesSource.split("\n").filter(Boolean).length === ownerModules.length,
   "schema-modules.ts may contain only owner-module exports",
 );
-// Keep these compatibility exports outside the source-only schema owner barrel.
 const expectedSchemaExports = [
   "./schema-modules.js:*",
   "./schema/diagnostics.js:validateDiagnosticsCpuProfileParams,validateDiagnosticsHeapProfileParams,validateDiagnosticsHeapSnapshotParams",

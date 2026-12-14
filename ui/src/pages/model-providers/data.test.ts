@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import type {
   ModelAuthStatusProvider,
@@ -492,6 +493,37 @@ it("uses Gateway presentation ahead of auth and usage labels, retaining provider
     providerIcon,
     modelCount: 1,
   });
+});
+
+it("prefers the selected key’s presentation over the first model and first config", () => {
+  const configProviders = [
+    { key: "anthropic", hasApiKey: false, providerName: "First config" },
+    { key: "claude-cli", hasApiKey: true, providerName: "Second config" },
+  ];
+  const models = [
+    model("first", { provider: "claude-cli", providerName: "First model" }),
+    model("second", { provider: "anthropic", providerName: "Second model" }),
+  ];
+  const providerPresentations = {
+    anthropic: { providerName: "Canonical" },
+    "claude-cli": { providerName: "Selected" },
+  };
+  expect(build([], { configProviders, models, providerPresentations })).toMatchObject([
+    { id: "anthropic", configKey: "claude-cli", displayName: "Selected" },
+  ]);
+  expect(build([], { configProviders, models })).toMatchObject([{ displayName: "First model" }]);
+  expect(build([], { configProviders })).toMatchObject([{ displayName: "First config" }]);
+});
+
+it("keeps the auth label when the first model has no presentation", () => {
+  const providerIcon = { source: "asset", url: "/provider-icon/later" } as const;
+  const cards = build([provider("openai", { displayName: "Auth label" })], {
+    models: [model("first"), model("second", { providerName: "Later", providerIcon })],
+    configProviders: [{ key: "openai", hasApiKey: false, providerName: "Config", providerIcon }],
+  });
+  const card = expectDefined(cards[0], "Expected the OpenAI provider card");
+  expect(card.displayName).toBe("Auth label");
+  expect(card.providerIcon).toBeUndefined();
 });
 
 it("lists agents with their own utility model or fallbacks and what they select", () => {

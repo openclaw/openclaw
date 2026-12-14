@@ -485,7 +485,6 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
   await manager.startChannel("native");
   await fixture.reload();
   await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
-  // Only the native command channel restarts, and its new handler runs the retained command.
   expect(starts).toEqual(["plain", "native", "native"]);
   await expect(runRetained()).resolves.toEqual({ text: "ok" });
 });
@@ -817,7 +816,6 @@ it.for([
           }
           const reload = observeSettlement(fixture.reload(acceptedConfig));
           pendingReload = reload.result;
-          // Observe early failure too, so a stale owner cannot deadlock this wait.
           await Promise.race([
             stopEntered.promise,
             pendingReload.then(() => expect(first.stop).toHaveBeenCalledOnce()),
@@ -830,7 +828,6 @@ it.for([
               details: { phase: "drain", committed: false },
             });
           } else {
-            // Acquired capture cleanup has no startup deadline; publication still waits for it.
             expect(reload.state.settled).toBe(false);
           }
           expectPendingCleanup();
@@ -840,7 +837,6 @@ it.for([
             expect(await manualStop).toMatchObject({
               details: { sessionId: oldCapture.session.sessionId },
             });
-            // A competing manual stop must settle before a new reload can own capture cleanup.
             result = await fixture.reload(acceptedConfig);
           } else {
             result = await pendingReload;
@@ -856,8 +852,6 @@ it.for([
           expect(first.captures).toHaveLength(1);
           expect(sibling.watches).toHaveLength(1);
           expect(sibling.unwatch).not.toHaveBeenCalled();
-          // A new operator request can publish only after this same provider
-          // confirms that the previously refused capture cleanup completed.
           first.stop.mockImplementation(async ({ sessionId }) => ({ ok: true, sessionId }));
           result = await fixture.reload(acceptedConfig);
         }
@@ -869,7 +863,6 @@ it.for([
             cause: failure,
           });
         }
-        // Quiescence must not prevent the real PluginInstance's watcher cleanup.
         expect(first.unwatch).toHaveBeenCalledOnce();
         expect(first.unwatch.mock.invocationCallOrder[0]).toBeLessThan(
           fixture.firstStop.mock.invocationCallOrder[0]!,
@@ -924,7 +917,6 @@ it.for([
         vi.useRealTimers();
         await manualStop;
         await pendingReload;
-        // afterEach closes registry/SQLite even when a stale handle rejects stop.
         await sidecars.stop().catch(() => {});
       }
     });

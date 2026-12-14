@@ -60,4 +60,18 @@ describe("model setup prepare options", () => {
       expect(findPreparedModelCandidate(result, id)).toBeUndefined();
     },
   );
+
+  it.each(["openai/gpt-5.5", "llama-cpp/muse"])(
+    "keeps setup for the managed llama.cpp install (default %s)",
+    (configured) => {
+      const result = detection(
+        [
+          candidate("existing-model", configured, true),
+          candidate("provider-auto:llama-cpp", "llama-cpp/muse", true),
+        ],
+        [{ id: "llama-cpp", brandId: "llama-cpp", label: "Managed local server" }],
+      );
+      expect(listModelSetupPrepareOptions(result).map(({ id }) => id)).toEqual(["llama-cpp"]);
+    },
+  );
 });

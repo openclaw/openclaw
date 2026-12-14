@@ -1,6 +1,3 @@
-/**
- * Shared local container-engine process execution and backend selection.
- */
 import { createAbortError } from "../../infra/abort-signal.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
@@ -24,7 +21,6 @@ export type SandboxContainerEngine = {
   command: "docker" | "podman";
   displayName: "Docker" | "Podman";
   globalArgs?: readonly string[];
-  /** A captured transport must not follow later ambient Docker context changes. */
   baseEnv?: NodeJS.ProcessEnv;
   stateGuard?: WorkspaceStateGuard;
 };
@@ -50,8 +46,6 @@ export type ExecDockerRawResult = SandboxBackendCommandResult;
 
 export function buildSandboxContainerEngineArgv(engine: SandboxContainerEngine, args: string[]) {
   const argv = [engine.command, ...(engine.globalArgs ?? []), ...args];
-  // Explicit native mode identifies a bound local Podman target; discovery and remote
-  // clients do not launch container processes on this host.
   if (
     engine.id !== "podman" ||
     engine.globalArgs?.[0] !== "--remote=false" ||
@@ -65,11 +59,8 @@ export function buildSandboxContainerEngineArgv(engine: SandboxContainerEngine, 
       return argv;
     }
   } catch {
-    // Ordinary CLI hosts and services without delegation keep native placement.
     return argv;
   }
-  // Podman's reused conmon scopes cannot migrate across delegated service trees.
-  // Scope mode execs in place, preserving supervision, streams, and literal argv.
   return [
     "systemd-run",
     "--user",
@@ -152,7 +143,6 @@ export async function execContainerRaw(
         message,
       )
     ) {
-      // Podman owns init resolution, including helpers outside PATH and inside Podman Machine.
       message +=
         "\nInstall catatonit on the Podman engine host, or repair its configured init_path/helper_binaries_dir in containers.conf, then retry. The init executable must be available to the engine, not only inside the sandbox image. Keep --init and sandboxing enabled so orphaned processes are reaped.";
     }
@@ -182,9 +172,7 @@ export async function execContainer(
         engine,
         assertCurrent: opts?.assertCurrent,
       });
-    } catch {
-      // Cleanup is best effort; the single retry decides whether provisioning can proceed.
-    }
+    } catch {}
     opts?.assertCurrent?.();
     try {
       result = await execContainerRaw(engine, args, opts);

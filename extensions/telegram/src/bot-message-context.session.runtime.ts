@@ -8,7 +8,6 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 
-/** Session-store operations the Telegram message context reads; the host builder is added per processor. */
 export const telegramSessionStoreRuntime = {
   readAmbientTranscriptWatermarkAsync,
   readSessionUpdatedAtAsync,

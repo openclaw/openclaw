@@ -50,8 +50,6 @@ type DetectLegacyStateParams = Parameters<typeof detectLegacyStateMigrationsWith
 type RunLegacyStateParams = Parameters<typeof runLegacyStateMigrationsWithSurfaces>[0];
 type AutoMigrateLegacyStateParams = Parameters<typeof autoMigrateLegacyStateWithSurfaces>[0];
 
-// This broad core suite intentionally exercises migration mechanics without plugin-owned keys.
-// Package-shaped coverage owns configured plugin resolution and setup-sidecar loading.
 function detectLegacyStateMigrations(
   params: Omit<DetectLegacyStateParams, "legacySessionSurfaces">,
 ) {
@@ -472,8 +470,6 @@ describe("doctor legacy state migrations", () => {
       const migrated = (await store.entries()).find(({ key }) => key === "legacy-new");
       expect(migrated?.createdAt).toBe(2_000);
 
-      // The next live write must evict the oldest logical entry (the migrated
-      // legacy row), never the fresher pre-existing row.
       await store.register("after", { body: "after" });
       expect(await store.lookup("current")).toStrictEqual({ body: "current" });
       expect(await store.lookup("after")).toStrictEqual({ body: "after" });
@@ -580,8 +576,6 @@ describe("doctor legacy state migrations", () => {
   });
 
   it("never imports default exec approvals into a custom state dir", async () => {
-    // Regression: every custom state root is an independent trust scope.
-    // Even direct doctor repair must not copy or archive default approvals.
     const fixture = seedExecApprovals(true);
     const { root, stateDir, targetPath } = fixture;
 

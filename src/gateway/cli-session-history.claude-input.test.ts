@@ -119,7 +119,6 @@ it("omits only the Stop-hook-rejected reply from native history and fallback con
     expect(await readMessages()).toMatchObject(expected);
     const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
     expect(seed?.recentTurns).toMatchObject(expected);
-    // A fork checkpoint before the summary cannot use a later rejection as evidence.
     expect(await readMessages({ throughCheckpointId: "feedback" })).toMatchObject(
       nativeRows(...prefix, "draft-1", "draft-2"),
     );
@@ -152,7 +151,6 @@ it.each(["end_turn", "pause_turn"])(
 
 it("omits rejected and preserves accepted native replies beyond the Stop-hook lookahead budget", () =>
   withClaudeProjectsDir(async ({ filePath, readMessages }) => {
-    // Each block has tiny visible text, but their full UTF-8 JSON exceeds the budget.
     const diagnostic = "界".repeat(180 * 1024);
     await writeRows(filePath, [
       { ...reply("large-1", "large", null), diagnostic },
@@ -169,7 +167,6 @@ it("omits rejected and preserves accepted native replies beyond the Stop-hook lo
       blocks("accepted-1"),
       blocks("accepted-2"),
     ]);
-    // A fork before the feedback must still see the same oversized reply as accepted.
     expect(await readMessages({ throughCheckpointId: "large-tail" })).toMatchObject(
       nativeRows("large-1", "large-2", "large-tail"),
     );
