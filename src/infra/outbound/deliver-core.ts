@@ -391,7 +391,15 @@ export async function deliverOutboundPayloadsCore(
         (result) => result.receipt && result.messageId === unreportedAggregate!.messageId,
       );
       if (settledAggregate && observeDeliveryResult(settledAggregate)) {
-        await params.onDeliveryResult?.(settledAggregate);
+        try {
+          await params.onDeliveryResult?.(settledAggregate);
+        } catch (callbackError) {
+          log.warn("Outbound delivery-result observer failed after platform send.", {
+            channel,
+            to,
+            error: formatErrorMessage(callbackError),
+          });
+        }
       }
     }
     return failed;
