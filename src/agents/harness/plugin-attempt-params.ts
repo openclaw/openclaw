@@ -14,6 +14,7 @@ import {
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
+import type { AgentHarnessNativePermissions } from "./execution-environment.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
 import type { AgentHarnessImplementation } from "./types.js";
 
@@ -22,7 +23,7 @@ export async function preparePluginHarnessParams<
 >(
   params: T,
   harness: AgentHarnessImplementation,
-  nativePermissionsConsented: boolean,
+  nativePermissions: AgentHarnessNativePermissions,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
@@ -66,9 +67,12 @@ export async function preparePluginHarnessParams<
     pluginHarnessToolPolicyRestricted: policies.toolPolicyRestricted,
     pluginHarnessToolPolicyScope: hasRuntimePluginToolGrant ? "turn" : policies.toolPolicyScope,
   };
-  const effectiveParams = nativePermissionsConsented
-    ? { ...policyParams, permissionMode: "full" as const }
+  const restrictedParams = nativePermissions.consented
+    ? policyParams
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
+  const effectiveParams = nativePermissions.fullAccess
+    ? { ...restrictedParams, permissionMode: "full" as const }
+    : restrictedParams;
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
   setInputAttachmentReadAllowed(
     isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&

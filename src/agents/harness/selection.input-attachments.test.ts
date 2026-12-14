@@ -143,7 +143,7 @@ it.each(["consent", "binding"])("keeps public guidance after native %s changes",
     });
   const message =
     kind === "consent"
-      ? "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying."
+      ? "This chat's permissions changed before dispatch. Review them, then retry."
       : "Native session runtime changed before dispatch. Reattach the original native session before retrying.";
   const runtime =
     kind === "binding"

@@ -1469,11 +1469,24 @@ describe("runAcpHarnessAttempt contained turns", () => {
       ],
     },
   };
+  // Antigravity 1.5.25 shape: the exact tool name plus a display title.
   const openclawRequest = {
     ...nativeRequest,
     raw: {
       ...nativeRequest.raw,
-      toolCall: { toolCallId: "tool-2", title: "mcp_openclaw_message" },
+      toolCall: {
+        toolCallId: "tool-2",
+        name: "mcp_openclaw_message",
+        title: "Run mcp_openclaw_message",
+        kind: "other",
+      },
+    },
+  };
+  const nativeLookalikeRequest = {
+    ...nativeRequest,
+    raw: {
+      ...nativeRequest.raw,
+      toolCall: { toolCallId: "tool-3", name: "run_command", title: "mcp_openclaw_message" },
     },
   };
 
@@ -1525,7 +1538,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
       }) => {
-        for (const request of [nativeRequest, openclawRequest]) {
+        for (const request of [nativeRequest, openclawRequest, nativeLookalikeRequest]) {
           decisions.push(
             await params.turn.onPermissionRequest(request, {
               signal: new AbortController().signal,
@@ -1554,6 +1567,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     expect(decisions).toEqual([
       { outcome: "selected", optionId: "reject" },
       { outcome: "allow_once" },
+      { outcome: "selected", optionId: "reject" },
     ]);
     expect(requestApproval).not.toHaveBeenCalled();
   });

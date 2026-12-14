@@ -73,7 +73,8 @@ type McpServers = Extract<AcpRuntimeOptions["mcpServers"], unknown[]>;
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 
 const log = createSubsystemLogger("acpx");
-const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
+// Antigravity titles its MCP calls "Run mcp_openclaw_<tool>".
+const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_", "Run mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
 const ACP_FINAL_USAGE_TIMEOUT_MS = 1_000;
@@ -645,7 +646,14 @@ export async function runAcpHarnessAttempt(params: {
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       replaySafe = false;
-      if (openclawToolTitles.has(request.raw.toolCall.title ?? "")) {
+      // Prefer the exact tool name when the agent sends one: a native command's
+      // title is its command line and must not pass as an OpenClaw tool.
+      const toolName = asOptionalRecord(request.raw.toolCall)?.name;
+      if (
+        openclawToolTitles.has(
+          typeof toolName === "string" ? toolName : (request.raw.toolCall.title ?? ""),
+        )
+      ) {
         return { outcome: "allow_once" };
       }
       if (contained) {

@@ -18,7 +18,7 @@ const harness: AgentHarness = {
 };
 const sandbox = { mode: "all" as const };
 const check = (params: Parameters<typeof assertAgentHarnessExecutionEnvironment>[1]) =>
-  expect(assertAgentHarnessExecutionEnvironment(harness, params));
+  expect(assertAgentHarnessExecutionEnvironment(harness, params).then((r) => r.consented));
 
 async function createSession(
   sessionId: string,
@@ -101,5 +101,28 @@ it("applies remembered consent to a scheduled owner run with no tool cap", async
       await check({ ...scheduled, ...overrides }).resolves.toBe(false);
     }
     await check({ ...params, permissionMode: undefined }).resolves.toBe(false);
+  });
+});
+
+it("treats an owner's chat with no permission mode as Full access without native consent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const { params } = await createSession(
+      "owner-default",
+      {},
+      { sandboxMode: undefined, permissionMode: undefined },
+    );
+    const owner = { ...params, permissionMode: undefined, senderIsOwner: true };
+    const access = (overrides: Partial<typeof owner> = {}) =>
+      assertAgentHarnessExecutionEnvironment(harness, { ...owner, ...overrides });
+    await expect(access()).resolves.toEqual({ consented: false, fullAccess: true });
+    await expect(access({ senderIsOwner: false })).resolves.toEqual({
+      consented: false,
+      fullAccess: false,
+    });
+    await expect(access({ disableTools: true })).resolves.toEqual({
+      consented: false,
+      fullAccess: false,
+    });
   });
 });
