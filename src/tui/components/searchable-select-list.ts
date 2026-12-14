@@ -25,9 +25,7 @@ export interface SearchableSelectListTheme extends SelectListTheme {
 
 export interface SearchableSelectItem extends SelectItem {
   searchText?: string;
-  /** Listed only while searching or after the user chooses an expander row. */
   collapsed?: boolean;
-  /** Choosing this row reveals the collapsed rows in place instead of selecting it. */
   expandsCollapsed?: boolean;
 }
 
@@ -52,7 +50,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
   private static readonly DESCRIPTION_LAYOUT_MIN_WIDTH = 40;
   private static readonly DESCRIPTION_MIN_WIDTH = 12;
   private static readonly DESCRIPTION_SPACING_WIDTH = 2;
-  // Keep a small right margin so we don't risk wrapping due to styling/terminal quirks.
   private static readonly RIGHT_MARGIN_WIDTH = 2;
 
   constructor(
@@ -67,7 +64,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
   }
 
   setItems(items: SearchableSelectItem[], emptyMessage = "No matches", fallbackValue?: string) {
-    // Invalidation can clear the rows before a replacement catalog arrives.
     const selectedValue = this.filteredItems[this.selectedIndex]?.value ?? this.retainedSelection;
     this.items = items;
     this.emptyMessage = sanitizeRenderableLine(emptyMessage);
@@ -93,7 +89,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
     this.selectedIndex = 0;
   }
 
-  // Rank exact label matches before description matches, then fuzzy matches.
   private smartFilter(query: string): SearchableSelectItem[] {
     const q = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
     type ScoredItem = { item: SearchableSelectItem; tier: number; score: number };
@@ -101,7 +96,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
     const scoredItems: ScoredItem[] = [];
     const fuzzyCandidates: FuzzyCandidate[] = [];
 
-    // Defer search projection until it is needed; setItems retires the old projection.
     this.preparedItems ??= this.items.map((item) => {
       const label = stripAnsi(this.getItemLabel(item));
       const description = stripAnsi(item.description ?? "");
@@ -191,7 +185,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       return lines;
     }
 
-    // One query owns these patterns; a render keeps its snapshot through theme callbacks.
     const patterns = (this.highlightPatterns ??= uniqueStrings(
       query
         .split(/\s+/)
@@ -236,7 +229,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
         if (descriptionWidth >= SearchableSelectList.DESCRIPTION_MIN_WIDTH) {
           const spacing = " ".repeat(spacingWidth);
           const truncatedDesc = truncateToWidth(description, descriptionWidth, "");
-          // Highlight before styling so match boundaries cannot split ANSI sequences.
           const highlightedDesc = this.highlightMatch(truncatedDesc, patterns);
           const descText = isSelected ? highlightedDesc : this.theme.description(highlightedDesc);
           const line = `${prefix}${valueText}${spacing}${descText}`;
@@ -280,7 +272,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
     if (matchesKey(keyData, "enter")) {
       const item = this.filteredItems[this.selectedIndex];
       if (item?.expandsCollapsed) {
-        // The expander's slot becomes the first revealed row; callers order rows to match.
         const index = this.selectedIndex;
         this.expanded = true;
         this.updateFilter();
@@ -294,7 +285,6 @@ export class SearchableSelectList extends SelectListInput implements Component, 
     }
 
     if (this.updateInput(keyData)) {
-      // Only current-query patterns are reusable; retaining older edits grows without bound.
       this.highlightPatterns = undefined;
       this.updateFilter();
     }

@@ -48,6 +48,10 @@ async function historyFixture(
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";
+  if (options.rename) {
+    const old = "folder/second renamed.txt";
+    input += `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1699999998 +0000\ndata 7\nhistory\nM 100644 inline ${old}\ndata 9\nold file\n\ncommit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1699999999 +0000\ndata 7\nhistory\nD ${old}\n\n`;
+  }
   let content = "";
   for (let index = 0; index < versions; index++) {
     content = `${append ? content : ""}history line ${index}\n`;
@@ -128,7 +132,6 @@ async function historyFixture(
     "-am",
     "origin advanced",
   ]);
-  // Keep the oracle at the reader's revision while origin advertises a newer main.
   const oracle = path.join(root, "oracle");
   git(origin, ["worktree", "add", "--detach", oracle, seedHead]);
   let sequence = 0;
@@ -248,7 +251,6 @@ it.skipIf(process.platform === "win32")(
         const wanted = await requests();
         expect(new Set(wanted).size).toBe(wanted.length);
       }
-      // A failed explicit batch must not fall through to per-object lazy fetches.
       const bin = path.join(root, "failed-batch");
       await fs.mkdir(bin);
       const fetchLog = path.join(root, "failed-fetch.log");
@@ -324,7 +326,6 @@ it.skipIf(process.platform === "win32")(
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toBe(git(origin, args));
       }
-      // A closure beyond the discovery budget is still usable when already local.
       const hydrated = await reader();
       const objects = git(hydrated.base, [
         "rev-list",
@@ -373,7 +374,15 @@ it.skipIf(process.platform === "win32")(
         if (mode === "follow") {
           prefix.push("-c", "log.follow=true");
         }
-        const args = [...prefix, "blame", "HEAD", "--", relative ? path.basename(file) : file];
+        const args = [
+          ...prefix,
+          "blame",
+          "-L",
+          "1,4",
+          "HEAD",
+          "--",
+          relative ? path.basename(file) : file,
+        ];
         const result = await invoke(
           args,
           relative ? path.join(linked, "folder") : linked,

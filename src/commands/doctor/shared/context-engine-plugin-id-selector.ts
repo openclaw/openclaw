@@ -18,12 +18,6 @@ type SelectorFinding =
   | { kind: "replace"; selector: string; pluginId: string; engineId: string }
   | { kind: "choose"; message: string };
 
-/**
- * Before declared engine ownership, installing a context-engine plugin stored its plugin ID
- * as the selector. Such a selector never resolves when the plugin registers a different
- * engine ID, so turns silently fall back to legacy. Only the plugin's single declared,
- * eligible engine replaces it; ambiguous or unauthorized owners stay unchanged.
- */
 export function findContextEnginePluginIdSelector(
   cfg: OpenClawConfig,
   plugins: readonly PluginManifestRecord[],
@@ -34,7 +28,6 @@ export function findContextEnginePluginIdSelector(
     !selector ||
     selector.toLowerCase() === "none" ||
     selector === defaultSlotIdForKey("contextEngine") ||
-    // A declared engine ID is already a valid selector, whatever its owner is named.
     plugins.some((plugin) => plugin.contextEngineIds?.includes(selector))
   ) {
     return undefined;
@@ -69,10 +62,6 @@ export function findContextEnginePluginIdSelector(
   return { kind: "replace", selector, pluginId: owner.id, engineId };
 }
 
-/**
- * The resolver lets an explicit equal-ID selection bypass enablement and the allowlist.
- * Doctor did not receive that selection, so it never widens activation on its own.
- */
 function isIndependentlyApproved(cfg: OpenClawConfig, pluginId: string): boolean {
   const policy = normalizePluginsConfig(cfg.plugins);
   const key = normalizePluginPolicyId(normalizePluginId(pluginId));
@@ -102,13 +91,11 @@ function loadSelectorFinding(
     workspaceDir: agentId ? resolveAgentWorkspaceDir(cfg, agentId) : undefined,
     env: env ?? process.env,
   }).manifestRegistry;
-  // Incomplete discovery cannot prove which plugin declares the selected ID.
   return hasIncompletePluginDiscovery(registry.diagnostics)
     ? undefined
     : findContextEnginePluginIdSelector(cfg, registry.plugins);
 }
 
-/** Doctor repair: replace a legacy plugin-ID context-engine selector with its declared engine. */
 export function maybeRepairContextEnginePluginIdSelector(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -130,7 +117,6 @@ export function maybeRepairContextEnginePluginIdSelector(
   };
 }
 
-/** Doctor preview: describe the selector repair without changing config. */
 export function collectContextEnginePluginIdSelectorWarnings(params: {
   cfg: OpenClawConfig;
   doctorFixCommand: string;

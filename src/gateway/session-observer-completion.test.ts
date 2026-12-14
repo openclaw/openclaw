@@ -270,6 +270,7 @@ it("reports a redacted, collapsed, bounded prefix of the last of two rejected re
     prepareModel: vi.fn(async () => ({ ...preparedModel(), config: {} })),
     completeModel,
     isCurrent: () => true,
+    readEntry: async () => undefined,
   });
   const error = await request(observerState(), []).catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(Error);
@@ -294,6 +295,12 @@ it("publishes a digest from a utility model that answers after 15s", async () =>
 
   await advance(12_000);
   expect(completeModel).toHaveBeenCalledOnce();
+  expect(completeModel.mock.calls[0]?.[0]).toMatchObject({
+    purpose: "session-observer",
+    answerTokenBudget: 300,
+    streamParams: { temperature: 0.2 },
+    streamParamsMode: "preferred",
+  });
   await advance(15_000);
 
   expect(completeModel.mock.calls[0]?.[0].abortSignal?.aborted).toBe(false);
@@ -326,6 +333,7 @@ it("gives the last utility fallback its own model budget after slow preparation"
     }),
     completeModel,
     isCurrent: () => true,
+    readEntry: async () => undefined,
   });
   const settled = request(observerState(), []).catch((error: unknown) => error);
   await advance(2_000 + 30_000 + 29_000);
@@ -375,6 +383,7 @@ it("uses a healthy configured fallback when the primary returns invalid observer
     }),
     completeModel: (params) => runUtilityCompletion(params, complete),
     isCurrent: () => true,
+    readEntry: async () => undefined,
   });
   const result = await request(observerState({ utilityModelRef: "fixture/primary" }), []).catch(
     (error: unknown) => error,

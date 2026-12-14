@@ -1,4 +1,3 @@
-// Synthetic benchmark observation only; never loaded by the normal Gateway.
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";
@@ -10,7 +9,6 @@ if (isMainThread) {
       if (!url.endsWith("/session-transcript-worker-readers.ts")) {
         return loaded;
       }
-      // Read TypeScript directly: another loader may already have transformed its text.
       let source = readFileSync(new URL(url), "utf8");
       const replacements = [
         [

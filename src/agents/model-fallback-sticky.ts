@@ -21,9 +21,6 @@ type StickyEntry = {
   lastUsedAtMs: number;
 };
 
-// Process-global so duplicated module instances (bundle chunks, per-file test registries)
-// share one store. Restart costs at most one cold cache; idle expiry and the cap bound
-// primary deferral.
 const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
   Symbol.for("openclaw.stickyRateLimitFallbacks"),
   "close-and-restart",
@@ -38,8 +35,6 @@ export function takeStickyRateLimitFallback(
     return undefined;
   }
   const entry = stickyFallbacks.get(sessionId);
-  // Taking clears the preference unless a qualifying winner re-records it.
-  // An aborted sticky run drops stickiness; its next turn tries the primary.
   stickyFallbacks.delete(sessionId);
   const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
   const requestedKey = requested ? modelKey(requested.provider, requested.model) : undefined;
@@ -77,7 +72,6 @@ export function takeStickyRateLimitFallback(
   }
   return {
     candidates: orderedCandidates,
-    /** Seeds the run's attempts: a skipped selected model keeps the fallback reason visible. */
     attempts: skippedAttempt ? [skippedAttempt] : [],
     record(winner: ModelCandidate, attempts: readonly FallbackAttempt[]) {
       const winnerKey = modelKey(winner.provider, winner.model);

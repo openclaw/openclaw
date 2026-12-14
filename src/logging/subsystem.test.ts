@@ -66,7 +66,6 @@ function installConsoleMethodSpy(method: "log" | "warn" | "error") {
 beforeAll(() => logPathTracker.setup());
 
 afterEach(async () => {
-  // Settle owned file writes before resetting logging state or removing the suite directory.
   await flushLogger();
   setConsoleSubsystemFilter(null);
   setLoggerOverride(null);
@@ -472,7 +471,6 @@ describe("createSubsystemLogger().isEnabled", () => {
   it("redacts structured fields before the console tail length cap clips them", () => {
     const warn = consoleLogging();
     createSubsystemLogger("gateway").warn("provider retry", {
-      // Sized so an unredacted tail would be cut in the middle of the value below.
       padding: "x".repeat(2040),
       apiToken: "opaque-value-no-pattern-match",
     });
@@ -500,7 +498,6 @@ describe("createSubsystemLogger().isEnabled", () => {
     createSubsystemLogger("session-catalog").warn("slow list", {
       circular,
       big: 10n,
-      // Dropped by the shared redactor, matching the file sink and the json style.
       handler: () => undefined,
     });
     expectText(

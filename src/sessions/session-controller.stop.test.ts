@@ -155,7 +155,7 @@ it.each(["cancelled", "producer failure", "cleanup failure", "writer failure"] a
     if (scenario === "writer failure") {
       trackSessionControllerSourceWork(input, retained.promise);
     }
-    const reason = createAgentRunDirectAbortError();
+    const reason = createAgentRunDirectAbortError("rpc");
     const producerError = new Error("synthetic provider failure");
     const cleanupError = new Error("synthetic retained work failure");
     const { release: finish, execution } = await f.start(input, true, (signal) => {

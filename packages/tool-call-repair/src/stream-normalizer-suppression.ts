@@ -238,8 +238,6 @@ function consumeJsonSuppressor(
     return { complete: true, suffix: rest.slice(end) };
   }
   if (closings.some((marker) => marker.startsWith(rest))) {
-    // Keep bounded leading whitespace with a split optional closer. If the next
-    // chunk disproves the closer, it remains part of the visible suffix.
     suppressor.carry = suppressor.requiredClosing
       ? rest
       : text.slice(-Math.max(...closings.map((marker) => marker.length)));

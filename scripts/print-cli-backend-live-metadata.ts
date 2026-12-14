@@ -1,4 +1,3 @@
-// Print Cli Backend Live Metadata script supports OpenClaw repository automation.
 import { pathToFileURL } from "node:url";
 import { resolveCliBackendConfig, resolveCliBackendLiveTest } from "../src/agents/cli-backends.js";
 import { resolvePluginSetupRegistry } from "../src/plugins/setup-registry.js";
@@ -71,8 +70,6 @@ export async function resolveCliBackendDockerPackages(
   requestedProviders: readonly string[] = [],
   requestedModels: readonly string[] = [],
 ) {
-  // Only explicit model refs contribute providers; modern/small/all keep the
-  // provider filter intact, including its unrestricted default.
   const requested = new Set(
     [
       ...requestedProviders,

@@ -1,7 +1,3 @@
-/**
- * Regression coverage for workspace template directory discovery.
- * Verifies packaged and fallback documentation template search paths.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

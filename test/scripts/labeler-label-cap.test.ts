@@ -173,7 +173,6 @@ it.each<[number, typeof executeSizeLabel, string]>([
 });
 
 it("every label-adding site routes through addLabelsWithinCap", () => {
-  // The helper owns the 100-label cap; a new raw call would restore the red check from PR #137506.
   const rawCalls = Object.values(workflow.jobs)
     .flatMap((job) => job.steps)
     .flatMap((step) => (step.with?.script ?? "").split("\n"))

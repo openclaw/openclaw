@@ -128,7 +128,6 @@ it("uses its owner's tools instead of a stale automatic tool snapshot", () => {
   job.scheduledToolPolicy = { version: 1, mode: "trusted" };
   expect(resolveCronRunToolsAllow(job)).toEqual(["read"]);
 
-  // Older builds saved this snapshot without `message`; the run gets `*`.
   Object.assign(job.payload, { toolsAllowIsDefault: true });
   expect(resolveCronRunToolsAllow(job)).toEqual(["*"]);
 });

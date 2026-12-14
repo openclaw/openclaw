@@ -72,7 +72,6 @@ describe("createCacheTrace", () => {
       systemDigest: expect.any(String),
     });
   });
-  // Credential formats and media shapes are covered by logging/redact.test.ts and payload-redaction.test.ts.
   it.each(["prompt", "note", "error"] as const)("redacts %s before writing", (field) => {
     const { lines, event, trace } = memoryTrace();
     trace?.recordStage("stream:context", { [field]: "safe " + secret });

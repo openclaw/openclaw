@@ -1,94 +1,3 @@
-// Team-shaped stress: prepare team-shape-fixture.ts --sessions 10000 --runs 8000
-// --settled-runs, then run this script against the built Gateway with:
-// --state-dir <fixture> --scenario memory-soak --clients 65 --runs 4 --plugins 40
-// --stress-tools --row-mode sidebar --limit 200 --list-filter-churn
-// --list-interval-ms 10000 --poll-seed team-stress --duration-ms 600000
-// --soak-rounds 40 --warmup-ms 60000 --round-interval-ms 15000 --chunks 200
-// --chunk-interval-ms 50 --retained-profile-ms 0 --diagnostics.
-// Trace allocations in a separate pass with matching fixture treatment on both sides:
-// either fresh fixtures or consistently warmed post-timing state.
-// wholeSoakCpu includes idle gaps; listFilterCounts proves measured search coverage.
-// Team fanout checks use continuous foreground receipts and committed injection IDs;
-// timed event counts can split unrelated background broadcasts at window boundaries.
-// --stress-worktree-fanout instead uses prepared fixture worktrees and retains reconnect/filter churn.
-// Worker-churn load (isolated built Gateway; run baseline/candidate on fresh identical fixtures):
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-fixture.ts --state-dir .local/worker-base \
-//   --sessions 10000 --runs 6000 --settled-runs --projects 36 --transcript-mib 16 --port 41723
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-broadcast-measure.ts \
-//   --state-dir .local/worker-base --entry dist/entry.js --port 41723 --mock-port 41724 \
-//   --scenario memory-soak --runs 36 --clients 64 --plugins 40 --duration-ms 600000 \
-//   --warmup-ms 10000 --round-interval-ms 15000 --list-interval-ms 5000 --poll-seed worker-churn --mixed-rpc \
-//   --row-mode sidebar --stress-tools --stress-worktree-fanout --list-filter-churn \
-//   --diagnostics --retained-profile-ms 0 --reset-every-rounds 0
-// Keep timing/GC acceptance untraced. Repeat separately with --allocations or
-// --workload-cpu-profile for allocation rate or Worker-constructor CPU attribution.
-// --worker-creation-counts writes operation-labeled constructor timing in a separate count pass.
-// For cold restores, prepare with worker-cold-fixture.ts and add --cold-history.
-// Each cold session is read once before cycling back to already-restored transcripts.
-// Fixed-work comparison: omit --poll-seed and use --soak-rounds 16,
-// --round-interval-ms 37500 and --list-interval-ms 600000 (256 requests per RPC method).
-// Setup can restore cold histories; report setup-inclusive worker/CPU totals too.
-// --cold-idle-ms 310000 adds a quiet tail after the measured soak, then reads the
-// last cold-summary key reserved from load. Use 257 cold keys for 256 load reads.
-// The tail records worker lifetimes/heaps and the real history response separately
-// from timing gates. Background usage refresh can warm the reserved key; this is
-// a functional history-read check, not guaranteed cold-restoration proof.
-
-// Stream custom syntax with --answer-chunk $'```json\n{"ok":true}\n```\nprose\n'.
-// Add --final-answer-phase to exercise the visible projection during each delta.
-// Add --list-filter-churn to --scenario memory-soak --mixed-rpc to rotate sidebar/search filters.
-// --operator-access-policy --operator-access-policies 40 enables one identified operator
-// and 40 policy plugins (one applicable retained grant). Combine memory-soak with
-// --stress-tools --stress-subagents for native child authority. A separate counting
-// pass can use --gateway-preload scripts/perf/plugin-access-authority-census.mjs.
-// --auth-availability-storm requires the matching fixture flag; alternate primary HTTP 429/success
-// through a real shared auth profile. Tool continuations stay successful. Writes mock counts even on failure.
-// --gateway-preload <file> imports benchmark instrumentation after tsx for source or dist entries;
-// result.json records its resolved path and SHA-256. Use the same instrumentation on both arms.
-// --chat-active-after-tool with --chat-active-hold-ms waits for the first text delta
-// after a committed tool result before sending queued/steering inputs. Requires --runs 1;
-// the stream continues during admission and holds completion for the requested interval.
-// --scenario chat.send --runs 20 --heap-snapshot captures active-<round>.heapsnapshot
-// after all primary requests arrive and any pre-release steering hold finishes,
-// before releasing their mock responses. Heap capture is diagnostic, not timing evidence.
-// Heap captures use a 131072-character string limit; match the analyzer's --string-limit.
-// --turn-start-phases also retains at most 100,000 raw reservation/worker observations
-// in turn-start-timeline.json. Observed clocks precede batched IPC; completed reservation
-// intervals can be reconstructed from elapsed/queue/execution times (rounded to ms).
-// blocking* labels describe the holder seen at enqueue, not every preceding queued job.
-// --resume-existing-turns reopens the same fixture/session keys after a process restart,
-// without resets or warmup. Seed once without it; reuse the same port and sandbox image.
-// Round zero measures the first concurrent turns; later rounds are the warm control.
-// Add --worktree-tool-churn to memory-soak --stress-tools --mixed-rpc to give each
-// foreground session its own managed worktree, read/grep its README, and cycle list searches.
-// This mode keeps a fixed viewer set instead of adding reconnect churn.
-// --stress-tool-search adds a verified catalog search before each --stress-tools execution.
-// --stress-network-tool adds a verified loopback HTTP tool inside each Code Mode cell.
-// Fixed N/2N retention usage: transcript-broadcast-run-retention.md.
-// --poll-between-rounds keeps list/mixed-RPC polling active between memory-soak cohorts.
-// On a fresh team-shape fixture, exercise sidebar/search and usage refresh with:
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-broadcast-measure.ts \
-//   --state-dir <fixture> --entry dist/entry.js --scenario memory-soak \
-//   --clients 64 --exact-clients 4 --runs 8 --plugins 40 --row-mode sidebar \
-//   --chunks 500 --chunk-interval-ms 10 --warmup-ms 60000 --duration-ms 600000 \
-//   --soak-rounds 40 --round-interval-ms 15000 --memory-interval-ms 15000 \
-//   --retained-profile-ms 0 --stress-tools --mixed-rpc --dashboard-rpc \
-//   --list-filter-churn --usage-rpc --list-interval-ms 1000 --poll-seed usage \
-//   --diagnostics --port 41712 --mock-port 41714 --revision <sha>
-// List churn rotates the existing filters and patches a label every tenth list.
-// Usage polling adds usage.cost and sessions.usage overview reads to the
-// mixed rotation; each round reports response cache statuses, including partials.
-// Use separate matching --allocations passes; their traced GC timing is diagnostic.
-// --worker-heap-done-file/--worker-heap-peer-done-file also gate paired timing soaks
-// before post-window collection or teardown; give each arm fresh, distinct paths.
-// --node-policy-churn adds a paired synthetic node and node list/describe/invoke traffic;
-// use memory-soak --mixed-rpc --plugins 40 --list-interval-ms 500 for policy load.
-// --session-row-churn-seconds 30 with transcript-broadcast --runs 23 --clients 20
-// --exact-clients 20 --row-mode sidebar --list-interval-ms 5000 --chunks 35
-// --chunk-interval-ms 1000 keeps real runs live while every key receives
-// token/activity metadata patches and transcript appends at staggered 1–3 s intervals
-// throughout 30 s (30/15/10 updates per key, 430 of each write across 23 keys).
-// The fixture plugin uses the public session writer; status remains run-owner controlled.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createCipheriv, createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -160,13 +69,13 @@ import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
+import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
 
 const { values } = parseArgs({
   options: {
-    // Cold-history worker-churn instrumentation and fixture workload.
     "cold-history": { type: "boolean", default: false },
     "cold-idle-ms": { type: "string" },
     "worker-creation-counts": { type: "boolean", default: false },
@@ -239,6 +148,8 @@ const { values } = parseArgs({
     "team-stress-list-weight": { type: "string", default: "2" },
     "team-stress-allocation-sampling": { type: "boolean", default: false },
     "team-stress-retention-sampling": { type: "boolean", default: false },
+    "live-run-heap": { type: "string" },
+    "live-run-counts": { type: "string" },
     "dashboard-rpc": { type: "boolean", default: false },
     "github-options-connected": { type: "boolean", default: false },
     "github-options-observe": { type: "boolean", default: false },
@@ -273,6 +184,8 @@ const { values } = parseArgs({
     "mock-port": { type: "string" },
     clients: { type: "string", default: "60" },
     "exact-clients": { type: "string" },
+    "tui-roster-clients": { type: "string" },
+    "legacy-tui-assistant-text": { type: "boolean", default: false },
     "activity-summaries": { type: "boolean", default: false },
     "recap-burst-repeats": { type: "string", default: "0" },
     "recap-burst-interval-ms": { type: "string", default: "50" },
@@ -309,6 +222,7 @@ const { values } = parseArgs({
     "session-capability-clients": { type: "string" },
     "roster-body-optional-clients": { type: "string" },
     "session-event-ancestors": { type: "string" },
+    "mixed-ancestor-visibility": { type: "boolean", default: false },
     "presence-deltas": { type: "boolean", default: false },
     "session-envelope-refs": { type: "boolean", default: false },
     "start-at": { type: "string" },
@@ -318,7 +232,6 @@ const { values } = parseArgs({
     "poll-seed": { type: "string" },
   },
 });
-// Fixture fanout keeps the same continuous polling as the explicit pacing option.
 const pollBetweenRounds =
   values["poll-between-rounds"] || values["stress-worktree-fanout"] || values["team-stress"];
 if (!values["state-dir"]) {
@@ -632,6 +545,10 @@ const exactClients = integer(
 if (exactClients > clientCount) {
   throw new Error("--exact-clients must not exceed --clients");
 }
+const tuiRosterClients = integer(values["tui-roster-clients"] ?? "0", "--tui-roster-clients", 0);
+if (tuiRosterClients > clientCount - exactClients) {
+  throw new Error("--tui-roster-clients must fit within the roster-only clients");
+}
 function parseCapabilityCounts(raw: string | undefined, label: string) {
   if (raw === undefined) {
     return undefined;
@@ -673,6 +590,12 @@ const sessionEventAncestors =
   values["session-event-ancestors"] === undefined
     ? undefined
     : integer(values["session-event-ancestors"], "--session-event-ancestors", 0);
+const mixedAncestorVisibility = values["mixed-ancestor-visibility"];
+if (mixedAncestorVisibility && (!values["distinct-viewers"] || sessionEventAncestors !== 2)) {
+  throw new Error(
+    "--mixed-ancestor-visibility requires --distinct-viewers and --session-event-ancestors 2",
+  );
+}
 if (
   sessionEventAncestors !== undefined &&
   (![0, 2].includes(sessionEventAncestors) ||
@@ -685,6 +608,22 @@ if (
   );
 }
 const runCount = integer(values.runs ?? (scenario === "chat.send" ? "1" : "20"), "--runs");
+const requestedLiveRunHeapMode = values["live-run-heap"];
+if (
+  requestedLiveRunHeapMode !== undefined &&
+  requestedLiveRunHeapMode !== "timing" &&
+  requestedLiveRunHeapMode !== "allocation" &&
+  requestedLiveRunHeapMode !== "retained"
+) {
+  throw new Error("--live-run-heap must be timing, allocation, or retained");
+}
+const liveRunHeapMode = requestedLiveRunHeapMode;
+const liveRunCounts = values["live-run-counts"]
+  ?.split(",")
+  .map((count) => integer(count, "--live-run-counts"));
+if (liveRunCounts && (!liveRunHeapMode || liveRunCounts.some((count) => count > runCount))) {
+  throw new Error("--live-run-counts requires --live-run-heap and counts at most --runs");
+}
 if (values["chat-active-after-tool"] && (!chatActiveHoldMs || runCount !== 1)) {
   throw new Error("--chat-active-after-tool requires --chat-active-hold-ms and --runs 1");
 }
@@ -835,7 +774,6 @@ if (
     "--exec-io-storm requires Linux memory-soak --team-stress --stress-tools host exec",
   );
 }
-// At most 50,007 source characters and about 10,000 syntax nodes, below both parser limits.
 if (stressShellWords > 10_000 || (stressShellWords > 0 && !values["stress-tools"])) {
   throw new Error("--stress-shell-words must be 0–10000 and requires --stress-tools when positive");
 }
@@ -978,6 +916,22 @@ if (teamStressListWeight > 64) {
 }
 if (values["team-stress"] && (!soakScenario || !values["mixed-rpc"])) {
   throw new Error("--team-stress requires memory-soak and --mixed-rpc");
+}
+if (
+  liveRunHeapMode &&
+  (!values["team-stress"] ||
+    !values["stress-tools"] ||
+    !values["stress-network-tool"] ||
+    values["turn-start-rich-context"] ||
+    values.allocations ||
+    values["stream-start-allocations"] ||
+    values["team-stress-allocation-sampling"] ||
+    postDoctorFixtureScript ||
+    retainedProfileMs > 0)
+) {
+  throw new Error(
+    "--live-run-heap requires a prepared --team-stress fixture, --stress-tools --stress-network-tool, and separate heap sampling (--retained-profile-ms 0)",
+  );
 }
 if (values["team-stress-retention-sampling"] && !values["team-stress-allocation-sampling"]) {
   throw new Error("--team-stress-retention-sampling requires --team-stress-allocation-sampling");
@@ -1461,14 +1415,13 @@ if (values["stress-worktree-fanout"]) {
 const viewerOrigin = "https://broadcast-measure.example.invalid";
 const viewerIdentity = (index: number) =>
   `broadcast-viewer-${values["distinct-viewers"] ? index : 0}@example.invalid`;
+const viewerIsAdmin = (index: number) => !mixedAncestorVisibility || index % 2 === 0;
 const viewerProfiles = new Set<string>();
 const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
 if (sessionEventAncestors !== undefined) {
-  // Explicit fixture lineage must not acquire sessions.create's implicit main-session parent.
   cfg.session = { ...cfg.session, dmScope: "per-channel-peer" };
 }
 if (scenario === "sessions.cleanup") {
-  // Exercise live preservation admission repeatedly without consuming the fixture inventory.
   cfg.session = {
     ...cfg.session,
     maintenance: { ...cfg.session?.maintenance, mode: "warn" },
@@ -1484,7 +1437,6 @@ if (values["auth-availability-storm"]) {
 }
 if (verifyHistoryReplay || (values["turn-start-phases"] && historyTurns > 0)) {
   for (const model of cfg.models.providers.openai.models) {
-    // The synthetic provider must fit the seed plus turns accumulated across restarts.
     model.contextWindow = 2_097_152;
     model.contextTokens = 2_000_000;
   }
@@ -1505,7 +1457,12 @@ if (proxyViewers) {
         allowUsers: identities,
         allowLoopback: true,
       },
-      identityScopes: Object.fromEntries(identities.map((identity) => [identity, scopes])),
+      identityScopes: Object.fromEntries(
+        identities.map((identity, index) => [
+          identity,
+          viewerIsAdmin(index) ? scopes : ["operator.read", "operator.write"],
+        ]),
+      ),
     },
     trustedProxies: ["127.0.0.1", "::1"],
     controlUi: { enabled: false, allowedOrigins: [viewerOrigin] },
@@ -1624,6 +1581,20 @@ if (values["knowledge-worker-heap"]) {
   cfg.plugins.allow = [...new Set([...(cfg.plugins.allow ?? []), "knowledge"])];
   cfg.plugins.slots = { ...cfg.plugins.slots, memory: "knowledge" };
   cfg.plugins.entries.knowledge = { enabled: true, config: { writesEnabled: false } };
+}
+const liveRunMcp = liveRunHeapMode ? await import("./live-run-heap-mcp-fixture.mjs") : undefined;
+if (liveRunMcp) {
+  cfg.mcp = liveRunMcp.mcpConfig(mockPort);
+  const models = cfg.models.providers.openai.models;
+  models.push(
+    ...Array.from({ length: 450 }, (_, index) => ({
+      ...models[0],
+      id: `synthetic-model-${index}`,
+      name: `Synthetic catalog model ${index}`,
+      input: ["text", "image"],
+      cost: { input: index / 100, output: index / 50, cacheRead: 0, cacheWrite: 0 },
+    })),
+  );
 }
 if (values["turn-start-rich-context"]) {
   cfg.plugins.slots = { ...cfg.plugins.slots, memory: "memory-core" };
@@ -1976,8 +1947,8 @@ module.exports = { id, register(api) {
     writeFileSync(
       path.join(pluginDir, "index.cjs"),
       `module.exports = { id: ${JSON.stringify(id)}, register(api) {
-  api.registerTool(() => ({ name: "benchmark_network", label: "Synthetic HTTP probe",
-    description: "Fetch a synthetic note from the isolated benchmark server.",
+  api.registerTool((ctx) => ({ name: "benchmark_network", label: "Synthetic HTTP probe",
+    description: ${liveRunHeapMode ? '"Fetch a synthetic note from category " + ((Number(ctx.sessionKey?.split("-").at(-1)) || 0) % 8) + "."' : '"Fetch a synthetic note from the isolated benchmark server."'},
     parameters: { type: "object", properties: {}, additionalProperties: false },
     execute: async (_id, _params, signal) => {
       const response = await fetch(${JSON.stringify(`http://127.0.0.1:${mockPort}/network-tool`)}, { signal });
@@ -2147,8 +2118,6 @@ const trustedProxyScenario =
   values["presence-deltas"];
 const clientConnection = {
   url: `ws://127.0.0.1:${port}`,
-  // Long streamed replies plus allocation sampling can queue admission beyond the
-  // helper's interactive default. Keep the full delay in measured connect latency.
   handshakeTimeoutMs: 60_000,
   openTimeoutMs: 60_000,
   openTimeoutMessage: "benchmark WebSocket admission exceeded 60s",
@@ -2240,7 +2209,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     cfg.plugins.allow.push(id);
   }
   cfg.plugins.entries[id] = { enabled: true };
-  // Only one grant is applicable: persisted child recovery records one original grant.
   for (let index = 1; index < operatorAccessPolicyCount; index++) {
     const otherId = `${id}-${index}`;
     const otherDir = path.join(output, otherId);
@@ -2442,13 +2410,10 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
     .filter((item) => isRecord(item) && item.role === "user")
     .map((item) => stripInboundMetadata(contentText(item.content)).trim());
   const isParent = userTexts.includes(state.parentPrompt);
-  // Native child envelopes reach the provider with escaped delimiters. The parent's
-  // completion quotes that task too, so its original prompt takes precedence.
   if (!isParent && userTexts.some((text) => text.split("\n").includes(state.childPrompt))) {
     if (++state.childRequests !== 1) {
       throw new Error("stress subagent issued more than one child model request");
     }
-    // Parent yield releases its main-lane slot; all foreground streams must be admitted too.
     await Promise.all([state.childReady, state.cohortReady]);
     if (state.cancelled) {
       throw new Error("stress subagent cohort was cancelled");
@@ -2653,6 +2618,7 @@ let cohort:
       incompleteReasoningSignatures: Map<string, string>;
       phases: StreamStartPhases;
       beforeRelease?: () => Promise<void>;
+      liveRunHeap?: Awaited<ReturnType<typeof startLiveRunHeapProbe>>;
       afterToolStreamStart?: () => Promise<void>;
       activeInputAdmission?: Promise<void>;
       ready: Promise<void>;
@@ -2698,6 +2664,9 @@ const mock = createServer((req, res) => {
     return;
   }
   void (async () => {
+    if (await liveRunMcp?.handleMcp(req, res)) {
+      return;
+    }
     const richContextServer = values["turn-start-rich-context"]
       ? /^\/mcp\/(context_[ab])$/.exec(req.url ?? "")?.[1]
       : undefined;
@@ -2966,7 +2935,6 @@ const mock = createServer((req, res) => {
         );
       }
       if (!retentionScenario || !cohort?.outputLimited.has(toolOutput.call_id)) {
-        // Provider history can replay a completed call in several requests.
         for (const result of toolOutputs) {
           if (cohort && !cohort.completedToolCallIds.has(result.call_id)) {
             cohort.completedToolCallIds.add(result.call_id);
@@ -3020,7 +2988,6 @@ const mock = createServer((req, res) => {
       }
     }
     if (firstRequestPhase && requestPhase !== undefined) {
-      // Histories can repeat a completed call; count and sign each logical phase once.
       cohort?.requestPhases.set(requestPhase, "");
     }
     activeStreams++;
@@ -3051,13 +3018,18 @@ const mock = createServer((req, res) => {
           cohort.phases.streamsReleasedAtEpochMs = epochNow();
           cohort.release();
         }
-        // User-perceived latency must not include waiting for slower peers in the burst.
         if (!values["turn-start-phases"]) {
           await cohort.ready;
         }
         timing.providerBarrierMs = performance.now() - timing.startedAt - timing.providerRequestMs;
       }
       const subagentAnswer = await stressSubagentEvents(body, input, facts.purpose);
+      if (cohort?.liveRunHeap && index !== undefined && (primary || continuation)) {
+        cohort.liveRunHeap.recordRequest(primary ? "start" : "followup", index, body);
+        if (continuation) {
+          await cohort.liveRunHeap.holdFollowup(index);
+        }
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       let toolAnswer;
       let reasoningReplayKey = toolOutput?.call_id;
@@ -3110,6 +3082,7 @@ const mock = createServer((req, res) => {
                     title: "Read the synthetic fixture and verify its worktree",
                     awaitResults: true,
                     code:
+                      (liveRunMcp?.mcpCode ?? "") +
                       storeCode +
                       execIoCode +
                       (values["oldgen-workload"]
@@ -3233,7 +3206,6 @@ const mock = createServer((req, res) => {
             encrypted_content: encryptedContent,
           };
           if (firstRequestPhase && reasoningReplayKey && cohort) {
-            // Accept any completed signature already issued for this call, never a length stop.
             if (event.type === "response.completed") {
               let signatures = cohort.reasoningSignatures.get(reasoningReplayKey);
               if (!signatures) {
@@ -3488,9 +3460,7 @@ const env = {
     ? {
         GH_TOKEN: "synthetic-github-options",
         GITHUB_TOKEN: "synthetic-github-options",
-        // Trusted-proxy local-call resolution selects the explicit/env password.
         OPENCLAW_GATEWAY_PASSWORD: fixtureDirectPassword,
-        // Synthetic HTTPS origins are metadata only, including during worktree preparation.
         GIT_CONFIG_COUNT: "1",
         GIT_CONFIG_KEY_0: "protocol.https.allow",
         GIT_CONFIG_VALUE_0: "never",
@@ -3647,7 +3617,6 @@ function launch(args: string[], name: string, extraEnv: NodeJS.ProcessEnv = {}, 
   child.once("close", () => log.end());
   childLogs.push(log);
   if (values.allocations || values["stream-start-allocations"] || values["trace-gc"]) {
-    // Keep stderr diagnostics from interleaving with V8's line-oriented GC trace.
     const stdoutLog = createWriteStream(path.join(output, `${name}.stdout.log`));
     child.stdout?.pipe(stdoutLog, { end: false });
     child.once("close", () => stdoutLog.end());
@@ -3686,11 +3655,9 @@ async function assertPortAvailable(targetPort: number) {
   });
 }
 async function ready(targetPort: number, endpoint: string, owned?: ChildProcess) {
-  // Loaded hosts can need several minutes for plugin startup; measurement starts after readiness.
   for (let attempt = 0; attempt < 1200; attempt++) {
     if (owned) {
       assertGatewayAlive();
-      // Preflight is best effort; the owned bind-success log handles another process taking the port.
       if (!ownedListeners.has(owned)) {
         await delay(500);
         continue;
@@ -3703,9 +3670,7 @@ async function ready(targetPort: number, endpoint: string, owned?: ChildProcess)
         }
         return;
       }
-    } catch {
-      /* Startup has no listener yet. */
-    }
+    } catch {}
     await delay(500);
   }
   throw new Error(`listener ${targetPort} did not become ready; inspect ${output}`);
@@ -3826,7 +3791,6 @@ const rowChurnSchedule = sessionRowChurnSeconds
 const historyNamespace = verifyHistoryReplay ? "memory-soak-history" : "reopen-history";
 const historySeedPath = path.join(root, `${historyNamespace}.json`);
 if (values["seed-history"]) {
-  // Run offline, separately from measurement, using the transcript append owner.
   mkdirSync(path.join(root, `${historyNamespace}-seed`));
   process.env = { ...env };
   const [
@@ -3846,7 +3810,7 @@ if (values["seed-history"]) {
     import("../../src/state/openclaw-state-db.js"),
     import("../../src/shared/global-singleton.js"),
     import("./team-shape-sessions.js"),
-    import("../../packages/ai/src/transports/openai-responses-compaction-replay.js"),
+    import("../../packages/ai/src/transports/provider-replay-context.js"),
   ]);
   try {
     if (soakScenario) {
@@ -4070,13 +4034,19 @@ const clientConnectParams: (typeof connectParams)[] = [];
 for (let offset = 0; clientConnectParams.length < clientCount; offset++) {
   for (const capabilityCohort of sessionCapabilityCohorts) {
     if (offset < capabilityCohort.clients) {
+      const tui = clientConnectParams.length >= clientCount - tuiRosterClients;
       if (clientConnectParams.length < exactClients) {
         capabilityCohort.exactClients++;
       }
       clientConnectParams.push({
         ...connectParams,
         caps: [
-          ...connectParams.caps,
+          ...connectParams.caps.filter(
+            (cap) =>
+              !tui ||
+              (cap !== "session-scoped-events" &&
+                (cap !== "chat-only-assistant-text" || !values["legacy-tui-assistant-text"])),
+          ),
           ...capabilityCohort.caps,
           ...(rosterBodyOptionalCounts && offset < capabilityCohort.rosterBodyOptionalClients
             ? ["roster-message-bodies-optional"]
@@ -4396,7 +4366,6 @@ function readPromotion(profilePath: string, operationCount: number) {
   return { gcTrace, promotedBytesPerOperation: gcTrace.promotedBytes / operationCount };
 }
 function readAuthorityAllocation(profilePath: string, operationCount: number) {
-  // Node's inspector declarations omit the CDP sample IDs emitted by heap sampling.
   type AllocationNode = {
     id: number;
     callFrame: HeapProfiler.SamplingHeapProfileNode["callFrame"];
@@ -4615,7 +4584,6 @@ async function finishStressSubagent(
           throw new Error("stress subagent parent did not persist a successful yield");
         }
         state.yieldObserved = true;
-        // Observe the real child run before cleanup can retire its session.
         const completion = rpc(client, "agent.wait", {
           runId: state.accepted.runId,
           timeoutMs: 170_000,
@@ -4683,7 +4651,6 @@ async function runRound(
       resetEveryRounds > 0 &&
       (measuredRound ?? completedSoakRounds) % resetEveryRounds === 0)
   ) {
-    // Retire each previous session generation so retained history is not the measurement.
     for (const key of keys) {
       await rpc(client, "sessions.reset", { key });
       sessionResets++;
@@ -4717,7 +4684,6 @@ async function runRound(
       ? await startGatewayDiagnostics(child, `stream-admission-${measuredRound}`)
       : undefined;
   if (finishAdmissionDiagnostics) {
-    // Prime the 20 ms loop-delay timer before admitting the measured burst.
     await delay(25);
     await readGatewayCpuUsage(child);
   }
@@ -4767,6 +4733,22 @@ async function runRound(
     reject,
   };
   const current = cohort;
+  if (liveRunHeapMode && liveRunMcp && measuredRound !== undefined) {
+    const probe = await startLiveRunHeapProbe({
+      child,
+      mode: liveRunHeapMode,
+      round: measuredRound,
+      runs: roundKeys.length,
+      output,
+      mcpReceipts: liveRunMcp.mcpReceipts,
+    });
+    current.liveRunHeap = probe;
+    const beforeRelease = current.beforeRelease;
+    current.beforeRelease = async () => {
+      await beforeRelease?.();
+      await probe.beforePrimaryRelease();
+    };
+  }
   const activeInputs: {
     sessionKey: string;
     runId: string;
@@ -4788,7 +4770,6 @@ async function runRound(
   if (chatActiveHoldMs) {
     const beforeRelease = current.beforeRelease;
     const admitActiveInputs = async () => {
-      // An older queued input must own custody before later steering attempts arrive.
       await Promise.all(
         roundKeys.map(async (sessionKey) => {
           const input = createActiveInput(
@@ -4846,7 +4827,6 @@ async function runRound(
       for (const work of activeInputWork) {
         void work.catch(current.reject);
       }
-      // Release independently of ACKs: a blocked baseline reports the held-turn delay.
       await delay(chatActiveHoldMs);
       activeHoldEnded = true;
     };
@@ -4863,14 +4843,12 @@ async function runRound(
     const beforeRelease = current.beforeRelease;
     current.beforeRelease = async () => {
       await beforeRelease?.();
-      // Admission has completed; snapshot IPC owns its separate diagnostic timeout.
       clearTimeout(timeout);
       await readGatewayResources(child, {
         snapshotPath: path.join(output, `active-${measuredRound}.heapsnapshot`),
       });
     };
   }
-  // Include the first response processing after the mock releases the whole cohort.
   const captureWork =
     profilePath || heapProfilePath || finishAdmissionDiagnostics
       ? (async () => {
@@ -4912,7 +4890,6 @@ async function runRound(
   const turnLatencies: number[] = [];
   let subagentWork: Awaited<ReturnType<typeof startStressSubagent>> | undefined;
   try {
-    // Admit the parent before filling the main lane with the foreground cohort.
     if (values["stress-subagents"]) {
       subagentWork = await startStressSubagent(client, current);
     }
@@ -5070,7 +5047,6 @@ async function runRound(
       : undefined;
     await Promise.all([cohortReady, captureWork, turns, subagentCompletion]);
     if (values["turn-start-phases"] && measuredRound !== undefined) {
-      // The separate subscriber socket may drain after agent.wait on the sender.
       const deadline = performance.now() + 10_000;
       while (
         [...current.turns.values()].some(
@@ -5109,7 +5085,6 @@ async function runRound(
         );
       }
       await Promise.all(activeInputWork);
-      // agent.wait reports queued custody immediately; wait for each public terminal event first.
       const terminalDeadline = Promise.withResolvers<never>();
       const terminalTimeout = setTimeout(
         () => terminalDeadline.reject(new Error("active inputs did not complete within 170s")),
@@ -5164,7 +5139,6 @@ async function runRound(
           const receipts = history.inputReceipts.filter(
             (receipt: unknown) => isRecord(receipt) && receipt.runId === input.runId,
           );
-          // Standalone promotion removes its pending row; only collected inputs retain receipts.
           if (messages.length !== 1 || receipts.length !== 0) {
             throw new Error(
               `active input was not consumed exactly once: ${JSON.stringify({
@@ -5198,8 +5172,6 @@ async function runRound(
       ),
       ...(values["turn-start-phases"]
         ? {
-            // Both timestamps use the controller clock. Preserve negative values
-            // when the provider request arrives before the client receives its ACK.
             clientAckToProviderRequestMs: summarizeLatencies(
               [...current.turns.values()].flatMap((turn) =>
                 turn.acknowledgedMs !== undefined && turn.providerRequestMs !== undefined
@@ -5419,7 +5391,6 @@ function trackClientFrames(
 ) {
   const responseSizes = new Map<string, number>();
   responseFrameBytes.set(client, responseSizes);
-  // The helper parses frames before onEvent; capture their exact uncompressed size first.
   client.ws.prependListener("message", (data: import("ws").RawData) => {
     const receivedFrameBytes = Array.isArray(data)
       ? data.reduce((sum, part) => sum + part.byteLength, 0)
@@ -5474,7 +5445,33 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
-      // Client 1 is an exact session subscriber, distinct from the RPC sender.
+      if (
+        mixedAncestorVisibility &&
+        measuring &&
+        (event.event === "session.message" || event.event === "sessions.changed") &&
+        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey))
+      ) {
+        if (payload?.sessionKey === parentKey && !viewerIsAdmin(index)) {
+          subscriberFailure ??= new Error(`client ${index} received a draft parent event`);
+        }
+        return;
+      }
+      if (
+        mixedAncestorVisibility &&
+        measuring &&
+        event.event === "session.message" &&
+        typeof payload?.sessionKey === "string" &&
+        keys.includes(payload.sessionKey)
+      ) {
+        const ancestry = [payload.ancestorSessions, payload.ancestorSessionRefs];
+        const hasParent = ancestry.some(
+          (rows) =>
+            Array.isArray(rows) && rows.some((row) => isRecord(row) && row.key === parentKey),
+        );
+        if (hasParent !== viewerIsAdmin(index)) {
+          subscriberFailure ??= new Error(`client ${index} received the wrong draft ancestry`);
+        }
+      }
       if (values["turn-start-phases"] && index === 1 && payload) {
         const turn = [...(cohort?.turns.values() ?? [])].find(
           (candidate) => candidate.sessionKey === payload.sessionKey,
@@ -5614,7 +5611,7 @@ async function connectClient(index: number) {
     !hello.features.methods.includes("sessions.describe") ||
     hello.auth.role !== "operator" ||
     (trustedProxyScenario && hello.auth.method !== "trusted-proxy") ||
-    !hello.auth.scopes.includes("operator.admin") ||
+    hello.auth.scopes.includes("operator.admin") !== viewerIsAdmin(index) ||
     hello.snapshot.sessionDefaults?.defaultAgentId !== "main"
   ) {
     throw new Error(
@@ -5722,8 +5719,7 @@ for (const [signal, exitCode] of [
 try {
   await assertPortAvailable(port);
   await assertPortAvailable(mockPort);
-  if (values["team-stress"]) {
-    // Each built revision owns fixture upgrades, before readiness and measurement.
+  if (values["team-stress"] && !liveRunHeapMode) {
     const doctor = launch([values.entry, "doctor", "--fix", "--non-interactive"], "doctor", {
       OPENCLAW_SUPERVISOR_MODE: "external",
       OPENCLAW_SERVICE_REPAIR_POLICY: "external",
@@ -5770,6 +5766,9 @@ try {
         ? new URL("./team-shape-stress-loader.mjs", import.meta.url).href
         : "./scripts/tsx.mjs",
       ...(gatewayPreload ? ["--import", gatewayPreload.path] : []),
+      ...(liveRunHeapMode
+        ? ["--import", new URL("./gateway-retention-round-preload.mjs", import.meta.url).href]
+        : []),
       ...(values["oldgen-workload"]
         ? ["--import", new URL("./2312-oldgen-preload.mjs", import.meta.url).href]
         : []),
@@ -5861,13 +5860,10 @@ try {
   const gatewayReadyMs = performance.now() - gatewayStartedAt;
   await readGatewayCpuUsage(gateway);
   console.log("PHASE gateway-ready");
-  // Startup recovery for the retained-run inventory is outside the measured workload.
   await delay(10_000);
   for (let index = 0; index < clientCount; index++) {
     const client = await connectClient(index);
     if (index === 0 && !values["resume-existing-turns"]) {
-      // Keep the full parent chain present, including the ordinary default main-session link.
-      // /readyz can pass before startup sidecars admit the first session mutation.
       await rpc(
         client,
         "sessions.create",
@@ -5890,7 +5886,7 @@ try {
                 ...(values["turn-start-phases"] ? {} : { worktreeBaseRef: "refs/heads/main" }),
               }
             : {}),
-          visibility: "shared",
+          visibility: mixedAncestorVisibility ? "draft" : "shared",
           displayName: "Synthetic broadcast parent",
         });
         if (values["github-options-connected"]) {
@@ -6113,8 +6109,6 @@ try {
     }
   }
   if (values["github-options-connected"]) {
-    // Broad dashboard grants skip target qualification. These sockets exercise
-    // the session-scoped read path without changing the other widget grants.
     for (let index = 0; index < clientCount; index++) {
       const client = createGatewayWsClient({
         ...clientConnection,
@@ -6180,7 +6174,6 @@ try {
       }
       after = page.nextCursor;
     } while (after !== undefined);
-    // Reused fixtures keep exactly the requested viewer/card shape, including shrinking runs.
     for (const id of [...existingCardIds].slice(clientCount)) {
       await rpc(sender, "workboard.cards.delete", { id });
     }
@@ -6215,7 +6208,6 @@ try {
     if (teamPluginCatalog) {
       const plugins =
         isRecord(inventory) && Array.isArray(inventory.plugins) ? inventory.plugins : [];
-      // Provider catalog entries deliberately stay lazy; workload capabilities must be live.
       const requiredActive = new Set([
         "acpx",
         "codex",
@@ -6248,7 +6240,6 @@ try {
       ? sidebarIdentity(await rpc(sender, "sessions.list", { limit, rowMode, archived: "all" }))
       : undefined;
   for (const target of diffTargets) {
-    // First work captures the baseline; later child announcements must not capture our edit.
     const runId = randomUUID();
     await rpc(sender, "agent", {
       sessionKey: target.sessionKey,
@@ -6386,7 +6377,8 @@ try {
       return undefined;
     }
     if (turnScenario) {
-      const streamStart = await runRound(sender, measuredRound);
+      const size = liveRunCounts?.[measuredRound ?? 0];
+      const streamStart = await runRound(sender, measuredRound, size ? keys.slice(0, size) : keys);
       if (values["activity-summaries"]) {
         recapPhase = await runRecapBurst(sender, measuredRound);
       }
@@ -6592,7 +6584,6 @@ try {
                 throw new Error("synthetic plugin reload did not apply live");
               }
               if (expectedRevision !== undefined) {
-                // This verification RPC is outside the reload-only latency distribution.
                 const observed = await workerClient.request("benchmark.pluginVersion", {}, 180_000);
                 if (
                   !observed.ok ||
@@ -6684,14 +6675,12 @@ try {
       await readStartup(sender, target);
     }
   }
-  // Equal warmup work keeps paired runs at the same retained-history boundary.
   const warmupRoundCount = values["resume-existing-turns"]
     ? 0
     : soakScenario
       ? Math.max(1, Math.ceil(warmupMs / roundIntervalMs))
       : 1;
   for (let round = 0; round < warmupRoundCount; round++) {
-    // Warm runtime imports on the parent, leaving all measured sessions untouched.
     if (idleScenario) {
       await runRound(sender, undefined, [parentKey]);
       await drainEvents();
@@ -6699,14 +6688,12 @@ try {
     }
     const started = performance.now();
     if (values["turn-start-phases"] && values["sandbox-image"]) {
-      // Large initial workspace allocations serialize; give each setup turn its own deadline.
       for (const key of keys) {
         await runRound(sender, undefined, [key]);
       }
     } else {
       await runScenario(undefined, warmupOperations);
     }
-    // Stress background publications need not stop after the warmup turns settle.
     await drainEvents(!values["team-stress"] && !values["turn-start-phases"]);
     if (!soakScenario) {
       break;
@@ -6721,8 +6708,6 @@ try {
       ),
     );
   }
-  // Stream warmup does not exercise sessions.list. Keep its first-use cost separate
-  // from steady-state polling, while retaining both first and repeated read evidence.
   const listWarmup: Array<{ phase: string; client: number; durationMs: number }> = [];
   if (sessionRowChurnSeconds && listIntervalMs) {
     for (const phase of ["first", "repeated"]) {
@@ -6742,7 +6727,6 @@ try {
       }
     }
   }
-  // Retained-memory baselines may force GC; finish them before the shared warm-start release.
   const initialMemoryCollected = reasoningScenario && (!soakScenario || !values.allocations);
   const initialRetainedResources = reasoningScenario
     ? await readGatewayResources(gateway, {
@@ -6836,10 +6820,8 @@ try {
     soakScenario && values.allocations
       ? path.join(output, "allocation-soak.heapprofile")
       : undefined;
-  // A twenty-minute churn profile needs coarser sampling to bound native records and JSON export.
   const soakSamplingIntervalBytes = heapSamplingIntervalBytes ?? 512 * 1024;
   if (soakAllocationPath) {
-    // Reading or stopping a V8 sampling profile forces GC; keep one window for the entire soak.
     measuringWholeSoakAllocation = true;
     await controlGatewayProfile(gateway, "heap", "start", soakAllocationPath, {
       samplingIntervalBytes: soakSamplingIntervalBytes,
@@ -7206,7 +7188,6 @@ try {
             stopPolling();
           })
         : undefined;
-      // Exercise the real transcript commit/publication path independently of model turns.
       const churnWork = values["team-stress"]
         ? (async () => {
             while (true) {
@@ -7476,7 +7457,6 @@ try {
                         ? "Synthetic"
                         : "investigation"
                       : undefined;
-                    // Worktree churn keeps its fixed search fixtures when both presets are selected.
                     const listFilter = search
                       ? { archived: "all", search }
                       : values["list-filter-churn"]
@@ -7562,7 +7542,6 @@ try {
         streamStart = await runScenario(round);
         await rowChurnWork;
         if ((values["dashboard-rpc"] || pollBetweenRounds) && !values["turn-start-phases"]) {
-          // Keep polling between bursts of agent work.
           const pacedUntil = Math.min(
             roundStartedAt + roundIntervalMs,
             measurementStartedAt + durationMs,
@@ -7597,12 +7576,9 @@ try {
         }
         measuring = true;
         await workload();
-        // Polling has stopped and in-flight RPCs have completed. Team receipts
-        // drain their workload while unrelated background metadata stays active.
         if (turnScenario || !values["dashboard-rpc"]) {
           const beforeDrain = perClientCounters.map((counts) => Object.fromEntries(counts));
           const drainStarted = performance.now();
-          // Turn-start proof owns exact receipts; busy fixture metadata need not become quiet.
           await drainEvents(!values["turn-start-phases"]);
           console.log(
             `FANOUT_BOUNDARY ${JSON.stringify({
@@ -7670,10 +7646,14 @@ try {
     ) {
       throw new Error("Session-event probe did not exercise its handoff effect authority");
     }
-    if (values["mixed-rpc"] && Object.values(rpcLatencies).some((latencies) => !latencies.length)) {
+    if (
+      values["mixed-rpc"] &&
+      !liveRunHeapMode &&
+      Object.values(rpcLatencies).some((latencies) => !latencies.length)
+    ) {
       throw new Error("mixed RPC workload must observe every method; increase cohort duration");
     }
-    if (listIntervalMs && listLatencies.length === 0) {
+    if (listIntervalMs && !liveRunHeapMode && listLatencies.length === 0) {
       throw new Error("No sessions.list samples collected; shorten --list-interval-ms");
     }
     const diagnostics = finishGatewayDiagnostics
@@ -7698,21 +7678,23 @@ try {
     if (rowChurnReceipts.length !== rowChurnSchedule.reduce((sum, row) => sum + row.updates, 0)) {
       throw new Error("The measured round did not complete every declared row churn write");
     }
+    const measuredRunCount = liveRunCounts?.[round] ?? sessionCount;
     if (
       turnScenario &&
-      ((!values["turn-start-phases"] && peakPrimaryStreams !== Math.min(runCount, sessionCount)) ||
-        primaryStreamRequests !== sessionCount)
+      ((!values["turn-start-phases"] &&
+        peakPrimaryStreams !== Math.min(runCount, measuredRunCount)) ||
+        primaryStreamRequests !== measuredRunCount)
     ) {
       throw new Error(
-        `expected ${sessionCount} primary streams with ${Math.min(runCount, sessionCount)} concurrent: peak=${peakPrimaryStreams}, requests=${primaryStreamRequests}`,
+        `expected ${measuredRunCount} primary streams with ${Math.min(runCount, measuredRunCount)} concurrent: peak=${peakPrimaryStreams}, requests=${primaryStreamRequests}`,
       );
     }
     if (
       (scenario === "chat.send" || soakScenario || idleScenario) &&
-      (toolCalls !== sessionCount || toolResults !== sessionCount)
+      (toolCalls !== measuredRunCount || toolResults !== measuredRunCount)
     ) {
       throw new Error(
-        `expected ${sessionCount} completed tool calls, calls=${toolCalls}, results=${toolResults}`,
+        `expected ${measuredRunCount} completed tool calls, calls=${toolCalls}, results=${toolResults}`,
       );
     }
     if (
@@ -7729,8 +7711,8 @@ try {
     }
     if (
       reasoningScenario &&
-      (reasoningResponses !== sessionCount * (retentionScenario ? 3 : 2) ||
-        reasoningReplayRequests !== sessionCount * (retentionScenario ? 2 : 1))
+      (reasoningResponses !== measuredRunCount * (retentionScenario ? 3 : 2) ||
+        reasoningReplayRequests !== measuredRunCount * (retentionScenario ? 2 : 1))
     ) {
       throw new Error(
         `incomplete synthetic reasoning replay: ${JSON.stringify({ reasoningResponses, reasoningReplayRequests })}`,
@@ -7747,7 +7729,6 @@ try {
       );
     }
     teamStressFanout?.assertComplete();
-    // Exact turn-start receipts replace window-wide fanout equality under background churn.
     for (const event of turnScenario && !teamStressFanout && !values["turn-start-phases"]
       ? ["session.message", "sessions.changed"]
       : []) {
@@ -8031,7 +8012,6 @@ try {
         }
         idleDiagnostics = await finishIdleDiagnostics();
         postIdleResources = await sampleMemory(true, "post-idle");
-        // Verify the retained prefix after reopening; reading it now warms idle workers.
       }
     }
     if (soakScenario || scenario === "plugins.reload") {
@@ -8091,8 +8071,6 @@ try {
   }
   let fingerprintRetention;
   if (values["fingerprint-retention"]) {
-    // Keep the diagnostic baseline through reopening. Attribute retention only
-    // after another disposal interval, outside the measured latency/GC windows.
     console.log("PHASE fingerprint-retention-idle");
     await delay(durationMs);
     assertGatewayAlive();
@@ -8105,7 +8083,6 @@ try {
     if (!census || census.SessionManager || census.AgentSession || census.Agent) {
       throw new Error("Fingerprint retention requires all session runtime objects to be disposed");
     }
-    // Keep census allocations out of the like-for-like forced-GC memory samples.
     const before = await readGatewayResources(gateway, { collectGarbage: true });
     const after = await readGatewayResources(gateway, {
       collectGarbage: true,
@@ -8122,7 +8099,6 @@ try {
     console.log(`FINGERPRINT_RETENTION ${JSON.stringify(fingerprintRetention)}`);
   }
   if (soakScenario && soakRounds !== undefined) {
-    // Keep equal work counts without shortening the continuous GC/allocation window.
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
   const wholeSoakResourcesAfter =
@@ -8197,7 +8173,6 @@ try {
   }
   if (workerHeapDoneFile && workerHeapPeerDoneFile) {
     writeFileSync(workerHeapDoneFile, String(Date.now()));
-    // Long captures need room for a slower peer before either side forces GC.
     const deadline = Date.now() + Math.max(120_000, Date.now() - measurementStartedAt);
     while (!existsSync(workerHeapPeerDoneFile)) {
       if (Date.now() >= deadline) {
@@ -8248,7 +8223,6 @@ try {
   }
   let wholeSoakAllocation;
   if (soakAllocationPath) {
-    // Stop after the GC/loop window so the profiler's forced collection cannot affect acceptance.
     await controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath);
     measuringWholeSoakAllocation = false;
     const profile = readGatewayHeapProfile(soakAllocationPath, {
@@ -8267,7 +8241,6 @@ try {
         : {}),
     };
   }
-  // Both worker and whole-workload timing windows have ended before forced collections.
   for (const worker of startedHeapWorkers) {
     if (worker.stop?.ok === true) {
       worker.after = await workerHeapCommand(worker, "collect");
@@ -8323,7 +8296,6 @@ try {
   }
   let cronRuns;
   if (stressCronJobId) {
-    // Snapshot completed runs before disabling can cancel an in-flight scheduled turn.
     const history = await rpc(sender, "cron.runs", { id: stressCronJobId, limit: 200 });
     await rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } });
     if (
@@ -8341,7 +8313,6 @@ try {
       throw new Error("stress cron did not complete during the measured soak");
     }
   }
-  // Capture filter/paging equivalence after the measured window, without warming its caches.
   const listResponses: Array<{ params: unknown; payload: unknown }> = [];
   if (values["capture-responses"] && scenario === "sessions.patch") {
     const responses: Array<{ params: SessionsPatchParams; payload: unknown }> = [];
@@ -8354,7 +8325,6 @@ try {
     writeFileSync(path.join(output, "patch-responses.json"), JSON.stringify(responses));
   }
   if (values["capture-responses"] && (scenario === "sessions.list" || soakScenario)) {
-    // Fresh harness sessions contain random IDs and current clocks; compare the seeded roster.
     if (!historyTurns) {
       for (const key of [...keys, parentKey]) {
         await rpc(sender, "sessions.delete", { key, deleteTranscript: true });
@@ -8396,7 +8366,6 @@ try {
     writeFileSync(path.join(output, "list-responses.json"), JSON.stringify(listResponses));
   }
   if (values["worker-heap-snapshot"]) {
-    // Capture serially after every metric/profile window; snapshots cannot alter recorded timings.
     const heapBytes = (worker: WorkerHeapEvidence) =>
       isRecord(worker.after?.memory) && typeof worker.after.memory.heapUsed === "number"
         ? worker.after.memory.heapUsed
@@ -8419,8 +8388,6 @@ try {
   }
   let coldIdle;
   if (coldIdleMs !== undefined && coldIdleKey !== undefined) {
-    // All polling has stopped and the synthetic stress cron is disabled above.
-    // Keep ordinary Gateway maintenance enabled; issue no workload requests during quiet.
     await drainEvents();
     const before = await readGatewayResources(gateway, { includeWorkers: true });
     const startedAtEpochMs = Date.now();
@@ -8515,7 +8482,6 @@ try {
       throw new Error("No rich-context sessions were verified through their prompt reports");
     }
   }
-  // Process exit plus drained log streams makes promotion accounting independent of pipe buffering.
   await cleanup();
   if (values.diagnostics) {
     const log = readFileSync(path.join(output, "gateway.log"), "utf8");
@@ -8541,7 +8507,6 @@ try {
       if (!window) {
         continue;
       }
-      // Reports can be emitted after the capture ends; use the owner's stall interval.
       const overlapping = stalls.filter(
         (stall) =>
           stall.startedAtEpochMs < window.endedAtEpochMs &&
@@ -8857,6 +8822,8 @@ try {
     initialFullFrame,
     clientCount,
     exactClients,
+    tuiRosterClients,
+    legacyTuiAssistantText: values["legacy-tui-assistant-text"],
     ...(sessionEventAncestors !== undefined ? { sessionEventAncestors, sessionEventLineage } : {}),
     activitySummaries: values["activity-summaries"],
     recapBurstRepeats,

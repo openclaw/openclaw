@@ -152,7 +152,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.capture("error", new Error("first failure"));
     expect(emitAgentEvent).not.toHaveBeenCalled();
     if (retry) {
-      // Preparation fails before the next lifecycle start can be emitted.
       terminal.beginAttempt();
     }
     terminal.emit("error", new Error(retry ? "preparation failed" : "first failure"));
@@ -236,8 +235,28 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       }),
     );
 
-    // Clients key their sign-in action (Control UI: Open Models) on this cause.
     expect(emitted().data.errorObservation).toEqual({ provider: "gemini", failoverReason: "auth" });
+  });
+
+  it("names the provider and stored billing cause of an auth-profile cooldown refusal", () => {
+    const terminal = createTerminal();
+
+    terminal.emit(
+      "error",
+      new FailoverError('Auth profile "google:private" is temporarily unavailable for google/m.', {
+        reason: "billing",
+        code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+        provider: "google",
+        model: "m",
+        profileId: "google:private",
+      }),
+    );
+
+    expect(emitted().data.errorObservation).toEqual({
+      provider: "google",
+      failoverReason: "billing",
+    });
+    expect(String(emitted().data.error)).toContain("reported a billing problem");
   });
 
   it.each(
@@ -250,7 +269,9 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       [
         kind,
         AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-        "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+        kind === "typed"
+          ? "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
+          : "⚠️ The AI service needs a short break. Please try again in a few minutes.",
       ],
     ]),
   )("sanitizes %s auth failure %s without provider discovery", (kind, code, expected) => {

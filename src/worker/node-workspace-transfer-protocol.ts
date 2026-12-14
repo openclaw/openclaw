@@ -15,13 +15,6 @@ export const NODE_WORKSPACE_EMPTY_MANIFEST_REF = `sha256:${createHash("sha256").
 export const NODE_WORKSPACE_TRANSFER_PATH = "/__openclaw__/worker-transfer/v1";
 export const MAX_WORKSPACE_RESULT_GIT_PACK_BYTES = 256 * 1024 * 1024;
 
-/**
- * Shared by native and SSH transfers; only the dispatch base is borrowed from the receiver.
- * The worker owns its repository, so Git reads only its standalone object and ref
- * storage through trusted config and a scrubbed environment. Repository config,
- * alternates, gitdir pointers and ambient GIT_* variables can otherwise run commands
- * (lazy fetch through core.sshCommand) or export another repository on this host.
- */
 export const NODE_WORKSPACE_GIT_HISTORY_SCRIPT = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -39,7 +32,7 @@ const report = (history) => process.stdout.write(JSON.stringify({baseCommit, ...
   }
   try {
     const { env } = view;
-    const git = (args) => cp.spawnSync("git", args, {cwd:root, env, encoding:"utf8"});
+    const git = (args) => cp.spawnSync("git", args, {cwd:env.GIT_COMMON_DIR, env, encoding:"utf8"});
     const head = git(["rev-parse", "--verify", "HEAD^{commit}"]);
     if (head.status !== 0) throw new Error("Worker Git HEAD is unavailable");
     const headCommit = head.stdout.trim();
@@ -51,7 +44,7 @@ const report = (history) => process.stdout.write(JSON.stringify({baseCommit, ...
     let unavailableReason;
     if (descendsFromBase && headCommit !== baseCommit) {
       // Objects absent from a partial clone fail here instead of being fetched.
-      const child = cp.spawn("git", ["pack-objects", "--revs", "--stdout"], {cwd:root, env, stdio:["pipe","pipe","pipe"]});
+      const child = cp.spawn("git", ["pack-objects", "--revs", "--stdout"], {cwd:env.GIT_COMMON_DIR, env, stdio:["pipe","pipe","pipe"]});
       let bytes = 0;
       let stderr = "";
       child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });
@@ -60,14 +53,16 @@ const report = (history) => process.stdout.write(JSON.stringify({baseCommit, ...
         child.on("close", code => code === 0 ? resolve() : reject(new Error("Worker Git pack failed: " + stderr)));
       });
       child.stdin.end(headCommit + "\n^" + baseCommit + "\n");
+      const writePack = pipeline(child.stdout, new Transform({transform(chunk, encoding, callback) {
+        bytes += chunk.length;
+        callback(bytes > ${MAX_WORKSPACE_RESULT_GIT_PACK_BYTES} ? new Error("Worker Git pack exceeds its byte limit") : null, chunk);
+      }}), fs.createWriteStream(packPath, {flags:"wx", mode:0o600}));
       try {
-        await Promise.all([exit, pipeline(child.stdout, new Transform({transform(chunk, encoding, callback) {
-          bytes += chunk.length;
-          callback(bytes > ${MAX_WORKSPACE_RESULT_GIT_PACK_BYTES} ? new Error("Worker Git pack exceeds its byte limit") : null, chunk);
-        }}), fs.createWriteStream(packPath, {flags:"wx", mode:0o600}))]);
+        await Promise.all([exit, writePack]);
       } catch (error) {
         child.kill("SIGKILL");
-        await exit.catch(() => {});
+        // Git can exit before the output stream has opened its file.
+        await Promise.allSettled([exit, writePack]);
         fs.rmSync(packPath, {force:true});
         unavailableReason = (error instanceof Error ? error.message : String(error)).slice(0, 512);
       }
@@ -132,7 +127,6 @@ export function isNodeWorkspaceTransferInvalidReason(
   return NODE_WORKSPACE_TRANSFER_INVALID_REASONS.some((reason) => reason === value);
 }
 
-/** Retains private transfer context until the node boundary serializes a safe diagnostic. */
 export class NodeWorkerWorkspaceTransferError extends Error {
   readonly code = NODE_WORKSPACE_TRANSFER_ERROR_CODE;
   readonly operation?: NodeWorkerWorkspaceTransferOperation;
@@ -169,14 +163,11 @@ export const NodeWorkerWorkspaceTransferInputSchema = z.union([
     direction: z.literal("download"),
     token: TransferToken,
     manifestRef: ManifestRef,
-    /** Reuse this prepared project's immutable Git objects before downloading a pack. */
     seedKey: z
       .string()
       .regex(/^[a-f0-9]{64}$/u)
       .optional(),
-    /** Install attachment files only; never replace or delete workspace entries. */
     attachments: z.literal(true).optional(),
-    /** Restore only the checkpoint delta onto its independently cloned Git base. */
     checkpointBaseManifestRef: ManifestRef.optional(),
     checkpointGitHistory: WorkerWorkspaceGitHistorySchema.optional(),
   }).refine(
@@ -191,9 +182,7 @@ export const NodeWorkerWorkspaceTransferInputSchema = z.union([
     token: TransferToken,
     baseManifestRef: ManifestRef,
     resultVersion: z.literal(NODE_WORKSPACE_RESULT_VERSION).optional(),
-    /** Last accepted raw manifest; independent of the cumulative repository base. */
     referenceManifestRef: ManifestRef,
-    /** Capture normalized publication artifacts under this pinned repository base. */
     publicationBaseCommit: z
       .string()
       .regex(/^[a-f0-9]{40}$/u)

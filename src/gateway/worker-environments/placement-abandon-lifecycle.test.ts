@@ -160,7 +160,6 @@ it.each([
       );
     let service = createService();
     const restartDisconnectedService = async () => {
-      // Shutdown defers the unreachable node's stop; durable ownership keeps the cleanup.
       await service.stop();
       state.service = undefined;
       await support.reopenWorkerEnvironmentStore();
@@ -178,12 +177,11 @@ it.each([
       const multipleRetired = cleanup === "retired-siblings" || cleanup === "retired-mixed";
       if (multipleRetired) {
         await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow(
-          "not connected",
+          "The device supervisor is unavailable",
         );
         await expect(startTunnel(environmentId, attached.ownerEpoch)).rejects.toThrow(
-          "not connected",
+          "The device supervisor is unavailable",
         );
-        // Join the failed replacement's own retirement before testing another stop.
         await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow();
         if (cleanup === "retired-mixed") {
           vi.mocked(transfer.close).mockRejectedValueOnce(cleanupFailure);
@@ -277,7 +275,6 @@ it.each([
           ownerEpoch: replacement.ownerEpoch,
         });
         if (cleanup === "replacement-restarted") {
-          // Reopen both owners together, then admit a fresh replacement turn below.
           await restartDisconnectedService();
           listNodes.mockResolvedValue(connectedNodes);
         }

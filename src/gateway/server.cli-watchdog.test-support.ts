@@ -36,7 +36,6 @@ export function createWatchdogClock() {
         if (nativeDepth > 0) {
           return nativeSetTimeout(callback, delayMs, ...args);
         }
-        // Use a genuine, already-cleared handle without leaving a native timer running.
         const handle = nativeSetTimeout(() => {}, 0);
         nativeClearTimeout(handle);
         timers.set(handle, { at: now + (delayMs ?? 0), callback: () => callback(...args) });
@@ -83,7 +82,6 @@ export function createWatchdogClock() {
         nativeDepth--;
       }
     },
-    // A suspended event loop observes elapsed time before it can dispatch overdue timers.
     jump: (ms: number) => {
       now += ms;
     },
@@ -107,7 +105,7 @@ const publish = (name, value) => {
   socket.on("error", (error) => { console.error(error); process.exit(1); });
   socket.end(name);
 };
-if (process.argv.includes("--version")) { console.log("2.1.226 (fixture)"); process.exit(0); }
+if (process.argv.includes("--version")) { console.log("2.1.299 (Claude Code)"); process.exit(0); }
 if (process.argv.includes("auth")) { send({ loggedIn: true }); process.exit(0); }
 let sessionId;
 let turns = 0;

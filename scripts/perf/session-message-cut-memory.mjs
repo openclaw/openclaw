@@ -1,8 +1,3 @@
-// Synthetic-only owning-boundary replay, under the broker's 512/32 MiB limits.
-// node --import ./scripts/tsx.mjs scripts/perf/session-message-cut-memory.mjs <state-dir> [baseline-source]
-// The state directory must contain agent.sqlite and only synthetic sessions.
-// Rollback restores the same input after each sample. Run A/A then interleaved A/B;
-// fixture creation/admission are excluded. Complete public-worker proof is separate.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -132,8 +127,6 @@ if (isMainThread) {
       sample();
       assert.equal(outcome.status, "created");
       if (process.env.OOM_VERIFY) {
-        // The cut keeps the transcript and appends one leaf control, so every
-        // pre-cut row must still hold its own payload bytes.
         const target = outcome.entry.sessionId;
         assert.equal(target, entry.sessionId);
         assert.equal(

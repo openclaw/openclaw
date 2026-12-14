@@ -43,7 +43,6 @@ type NodeInvokeFailure =
       requestSent?: boolean;
     };
 
-/** Only NOT_CONNECTED plus explicit pre-dispatch provenance proves a retry cannot duplicate work. */
 function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
   const errorRecord = asNullableRecord(error);
   const details = asNullableRecord(errorRecord?.details);
@@ -163,6 +162,7 @@ export function formatNodeInvokeFailureToolResult(params: {
       exitCode: null,
       failureKind: params.failure.reason,
       reason: params.failure.reason,
+      ...(params.failure.reason === "policy-denied" ? { code: params.failure.code } : {}),
       ...(params.failure.reason === "permission-missing"
         ? { permissionMissing: params.failure.permissionMissing }
         : {}),
@@ -184,13 +184,14 @@ export function formatNodeInvokeFailureToolResult(params: {
   };
 }
 
-/** Invokes node system.run and turns every non-cancellation failure into provenance-aware data. */
 export async function invokeNodeSystemRun(params: {
   invokeWaitMs: number;
   invoke: Record<string, unknown>;
   signal?: AbortSignal;
   scopes?: OperatorScope[];
-}): Promise<{ ok: true; raw: unknown } | { ok: false; failure: NodeInvokeFailure }> {
+}): Promise<
+  { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
+> {
   try {
     const callOptions: Parameters<typeof callGatewayTool>[3] =
       params.scopes || params.signal
@@ -205,7 +206,8 @@ export async function invokeNodeSystemRun(params: {
       params.invoke,
       callOptions,
     );
-    if (typeof asNullableRecord(asNullableRecord(raw)?.payload)?.success !== "boolean") {
+    const payload = asNullableRecord(asNullableRecord(raw)?.payload);
+    if (typeof payload?.success !== "boolean") {
       return {
         ok: false,
         failure: {
@@ -215,7 +217,11 @@ export async function invokeNodeSystemRun(params: {
         },
       };
     }
-    return { ok: true, raw };
+    const ptyWarning =
+      asNullableRecord(params.invoke.params)?.pty === true && payload.pty !== true
+        ? "Warning: No terminal was provided on this paired device. Use a command that does not need one."
+        : undefined;
+    return { ok: true, raw, ptyWarning };
   } catch (error) {
     if (params.signal?.aborted) {
       throw error;

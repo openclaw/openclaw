@@ -12,7 +12,6 @@ type MatrixCryptoFacadeClient = {
   getUserId: () => string | null;
 };
 
-// Keep native crypto bindings off the CLI startup graph; failed imports require a restart.
 const loadMatrixCryptoNodeRuntime = createLazyRuntimeModule(
   () => import("./crypto-node.runtime.js"),
 );

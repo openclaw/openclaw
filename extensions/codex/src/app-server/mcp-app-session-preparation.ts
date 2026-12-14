@@ -12,6 +12,7 @@ import { readCodexPluginConfig } from "./config-parsing.js";
 import { readCodexRequirementsToml } from "./config-requirements.js";
 import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
   buildCodexPluginAppCacheKey,
   buildCodexAppServerRuntimeFingerprint,
@@ -21,8 +22,14 @@ import {
   resolveCodexPluginThreadConfigStartupPolicy,
 } from "./plugin-thread-config-deadline.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
-import type { CodexAppServerBindingStore } from "./session-binding.js";
-import { sessionBindingIdentity, resolveCodexSessionBinding } from "./session-binding.js";
+import { isJsonObject } from "./protocol.js";
+import {
+  bindingStoreKey,
+  type CodexAppServerBindingIdentity,
+  type CodexAppServerBindingStore,
+  resolveCodexSessionBinding,
+  sessionBindingIdentity,
+} from "./session-binding.js";
 import { applyCodexSessionPermissionPolicy } from "./session-permission-policy.js";
 import {
   getLeasedSharedCodexAppServerClient,
@@ -30,18 +37,39 @@ import {
 } from "./shared-client.js";
 import { startOrResumeThread } from "./thread-lifecycle-run.js";
 import {
-  isSameCodexAppServerThreadOwner,
   retainCodexAppServerBindingSubscription,
   rollbackCodexAppServerBindingSubscription,
 } from "./thread-ownership.js";
 
-/** Runs the existing thread lifecycle only. This path has no prompt or turn submission. */
+type CodexMcpAppThread = { threadId: string; clientId?: string };
+type CodexMcpAppThreadEntry = { started: Promise<CodexMcpAppThread>; thread?: CodexMcpAppThread };
+
+const appThreads = new Map<string, CodexMcpAppThreadEntry>();
+const appThreadKey = (identity: CodexAppServerBindingIdentity) =>
+  identity.kind === "session"
+    ? `${bindingStoreKey(identity)}:${identity.sessionId}`
+    : bindingStoreKey(identity);
+
+export function peekCodexMcpAppThread(identity: CodexAppServerBindingIdentity) {
+  return appThreads.get(appThreadKey(identity))?.thread;
+}
+
+export function forgetCodexMcpAppThread(
+  identity: CodexAppServerBindingIdentity,
+  thread?: CodexMcpAppThread,
+) {
+  const key = appThreadKey(identity);
+  if (!thread || appThreads.get(key)?.thread === thread) {
+    appThreads.delete(key);
+  }
+}
+
 export async function prepareCodexMcpAppSession(params: {
   preparation: AgentHarnessSessionPreparationV1;
   bindingStore: CodexAppServerBindingStore;
   pluginConfig?: unknown;
   assertCurrent: () => void;
-}) {
+}): Promise<CodexMcpAppThread> {
   const { preparation } = params;
   if (preparation.version !== 1 || preparation.purpose !== "mcp-app") {
     throw new Error("Unsupported native session preparation capability");
@@ -170,8 +198,6 @@ export async function prepareCodexMcpAppSession(params: {
           client,
           configCwd: input.workspaceDir,
         });
-        // Static projections use the configuration/credential owner; they do not
-        // create a second MCP client to discover policy before native startup.
         const bundle = await loadCodexBundleMcpThreadConfig({
           workspaceDir: input.workspaceDir,
           agentId: input.agentId,
@@ -205,6 +231,7 @@ export async function prepareCodexMcpAppSession(params: {
           client,
           bindingStore: params.bindingStore,
           params: { ...input, authProfileId },
+          ephemeral: true,
           assertCurrent,
           authority: admitted.authority,
           agentId: input.agentId,
@@ -229,31 +256,34 @@ export async function prepareCodexMcpAppSession(params: {
         });
         let retained = false;
         try {
-          retained = await params.bindingStore.withLease(
-            sessionBindingIdentity(input),
-            async () => {
-              assertCurrent();
-              if (
-                !isSameCodexAppServerThreadOwner(
-                  params.bindingStore.read(sessionBindingIdentity(input)),
-                  thread,
-                )
-              ) {
-                return false;
-              }
-              thread.liveThreadOwnership?.assertCurrent();
-              return await retainCodexAppServerBindingSubscription(client, thread.threadId, {
-                release: thread.liveThreadOwnership?.release,
-                configFingerprint: thread.liveThreadConfigFingerprint,
-                serviceTier: thread.liveThreadOwnership?.serviceTier,
-                ephemeralPolicy: thread.liveThreadEphemeralPolicy,
-              });
-            },
-          );
+          assertCurrent();
+          thread.liveThreadOwnership?.assertCurrent();
+          retained = await retainCodexAppServerBindingSubscription(client, thread.threadId, {
+            release: thread.liveThreadOwnership?.release,
+            serviceTier: thread.liveThreadOwnership?.serviceTier,
+          });
           if (!retained) {
-            throw new Error("Native MCP session ownership changed before retention");
+            throw new Error("Native MCP App thread could not be retained");
           }
-          return thread;
+          const appThread = { threadId: thread.threadId, clientId: thread.clientId };
+          const disposers: Array<() => void> = [];
+          const drop = () => {
+            disposers.forEach((dispose) => dispose());
+            forgetCodexMcpAppThread(sessionBindingIdentity(input), appThread);
+          };
+          disposers.push(
+            client.addCloseHandler(drop),
+            client.addNotificationHandler((notification) => {
+              if (
+                notification.method === "thread/closed" &&
+                isJsonObject(notification.params) &&
+                readCodexNotificationThreadId(notification.params) === appThread.threadId
+              ) {
+                drop();
+              }
+            }),
+          );
+          return appThread;
         } finally {
           if (!retained) {
             if (thread.liveThreadOwnership) {
@@ -267,20 +297,26 @@ export async function prepareCodexMcpAppSession(params: {
         releaseLeasedSharedCodexAppServerClient(client);
       }
     };
-    if (admitted.binding) {
-      return await prepareThread();
+    const key = appThreadKey(sessionBindingIdentity(input));
+    const pending = appThreads.get(key);
+    if (pending) {
+      const thread = await pending.started.catch(() => undefined);
+      assertCurrent();
+      if (thread) {
+        return thread;
+      }
     }
-    // A cold App request owns the absent binding through subscription retention.
-    // Other discoveries recheck under this same reentrant lease instead of
-    // selecting a second lifecycle from an obsolete empty snapshot. Bound
-    // resumes still acquire the native thread queue before the binding lease.
-    const thread = await params.bindingStore.withLease(sessionBindingIdentity(input), async () => {
-      assertCurrent();
-      const current = await params.bindingStore.readAsync(sessionBindingIdentity(input));
-      assertCurrent();
-      return current ?? (await prepareThread());
-    });
+    const entry: CodexMcpAppThreadEntry = { started: prepareThread() };
+    appThreads.set(key, entry);
+    try {
+      entry.thread = await entry.started;
+    } catch (error) {
+      if (appThreads.get(key) === entry) {
+        appThreads.delete(key);
+      }
+      throw error;
+    }
     assertCurrent();
-    return thread;
+    return entry.thread;
   });
 }

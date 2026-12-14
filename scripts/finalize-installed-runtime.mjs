@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Build-time Linux admission only. Never invoked by a running Gateway or worker.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +10,6 @@ const app = fs.realpathSync(process.argv[2]);
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("Installed runtime finalization requires Linux/x64");
 }
-// This probe never installs. Fail before postinstall can enter its missing-native repair.
 let probe;
 try {
   probe = JSON.parse(
@@ -45,7 +43,6 @@ execFileSync(process.execPath, [path.join(scripts, "prune-docker-plugin-dist.mjs
   cwd: app,
   stdio: "inherit",
 });
-// Package archives omit checkout aliases; recreate them after lifecycle pruning.
 ensureOpenClawExtensionAlias({
   repoRoot: app,
   distExtensionsRoot: path.join(app, "dist/extensions"),

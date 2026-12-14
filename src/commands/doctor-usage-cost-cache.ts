@@ -133,7 +133,6 @@ async function maybeRemoveLegacyUsageCostCacheFiles(params: {
 const resolveLegacySkillUploadRoot = (env: NodeJS.ProcessEnv = process.env) =>
   path.join(resolveStateDir(env, os.homedir), "tmp", "skill-uploads");
 
-// Installs from 2026.8 kept prior Control UI builds here; reload recovery replaced them.
 const resolveObsoleteControlUiAssetCache = (env: NodeJS.ProcessEnv = process.env) =>
   path.join(resolveStateDir(env, os.homedir), "cache", "control-ui-assets");
 
@@ -196,12 +195,6 @@ async function maybeRemoveObsoleteControlUiAssetCache(params: {
   return [];
 }
 
-/**
- * Read-only: whether `retireLegacySessionCostUsageCache` would delete a row in this existing
- * database file. One without the agent schema is work, so the retire path keeps owning it. A
- * file the reader will not open (an incognito path, or one fenced while its agent is deleted)
- * is undecidable here, so the retire path still runs for it.
- */
 function inspectRetiredSessionCostUsageCacheEntries(
   entry: { agentId: string; path: string },
   env?: NodeJS.ProcessEnv,
@@ -221,22 +214,15 @@ function retiredUsageCacheEntriesMayExist(
   env?: NodeJS.ProcessEnv,
 ): boolean {
   try {
-    // A database no connection holds open goes straight to the retire path: its write
-    // connection removes the sidecars on close, which a read-only open would leave behind.
     return (
       readOnlyOpenWouldCreateSqliteSidecars(entry.path) ||
       inspectRetiredSessionCostUsageCacheEntries(entry, env) !== "none"
     );
   } catch {
-    // The retire path reports an unreadable database.
     return true;
   }
 }
 
-/**
- * Read-only: whether `maybeRepairLegacyRuntimeFiles(true)` would change anything. It reuses each
- * cleanup's own detection; refresh-failure history is only reported.
- */
 export async function checkLegacyRuntimeFilesPending(
   env?: NodeJS.ProcessEnv,
 ): Promise<DoctorMaintenancePending> {
@@ -304,7 +290,6 @@ export async function maybeRepairLegacyRuntimeFiles(
         path: entry.path,
         run: async () => {
           const stats = await readFilesystemEntryOrMissing(entry.path, () => fs.stat(entry.path));
-          // Read first: a clean database needs no write transaction.
           if (stats?.isFile() && retiredUsageCacheEntriesMayExist(entry, env)) {
             await retireLegacySessionCostUsageCache({
               agentId: entry.agentId,

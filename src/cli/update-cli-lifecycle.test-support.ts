@@ -89,13 +89,11 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
   const invocationCwd = process.cwd();
   beforeEach(async () => {
     vi.spyOn(taskProbe, "probeScheduledTaskUpdateAccess").mockReturnValue({ status: "allowed" });
-    // Default install roots use cwd; artifact admission must own the fixture, not the checkout.
     const checkoutRoot = path.join(fixture.fixtureRoot, "checkout");
     process.chdir(checkoutRoot);
     process.exitCode = undefined;
     const { createTempHomeEnv } = await import("../test-utils/temp-home.js");
     tempHome = await createTempHomeEnv("openclaw-update-cli-home-");
-    // Original-state capture must discover this simulated install's plugins.
     process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = path.join(checkoutRoot, "extensions");
     process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR = "1";
     mocks.commandTransport.npmPrefix = fixture.tempDirs.make("openclaw-cli-npm-prefix-");
@@ -116,11 +114,9 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
     }
     mocks.restartHealthTestControl.snapshot = undefined;
     vi.resetAllMocks();
-    // Metadata process isolation has its own tests; keep real file and sidecar sizes here.
     vi.spyOn(stateMetadata, "readUpdateStateDatabaseSizes").mockImplementation(
       (files, { signal }) => stateMetadata.readUpdateStateDatabaseSizesInProcess(files, signal),
     );
-    // Service control is simulated; native database owners still run on the host OS.
     const captureBaseline = updateRecoveryBaseline.captureUpdateRecoveryBaseline;
     vi.spyOn(updateRecoveryBaseline, "captureUpdateRecoveryBaseline").mockImplementation(
       (...args) => onHostPlatform(() => captureBaseline(...args)),
@@ -131,7 +127,6 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
     );
     mocks.retainUpdateRuntime.mockImplementation(async ({ assertCurrent }) => assertCurrent());
     mocks.systemdPolicy.mockResolvedValue({ kind: "unchanged" });
-    // Keep host file exclusivity; native Windows still tests DACL creation.
     if (mocks.sqliteHostPlatform !== "win32") {
       vi.spyOn(windowsPrivateDirectory, "createPrivateWindowsDirectory").mockImplementation(
         (directoryPath) => {
@@ -142,13 +137,11 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
         createFileSync(file, { mode: 0o600 }),
       );
     }
-    // Native broker transport follows the host, not the simulated service platform.
     const createAuthority = resourceAuthority.createNativeResourceAuthority;
     vi.spyOn(resourceAuthority, "createNativeResourceAuthority").mockImplementation(() => {
       using _ = selectHostPlatform();
       return createAuthority();
     });
-    // Service-platform doubles do not change host SQLite helpers or their Node resolution.
     const probeSqliteHeaders = sqliteHeaderProbe.probeSqliteDatabaseHeaders;
     vi.spyOn(sqliteHeaderProbe, "probeSqliteDatabaseHeaders").mockImplementation((...args) => {
       using _ = selectHostPlatform();
@@ -163,12 +156,10 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
     vi.spyOn(updateTempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(executorTmp);
     const pidAlive = await import("../shared/pid-alive.js");
     const readHostProcessStartTime = pidAlive.getFileLockProcessStartTime;
-    // Read real PID/start identity using the host OS despite service-platform doubles.
     vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockImplementation((...args) => {
       using _ = selectHostPlatform();
       return readHostProcessStartTime(...args);
     });
-    // Cache real PID/start identity before cases spoof the service platform.
     expect(pidAlive.getFileLockProcessStartTime(process.pid)).not.toBeNull();
     mocks.pluginAvailabilityPreflight.mockResolvedValue([]);
     mocks.sourceRuntimeCompletion.mockResolvedValue({ changed: false });
@@ -349,13 +340,11 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
     );
     fixture.setTty(false);
     fixture.setStdoutTty(false);
-    // Keep guard reads on the fixture connection instead of booting snapshots per read.
     openOpenClawStateDatabase();
   });
 
   afterAll(async () => {
     mocks.fixtureEnvSnapshot.restore();
-    // Direct command fixtures also own the native broker started from their checkout.
     await closeDefaultRetainedNativeWorkerSource();
     await fs.rm(fixture.fixtureRoot, { recursive: true, force: true });
   });
@@ -364,7 +353,6 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
     vi.restoreAllMocks();
     process.chdir(invocationCwd);
     process.exitCode = undefined;
-    // Relocated stores can retain workers whose coordinator lives in this temporary home.
     await update.closeOpenClawStateDatabaseAsync();
     update.closeOpenClawStateDatabaseForTest();
     try {

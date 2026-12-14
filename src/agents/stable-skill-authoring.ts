@@ -1,64 +1,56 @@
+import type { InternalSessionEntry } from "../config/sessions/types.js";
+import type { SkillLibraryAuthoringPresentation } from "../skills/library/authoring-presentation.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { SkillLibraryError } from "../skills/skill-library-error.js";
 
 const MAX_REMEMBERED_SESSIONS = 512;
 
-/**
- * Keeps the skill_library and skill_workshop definitions stable across a
- * session's native turns.
- *
- * Only human turns receive personal-library authority, so completion and other
- * internal turns would otherwise publish a different tool set and break the
- * native prompt cache. Those turns reuse the session's last shape with an
- * expired grant: the definitions match and personal-library calls are refused,
- * including calls that rely on a personal default target. Workspace calls keep
- * the ordinary no-grant rule (unsandboxed runs only), so this never widens
- * access. Expired grants do not replace the remembered human shape. Each
- * runtime keeps its own shapes because runtimes can adjust the human shape
- * before publishing it.
- */
+type Session = Pick<
+  InternalSessionEntry,
+  "sessionId" | "lifecycleRevision" | "incognito" | "skillLibraryAuthoringPresentation"
+>;
+
 export function createStableSkillAuthoring() {
-  const shapes = new Map<
-    string,
-    Pick<SkillLibraryAuthoringCapability, "defaultTarget" | "multipleProfiles">
-  >();
+  const shapes = new Map<string, SkillLibraryAuthoringPresentation>();
   return (
     sessionKey: string | undefined,
     authoring: SkillLibraryAuthoringCapability | undefined,
+    session?: Session,
   ): SkillLibraryAuthoringCapability | undefined => {
-    const key = sessionKey?.trim();
-    if (!key) {
+    const trimmedKey = sessionKey?.trim();
+    if (!trimmedKey) {
       return authoring;
     }
-    if (authoring?.expired) {
-      const shape = shapes.get(key);
-      return shape
-        ? {
-            ...authoring,
-            ...shape,
-            assertWorkspaceCurrent: () => {
-              throw new SkillLibraryError(
-                "AUTHORITY_EXPIRED",
-                "Skill authoring authority expired.",
-              );
-            },
-          }
-        : authoring;
-    }
-    if (authoring) {
-      shapes.delete(key);
-      shapes.set(key, {
-        defaultTarget: authoring.defaultTarget,
-        multipleProfiles: authoring.multipleProfiles,
-      });
-      if (shapes.size > MAX_REMEMBERED_SESSIONS) {
-        shapes.delete(shapes.keys().next().value!);
+    const key =
+      session && !session.incognito
+        ? undefined
+        : JSON.stringify([trimmedKey, session?.sessionId, session?.lifecycleRevision]);
+    if (authoring && !authoring.expired) {
+      if (key) {
+        shapes.delete(key);
+        shapes.set(key, {
+          defaultTarget: authoring.defaultTarget,
+          multipleProfiles: authoring.multipleProfiles,
+        });
+        if (shapes.size > MAX_REMEMBERED_SESSIONS) {
+          shapes.delete(shapes.keys().next().value!);
+        }
       }
       return authoring;
     }
-    const shape = shapes.get(key);
+    const shape = key ? shapes.get(key) : session?.skillLibraryAuthoringPresentation;
     if (!shape) {
-      return undefined;
+      return authoring;
+    }
+    if (authoring?.expired) {
+      return {
+        ...authoring,
+        defaultTarget: shape.defaultTarget,
+        multipleProfiles: shape.multipleProfiles,
+        assertWorkspaceCurrent: () => {
+          throw new SkillLibraryError("AUTHORITY_EXPIRED", "Skill authoring authority expired.");
+        },
+      };
     }
     const expired = () =>
       new SkillLibraryError(
@@ -86,5 +78,4 @@ export function createStableSkillAuthoring() {
   };
 }
 
-/** The CLI runtime's own shapes; the embedded runtime keeps a separate instance. */
 export const resolveStableCliSkillAuthoring = createStableSkillAuthoring();

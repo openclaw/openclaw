@@ -1120,7 +1120,7 @@ private struct WatchChatTimelineView: View {
     var body: some View {
         VStack(spacing: 7) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     if self.items.isEmpty {
                         WatchChatEmptyState(statusText: self.statusText)
                     } else {
@@ -1136,7 +1136,7 @@ private struct WatchChatTimelineView: View {
                         WatchTinyStatus(text: sendStatusText)
                     }
 
-                    if let receipt = self.store.savedChatDeliveryReceipt {
+                    ForEach(self.store.savedChatDeliveryReceipts, id: \.commandId) { receipt in
                         WatchChatDeliveryReceiptView(receipt: receipt)
                     }
 

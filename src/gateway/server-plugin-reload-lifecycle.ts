@@ -16,7 +16,6 @@ type Facts = {
   releaseResourceHandoff: (() => void) | undefined;
 };
 
-/** One reload owns its health outcome through the last joined recovery cleanup. */
 export function createPluginReloadLifecycle(requestedOperationId?: string) {
   const operationId = requestedOperationId ?? randomUUID();
   const outcome = createDeferredCore<PluginReplacementOutcome>();
@@ -73,9 +72,7 @@ export function createPluginReloadLifecycle(requestedOperationId?: string) {
       const failures: unknown[] = [];
       try {
         facts.releaseResourceHandoff?.();
-        // A completed operation never retains an in-progress channel pause. Failed
-        // instances keep their own resource/admission fence until a later safe reload.
-        ports.channels.release("failed");
+        ports.channels.release(facts.committed ? "settled" : "failed");
         const inputs = ports.finishReloadInputs;
         inputs.runtime.kernel.pluginRuntimeGeneration.finishReload(
           ports.previousReloadStatus,
@@ -95,12 +92,9 @@ export function createPluginReloadLifecycle(requestedOperationId?: string) {
         failures.push(error);
         kind = "failed";
       }
-      // Preserve public projection; failed retirement or incomplete channel recovery
-      // cannot authorize private replay even when the finalizer ports succeed.
       if ((!result.ok && kind === "applied") || facts.channelRecoveryErrors.length) {
         kind = "failed";
       }
-      // Reservation release and publication precede activation/recovery health.
       outcome.resolve({
         kind,
         committed: facts.committed,

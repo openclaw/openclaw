@@ -6,7 +6,6 @@ import type { ChannelPairingAdapter } from "./pairing.types.js";
 import { getChannelPlugin, listChannelPlugins } from "./registry.js";
 
 export function listPairingChannels(): ChannelId[] {
-  // Channel docking: pairing support is declared via plugin.pairing.
   return listChannelPlugins()
     .filter((plugin) => plugin.pairing)
     .map((plugin) => plugin.id);
@@ -24,9 +23,7 @@ export async function notifyPairingApproved(params: {
   accountId?: string;
   meta?: Record<string, string>;
   runtime?: RuntimeEnv;
-  /** Extension channels can pass their adapter directly to bypass registry lookup. */
   pairingAdapter?: ChannelPairingAdapter;
-  /** Use the active transport when already executing inside the Gateway. */
   gatewayOwnedDelivery?: boolean;
 }): Promise<"sent" | "unsupported"> {
   const { channelId, pairingAdapter, gatewayOwnedDelivery, ...notification } = params;

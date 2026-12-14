@@ -192,7 +192,6 @@ function buildAssignmentOperation(params: {
         ? resolved.refPathSegments
         : params.requestedPath,
     value: params.value,
-    // Parser-validated refs skip full schema checks only on registered secret targets.
     ...(params.validatedRef && resolved ? { schemaValidated: true } : {}),
   };
 }
@@ -489,8 +488,6 @@ export async function readConfigPatchOperations(
     (replacePath) => !matchedReplacePathKeys.has(pathKey(replacePath)),
   );
   if (unusedReplacePath) {
-    // The message names the argument to correct, so it must print the bracketed form this
-    // command's parser reads back; a dot join turns a quoted key into a path to different nodes.
     throw configPatchModeError(
       `--replace-path ${formatConfigSetPath(unusedReplacePath)} did not match any value in the input patch.`,
     );

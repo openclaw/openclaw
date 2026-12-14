@@ -3,8 +3,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "../../lib/record-shared.mjs";
 
-// Schema v7 moved primary auth ownership from each agent to shared state.
-// v13 later folded that shared row into config_machine_state.
 const SHARED_AUTH_PROFILE_STORE_SCHEMA_VERSION = 7;
 const AUTH_PROFILE_MACHINE_STATE_SCHEMA_VERSION = 13;
 
@@ -42,8 +40,6 @@ function readSharedAuthProfileStore(stateDir) {
     if (schemaVersion < SHARED_AUTH_PROFILE_STORE_SCHEMA_VERSION) {
       return { ownsStore: false, text: "" };
     }
-    // Release candidates own their persisted schema. Never let a retired row
-    // mask a missing canonical row once the v13 fold has occurred.
     const storage =
       schemaVersion >= AUTH_PROFILE_MACHINE_STATE_SCHEMA_VERSION
         ? {
@@ -60,8 +56,6 @@ function readSharedAuthProfileStore(stateDir) {
           };
     if (!hasAuthTable(db, storage.table)) {
       return {
-        // v7 selects the shared owner. Do not let a missing canonical table
-        // reactivate the retired per-agent contract for a broken target.
         ownsStore: true,
         text: "",
       };
@@ -92,8 +86,6 @@ function readLegacyPrimaryAuthProfileStoreText(stateDir) {
   });
 }
 
-// Frozen releases validate the auth store their own persisted schema owns.
-// This keeps a missing modern row from being masked by a retired agent row.
 export function readCanonicalAuthProfileStoreText(stateDir) {
   const shared = readSharedAuthProfileStore(stateDir);
   return shared.ownsStore ? shared.text : readLegacyPrimaryAuthProfileStoreText(stateDir);

@@ -49,17 +49,14 @@ export type BoardSnapshotWithHtmlViewMetadata = {
 export type BoardSessionTarget = { sessionKey: string; agentId?: string };
 
 export type BoardWriteOptions = {
-  /** Check owner-held source authority at admission; admitted writes may finish after revocation. */
   assertCurrent?: () => void;
 };
 
 export type BoardWidgetWriteOptions = BoardWriteOptions & {
-  /** Refresh source permission under writer admission before persisting an interactive MCP pin. */
   resolveMcpAppInteraction?: () => Promise<boolean>;
 };
 
 export interface BoardStore {
-  /** Start consumption in the authoritative read turn; release the database before awaiting its result. */
   useSnapshot<T>(
     target: BoardSessionTarget,
     consume: (snapshot: BoardSnapshot) => T,
@@ -274,8 +271,6 @@ export function createBoardWidgetPutSnapshot(
     params.content.kind === "html"
       ? createHash("sha256").update(params.content.html).digest("hex")
       : undefined;
-  // HTML grants are frozen to approved bytes. MCP App grants stay within the
-  // source server. Origins/tools may narrow; named query definitions must stay identical.
   const preservesGrant =
     declared !== undefined &&
     context.grantScopeMatches &&
@@ -325,7 +320,6 @@ export function createBoardWidgetPutSnapshot(
                 ? "pending"
                 : "none",
       revision: widgetRevision,
-      // Native widget resources follow the insertion; document grants follow each put.
       instanceId:
         params.content.kind === "plugin"
           ? (existing?.instanceId ?? context.instanceId)
