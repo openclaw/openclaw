@@ -17,7 +17,7 @@ import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-cal
 // or its identity already accepted, and never starts a second turn. A restart
 // replay of an accepted-but-uncleared wait is *not* collapsed: it mints a fresh run
 // id and the pending-input owner refuses it (see docs/specs/goal-wait.md,
-// "Remaining, named gaps").
+// "Measured boundary on this base").
 // With the global switch off the whole pass is skipped, so a stored wait stays
 // inert and startup costs nothing for the default configuration.
 import { listSessionEntriesCore } from "../../config/sessions/session-accessor.js";

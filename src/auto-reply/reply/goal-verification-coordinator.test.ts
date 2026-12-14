@@ -520,4 +520,19 @@ describe("goal verification turn-end gate", () => {
       }),
     );
   });
+
+  it("stops the loop while the goal carries the spent wait budget marker", async () => {
+    // Audited 2026-12-14: exceeding the goal_wait budget stamps the one-time
+    // `wait-budget` attention marker (src/config/sessions/goals.ts,
+    // setSessionGoalWait). The continuation coordinator treats any attention as an
+    // operator decision pending and stops - the goal shows `Needs attention` on
+    // /goal status until /goal resume. Pin that here so the marker's halt is
+    // intentional and covered, not an accident of the shared attention gate.
+    const decision = await decide({
+      goal: goal({ attention: { reason: "wait-budget", at: 1 } }),
+    });
+    expect(decision.queue).toBe(false);
+    expect(store.advance).not.toHaveBeenCalled();
+    expect(verifier.run).not.toHaveBeenCalled();
+  });
 });
