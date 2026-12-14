@@ -345,6 +345,14 @@ export function resolveEffectiveMessageToolsConfig(params: {
     return globalConfig;
   }
   const crossContext = mergeMessagePolicy(globalConfig?.crossContext, agentConfig.crossContext);
+  // A global confinement is a floor: an agent's list adds kinds and never clears one. An operator
+  // who wants an agent unconfined sets confinement per agent instead of globally.
+  const confineChatTypes = [
+    ...new Set([
+      ...(globalConfig?.crossContext?.confineChatTypes ?? []),
+      ...(agentConfig.crossContext?.confineChatTypes ?? []),
+    ]),
+  ];
   // Agent message-tool policy is an override layer; nested policy groups must merge independently.
   return {
     ...globalConfig,
@@ -352,6 +360,7 @@ export function resolveEffectiveMessageToolsConfig(params: {
     crossContext: crossContext
       ? {
           ...crossContext,
+          ...(confineChatTypes.length > 0 ? { confineChatTypes } : {}),
           marker: mergeMessagePolicy(
             globalConfig?.crossContext?.marker,
             agentConfig.crossContext?.marker,

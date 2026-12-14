@@ -515,7 +515,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.tools.message.crossContext.allowAcrossProviders":
     "Per-agent override for sending across providers. Inherits the global setting (default: true). Set false to block cross-provider messaging for this agent.",
   "agents.entries.*.tools.message.crossContext.confineChatTypes":
-    'Per-agent list of conversation types ("direct", "group", "channel") whose turns may only send to their own conversation. Replaces the global list; set [] to lift a global confinement for this agent.',
+    'Per-agent conversation types ("direct", "group", "channel") to confine in addition to the global list. The global list is a floor: this list only adds kinds, and [] or omitting it keeps the global kinds. To leave an agent unconfined, set confineChatTypes per agent instead of globally.',
   "agents.entries.*.tools.message.actions.allow":
     'Per-agent message action allowlist for the message tool. Set to a minimal list such as ["send"] for public sandbox agents so read, edit, delete, reaction, and other provider-specific message actions stay hidden and blocked.',
   "tools.exec.approvalRunningNoticeMs":
@@ -632,7 +632,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.message.crossContext.allowAcrossProviders":
     "Allow sends across different providers (default: true). Set false to block cross-provider messaging.",
   "tools.message.crossContext.confineChatTypes":
-    'Conversation types ("direct", "group", "channel") whose turns may only send to their own conversation, on the same provider or any other, regardless of allowWithinProvider and allowAcrossProviders. Use ["group", "channel"] to stop group turns from messaging DMs or other chats while DM turns keep cross-chat sends. Default: none.',
+    'Conversation types ("direct", "group", "channel") whose turns may only send to their own conversation, on the same provider or any other, regardless of allowWithinProvider and allowAcrossProviders. Use ["group", "channel"] to stop group turns from messaging DMs or other chats while DM turns keep cross-chat sends. Applies to every agent; a per-agent list can add kinds but not remove these. Default: none.',
   "tools.message.crossContext.marker.enabled":
     "Add a visible origin marker when sending cross-context (default: true).",
   "tools.message.crossContext.marker.prefix":

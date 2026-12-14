@@ -183,7 +183,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.tools.message.crossContext.allowAcrossProviders":
     "Agent Cross-Context Messaging (Across Providers)",
   "agents.entries.*.tools.message.crossContext.confineChatTypes":
-    "Agent Cross-Context Confined Chat Types",
+    "Agent Cross-Context Confined Chat Types (Added to Global)",
   "agents.entries.*.tools.message.actions.allow": "Agent Message Action Allowlist",
   "tools.exec.applyPatch.enabled": "Enable apply_patch",
   "tools.exec.applyPatch.workspaceOnly": "apply_patch Workspace-Only",

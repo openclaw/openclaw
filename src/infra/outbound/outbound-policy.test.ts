@@ -161,11 +161,25 @@ describe("outbound policy helpers", () => {
       chatType: undefined,
       expected: "allow",
     },
+    // A global confinement is a floor: an agent's list only adds kinds.
     {
-      name: "an agent lifting the global confinement",
+      name: "an agent trying to lift the global confinement with []",
       global: confined,
       agent: { confineChatTypes: [] },
-      expected: "allow",
+      expected: /confineChatTypes keeps group turns/,
+    },
+    {
+      name: "a group turn when an agent adds direct to the global confinement",
+      global: confined,
+      agent: { confineChatTypes: ["direct"] },
+      expected: /confineChatTypes keeps group turns/,
+    },
+    {
+      name: "a direct turn when an agent adds direct to the global confinement",
+      global: confined,
+      agent: { confineChatTypes: ["direct"] },
+      chatType: "direct",
+      expected: /confineChatTypes keeps direct turns/,
     },
   ])("handles $name", ({ global, agent, channel = "chat", expected, ...rest }) => {
     expectCrossContextPolicyResult(expected, {
