@@ -110,17 +110,21 @@ export type PluginNativeAdmissionTransfer = {
   publications: PluginSourceAdmissionPublication[];
 };
 
-export function hasAdmissionRootDirectory(state: AdmissionState, directory: string): boolean {
+export function findAdmissionRoot(
+  state: AdmissionState,
+  directory: string,
+): NativeSnapshot | undefined {
   for (const root of state.roots) {
     if (root.directory === directory) {
-      return true;
+      return root;
     }
   }
-  return false;
+  return undefined;
 }
 
 export function acquirePluginNativeAdmissionConsumer(
   state: AdmissionState,
+  retainExistingRoot?: (root: NativeSnapshot) => void,
 ): PluginNativeAdmissionConsumer {
   const record: AdmissionConsumerRecord = {
     receipts: new Set(),
@@ -145,8 +149,15 @@ export function acquirePluginNativeAdmissionConsumer(
       }
     },
     trackNamespace(id: string) {
-      if (!released) {
-        record.namespaces.add(id);
+      if (released || record.namespaces.has(id)) {
+        return;
+      }
+      record.namespaces.add(id);
+      if (retainExistingRoot) {
+        const root = findAdmissionRoot(state, id);
+        if (root) {
+          retainExistingRoot(root);
+        }
       }
     },
     trackPath(filename: string) {
@@ -191,7 +202,7 @@ export function adoptPluginNativeAdmissions(
 ): void {
   for (const root of transfer.roots) {
     consumer?.trackNamespace(root.directory);
-    if (!hasAdmissionRootDirectory(state, root.directory)) {
+    if (!findAdmissionRoot(state, root.directory)) {
       snapshotOwners.set(root, new Set([state]));
       state.roots.add(root);
       consumer?.trackRoot(root);

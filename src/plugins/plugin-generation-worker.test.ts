@@ -353,20 +353,30 @@ it.each(["content", "source-path"] as const)(
   },
 );
 
-it.each(["rotation", "invalidation"] as const)(
+it.each(["rotation", "invalidation", "shared dependency invalidation"] as const)(
   "keeps a warm native capture across %s between children of one preparation scope",
   async (change) => {
     await withOpenClawTestState({ label: "worker-warm-custody" }, async (state) => {
       await using cache = createPluginCache();
       await withPluginCache(cache, async () => {
         const fixture = createFixture(state.path("installed"), false);
-        await capturePluginGenerationArtifact(fixture.root).disposeAsync();
+        const other = createFixture(state.path("other"), false);
+        const shared = change === "shared dependency invalidation";
+        const warm = shared
+          ? capturePluginGenerationArtifact(other.root, undefined, (run) => run())
+          : capturePluginGenerationArtifact(fixture.root);
+        try {
+          if (shared) {
+            expectBytes(warm.captureResolvedModule(fixture.filename)!, fixture.bytes);
+          }
+        } finally {
+          await warm.disposeAsync();
+        }
         const view = nativeAdmissionStateFor(cache);
-        const original = [...view.roots][0]!.directory;
+        const original = view.files.get(fixture.filename)!.namespace;
         const child = withPluginGenerationSourceCustody(async () => {
           await withPrepared(prepare(fixture), () => undefined);
           if (change === "rotation") {
-            const other = createFixture(state.path("other"), false);
             await capturePluginGenerationArtifact(other.root).disposeAsync();
           } else {
             invalidatePluginCacheMetadata(cache);

@@ -9,7 +9,7 @@ import {
   acquirePluginNativeAdmissionConsumer,
   disposeNativeRoots,
   disposeNativeRootsAsync,
-  hasAdmissionRootDirectory,
+  findAdmissionRoot,
   nativeAdmissionStateFor,
   queuePluginNativeAdmissionPublication,
   retainNativePath,
@@ -180,7 +180,7 @@ function createNativeRecovery(
       }
       for (const root of roots) {
         consumer.trackNamespace(root.directory);
-        if (!hasAdmissionRootDirectory(state, root.directory)) {
+        if (!findAdmissionRoot(state, root.directory)) {
           state.roots.add(root);
           snapshotOwners.get(root)!.add(state);
           consumer.trackRoot(root);

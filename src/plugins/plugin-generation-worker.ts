@@ -298,8 +298,12 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   });
   const readOnly = isArtifactPreservingStateRead();
   const admission = nativeAdmissionStateFor();
-  const admissionConsumer = acquirePluginNativeAdmissionConsumer(admission);
   const nativeRoots = createPluginGenerationNativeRoots();
+  // A child can outlive the cache that supplied a native directory. A worker may
+  // first identify a reused dependency in its reply, even with no input receipt.
+  const admissionConsumer = acquirePluginNativeAdmissionConsumer(admission, (root) => {
+    nativeRoots.adopt(retainPluginNativeRoot(root));
+  });
   const admissionRoots = new Set(
     (params.inspection?.entries ?? [params]).map(({ rootDir }) => path.resolve(rootDir)),
   );
@@ -587,7 +591,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     });
     const entryFile = params.standalone && !bundledReloadSource ? params.source : entries;
     const receipts: typeof admission.receipts = new Map();
-    const reused = new Set<string>();
     for (const [key, receipt] of admission.receipts) {
       if (!admissionPrefixes.some((prefix) => key.startsWith(prefix))) {
         continue;
@@ -595,16 +598,8 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       receipts.set(key, receipt);
       admissionConsumer.trackReceipt(key);
       for (const fact of Object.values(receipt.nativeArtifacts)) {
-        reused.add(fact.namespace);
         admissionConsumer.trackNamespace(fact.namespace);
         admissionConsumer.trackPath(fact.capturedPath);
-      }
-    }
-    // Unchanged inputs do not travel back from the worker. Keep their roots available
-    // for children that outlive this cache view.
-    for (const root of admission.roots) {
-      if (reused.has(root.directory)) {
-        nativeRoots.adopt(retainPluginNativeRoot(root));
       }
     }
     const artifact = await request({
