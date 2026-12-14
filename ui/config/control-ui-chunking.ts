@@ -167,6 +167,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
     case "ui/src/components/file-kind.ts":
+    case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":

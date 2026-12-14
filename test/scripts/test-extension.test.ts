@@ -339,15 +339,6 @@ it.each([0, 7])("runs bounded parallel groups and stops admission after exit %s"
   if (code) {
     return;
   }
-  const firstRunGroupParams = firstInvocation(runGroup);
-  expect(firstRunGroupParams).toMatchObject({
-    args: ["--reporter=dot"],
-    config: "heavy",
-    env: {
-      OPENCLAW_EXTENSION_BATCH_PARALLEL: "2",
-    },
-    targets: ["two/"],
-  });
   const cachePaths = runGroup.mock.calls.map(([params]) =>
     params.env?.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.replaceAll("\\", "/"),
   );

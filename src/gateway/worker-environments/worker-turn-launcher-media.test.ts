@@ -8,6 +8,7 @@ import {
   createSolidPngBuffer,
 } from "../../../test/helpers/image-fixtures.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -248,9 +249,13 @@ describe("cloud turn media boundary", () => {
     await expect(fs.readFile(mediaUrl!)).resolves.toEqual(bytes);
     await expect(fs.stat(remotePath)).rejects.toMatchObject({ code: "ENOENT" });
     const branch = (await openSessionManager()).getBranch();
-    expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
+    const terminal = branch.findLast((entry) => entry.type === "message");
+    expect(terminal).toMatchObject({
       type: "message",
       message: { role: "assistant", content: [{ type: "text", text }] },
+    });
+    expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantTranscriptSource).toEqual({
+      committedMessageId: terminal!.id,
     });
   });
 
