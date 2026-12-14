@@ -25,8 +25,6 @@ function normalizeLegacyBindingFingerprints<
     userMcpServersFingerprint?: unknown;
   },
 >(record: T): T {
-  // Shipped sidecars can contain unbounded canonical JSON fingerprints. Bound
-  // them at the legacy encoder so plugin-state registration cannot reject the row.
   let normalized = record;
   for (const key of ["dynamicToolsFingerprint", "userMcpServersFingerprint"] as const) {
     const value = record[key];
@@ -59,7 +57,6 @@ export function normalizeStoredCodexAppServerBindingFingerprints(
   return binding === stored.binding ? stored : { ...stored, binding };
 }
 
-/** Encodes a migrated sidecar binding as one canonical plugin-state row. */
 export async function createStoredCodexAppServerBinding(
   value: unknown,
   options: {

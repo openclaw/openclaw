@@ -3,7 +3,6 @@ import { sanitizeUserFacingText } from "../../agents/embedded-agent-helpers/sani
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { logVerbose } from "../../globals.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { hasCommittedReplyOperationOutcome } from "../../sessions/session-controller.js";
@@ -17,11 +16,6 @@ import { isAudioPayload } from "./agent-runner-helpers.js";
 import { buildReplyMediaContextParams } from "./agent-runner-media-context.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import { resolveEffectiveBlockStreamingConfig } from "./block-streaming.js";
-import {
-  createCompactionNoticePayload,
-  shouldNotifyUserAboutCompaction,
-  type CompactionNoticePhase,
-} from "./compaction-notice.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { createBlockReplyDeliveryHandler, type DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyMediaContext } from "./reply-media-paths.js";
@@ -42,7 +36,6 @@ export async function deliverPreparedBlockReply(
   }
 }
 
-/** Builds the channel-presentation callbacks shared by CLI and embedded runs. */
 export function createAgentTurnPresentation(params: {
   turn: AgentTurnParams;
   replyMediaContext: ReplyMediaContext;
@@ -114,8 +107,6 @@ export function createAgentTurnPresentation(params: {
     if (!preserveProgressCallbackStartOrder) {
       await typingPromise;
       const operation = params.turn.replyOperation;
-      // Successful settlement keeps delivery alive; delayed typing must not
-      // reopen presentation after this operation has committed its final answer.
       if (
         operation &&
         (operation.abortSignal.aborted ||
@@ -130,7 +121,6 @@ export function createAgentTurnPresentation(params: {
     try {
       presentationPromise = startPresentation();
     } catch (err) {
-      // Typing already started; observe a secondary failure if presentation throws inline.
       void typingPromise.catch(() => undefined);
       throw err;
     }
@@ -151,7 +141,6 @@ export function createAgentTurnPresentation(params: {
     if (!hasPartialHeartbeatToken) {
       const probe = incremental ? partialHeartbeatTail + delta : (payload.text ?? "");
       hasPartialHeartbeatToken = probe.includes("HEARTBEAT_OK");
-      // Retain overlap for split tokens; a new message can only cause a conservative match.
       partialHeartbeatTail = probe.slice(-"HEARTBEAT_OK".length + 1);
     }
     const classified = classifyReplyText(payload, hasPartialHeartbeatToken);
@@ -164,7 +153,6 @@ export function createAgentTurnPresentation(params: {
       const character = /\S/.exec(appended ? delta : classified.text)?.[0];
       partialTypingCharacter = character ?? (appended ? partialTypingCharacter : undefined);
       partialTypingLength = classified.text.length;
-      // Typing needs presence, including whitespace appended after visible text, not a snapshot.
       textForTyping = partialTypingCharacter ?? "";
     } else {
       partialTypingLength = 0;
@@ -179,7 +167,6 @@ export function createAgentTurnPresentation(params: {
       }
       return materializedText;
     };
-    // Embedded drafts consume cumulative text lazily; CLI previews arrive already paced.
     const partialPayload: PartialReplyPayload =
       runtime === "cli"
         ? { text: materializeText() }
@@ -198,7 +185,6 @@ export function createAgentTurnPresentation(params: {
   };
 
   const blockReplyPipeline = params.turn.blockReplyPipeline;
-  // One handler owns threading and direct-send dedupe for this fallback cycle.
   const blockReplyHandler =
     params.turn.opts?.onPreparedBlockReply || params.turn.opts?.onBlockReply
       ? createBlockReplyDeliveryHandler({
@@ -228,7 +214,6 @@ export function createAgentTurnPresentation(params: {
   };
 }
 
-/** Records acknowledged partial visibility while preserving lazy payload access. */
 export function prepareReplyRunOptions({
   opts,
   runId,
@@ -256,7 +241,6 @@ export function prepareReplyRunOptions({
       ? {
           onPartialReply: async (payload: PartialReplyPayload) => {
             const observed = await settleProgressVisibilityCallbackResult(onPartialReply(payload));
-            // Visibility is sticky; avoid materializing lazy text after the first content.
             if (
               observed.visible &&
               (didDeliverVisiblePartialReply ||
@@ -273,7 +257,6 @@ export function prepareReplyRunOptions({
   return { runOptions, hasVisiblePartialReply: () => didDeliverVisiblePartialReply };
 }
 
-/** Prepares channel presentation resources for a newly admitted reply turn. */
 export function prepareReplyRunPresentation(
   params: Pick<
     RunReplyAgentParams,
@@ -285,7 +268,6 @@ export function prepareReplyRunPresentation(
     | "blockReplyChunking"
   >,
   cfg: OpenClawConfig,
-  pendingCompactionNotices: ReplyPayload[],
   blockReplyTimeoutMs: number,
 ) {
   const { followupRun, sessionCtx, sessionKey, opts, blockStreamingEnabled, blockReplyChunking } =
@@ -301,31 +283,6 @@ export function prepareReplyRunPresentation(
   const replyMediaContext = createReplyMediaContext(
     buildReplyMediaContextParams(followupRun, sessionKey, cfg),
   );
-  const compactionNoticeMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
-  const sendDirectCompactionNotice = async (phase: CompactionNoticePhase, text?: string) => {
-    if (
-      phase !== "context_bounded" &&
-      phase !== "degraded" &&
-      !shouldNotifyUserAboutCompaction(cfg)
-    ) {
-      return;
-    }
-    const noticePayload = createCompactionNoticePayload({
-      phase,
-      text,
-      currentMessageId: compactionNoticeMessageId,
-      applyReplyToMode,
-    });
-    try {
-      if (opts?.onBlockReply) {
-        await opts.onBlockReply(noticePayload);
-      } else {
-        pendingCompactionNotices.push(noticePayload);
-      }
-    } catch (err) {
-      logVerbose(`context maintenance notice delivery failed: ${String(err)}`);
-    }
-  };
   const blockReplyPipeline =
     blockStreamingEnabled && (opts?.onPreparedBlockReply || opts?.onBlockReply)
       ? createBlockReplyPipeline({
@@ -347,6 +304,5 @@ export function prepareReplyRunPresentation(
     applyReplyToMode,
     replyMediaContext,
     blockReplyPipeline,
-    sendDirectCompactionNotice,
   };
 }

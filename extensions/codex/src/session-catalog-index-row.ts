@@ -9,14 +9,12 @@ export type CodexCatalogIndexRow = {
   archived: boolean;
   nativeMetadata: boolean;
   preview?: string;
-  /** Stable tie position, initially assigned in native order. */
   sourceOrder?: number;
   rolloutPath?: string;
   fingerprint?: CodexCatalogRolloutFingerprint;
   page: CodexSessionCatalogPage;
 };
 
-/** Equal previews share detached text only while resident rows reference it. */
 export class CodexCatalogPreviews {
   private readonly values = new Map<string, { value: string; references: number }>();
 
@@ -30,7 +28,6 @@ export class CodexCatalogPreviews {
     }
     let shared = this.values.get(preview);
     if (!shared) {
-      // Producers already detached this bounded text from native/JSON backing strings.
       shared = { value: preview, references: 0 };
       this.values.set(preview, shared);
     }

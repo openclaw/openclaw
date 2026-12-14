@@ -1,19 +1,3 @@
-/**
- * Native commit-delay owner experiment; no operator state or live Gateway.
- * node scripts/perf/state-lease-commit-measure.mjs --out .local/lane2202 --samples 5
- *
- * Uses the production renewal scheduler and real SQLite connections. A synthetic
- * five-minute lease is time-scaled 50x: TTL 6000ms, former capped interval 600ms,
- * TTL/3 interval 2000ms. A native fsync shim delays WAL syncs by 400ms. Foreground
- * writes use a separate NORMAL connection; their timing includes native writer
- * lock waits, not the Gateway's host-admission FIFO or RPC latency. Both arms
- * preserve FULL lease durability. Two registrations represent the Gateway owner
- * and an ordinary long lease; both use the selected cadence. The scheduler is
- * unchanged between arms: this isolates cadence inputs, while integration tests
- * must separately prove those inputs come from the production lease owners.
- * The 1GiB payload and 10k retained lease rows
- * exercise a populated state store; no agent DB or workspace scan is involved.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -81,9 +65,6 @@ if (!isMainThread) {
   let contentions = 0;
   const errors = [];
   const retries = new Set();
-  // Harness-only lock retry: rejoin the batch after 50ms while its persisted row
-  // is unexpired. The heartbeat carrier instead retries each entry explicitly;
-  // report contention callbacks so this difference remains visible in evidence.
   function retry(entry, error) {
     const expiresAt = db
       .prepare("SELECT expires_at FROM state_leases WHERE scope=? AND lease_key=? AND owner=?")
@@ -271,7 +252,6 @@ if (!isMainThread) {
   });
   const waits = [];
   const started = performance.now();
-  // Fixed offered count avoids a slower arm reporting lower work as a win.
   const writes = Math.floor(Number(values["duration-ms"]) / 50);
   for (let i = 0; i < writes; i++) {
     await sleep(Math.max(0, started + i * 50 - performance.now()));
@@ -380,7 +360,6 @@ int fdatasync(int fd) {static int(*original)(int); if(!original)original=dlsym(R
     { encoding: "utf8" },
   );
   assert.equal(compile.status, 0, compile.stderr);
-  // Two A/A controls precede five serial AB pairs by default.
   const sequence = [
     "base",
     "base",

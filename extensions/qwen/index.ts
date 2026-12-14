@@ -212,7 +212,6 @@ function resolveQwenTokenPlanThinkingProfile(modelId: string) {
   if (qwenProfile) {
     return qwenProfile;
   }
-  // Uncataloged exact refs remain selectable, so family predicates preserve their request controls.
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
     return {
       levels: [{ id: "low" as const, label: "on" }],
@@ -277,7 +276,16 @@ export default defineSingleProviderPluginEntry({
     wrapStreamFn: wrapQwenProviderStream,
     wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
     classifyFailoverReason: classifyQwenFailoverReason,
-    resolveThinkingProfile: ({ modelId }) => resolveQwenThinkingProfile(modelId),
+    resolveThinkingProfile: (ctx) => {
+      const profile = resolveQwenThinkingProfile(ctx.modelId);
+      const requestedDefaultLevel =
+        isQwen38ModelId(ctx.modelId) || isQwen4MaxModelId(ctx.modelId)
+          ? ctx.modelProfileDefaultThinkingLevel
+          : undefined;
+      return profile && requestedDefaultLevel !== undefined
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     normalizeConfig: ({ providerConfig }) => {
       if (!isQwenCodingPlanBaseUrl(providerConfig.baseUrl)) {
         return undefined;

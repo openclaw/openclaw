@@ -1,7 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Structured provider facts, not a receipt that an owner's durable cleanup completed. */
 export type OAuthRefreshOutcome = {
   version: 1;
   status?: number;
@@ -66,7 +65,6 @@ function terminalReason(value: unknown): boolean {
   return typeof value === "string" && terminalReasons.has(value);
 }
 
-/** Read protocol fields, never prose or a transport code, for rejection precedence. */
 export function readOAuthRefreshErrorReason(payload: unknown): OAuthRefreshErrorReason | undefined {
   const record = asOptionalRecord(payload);
   const error = asOptionalRecord(record?.error);
@@ -104,7 +102,6 @@ export function readOAuthRefreshErrorReason(payload: unknown): OAuthRefreshError
   }
 }
 
-/** Attach bounded, credential-free protocol facts while retaining the original cause. */
 export function createOAuthRefreshError(
   message: string,
   outcome: OAuthRefreshOutcome,
@@ -116,11 +113,6 @@ export function createOAuthRefreshError(
   });
 }
 
-/**
- * Reuse evidence must come from the provider owner, never from status alone.
- * `owner-accepted-provider-retry` is a provider-specific product decision, not a
- * documented reuse guarantee; only the named provider adapter may claim it.
- */
 export function createOAuthRefreshResponseError(
   context: string,
   status: number,
@@ -147,7 +139,6 @@ export function createOAuthRefreshResponseError(
   });
 }
 
-/** Only positive provider evidence can admit a later attempt with the old refresh grant. */
 export function isRecoverableOAuthRefreshFailure(error: unknown): boolean {
   let safe = false;
   for (const candidate of collectNestedErrorCandidates(error)) {
@@ -214,6 +205,5 @@ export function isRecoverableOAuthRefreshFailure(error: unknown): boolean {
     }
     safe = true;
   }
-  // Legacy booleans, headers absent, status and transport codes are presentation only.
   return safe;
 }

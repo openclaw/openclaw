@@ -68,10 +68,9 @@ export function buildSubagentPromptGuidance(params: {
     sessionsCreateToolName: availableTools.has("sessions_create")
       ? params.resolveToolName("sessions_create")
       : undefined,
-    // suggest_task is run-granted: the granting turn lists it, so the cached prompt omits it.
   });
   const sessionsSpawnHint = hasSessionsSpawn
-    ? "Execute work directly by default; delegate bounded independent work via `sessions_spawn`. Keep dependent steps with one owner."
+    ? "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool."
     : "";
   return { inTurnCollectionGuidance, delegationSection, sessionsSpawnHint };
 }
@@ -81,7 +80,6 @@ export function buildDelegationGuidanceSection(params: {
   isMinimal: boolean;
   hiddenDelegationTool: string;
   hasVisibleSessionSpawn: boolean;
-  /** Worker-placed `sessions_spawn` has no hidden children: every child is visible, and its brief is `task`. */
   workerPlacement?: boolean;
   hasSessionsYield: boolean;
   inTurnCollectionGuidance?: string;
@@ -118,16 +116,16 @@ export function buildDelegationGuidanceSection(params: {
     ...sessionRouting,
     "## Delegation",
     "Stay responsive: incoming messages wait on your current turn.",
-    "- Answer directly: chat, known answers, quick lookups.",
+    "- Answer chat, known answers, and quick lookups directly.",
     hiddenDelegationTool
-      ? `- Multi-step or slow work (investigation, coding, shell/browser, long reads, waits): delegate via ${hiddenDelegationTool}; brief each child with objective, output, write scope, verification.`
+      ? `- Only delegate via ${hiddenDelegationTool} when asked, for independent parallel work, or if you lack the tool; brief each child with objective, output, write scope, verification.`
       : "",
     hiddenDelegationTool
-      ? "- Use subagents for internal QA, research, coding, review, and test lanes; keep their results in the parent task. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
+      ? "- Otherwise run your own builds, tests, and sequential work; collect long ones in the parent. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
       : "",
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
-        ? "- Multi-step or slow work: delegate via `sessions_spawn`; every child is a visible session in the user's sidebar, and its whole brief (objective, output, write scope, verification) goes in `task`. Reply with the link."
+        ? "- Only delegate via `sessions_spawn` when asked, for independent parallel work, or if you lack the tool; each child is a visible sidebar session with its whole brief (objective, output, write scope, verification) in `task`. Reply with the link. Otherwise run your own builds, tests, and sequential work; collect long ones in the parent."
         : "- For deliberately supervised child work the user needs to revisit or steer, spawn `sessions_spawn` with `visible=true` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions."
       : "",
     params.inTurnCollectionGuidance
@@ -140,11 +138,12 @@ export function buildDelegationGuidanceSection(params: {
     params.inTurnCollectionGuidance
       ? `- ${params.inTurnCollectionGuidance}`
       : params.hasSessionsYield
-        ? "- Need announced results before reply: `sessions_yield`; never busy-poll. Collectors require explicit result collection instead."
+        ? "- When you need announced results before replying, call `sessions_yield`; never busy-poll. Collectors require explicit result collection instead."
         : "- Announced completion is push-based; collectors require explicit result collection. Never busy-poll.",
-    "- Child output is a report to synthesize.",
-    "- Keep inter-worker coordination in the parent. Children return findings through their accepted completion path; do not ask them to contact other sessions or use CLI/RPC messaging.",
-    params.hasSubagentsList ? "- `subagents(action=list)` only for requested status/debug." : "",
+    "- Children report to you: synthesize their output and coordinate between them yourself.",
+    params.hasSubagentsList
+      ? "- Use `subagents(action=list)` only when asked for status or when debugging."
+      : "",
     "",
   ].filter(Boolean);
 }

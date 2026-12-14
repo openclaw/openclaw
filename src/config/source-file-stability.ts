@@ -5,7 +5,6 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 
 type ConfigWatchFile = { root: Root; relative: string };
 
-/** Config parsing waits for 200ms of unchanged guarded metadata, not backend readiness. */
 export function createConfigFileStability(onChange: () => void, onError: (error: unknown) => void) {
   const files = new Map<Root, Map<string, string | undefined>>();
   let stopped = false;
@@ -68,8 +67,6 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
   };
   return {
     whenSettled(): Promise<void> {
-      // Failed observations keep their existing best-effort retries; startup
-      // must not wait indefinitely for an unreadable path to recover.
       if (stopped || failure || (!timer && !checking && files.size === 0)) {
         return Promise.resolve();
       }

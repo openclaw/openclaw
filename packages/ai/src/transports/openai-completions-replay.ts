@@ -37,8 +37,6 @@ function injectToolCallThoughtSignatures(
   context: ProviderContext,
   model: OpenAIModeModel,
 ): void {
-  // Other compatible endpoints (LiteLLM in front of Gemini) get back only signatures issued on
-  // this route, in LiteLLM's provider_specific_fields; provider adapters may move them.
   const google = isGoogleOpenAICompatModel(model);
   const sigById = new Map<string, string>();
   const fallbackSig =
@@ -61,7 +59,6 @@ function injectToolCallThoughtSignatures(
       if (typeof id === "string" && typeof sig === "string" && sig.length > 0) {
         const isSameRoute =
           msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
-        // Encrypted reasoning details (JSON) replay through reasoning_details instead.
         if ((!isSameRoute && !fallbackSig) || (!google && sig.trimStart().startsWith("{"))) {
           continue;
         }
@@ -120,7 +117,6 @@ function sanitizeOpenRouterReasoningReplayFields(record: ReasoningReplayMessage)
     delete record.reasoning_details;
   }
 
-  // Empty reasoning artifacts are rejected by OpenRouter/DeepSeek replay.
   for (const field of ["reasoning", "reasoning_content"] as const) {
     if (field in record && (typeof record[field] !== "string" || record[field] === "")) {
       delete record[field];
@@ -147,10 +143,6 @@ function shouldPreserveOpenRouterReasoningReplay(model: OpenAIModeModel): boolea
   return !(normalizedModelId.startsWith("anthropic/") || normalizedModelId.startsWith("x-ai/"));
 }
 
-// OpenAI Chat Completions assistant-message input does not define reasoning
-// replay fields, while OpenRouter and DeepSeek-style providers document
-// compatible pass-back contracts. Keep valid provider-owned replay fields, but
-// strip them for stock OpenAI before a follow-up request hits the wire.
 export function applyCompletionsReplay(
   outgoingMessages: ChatCompletionMessageParam[],
   context: ProviderContext,
@@ -182,7 +174,6 @@ export function applyCompletionsReplay(
       const requiresReasoningContent =
         model.compat?.requiresReasoningContentOnAssistantMessages === true;
       if (preserveReasoningContent && requiresReasoningContent) {
-        // Only an explicit endpoint contract overrides the server's emitted field name.
         for (const field of ["reasoning_content", "reasoning", "reasoning_text"] as const) {
           if (typeof record[field] === "string" && record[field].length > 0) {
             record.reasoning_content = record[field];

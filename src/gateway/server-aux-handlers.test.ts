@@ -197,7 +197,7 @@ function createSecretsReloadHarness(params: SecretsReloadHarnessParams) {
 }
 
 function createRotationHarness(
-  params: Omit<SecretsReloadHarnessParams, "prepareRuntimeSecretsSnapshot"> = {},
+  params: Omit<SecretsReloadHarnessParams, "prepareRuntimeSecretsSnapshot">,
   previous = slackConfig("old-slack-secret"),
   next = slackConfig("new-slack-secret"),
 ) {
@@ -243,14 +243,11 @@ function createCredentialReloadHarness(options: CredentialReloadHarnessOptions =
   };
 }
 
-// Other helpers leak skip flags at import; isolate channel reloads from worker import order.
 beforeEach(async () => {
   if (fixture) {
     throw new Error("Previous auxiliary owner cleanup did not finish");
   }
   fixture = await createOpenClawTestState({ label: "gateway-aux-secrets-reload" });
-  // These channel-only snapshots are not model fixtures; the real publication boundary is
-  // exercised in server-secrets-reload.model-runtime.test.ts.
   vi.spyOn(modelRuntimeReload, "refreshModelRuntimeAfterHotReload").mockResolvedValue(undefined);
   await resetPreparedModelRuntimeSnapshotsForTest();
   delete process.env.OPENCLAW_SKIP_CHANNELS;
@@ -322,7 +319,6 @@ describe("gateway aux handlers", () => {
 
     const preparedFirst = createSnapshot(slackConfig("new-slack-secret"));
     const prepareRuntimeSecretsSnapshot = vi.fn().mockImplementationOnce(async () => {
-      // Let a concurrent caller enter if the handler is not serialized.
       await Promise.resolve();
       await Promise.resolve();
       return preparedFirst;
@@ -528,7 +524,6 @@ describe("gateway aux handlers", () => {
   );
 
   it("attempts restart on rollback even when stopChannel itself throws mid-reload", async () => {
-    // A rejecting stop hook may already have closed the socket.
     const buildReloadPlan = buildRestartChannelsPlan("slack", "zalo");
     const stopChannel = vi
       .fn()

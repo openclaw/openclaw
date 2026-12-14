@@ -1,4 +1,3 @@
-/** Verifies the optional provider store contract and file-shaped runtimes as backends. */
 import { expect, it, vi } from "vitest";
 import { createLegacyBackendProviderRuntime } from "./memory-backend-legacy.js";
 import { settleMemoryProviderOpen } from "./memory-provider-open.js";

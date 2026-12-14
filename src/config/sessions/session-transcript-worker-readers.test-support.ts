@@ -5,7 +5,6 @@ import type {
   SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 
-/** Test transport: each fixture answers the request it receives without starting a worker. */
 export function createSessionHistoryWorkerRequestStub(
   run: (
     prepare: () => SessionHistoryWorkerPreparedInput,

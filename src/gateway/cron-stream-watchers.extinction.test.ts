@@ -1,4 +1,12 @@
 import { expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -24,7 +32,6 @@ it("retains an exited host source whose process-tree cleanup is uncertain", asyn
     };
     fake.exits[0]!(exitResult());
     await observed.promise;
-    // Joining the owner queue proves an exited root cannot admit a replacement.
     await expect(watchers.start(streamJob)).rejects.toThrow("job-unavailable");
     expect(watchers.inspect(streamJob.id)).toMatchObject({
       state: "stopping",

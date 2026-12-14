@@ -45,7 +45,6 @@ it.each([
       host,
       agentEvent(toolCallId, 1, "tool", { phase: "start", toolCallId, name, args: input }),
     );
-    // A capture without outer text must still honor the dispatcher's inner details.
     handleAgentEvent(
       host,
       agentEvent(toolCallId, 2, "tool", {
@@ -55,7 +54,6 @@ it.each([
         result: dispatch ? { text: "", details } : result,
       }),
     );
-    // A completed catalog call can retain just the serialized result, without native details.
     const history = projectCatalogItemForDisplay({
       type: "toolResult",
       toolName: name,
@@ -149,6 +147,28 @@ it.each([
     "Checked knowledge publication",
   ],
   ["knowledge_verify", { records: [{ id: "decision" }] }, {}, "Checked knowledge publication"],
+  ["knowledge_merge", { undo: true }, { state: "published" }, "Undid a page merge"],
+  [
+    "knowledge_merge",
+    { undo: true },
+    { state: "accepted" },
+    "Undo a page merge · pending publication",
+  ],
+  ["knowledge_history", { sequence: 2 }, {}, "Inspected knowledge revision"],
+  ["knowledge_status", { view: "diagnostics" }, {}, "Checked knowledge vault"],
+  [
+    "knowledge_timeline",
+    { mode: "last_seen", entity: "notebook" },
+    {},
+    "Read latest dated context",
+  ],
+  ["knowledge_timeline", { mode: "day", date: "2026-12-04" }, {}, "Read knowledge for a day"],
+  [
+    "knowledge_timeline",
+    { mode: "day", date: "2026-12-04", week: true },
+    {},
+    "Read knowledge timeline",
+  ],
 ] as const)(
   "reports the recorded Knowledge operation: %s %j",
   async (name, args, result, label) => {
@@ -232,7 +252,6 @@ function recordedCard(name: string, args: unknown, output?: string, details?: un
   })[0]!;
 }
 
-// Core UI tests cannot import the Knowledge plugin contract; these are its receipt-returning tools.
 it.each([
   "knowledge_annotate",
   "knowledge_correct",
@@ -335,7 +354,6 @@ it("uses remember's nested publication receipt rather than its planned item stat
       ).toBe(label);
     }
   }
-  // Other receipt-contract states and incomplete history, not observed tool returns.
   for (const [details, label] of [
     [{ items, receipt: { ...lean, state: "published" } }, done],
     [
@@ -394,7 +412,6 @@ it.each([
     message: "Published and available to exact reads.",
     indexed: false,
   };
-  // Accepted and rejected are receipt-contract cases, not normal returns of these metadata-only writes.
   const pending = `${action} · pending publication`;
   const notApplied = `${action} · not applied`;
   const unknown = `${action} · outcome unknown`;
@@ -680,7 +697,6 @@ it.each([
   },
 );
 
-// Captured from createMediaGenerateDuplicateGuardResult for an already queued music task.
 const queuedMusic = {
   action: "status",
   duplicateGuard: true,

@@ -2,15 +2,7 @@ export type PollInput = {
   question: string;
   options: string[];
   maxSelections?: number;
-  /**
-   * Poll duration in seconds.
-   * Channel-specific limits apply in each owning plugin.
-   */
   durationSeconds?: number;
-  /**
-   * Poll duration in hours.
-   * Used by channels that model duration in hours.
-   */
   durationHours?: number;
 };
 

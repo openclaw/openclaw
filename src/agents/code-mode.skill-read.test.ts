@@ -34,6 +34,7 @@ import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
+import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -445,12 +446,15 @@ it("keeps core signatures visible when the catalog overflows", () => {
   expect(render()).not.toContain("For multiline commands");
 });
 
-it("keeps the admitted native scheduler visible in a crowded catalog", () => {
+it.each([
+  { name: "native scheduler", create: createCronTool },
+  { name: "progress card", create: createProgressCardTool },
+])("keeps the admitted $name visible in a crowded catalog", ({ create }) => {
   const fillers = Array.from({ length: 150 }, (_, i) => {
     const tool = createStubTool(`a_${i}_${"x".repeat(44)}`);
     return { ...tool, outputSchema: tool.parameters };
   });
-  const scheduler = createCronTool();
+  const scheduler = create();
   const pluginTool = { ...scheduler };
   setPluginToolMeta(pluginTool, { pluginId: "fixture", optional: false });
   for (const candidate of [scheduler, pluginTool, undefined]) {
@@ -472,7 +476,6 @@ it("keeps the admitted native scheduler visible in a crowded catalog", () => {
       const firstFiller = index.indexOf("\n- a_");
       const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
       expect(firstFiller).toBeGreaterThan(0);
-      // A short plugin row can still fit at the end. Only the admitted core tool is pinned.
       expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
       if (!candidate) {
         expect(schedulerRow).toBe(-1);

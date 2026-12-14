@@ -52,7 +52,6 @@ export function ProgressCardMarkdown(props: {
   onSettled(() =>
     props.previewLines ? observeFontLoading(document.fonts, schedulePreview) : undefined,
   );
-  // This dedicated island contains only the reconciler's foreign Markdown DOM.
   onSettled(() =>
     props.registerControls?.(() =>
       Array.from(container.querySelectorAll<HTMLElement>("a[href], button, summary, [tabindex]")),
@@ -61,7 +60,6 @@ export function ProgressCardMarkdown(props: {
   return <Show when={props.markdown}>{container}</Show>;
 }
 
-/** Measure sanitized prefixes outside the reconciler; only the fitting prefix becomes output. */
 function fitMarkdownPreview(html: string, container: HTMLElement, lines: number): string {
   const source = document.createElement("template");
   source.innerHTML = html;

@@ -15,7 +15,6 @@ import {
   resolveTrustedChannelCatalogInput,
 } from "./trusted-catalog.js";
 
-/** Resolve an existing channel plugin, scoped setup plugin, or installable catalog entry. */
 export async function resolveInstallableChannelPlugin(params: {
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;
@@ -44,7 +43,6 @@ export async function resolveInstallableChannelPlugin(params: {
     };
   }
 
-  // Installation may replace config, but discovery must retain this operation's workspace.
   const { workspaceDir } = resolveChannelSetupOwner(nextCfg, params.agentId);
   let catalogEntry =
     (params.rawChannel
@@ -68,8 +66,6 @@ export async function resolveInstallableChannelPlugin(params: {
     };
   }
 
-  // Bundled plugin metadata is not runtime-bound; load it through the scoped registry
-  // before returning a plugin that callers can execute.
   let plugin = getLoadedChannelPlugin(channelId);
   let pluginInstalled = false;
   if (!plugin && catalogEntry) {

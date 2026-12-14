@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { createCronJob } from "../../test-helpers/cron.ts";
 import { createStateWithRequest } from "./cron.test-support.ts";
-import { addCronJob, runCronJob, startCronEdit, toggleCronJob } from "./index.ts";
+import { addCronJob, getCronFeedback, runCronJob, startCronEdit, toggleCronJob } from "./index.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -14,13 +14,15 @@ it("localizes missing revisions and queued run feedback at the action owner", as
   const state = createStateWithRequest(request);
   await toggleCronJob(state, job, false);
   expect.soft(translate).toHaveBeenCalledWith("cron.missingConfigRevision", undefined);
-  expect(state.cronError).toContain(i18n.t("cron.missingConfigRevision"));
+  expect(getCronFeedback(state, "cronError")).toContain(i18n.t("cron.missingConfigRevision"));
   expect(request).not.toHaveBeenCalled();
 
   request.mockResolvedValueOnce({ ok: true, ran: true, enqueued: true, runId: "Run-ID" });
   await runCronJob(state, job.id);
   expect.soft(translate).toHaveBeenCalledWith("cron.runQueued", { runId: "Run-ID" });
-  expect(state.cronNotice).toContain(i18n.t("cron.runQueued", { runId: "Run-ID" }));
+  expect(getCronFeedback(state, "cronNotice")).toContain(
+    i18n.t("cron.runQueued", { runId: "Run-ID" }),
+  );
 });
 
 it.each([
@@ -59,6 +61,6 @@ it.each([
     const key = loadFails ? "cron.saveConflictReloadFailed" : "cron.saveConflictReloaded";
     expect.soft(translate).toHaveBeenCalledWith(key, undefined);
     expect(state.cronEditingJob?.configRevision).toBe(loadFails ? "stale" : "current");
-    expect(state.cronError).toBe(message);
+    expect(getCronFeedback(state, "cronError")).toBe(message);
   },
 );

@@ -224,7 +224,6 @@ describe("compaction hook wiring", () => {
       expect(subscription.getCompactionCount()).toBe(0);
       expect(hookMocks.runner.runAfterCompaction).not.toHaveBeenCalled();
 
-      // The end event is already queued behind delivery when teardown closes the subscription.
       subscription.unsubscribe();
       flush.resolve();
       await subscription.waitForPendingEvents();

@@ -1,15 +1,35 @@
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isUserMessage,
   projectRecordedModelPrompt,
 } from "../../sessions/user-turn-transcript.message.js";
 import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
+
+function stripFirstNativeIdentity(
+  previous: Record<string, unknown> | undefined,
+  metadata: Record<string, unknown>,
+): boolean {
+  const fields = ["importedFrom", "cliSessionId", "externalId"];
+  if (
+    !fields.every((key) => {
+      const value = metadata[key];
+      return previous?.[key] === undefined && typeof value === "string" && value.trim();
+    })
+  ) {
+    return false;
+  }
+  for (const key of fields) {
+    delete metadata[key];
+  }
+  return true;
+}
 
 export function transcriptRewritePreservesAdmission(
   beforeJson: string,
@@ -17,8 +37,24 @@ export function transcriptRewritePreservesAdmission(
 ): boolean {
   const before: unknown = JSON.parse(beforeJson);
   const after: unknown = JSON.parse(afterJson);
-  const beforeMetadata =
-    isRecord(before) && isUserMessage(before.message) ? before.message["__openclaw"] : undefined;
+  const beforeMessage = isRecord(before) ? asOptionalRecord(before.message) : undefined;
+  const beforeMetadata = asOptionalRecord(beforeMessage?.["__openclaw"]);
+  if (isOpenClawDeliveryMirrorAssistantMessage(beforeMessage)) {
+    const message =
+      isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
+    const metadata = asOptionalRecord(message?.["__openclaw"]);
+    if (
+      !message ||
+      metadata?.importedFrom !== "claude-cli" ||
+      !stripFirstNativeIdentity(beforeMetadata, metadata)
+    ) {
+      return false;
+    }
+    if (beforeMetadata === undefined && Object.keys(metadata).length === 0) {
+      delete message["__openclaw"];
+    }
+    return isDeepStrictEqual(before, after);
+  }
   const previousSteerTarget = beforeMetadata?.steerTargetRunId;
   const previousProjection = beforeMetadata?.modelPromptProjection;
   for (const event of [before, after]) {
@@ -39,23 +75,10 @@ export function transcriptRewritePreservesAdmission(
       }
     }
     if (metadata) {
-      // An accepted steer adds its native transcript identity without changing the admitted input.
-      if (
-        event === after &&
-        metadata.steerTargetRunId &&
-        beforeMetadata?.externalId === undefined &&
-        beforeMetadata?.importedFrom === undefined &&
-        beforeMetadata?.cliSessionId === undefined &&
-        [metadata.externalId, metadata.importedFrom, metadata.cliSessionId].every(
-          (value) => typeof value === "string" && value.trim(),
-        )
-      ) {
-        delete metadata.externalId;
-        delete metadata.importedFrom;
-        delete metadata.cliSessionId;
+      if (event === after && metadata.steerTargetRunId) {
+        stripFirstNativeIdentity(beforeMetadata, metadata);
       }
       delete metadata.steerTargetRunId;
-      // Recording already-identical replay text must not revoke earlier completed turns.
       if (event === after && previousProjection === undefined && metadata.modelPromptProjection) {
         const projection = metadata.modelPromptProjection;
         if (
@@ -90,8 +113,6 @@ export function transcriptRewritePreservesProjection(
   }
   const { message: _beforeMessage, ...beforeEnvelope } = before;
   const { message: _afterMessage, ...afterEnvelope } = after;
-  // Equal envelopes preserve tree topology and timestamp; exact rewrites retain created_at,
-  // so the index extractor's fallback timestamp is identical for both versions as well.
   return (
     isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
     hasTranscriptMessage(before) === hasTranscriptMessage(after) &&

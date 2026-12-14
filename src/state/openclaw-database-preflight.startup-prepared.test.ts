@@ -90,7 +90,6 @@ it.each([
     const config = agentConfig(["main", "worker"], "main");
     const healthyPath = fleet.agent(agentId === "main" ? "worker" : "main").path;
     const heldPath = fleet.agent(agentId).path;
-    // The shipped receipt can name reserved IDs even though reconstruction no longer does.
     runOpenClawStateWriteTransaction(
       ({ db, path: statePath }) =>
         recordLegacyMigrationReceipt(db, {
@@ -291,7 +290,6 @@ it("carries fleet compatibility once into bootstrap while readiness always inspe
   await withImmediateAdmission(async () => {
     await fleet.ready();
     fleet.expectInspections(fleet.paths.length);
-    // Migration admission before and under its lease must remain independent.
     await fleet.ready();
     fleet.expectInspections(fleet.paths.length);
     expect(await fleet.inspect()).toEqual(compatible);

@@ -1,6 +1,3 @@
-/**
- * Node command policy regression tests.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
@@ -49,7 +46,6 @@ describe("gateway/node-command-policy", () => {
       },
     });
     setActivePluginRegistry(registry);
-    return registry;
   }
 
   it("allows paired desktop streaming without a persistent allow and keeps deny-wins", () => {
@@ -406,7 +402,6 @@ describe("gateway/node-command-policy", () => {
       "remote.echo",
       "remote.dangerous",
     ]);
-    // Republishing the same registry also creates a new policy generation.
     builder.registry.nodeInvokePolicies.length = 0;
     setActivePluginRegistry(builder.registry);
     expect(resolveNodeCommandAllowlist({}, node).has("remote.policy")).toBe(false);
@@ -591,14 +586,10 @@ describe("gateway/node-command-policy", () => {
       deviceFamily: "Windows",
       commands: ["screen.record"],
     });
-    // Dangerous commands outside PLATFORM_DEFAULTS stay out of pairing too.
     expect(windowsPairing.has("screen.record")).toBe(false);
   });
 
   it("scopes a plugin dangerous flag to plugin surfaces, not core platform defaults", () => {
-    // A bundled computer-use provider plugin registers computer.act as dangerous
-    // so it needs a registered invoke policy. That flag must not revoke the core
-    // desktop platform default, whose grant is node enablement plus pairing.
     const registry = createEmptyPluginRegistry();
     for (const command of ["computer.act", "cua.driver.reset"]) {
       registry.nodeHostCommands.push({

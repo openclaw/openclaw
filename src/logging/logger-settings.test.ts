@@ -1,4 +1,3 @@
-// Logger settings tests cover file-backed logger settings behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +7,6 @@ let loggingConfig: typeof import("./config.js");
 let applyLoggingConfig: typeof import("./logger.js").applyLoggingConfig;
 
 beforeAll(async () => {
-  // Bind the observer and both settings consumers to the same module generation.
   vi.resetModules();
   loggingConfig = await import("./config.js");
   ({ applyLoggingConfig } = await import("./logger.js"));
@@ -109,7 +107,7 @@ describe("getResolvedLoggerSettings", () => {
 
     expect(settings.level).toBe("info");
     expect(settings.file).toContain(path.join(".artifacts", "test-logs"));
-    expect(path.basename(settings.file)).toMatch(/^openclaw-vitest-\d+-\d{4}-\d{2}-\d{2}\.log$/);
+    expect(path.basename(settings.file!)).toMatch(/^openclaw-vitest-\d+-\d{4}-\d{2}-\d{2}\.log$/);
     expect(settings.file).not.toBe(
       `/tmp/openclaw/openclaw-${new Date().toISOString().slice(0, 10)}.log`,
     );

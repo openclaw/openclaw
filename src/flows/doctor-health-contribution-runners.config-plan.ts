@@ -1,9 +1,6 @@
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 
-// The config writers' runners and their pending checks decide from these same plans.
-
-/** What `runWriteConfigHealth` persists; its pending check decides from the same plan. */
 export function planConfigWrite(ctx: DoctorHealthFlowContext) {
   const providerRenamePending =
     ctx.prompter.shouldRepair && (ctx.configResult.providerRenames?.length ?? 0) > 0;
@@ -18,7 +15,6 @@ export function planConfigWrite(ctx: DoctorHealthFlowContext) {
   };
 }
 
-/** Whether the cron rewrite after a config write runs; the runner and its check share it. */
 export function cronModelRefsAfterConfigWriteParams(ctx: DoctorHealthFlowContext) {
   if (
     (!ctx.prompter.shouldRepair &&
@@ -45,16 +41,11 @@ export function cronModelRefsAfterConfigWriteParams(ctx: DoctorHealthFlowContext
   };
 }
 
-/**
- * Read-only check for `runWriteConfigHealth`: work when it would write config, record a
- * model retirement, or run a post-write repair that has rows to change.
- */
 export async function checkWriteConfigHealthPending(
   ctx: DoctorHealthFlowContext,
   options: { runPostWriteRepairs?: boolean } = {},
 ): Promise<DoctorMaintenancePending> {
   if (ctx.configWriteError) {
-    // The runner rethrows a committed-write failure; nothing here can settle it.
     return "undecidable";
   }
   if (ctx.configWriteRefusal) {
@@ -89,7 +80,6 @@ export async function checkWriteConfigHealthPending(
     import("../commands/doctor-live-store-pending.js"),
     import("../state/openclaw-state-db.paths.js"),
   ]);
-  // Cron jobs live in the state database.
   return decideDoctorPendingFromLiveStores(
     [resolveOpenClawStateSqlitePath(ctx.env ?? process.env)],
     async () => ((await hasCronCodexModelRefsAfterConfigWriteWork(cron)) ? "work" : "none"),

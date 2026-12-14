@@ -22,10 +22,7 @@ export function oversizedJsonResponse(params?: {
   chunkCount: number;
   chunkSize: number;
 }): FixedOversizedJsonResponse | TrackedOversizedJsonResponse {
-  // Cap the default stream at 64 MiB so a broken bounded reader fails
-  // instead of hanging, while still forcing cancellation past the 16 MiB limit.
   const state = { canceled: false, enqueuedBytes: 0 };
-  // Consumers only read these zero bytes; share the same immutable fixture chunk.
   const chunk = new Uint8Array(params ? params.chunkSize : 1024 * 1024);
   let readCount = 0;
   const response = new Response(
@@ -78,7 +75,6 @@ export function bufferedOversizedJsonResponse(): Response {
 }
 
 export function streamedJsonResponse(payload: unknown): Response {
-  // Keep a real body stream so bounded-reader tests exercise reads and cancellation.
   return new Response(
     new ReadableStream({
       start(controller) {

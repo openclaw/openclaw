@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -121,7 +120,6 @@ describe("prepared model runtime snapshots", () => {
       entries: [row],
       routeVariants: [row],
     });
-    // A sparse user override must not become an explicit reasoning opt-out.
     const config = {
       ...configFor(`anthropic/${modelId}`, {
         models: {
@@ -152,7 +150,6 @@ describe("prepared model runtime snapshots", () => {
     mocks.configuredAgentIds = ["default"];
     const stagedConfig = configFor("openai/gpt-5.6");
     mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation((params) => {
-      // Fresh acquisitions cannot reuse the registry retired by an earlier generation.
       const registry = createEmptyPluginRegistry();
       if ((params as { selections?: unknown }).selections) {
         registry.agentHarnesses.push({
@@ -671,7 +668,6 @@ describe("remote catalog publication boundaries", () => {
     const adoption = applyRemoteModelCatalogUpdate(() => config);
     try {
       await pricingGate.entered;
-      // Pricing stays held until `finally`; shutdown that joined it never settles.
       await withinTest(closePreparedModelRuntimeSnapshots(), signal);
       expect(await adoption).toBe("superseded");
       expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(200);
@@ -709,6 +705,45 @@ it("reprepares run admission when config publication supersedes its unfinished b
     expect(
       (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))?.config,
     ).toEqual(current);
+  } finally {
+    gate.release();
+    await Promise.allSettled([
+      publication,
+      admission.then((lease) => lease[Symbol.asyncDispose]()),
+    ]);
+  }
+});
+
+it("keeps the fresh admission retry after discarding a superseded selection", async () => {
+  mocks.configuredAgentIds = ["default"];
+  const selectedConfig = { messages: { responsePrefix: "selected" } };
+  const current = { messages: { responsePrefix: "current" } };
+  await refresh(selectedConfig, { gatewayLifecycle: true, catalogMode: "static" });
+  const selected = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))!
+    .pluginGeneration;
+  await refresh(
+    { messages: { responsePrefix: "replaced" } },
+    { gatewayLifecycle: true, catalogMode: "static" },
+  );
+  const gate = createEnteredGate();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+    await gate.wait();
+    return { entries: [] };
+  });
+  const admission = acquireRun(
+    { ...fixture.agentInput("default", selectedConfig), loadRuntimePlugins: true },
+    { catalogMode: "static", selectedPluginGeneration: selected },
+  );
+  void admission.catch(() => {});
+  let publication: Promise<void> | undefined;
+  try {
+    await gate.entered;
+    publication = refresh(current, { gatewayLifecycle: true, catalogMode: "static" });
+    gate.release();
+    await publication;
+    await using lease = await admission;
+    expect(lease.snapshot.config).toEqual(current);
+    expect(lease.snapshot.isCurrent()).toBe(true);
   } finally {
     gate.release();
     await Promise.allSettled([
@@ -768,7 +803,6 @@ describe("prepared runtime generation admission", () => {
     const previousSnapshot = readSnapshot(previousInput);
 
     await using outerLease = scopePreparedModelRuntimeLease(await acquirePrevious());
-    // Run projections retain inventory ownership while carrying their own admitted policy.
     expect(outerLease.snapshot.catalogOwner).toBe(previousSnapshot?.catalogOwner);
     expect(getPreparedModelRuntimePolicyConfigReader(outerLease.snapshot)?.()).toBe(previousConfig);
 

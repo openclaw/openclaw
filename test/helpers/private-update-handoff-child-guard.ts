@@ -25,7 +25,7 @@ sqlite.DatabaseSync = new Proxy(original, {
       const queryAt = input.indexOf("?");
       const pathname = queryAt < 0 ? input : input.slice(0, queryAt);
       const query = queryAt < 0 ? "" : input.slice(queryAt);
-      assert(["", "?mode=rw", "?mode=ro&immutable=1"].includes(query), "Unexpected SQLite URI options");
+      assert(["", "?mode=rw", "?mode=ro&immutable=1", "?mode=ro&readonly_shm=1"].includes(query), "Unexpected SQLite URI options");
       location = process.platform === "win32" ? decodeURIComponent(pathname.slice(5)) : fileURLToPath(pathname);
       const canonical = process.platform === "win32"
         ? "file:" + encodeURIComponent(path.toNamespacedPath(path.resolve(location)))

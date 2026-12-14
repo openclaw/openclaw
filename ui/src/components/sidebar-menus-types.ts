@@ -1,5 +1,5 @@
 import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
-import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
+import type { AgentIdentityResult, GatewayAgentRow, GatewaySessionRow } from "../api/types.ts";
 import type {
   NavigationRouteId,
   ShellNavigationIntent,
@@ -49,17 +49,16 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   clearSessionSelection(): void;
   knownSessionGroups(): string[];
   readonly nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  readonly canPairDevice: boolean;
   readonly connected: boolean;
   readonly connectionStatus: GatewayStatus | null;
   readonly gatewayVersion: string | null;
-  readonly onPairMobile?: () => void;
   readonly onRetryConnect?: () => void;
   sidebarAgentsMode: "chip" | "roster";
   navigationView: SidebarNavigationView;
   readonly pinnedAgentIds: readonly string[];
   readonly selectedSessionKeys: ReadonlySet<string>;
   readonly sessionData: SessionDataOwner;
+  readonly pinnedSessions: { observedRow(key: string): GatewaySessionRow | undefined };
   readonly sessionOrganizer: SessionOrganizer;
   readonly people: import("./sidebar-people.ts").SidebarPeoplePreferences;
   readonly peopleView?: ReturnType<typeof import("./sidebar-people.ts").createSidebarPeople>;
@@ -76,6 +75,8 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   setCatalogProjectGrouping(grouping: CatalogProjectGrouping): void;
   readonly ownerDocument: Document;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
+  setSessionsNestProjectGroups(enabled: boolean): void;
   setSessionsEmptyGroupsMode(mode: SidebarEmptyGroupsMode): void;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
@@ -96,7 +97,12 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   ensureAgentIdentities(agentIds: readonly string[]): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
-  selectedVisibleSessions(): SidebarRecentSession[];
+  visibleSessionRowsInOrder(): SidebarRecentSession[];
+  catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
+  readonly sessionProjection: Pick<
+    import("./app-sidebar-session-projection.ts").SidebarSessionProjection,
+    "mountedCatalogRows"
+  >;
   switchChipAgent(
     agentId: string,
     resolveKey: typeof import("./sidebar-agent-menu-session-key.ts").resolveAgentMenuSessionKey,

@@ -1,5 +1,3 @@
-// Providers cannot all force tool calls, so both compatibility endpoints constrain
-// exposed tools and reject responses that lack the required structured call.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ClientToolDefinition } from "../agents/command/shared-types.js";

@@ -129,7 +129,6 @@ it("does not redirect a captured refusal to a later operation on the same instan
     );
     expect(readPreparedRuntimeSelfHold(later)?.held[0]?.operation).toBe(next);
     expect(readPreparedRuntimeSelfHold(refusal)?.held[0]?.operation).toBe(first);
-    // Completing a later reload cannot turn the first reload's failure into success.
     nextTail.resolve({ kind: "applied", committed: true, unavailablePluginIds: [] });
     firstTail.resolve({ kind: "failed", committed: false, unavailablePluginIds: [] });
     expect(captured).toBeDefined();

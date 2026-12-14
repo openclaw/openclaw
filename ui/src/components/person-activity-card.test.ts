@@ -77,7 +77,7 @@ const links = () => [
 
 it("retains loaded selection and focused nodes across pending roster refreshes", async () => {
   const initial = ["subagent:a", "one", "two", "three", "four"].map((k, i) => session(k, 4 - i));
-  initial[2]!.spawnedBy = "agent:main:one"; // Interactive children stay; view-only ones do not.
+  initial[2]!.spawnedBy = "agent:main:one";
   const openSession = vi.fn();
   show();
   expect(links()).toHaveLength(0);
@@ -138,7 +138,7 @@ it("replaces a failed read without retaining its error or accepting an obsolete 
   failed.reject(new Error("Unavailable"));
   await waitForSolid(() =>
     expect(getQueriesForElement(container).getByRole("status").textContent).toBe(
-      "Could not load people. Try again.",
+      "Couldn’t load people. Try again.",
     ),
   );
 

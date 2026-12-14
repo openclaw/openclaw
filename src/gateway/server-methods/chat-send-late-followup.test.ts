@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createChatSendLateFollowupDisposition } from "./chat-send-late-followup.js";
 
 function createFixture(originatingChannel = "webchat") {
   const info = vi.fn();
-  const deliver = vi.fn(async () => ({ kind: "delivered" as const }));
+  const deliver = vi.fn(async (_batch: { payloads: ReplyPayload[] }) => ({
+    kind: "delivered" as const,
+  }));
   const disposition = createChatSendLateFollowupDisposition({
     runId: "original-run",
     originatingChannel,
@@ -50,6 +52,10 @@ describe("chat.send late queued follow-up disposition", () => {
           { text: "queued", isStatusNotice: true },
           { queueAdmissionNotice: "queued" },
         ),
+        setReplyPayloadMetadata(
+          { text: "stuck", isStatusNotice: true },
+          { queueAdmissionNotice: "stuck" },
+        ),
         ...retained,
       ],
       completion: { kind: "progress" as const },
@@ -74,6 +80,29 @@ describe("chat.send late queued follow-up disposition", () => {
     expect(disposition.deliver.ownsCompletion("webchat")).toBe(false);
   });
 
+  it("keeps tool summaries out of the WebChat answer and keeps media and prompts", async () => {
+    const { deliver, disposition } = createFixture();
+    disposition.recordQueued();
+    const media = { text: "screenshot (completed)", mediaUrl: "https://example.test/shot.png" };
+    const question = { text: "Which branch?", channelData: { askUser: { id: "q-1" } } };
+    await disposition.deliver({
+      ...batch("followup-run"),
+      payloads: [{ text: "run_command (completed): ok" }],
+      completion: { kind: "progress", toolResult: true },
+    });
+    expect(deliver).not.toHaveBeenCalled();
+    await disposition.deliver({
+      ...batch("followup-run"),
+      payloads: [media, question],
+      completion: { kind: "progress", toolResult: true },
+    });
+    await disposition.deliver(batch("followup-run"));
+    expect(deliver.mock.calls.map(([call]) => call.payloads)).toEqual([
+      [{ mediaUrl: media.mediaUrl }, question],
+      [{ mediaUrl: media.mediaUrl }, question, { text: "followup-run" }],
+    ]);
+  });
+
   it.each([
     ["discord", "discord", "non-webchat-origin"],
     ["webchat", "discord", "origin-mismatch"],
@@ -88,7 +117,6 @@ describe("chat.send late queued follow-up disposition", () => {
   it("gives a pending source's only delivery to the retry it hands off to", async () => {
     const { deliver, disposition: source } = createFixture();
     const retry = source.deliver.createSourceRetry();
-    // A late deferral of the original source cannot reopen its delivery.
     source.recordQueued();
     await source.deliver(batch("source-run"));
     await retry(batch("recovery-run"));

@@ -10,7 +10,6 @@ import { getFileLockProcessStartTime } from "./pid-alive.js";
 
 beforeEach(() => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-  // This suite owns the subprocess environment, independent of host native inspection.
   vi.stubGlobal("SEALED_RUNTIME_BUILD", true);
 });
 

@@ -42,7 +42,6 @@ export function createIMessageConversationBindingManager(params: {
   });
 }
 
-/** Worker-owned manager used by bundled channel startup. */
 export function createIMessageConversationBindingManagerV2(params: {
   accountId?: string;
   cfg: OpenClawConfig;
