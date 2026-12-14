@@ -622,8 +622,11 @@ describe("cron trigger evaluation", () => {
     return saved;
   }
 
-  it("disarms after an enabled save renews an unmarked watcher", async () => {
-    const pending = await pendingWatcher({}, { operatorSource: gatewaySource });
+  it.each(["attach", "renew"])("disarms after an enabled save (%s)", async (source) => {
+    const pending = await pendingWatcher(
+      {},
+      source === "renew" ? { operatorSource: gatewaySource } : undefined,
+    );
     await saveWatcherSource(pending, undefined, {
       operatorSource: { ...gatewaySource, sourceRunId: "renew" },
       directGatewayCapture: true,

@@ -61,9 +61,9 @@ type WatcherMatch = "same" | "retry-only" | "replacement";
 function resolveWatcherSourceMatch(
   previous: CronStoredJob,
   saved: CronStoredJob,
-  cadenceEdit: boolean,
-  deliveryOnly: boolean,
+  change: { cadenceEdit: boolean; deliveryOnly: boolean; enableOnly: boolean },
 ): WatcherMatch {
+  const { cadenceEdit, deliveryOnly, enableOnly } = change;
   const before = previous.operatorSource;
   const after = saved.operatorSource;
   if (isDeepStrictEqual(before?.source, after?.source)) {
@@ -78,11 +78,8 @@ function resolveWatcherSourceMatch(
   }
   const intervalEdit = cadenceEdit && previous.schedule.kind === "every";
   if (!before) {
-    return cadenceEdit &&
-      (intervalEdit || after.directGatewayCapture === true) &&
-      isIndependentOperator(after.source)
-      ? "same"
-      : "replacement";
+    const canAttach = intervalEdit || (after.directGatewayCapture && (cadenceEdit || enableOnly));
+    return canAttach && isIndependentOperator(after.source) ? "same" : "replacement";
   }
   if (before.source.kind !== "gateway" || before.source.agentId !== after.source.agentId) {
     return "replacement";
@@ -184,12 +181,18 @@ export async function persistUpdatedJob(params: {
     ) {
       return "replacement";
     }
-    return resolveWatcherSourceMatch(
-      previousJob,
-      saved,
+    return resolveWatcherSourceMatch(previousJob, saved, {
       cadenceEdit,
-      !scheduleChanged && deliveryChanged,
-    );
+      deliveryOnly: !scheduleChanged && deliveryChanged,
+      enableOnly:
+        !otherEditor &&
+        !scheduleChanged &&
+        !deliveryChanged &&
+        previousJob.enabled &&
+        edit.enabled === true &&
+        edit.state === undefined &&
+        previousJob.state.runningScheduleChangeId === undefined,
+    });
   }
   const replacesPendingCheck =
     runningOnce &&
