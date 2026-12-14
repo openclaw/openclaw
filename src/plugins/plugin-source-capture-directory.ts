@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { collectSynchronousErrors, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginCaptureReclaimCandidate } from "../infra/fs-safe-copy-worker-contract.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
@@ -591,7 +592,12 @@ export function retainPluginSourceCaptureInstance(
       }
       const directory = createCaptureDirectory(retained, "admission-", "native");
       retained.pendingNative.add(directory);
-      return { directory, commit: () => retained.pendingNative.delete(directory) };
+      return {
+        directory,
+        shouldRemove: () =>
+          retained.pendingNative.has(directory) && !retainLoadedPluginSourceCapture(directory),
+        clearPending: () => retained.pendingNative.delete(directory),
+      };
     },
     release() {
       const root = retire();
@@ -643,8 +649,6 @@ export function createPluginNativeCaptureRoot(
   const instance = retainPluginSourceCaptureInstance(stateDir, placement, "native");
   try {
     const root = instance.createNativeDirectory();
-    prepareTemporaryArtifactCleanup();
-    let committed = false;
     let disposed = false;
     return {
       directory: root.directory,
@@ -652,25 +656,36 @@ export function createPluginNativeCaptureRoot(
         if (disposed) {
           throw new Error("Plugin native capture has been disposed");
         }
-        root.commit();
-        committed = true;
+        root.clearPending();
       },
       dispose() {
-        if (!disposed) {
-          if (!committed && !retainLoadedPluginSourceCapture(root.directory)) {
-            fs.rmSync(root.directory, { recursive: true, force: true });
-          }
-          disposed = true;
-          instance.release();
+        if (disposed) {
+          return;
         }
+        disposed = true;
+        const remove = () => {
+          if (root.shouldRemove()) {
+            fs.rmSync(root.directory, { recursive: true, force: true });
+            root.clearPending();
+          }
+        };
+        throwCollectedErrors(
+          collectSynchronousErrors([remove, instance.release], (run) => run()),
+          "Plugin native capture removal and instance release failed",
+        );
       },
       async disposeAsync() {
-        const { removeTemporaryArtifacts } = await loadTemporaryArtifactCleanup();
-        if (!disposed) {
-          if (!committed && !retainLoadedPluginSourceCapture(root.directory)) {
-            await removeTemporaryArtifacts(root.directory, "Plugin native capture");
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        try {
+          if (root.shouldRemove()) {
+            await fsPromises
+              .rm(root.directory, { recursive: true, force: true })
+              .then(root.clearPending, warn);
           }
-          disposed = true;
+        } finally {
           await instance.releaseAsync();
         }
       },

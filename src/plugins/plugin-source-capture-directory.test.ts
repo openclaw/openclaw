@@ -826,6 +826,38 @@ it("retains bytes until metadata and artifact release", async () => {
   exists(instanceRoot);
 });
 
+function nativeCapturePair() {
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const sibling = createPluginNativeCaptureRoot();
+  cleanups.push(() => sibling.disposeAsync());
+  return { sibling, retired: createPluginNativeCaptureRoot() };
+}
+
+it.each(["dispose", "disposeAsync"] as const)(
+  "leaves a reused native directory alone after %s",
+  async (release) => {
+    const { sibling, retired } = nativeCapturePair();
+    await retired[release]();
+    fs.mkdirSync(retired.directory);
+    const replacement = path.join(retired.directory, "replacement");
+    fs.writeFileSync(replacement, capturedSource);
+    await sibling[release]();
+    expectBytes(replacement);
+  },
+);
+
+it("retries a failed native removal when the last sibling releases", async () => {
+  const { sibling, retired } = nativeCapturePair();
+  const failure = new Error("Native capture is busy");
+  vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+    throw failure;
+  });
+  expect(() => retired.dispose()).toThrow(failure);
+  exists(retired.directory, true);
+  await sibling.disposeAsync();
+  exists(path.dirname(path.dirname(retired.directory)));
+});
+
 it("retries native instance retirement after the last staging reader leaves", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const native = createPluginNativeCaptureRoot();
