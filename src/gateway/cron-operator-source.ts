@@ -20,7 +20,11 @@ import {
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { operatorRefusalText, operatorRefusalTypeError } from "./operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalText,
+  operatorRefusalTypeError,
+} from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -110,6 +114,13 @@ export async function assertCronOperatorSourceCanResume(
         !params.signal?.aborted &&
         !isAbortError(error))
     ) {
+      const cause = error instanceof CronOperatorSourceError ? error.cause : error;
+      if (
+        cause instanceof OperatorRefusalError &&
+        cause.refusal === "automation-host-sandbox-required"
+      ) {
+        throw operatorRefusalTypeError(cause.refusal, "change this automation");
+      }
       throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     throw error;

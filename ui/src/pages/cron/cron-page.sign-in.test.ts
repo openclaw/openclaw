@@ -7,7 +7,7 @@ import { scheduledJob } from "./view.test-support.ts";
 
 afterEach(() => document.body.replaceChildren());
 
-it("explains a refused resume without exposing request syntax or Markdown", async () => {
+it("explains refused Resume and Save actions without exposing request syntax or Markdown", async () => {
   const job = scheduledJob("paused-job", { enabled: false });
   let details: { code: string } | undefined = { code: "automation-edit-sign-in" };
   const request = cronRpc({
@@ -34,6 +34,16 @@ it("explains a refused resume without exposing request syntax or Markdown", asyn
   expect(page.cron.cronEditingJob?.enabled).toBe(false);
   expect(dom.attribute(page, ".callout.danger a", "href")).toBe(
     "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
+  );
+  details = { code: "automation-host-sandbox-required" };
+  dom.click(page, dom.testId("cron-submit"));
+  await harness.waitForCronPage(() =>
+    expect(dom.text(page, ".callout.danger")).toMatch(
+      /requires a sandbox.*agent.*sandboxed session/i,
+    ),
+  );
+  expect(dom.attribute(page, ".callout.danger a", "href")).toBe(
+    "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
   );
   details = undefined;
   dom.click(page, toggle);

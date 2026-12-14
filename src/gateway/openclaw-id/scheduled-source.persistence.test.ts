@@ -749,8 +749,8 @@ it.each([false, true])(
             }
           : { enabled: true };
         await expect(resume(patch)).rejects.toMatchObject({
-          message: expect.stringMatching(/sign-in/i),
-          details: { code: "automation-edit-sign-in" },
+          message: expect.stringMatching(/requires a sandbox.*sandboxed session/i),
+          details: { code: "automation-host-sandbox-required" },
         });
         expect(await loadCronStore(storePath)).toEqual(before);
         await setCanonicalUserProfileRole(profile.id, "writer");
