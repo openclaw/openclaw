@@ -29,6 +29,7 @@ import { participationToolMatcher } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
+import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
@@ -785,8 +786,10 @@ export function addClientToolsToToolCatalog(params: {
   }
   const metadata = catalogMetadata.get(catalogRef.current);
   if (metadata && params.reservedMcpNames?.length && entries.length) {
-    const reserved = new Set(params.reservedMcpNames);
-    const collisions = entries.map((entry) => entry.name).filter((name) => reserved.has(name));
+    const reserved = new Set(params.reservedMcpNames.map(normalizeToolPolicyName));
+    const collisions = entries
+      .map((entry) => entry.name)
+      .filter((name) => reserved.has(normalizeToolPolicyName(name)));
     if (collisions.length) {
       metadata.pinnedMcpAliases = new Set([...(metadata.pinnedMcpAliases ?? []), ...collisions]);
     }

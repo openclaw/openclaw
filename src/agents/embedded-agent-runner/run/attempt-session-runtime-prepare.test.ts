@@ -596,7 +596,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
-  it.each(["weather__probe", "remote_echo", "calendar_sync"])(
+  it.each(["weather__probe", "WEATHER__PROBE", "remote_echo", "calendar_sync"])(
     "reserves only offline MCP and paired names for direct and deferred clients (%s)",
     async (alias) => {
       const ordinary = alias === "calendar_sync";
@@ -604,7 +604,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await appendCustomEntryAsync("openclaw.system-prompt", {
         historyId: null,
         tools: [],
-        unresolvedToolNames: [alias],
+        unresolvedToolNames: [alias.toLowerCase()],
         reservedNodeNames: alias === "remote_echo" ? [alias] : undefined,
       });
       input.bundleTools.clientTools = [createClientToolDefinition(alias)];
