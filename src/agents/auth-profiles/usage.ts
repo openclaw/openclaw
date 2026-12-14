@@ -63,6 +63,7 @@ import {
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
   projectVerifiedModelCooldownRecovery,
+  releaseModelCooldown,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
 import {
@@ -668,11 +669,7 @@ export async function markAuthProfileBlockedUntil(params: {
         blockedSource: source,
         blockedModel,
         blockedScope: blockedModel ? "model" : undefined,
-        cooldownUntil: undefined,
-        cooldownReason: undefined,
-        cooldownClassification: undefined,
-        cooldownModel: undefined,
-        rateLimitReset: undefined,
+        ...releaseModelCooldown(previousStats, blockedModel),
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

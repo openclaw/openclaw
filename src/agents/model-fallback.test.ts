@@ -25,6 +25,7 @@ import {
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileEligibility } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { computeNextProfileUsageStats } from "./auth-profiles/usage-failure-state.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import { createCliTimeoutError } from "./cli-runner/no-output-timeout-policy.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
@@ -1267,6 +1268,50 @@ describe("runWithModelFallback", () => {
 
     expect(run).toHaveBeenCalledTimes(1);
     expect(classifyResult).toHaveBeenCalledTimes(1);
+  });
+
+  it("reserves the fallback probe for the limited model after a sibling becomes unavailable", async () => {
+    const now = Date.now();
+    const missing = "claude-opus-4-6";
+    const limited = "claude-sonnet-4-5";
+    const first = computeNextProfileUsageStats({
+      existing: {},
+      now,
+      modelId: missing,
+      reason: "rate_limit",
+      retryAfterMs: 60_000,
+    });
+    const both = computeNextProfileUsageStats({
+      existing: first,
+      now,
+      modelId: limited,
+      reason: "rate_limit",
+      retryAfterMs: 10_000,
+    });
+    const updated = computeNextProfileUsageStats({
+      existing: both,
+      now,
+      modelId: missing,
+      reason: "model_not_found",
+    });
+    expect(updated.cooldownUntil).toBe(now + 60_000);
+    expect(updated.rateLimitReset).toEqual(first.rateLimitReset);
+    const dir = installAuthStore(apiKeyStore(["anthropic"], { "anthropic:default": updated }));
+    const run = recoverAfter(new Error("Request timed out"), "recovered");
+    const result = await runWithModelFallback({
+      ...configuredFallback("openai/gpt-4.1-mini", [
+        `anthropic/${missing}`,
+        `anthropic/${limited}`,
+      ]),
+      run,
+      agentDir: dir,
+    });
+    expect(result.result).toBe("recovered");
+    expect(run.mock.calls[1]).toMatchObject([
+      "anthropic",
+      "claude-sonnet-4-5",
+      { allowTransientCooldownProbe: true },
+    ]);
   });
 
   it("limits cooldown probes to one per provider before moving to cross-provider fallback", async () => {

@@ -295,7 +295,13 @@ export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | u
       const profileIds = params.profileCandidates.filter(
         (id): id is string => typeof id === "string" && id.length > 0,
       );
-      return resolveProfilesUnavailableReason({ store: params.authStore, profileIds }) ?? "unknown";
+      return (
+        resolveProfilesUnavailableReason({
+          store: params.authStore,
+          profileIds,
+          forModel: params.modelId,
+        }) ?? "unknown"
+      );
     }
     return classifyFailoverReason(failoverParams.message, { provider: params.provider }) ?? "auth";
   };
