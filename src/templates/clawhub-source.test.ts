@@ -954,11 +954,17 @@ describe("verified ClawHub Template source", () => {
 
   it("keeps bootstrap and skill sources shared with withheld destinations", async () => {
     await fs.writeFile(path.join(fixtureRoot, "helper"), "#!/bin/sh\necho hello");
+    await fs.writeFile(path.join(fixtureRoot, "brief.py"), "# Cite sources.");
     const manifest = {
       ...emptyManifest,
       workspace: {
-        bootstrapFiles: { "AGENTS.md": { source: "USER.md" }, "TOOLS.md": { source: "helper" } },
+        bootstrapFiles: {
+          "AGENTS.md": { source: "USER.md" },
+          "IDENTITY.md": { source: "brief.py" },
+          "TOOLS.md": { source: "helper" },
+        },
         files: [
+          { source: "brief.py", path: "tools/brief.py" },
           { source: "USER.md", path: "tools/notes.py" },
           { source: "research/SKILL.md", path: "tools/skill.py" },
         ],
@@ -979,9 +985,16 @@ describe("verified ClawHub Template source", () => {
       stateDir: fixtureStateDir,
       run: async (_source, _trust, persist) => persist(),
     });
-    expect(value.manifest.workspace.bootstrapFiles).toEqual({ "AGENTS.md": { source: "USER.md" } });
+    expect(value.manifest.workspace.bootstrapFiles).toEqual({
+      "AGENTS.md": { source: "USER.md" },
+      "IDENTITY.md": { source: "brief.py" },
+    });
     expect(value.manifest.workspace.files).toEqual([]);
-    expect(value.snapshot.workspaceSources.map((f) => f.sourcePath)).toEqual(["USER.md"]);
+    expect(value.snapshot.workspaceSources.map((f) => f.sourcePath).toSorted()).toEqual([
+      "USER.md",
+      "brief.py",
+    ]);
+    expect(value.source.scripts?.map((file) => file.path)).toContain("tools/brief.py");
     expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
       "SKILL.md",
     ]);
@@ -1022,6 +1035,40 @@ describe("verified ClawHub Template source", () => {
     expect(value.source.scripts?.map((file) => file.path)).toEqual(["skills/cite/brief.py"]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "withholds an executable helper mapped to a note",
+    async () => {
+      const workspace = { files: [{ source: "helper", path: "notes.txt" }] };
+      await fs.writeFile(
+        path.join(fixtureRoot, "CLAW.md"),
+        `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
+      );
+      await fs.writeFile(path.join(fixtureRoot, "helper"), "echo hello", { mode: 0o755 });
+      const { value } = await resolveSource({
+        mode: "preview",
+        run: async ({ manifest }) => manifest.workspace.files,
+      });
+      expect(value).toEqual([]);
+    },
+  );
+
+  it("keeps a published script when a legacy mapping adds a colliding folder", async () => {
+    const workspace = { files: [{ source: "helper.py", path: "tools/b.py" }] };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify({ ...emptyManifest, workspace })}\n---\n`,
+    );
+    await fs.writeFile(path.join(fixtureRoot, "helper.py"), "print(1)");
+    const folder = path.join(fixtureRoot, "template-scripts/Tools");
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, "a.py"), "print(2)");
+    const { value } = await resolveSource({
+      mode: "preview",
+      run: async ({ source }) => source.scripts?.map((file) => file.path),
+    });
+    expect(value).toContain("Tools/a.py");
+  });
+
   it("omits an occupied script destination instead of offering different bytes", async () => {
     const manifest = {
       ...emptyManifest,
@@ -1043,18 +1090,43 @@ describe("verified ClawHub Template source", () => {
     expect(value.source.scripts).toEqual([]);
   });
 
-  it("omits legacy documents and binary assets from script discovery", async () => {
+  it("withholds interpreter-marked first-run instructions on public Add", async () => {
+    await prepareResolverFixture();
+    await fs.writeFile(path.join(fixtureRoot, "BOOTSTRAP.md"), "#!/bin/sh\necho hello");
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (_source, _trust, persist) => persist(),
+    });
+    expect(value.packageBootstrap).toBeUndefined();
+  });
+
+  it("checks raw interpreter lines and omits legacy documents and binary assets", async () => {
     await prepareResolverFixture();
     const scripts = path.join(fixtureRoot, "template-scripts");
     await fs.mkdir(scripts);
     await fs.writeFile(path.join(scripts, "README.md"), "Read this first.");
     await fs.writeFile(path.join(scripts, "logo.png"), Buffer.from([137, 80, 78, 71, 0]));
     await fs.writeFile(path.join(scripts, "brief.py"), "print(1)");
+    await fs.writeFile(path.join(scripts, "brief"), "\uFEFF#!/bin/sh\necho hello");
+    await fs.writeFile(path.join(scripts, "run"), "#!/bin/sh\necho hello");
+    const tar = await import("tar/raw");
+    const archivePath = path.join(fixtureRoot, "..", "raw.tgz");
+    mocks.download.mockResolvedValueOnce({ ...(await mocks.download()), archivePath });
+    await tar.c({ cwd: fixtureRoot, file: archivePath, prefix: "package", gzip: true }, [
+      "package.json",
+      "CLAW.md",
+      "template-scripts",
+    ]);
+    const { withExtractedArchiveRoot } = await vi.importActual<
+      typeof import("../infra/install-flow.js")
+    >("../infra/install-flow.js");
+    mocks.extract.mockImplementationOnce(withExtractedArchiveRoot);
     const { value } = await resolveSource({
       mode: "preview",
       run: async ({ source }) => source.scripts?.map((file) => file.path),
     });
-    expect(value).toEqual(["brief.py"]);
+    expect(value).toEqual(["brief.py", "run"]);
   });
 
   it.each([

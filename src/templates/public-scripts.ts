@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { relative, sep } from "node:path";
 import { stringify } from "yaml";
+import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
@@ -63,6 +64,19 @@ export async function separatePublicTemplateScripts(
   };
   const withheldWorkspacePaths: string[] = [];
   const withheldSkillSources: string[] = [];
+  const readScripts = async () =>
+    (await root.exists(TEMPLATE_SCRIPTS))
+      ? await snapshotTemplateDependencyDirectory({
+          rootDir: directory,
+          path: TEMPLATE_SCRIPTS,
+        }).catch((error: unknown) => {
+          if (purpose === "publish") {
+            throw error;
+          }
+          return undefined;
+        })
+      : undefined;
+  let originalScripts: Awaited<ReturnType<typeof readScripts>>;
   const relocated = new Set<string>();
   const ambiguous = new Set<string>();
   const separate = async (
@@ -70,13 +84,17 @@ export async function separatePublicTemplateScripts(
     target: string,
     kind: "workspace" | "skill" | "bootstrap",
   ) => {
-    const { buffer, stat } = await root.read(source);
+    const { buffer, stat } = await root.read(source, {
+      maxBytes:
+        source === "BOOTSTRAP.md" ? MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES : MAX_MANAGED_FILE_BYTES,
+    });
     const text = isUtf8(buffer) && !buffer.includes(0);
     const marker = buffer[0] === 35 && buffer[1] === 33;
     if (
       kind === "bootstrap" &&
       purpose === "import" &&
-      bundles.some((bundle) => bundle.kind === "skill" && source.startsWith(bundle.path + "/"))
+      (manifest.workspace.files.some((file) => file.source === source) ||
+        bundles.some((bundle) => bundle.kind === "skill" && source.startsWith(bundle.path + "/")))
     ) {
       return marker || !text;
     }
@@ -84,7 +102,7 @@ export async function separatePublicTemplateScripts(
       !marker &&
       !scriptPath.test(target) &&
       !scriptPath.test(source) &&
-      !(text && executableScript(target, stat.mode))
+      !(text && (executableScript(source, stat.mode) || executableScript(target, stat.mode)))
     ) {
       return false;
     }
@@ -125,6 +143,9 @@ export async function separatePublicTemplateScripts(
       ambiguous.add(portableTemplatePathKey(target));
       return true;
     }
+    if (purpose === "import" && !relocated.size) {
+      originalScripts = await readScripts();
+    }
     await root.create(destination, buffer, {
       mkdir: true,
       mode: (stat.mode & 0o111) !== 0 ? 0o700 : 0o600,
@@ -132,6 +153,9 @@ export async function separatePublicTemplateScripts(
     relocated.add(destination);
     return true;
   };
+  if (template.packageBootstrap && (await separate("BOOTSTRAP.md", "BOOTSTRAP.md", "bootstrap"))) {
+    withheldWorkspacePaths.push("BOOTSTRAP.md");
+  }
   const automatic = new Set<string>();
   for (const [name, file] of Object.entries(manifest.workspace.bootstrapFiles)) {
     if (!file) {
@@ -203,17 +227,7 @@ export async function separatePublicTemplateScripts(
       }
     }
   }
-  const inventory = (await root.exists(TEMPLATE_SCRIPTS))
-    ? await snapshotTemplateDependencyDirectory({
-        rootDir: directory,
-        path: TEMPLATE_SCRIPTS,
-      }).catch((error: unknown) => {
-        if (purpose === "publish") {
-          throw error;
-        }
-        return undefined;
-      })
-    : undefined;
+  const inventory = (await readScripts()) ?? originalScripts;
   const targets = new Set(
     [
       ...skillFiles,

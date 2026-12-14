@@ -333,7 +333,10 @@ async function readPublicTemplate(params: Parameters<typeof readVerifiedArtifact
   const original = await readVerifiedArtifactSource(params);
   const { scripts, withheldSkillSources, withheldWorkspacePaths } =
     await separatePublicTemplateScripts(params.sourceRoot, original, "import");
-  if (!scripts.length && !withheldSkillSources.length && !withheldWorkspacePaths.length) {
+  if (!withheldSkillSources.length && !withheldWorkspacePaths.length) {
+    if (scripts.length) {
+      original.source.scripts = scripts;
+    }
     return original;
   }
   return readVerifiedArtifactSource({

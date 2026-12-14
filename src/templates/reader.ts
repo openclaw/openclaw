@@ -358,7 +358,10 @@ export async function readTemplateManifestFile(
 
   const sourceRoot = await fsSafeRoot(resolvedSource.packageRoot);
   let packageBootstrap: TemplateWorkspaceSourceSnapshot | undefined;
-  if (await sourceRoot.exists("BOOTSTRAP.md")) {
+  if (
+    !withheldWorkspacePaths?.includes("BOOTSTRAP.md") &&
+    (await sourceRoot.exists("BOOTSTRAP.md"))
+  ) {
     try {
       const read = await sourceRoot.read("BOOTSTRAP.md", {
         hardlinks: "reject",

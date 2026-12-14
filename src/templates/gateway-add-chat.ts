@@ -21,7 +21,7 @@ import { TemplateAddMutationError } from "./add.js";
 import { withResolvedClawHubSource, type PrefetchedClawHubSource } from "./clawhub-source.js";
 import { readTemplateSetupDeclarations, type TemplateSetupReport } from "./conversation.js";
 import {
-  configuredTemplateCheckpoint,
+  resumeTemplateCheckpoint,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
 } from "./gateway-add-continuation.js";
@@ -209,11 +209,8 @@ export async function createTemplateAgentFromChat(
       lease.assertCurrent();
     };
     const plan = await buildPlan(source, assertCurrent);
-    const checkpoint = await configuredTemplateCheckpoint(
-      admitted.configured,
-      plan,
-      input.stateDir,
-      (original) => buildPlan(original, assertCurrent),
+    const checkpoint = await resumeTemplateCheckpoint(admitted, plan, input.stateDir, (original) =>
+      buildPlan(original, assertCurrent),
     );
     assertCurrent();
     const options: StatelessTemplateAddOptions = {
@@ -230,8 +227,7 @@ export async function createTemplateAgentFromChat(
       admittedAgent: {
         config: admitted.config,
         workspaceIdentity: admitted.workspaceIdentity,
-        preparing: admitted.preparing,
-        ...(checkpoint ? { phase: "configured" as const, ...checkpoint } : {}),
+        ...checkpoint,
         assertCurrent: async () => {
           input.assertCurrent();
           await admitted.chat.assertCurrent?.();

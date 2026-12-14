@@ -402,7 +402,7 @@ export async function applyTemplateAddPlanStateless(
       if (options.onAgentConfigured) {
         initialSourceIntegrity = await configuredSourceIntegrity(plan);
       }
-      const preparing = options.admittedAgent?.preparing;
+      let preparing = options.admittedAgent?.preparing;
       if (preparing) {
         if (
           preparing.planDigest !== checkpointPlanDigest ||
@@ -411,7 +411,11 @@ export async function applyTemplateAddPlanStateless(
           throw new Error("The interrupted Template plan or source changed");
         }
       } else if (options.onAgentConfiguring) {
-        const intent = await prepareTemplateInitializationIntent(plan);
+        const previous = options.admittedAgent?.previousAdditions;
+        const intent = await prepareTemplateInitializationIntent(plan, previous);
+        if (previous) {
+          preparing = intent;
+        }
         await options.onAgentConfiguring(intent);
         await options.admittedAgent?.assertCurrent();
       }

@@ -20,7 +20,7 @@ import { prefetchClawHubSource, type PrefetchedClawHubSource } from "./clawhub-s
 import { digestTemplateValue } from "./digest.js";
 import { createTemplateAgentFromChat, selectChatTemplateAgentId } from "./gateway-add-chat.js";
 import {
-  configuredTemplateCheckpoint,
+  resumeTemplateCheckpoint,
   refuseAdmittedTemplateAgent,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
@@ -564,8 +564,8 @@ export async function applyTemplateAddForGateway(
                                     ),
                                 )
                             : undefined;
-                        const checkpoint = await configuredTemplateCheckpoint(
-                          admitted?.configured,
+                        const checkpoint = await resumeTemplateCheckpoint(
+                          admitted,
                           persistedPlan,
                           input.stateDir,
                           buildPlan,
@@ -584,10 +584,7 @@ export async function applyTemplateAddForGateway(
                                 admittedAgent: {
                                   config: admitted.config,
                                   workspaceIdentity: admitted.workspaceIdentity,
-                                  preparing: admitted.preparing,
-                                  ...(checkpoint
-                                    ? { phase: "configured" as const, ...checkpoint }
-                                    : {}),
+                                  ...checkpoint,
                                   assertCurrent: async () => {
                                     input.assertCurrent();
                                     await admitted!.chat.assertCurrent?.();

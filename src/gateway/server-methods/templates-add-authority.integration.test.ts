@@ -20,6 +20,7 @@ import { resolveDefaultPluginExtensionsDir } from "../../plugins/install-paths.j
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
 import type { PluginLifecycleRuntimeApply } from "../../plugins/lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { TemplateAddMutationError } from "../../templates/add-mutation-error.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
 import {
   buildGatewayTemplateAddPlan,
@@ -33,7 +34,7 @@ import { templatesAddHandlers } from "./templates-add.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 const { resolveSource, greeting, instructionFailure, checkpointFailure } = vi.hoisted(() => ({
-  checkpointFailure: { pending: false, intent: false },
+  checkpointFailure: { pending: false, intent: false, afterIntent: false },
   instructionFailure: { pending: false, edited: false, interrupted: false, soulWritten: false },
   resolveSource: vi.fn(),
   greeting: vi.fn(async () => {}),
@@ -44,7 +45,7 @@ vi.mock("../session-create-target.js", async (original) => {
   const owner = await original<typeof import("../session-create-target.js")>();
   return {
     ...owner,
-    checkpointSessionCreateTarget: (
+    checkpointSessionCreateTarget: async (
       ...args: Parameters<typeof owner.checkpointSessionCreateTarget>
     ) => {
       if (
@@ -54,7 +55,15 @@ vi.mock("../session-create-target.js", async (original) => {
         checkpointFailure.pending = false;
         throw new Error("Fixture configured checkpoint failed before commit");
       }
-      return owner.checkpointSessionCreateTarget(...args);
+      const entry = await owner.checkpointSessionCreateTarget(...args);
+      if (checkpointFailure.afterIntent && args[2].preparing) {
+        checkpointFailure.afterIntent = false;
+        throw new TemplateAddMutationError(
+          "agent_session_outcome_uncertain",
+          "Interrupted after intent",
+        );
+      }
+      return entry;
     },
   };
 });
@@ -183,6 +192,8 @@ it.each([
   "initialization-retry",
   "legacy-script-retry",
   "cli-legacy-script-retry",
+  "preparing-legacy-script-retry",
+  "cli-preparing-legacy-script-retry",
   "instruction-retry",
   "instruction-edited",
   "checkpoint-retry",
@@ -219,6 +230,8 @@ it.each([
     instructionFailure.interrupted = boundary === "instruction-interrupted";
     checkpointFailure.pending = boundary.startsWith("checkpoint-") || boundary === "intent-retry";
     checkpointFailure.intent = boundary === "intent-retry";
+    const preparing = boundary.includes("preparing-");
+    checkpointFailure.afterIntent = preparing;
     const upgrade = boundary.endsWith("legacy-script-retry");
     const script = { source: "brief.py", path: "scripts/brief.py" };
     if (upgrade) {
@@ -283,7 +296,7 @@ it.each([
       writes += 1;
       config = event.sourceConfig;
       setRuntimeConfigSnapshot(config);
-      if ((upgrade || boundary === "initialization-retry") && writes === 2) {
+      if (!preparing && (upgrade || boundary === "initialization-retry") && writes === 2) {
         claim.settle("failed");
       } else {
         claim.settle("applied");
@@ -294,7 +307,7 @@ it.each([
     const options = {
       req: { type: "req", id: "original-admin-add", method: "templates.add.apply" },
       params:
-        boundary === "legacy-script-retry"
+        upgrade && !boundary.startsWith("cli-")
           ? { source: coordinate, agentId, mode: "chat" }
           : { source: coordinate, agentId, planIntegrity: review.planIntegrity },
       respond,
@@ -356,7 +369,7 @@ it.each([
         if (upgrade) {
           expect(
             (await readSessionEntryReadOnlyInWorker({ agentId, sessionKey }))
-              ?.templateInitialization?.configured,
+              ?.templateInitialization?.[preparing ? "preparing" : "configured"],
           ).toBeDefined();
           const cache = state.statePath(templateSourceDirectory(source.source.integrity.slice(7)));
           await fs.cp(root, cache, { recursive: true });
@@ -375,7 +388,11 @@ it.each([
               scripts: [{ path: script.path, digest }],
             },
           };
-          expect(await fs.readFile(path.join(workspace, script.path), "utf8")).toBe("print(1)");
+          if (preparing) {
+            expect(await fs.readdir(workspace)).not.toContain("SOUL.md");
+          } else {
+            expect(await fs.readFile(path.join(workspace, script.path), "utf8")).toBe("print(1)");
+          }
         }
         if (boundary === "intent-retry") {
           expect(writes).toBe(1);
@@ -405,7 +422,7 @@ it.each([
           setRuntimeConfigSnapshot(config);
         }
         await closeOpenClawStateDatabaseAsync();
-        if (boundary === "cli-legacy-script-retry") {
+        if (boundary.startsWith("cli-")) {
           const retry = await planTemplateAddForGateway({
             config,
             source: coordinate,
@@ -453,6 +470,11 @@ it.each([
       const entry = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey });
       expect(entry?.sessionId).toBeTruthy();
       const workspace = stored.agents!.entries![agentId]!.workspace!;
+      if (preparing) {
+        await expect(fs.stat(path.join(workspace, script.path))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
       if (retainedSessionId) {
         expect(entry?.sessionId).toBe(retainedSessionId);
       }

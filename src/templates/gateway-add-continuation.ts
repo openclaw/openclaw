@@ -7,7 +7,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { defaultRuntime } from "../runtime.js";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { configuredPlanDigest, configuredSourceIntegrity } from "./add-checkpoint.js";
+import {
+  configuredPlanDigest,
+  configuredSourceIntegrity,
+  workspaceIdentity,
+} from "./add-checkpoint.js";
 import type { StatelessTemplateAddOptions } from "./add-stateless-contract.js";
 import {
   readVerifiedArtifactSource,
@@ -31,18 +35,17 @@ export type AdmittedTemplateAgent = {
   createdByRequest?: true;
 };
 
-export async function configuredTemplateCheckpoint(
-  saved: Initialization["configured"],
+export async function resumeTemplateCheckpoint(
+  pending: AdmittedTemplateAgent | undefined,
   plan: TemplateAddPlan,
   stateDir: string | undefined,
   buildPlan: (source: ResolvedClawHubSource) => Promise<TemplateAddPlan>,
 ) {
-  if (!saved || !plan.template.scripts) {
-    return saved;
-  }
-  const planDigest = configuredPlanDigest(plan);
-  if (planDigest === saved.planDigest) {
-    return saved;
+  const saved = pending?.configured ?? pending?.preparing;
+  if (!saved || !plan.template.scripts || configuredPlanDigest(plan) === saved.planDigest) {
+    return pending?.configured
+      ? { phase: "configured" as const, ...pending.configured }
+      : { preparing: pending?.preparing };
   }
   const { integrity, name, version, byteLength } = plan.template;
   const artifactSha256 = integrity.slice("sha256:".length);
@@ -60,7 +63,14 @@ export async function configuredTemplateCheckpoint(
   ) {
     throw new Error("The configured Template plan or source changed");
   }
-  return { planDigest, sourceIntegrity: await configuredSourceIntegrity(plan) };
+  if (!pending?.configured && pending?.preparing) {
+    return { previousAdditions: pending.preparing.workspaceAdditions };
+  }
+  return {
+    phase: "configured" as const,
+    planDigest: configuredPlanDigest(plan),
+    sourceIntegrity: await configuredSourceIntegrity(plan),
+  };
 }
 
 export function templateInitializationCheckpoints(
@@ -78,10 +88,19 @@ export function templateInitializationCheckpoints(
   };
   return {
     onAgentConfiguring: async (preparing) => {
+      const identity = pending.preparing
+        ? await workspaceIdentity(pending.workspace, preparing.workspaceAdditions)
+        : pending.workspaceIdentity;
+      if (
+        pending.preparing &&
+        (await workspaceIdentity(pending.workspace)) !== pending.workspaceIdentity
+      ) {
+        throw new Error("The admitted workspace changed before Template initialization");
+      }
       await checkpoint({
         source,
         agentConfig: pending.config,
-        workspaceIdentity: pending.workspaceIdentity,
+        workspaceIdentity: identity,
         preparing,
       });
       pending.preparing = preparing;
