@@ -68,49 +68,45 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
   workspaceConflict?: WorkspaceResultConflict | null;
 };
 
+function ChatRequestError(props: { error: string; detail?: unknown; onDismiss?: () => void }) {
+  const message = createMemo(() => formatWebUiIconErrorText(props.error));
+  const summary = createMemo(() => formatUiExternalText(message()).split(/\r?\n/u, 1)[0]);
+  const detail = createMemo(() => {
+    const value = props.detail ?? message();
+    return formatUiErrorDetails(value).trim() === summary() ? undefined : value;
+  });
+  return (
+    <InlineAlert
+      class="chat-error"
+      tone="danger"
+      title={summary()}
+      onDismiss={props.onDismiss}
+      dismissLabel={t("chat.actions.dismissError")}
+      tabindex={props.onDismiss ? -1 : undefined}
+      {...createToastDismissHandlers(props)}
+    >
+      <ErrorDetails
+        error={detail()}
+        label={t("chat.errorDetails")}
+        action={
+          <CopyButton
+            text={formatUiErrorDetails(props.detail ?? props.error)}
+            idleLabel={t("chat.copyError")}
+            bare
+            iconFeedback
+          />
+        }
+      />
+    </InlineAlert>
+  );
+}
+
 export function renderChatTopbarNotices(
   props: ChatViewNoticesProps & {
     detailsEnabled?: boolean;
     onGutterWheel?: (event: WheelEvent) => void;
   },
 ) {
-  function requestError(error: () => string) {
-    const message = () => formatWebUiIconErrorText(error());
-    const summary = createMemo(() => formatUiExternalText(message()).split(/\r?\n/u, 1)[0]);
-    const detail = () => {
-      const value = props.errorDetail ?? message();
-      return formatUiErrorDetails(value).trim() === summary() ? undefined : value;
-    };
-    return (
-      <InlineAlert
-        class="chat-error"
-        tone="danger"
-        title={summary()}
-        onDismiss={props.onDismissError}
-        dismissLabel={t("chat.actions.dismissError")}
-        tabindex={props.onDismissError ? -1 : undefined}
-        {...createToastDismissHandlers({
-          get onDismiss() {
-            return props.onDismissError;
-          },
-        })}
-      >
-        <ErrorDetails
-          error={detail()}
-          label={t("chat.errorDetails")}
-          action={
-            <CopyButton
-              text={formatUiErrorDetails(props.errorDetail ?? error())}
-              idleLabel={t("chat.copyError")}
-              bare
-              iconFeedback
-            />
-          }
-        />
-      </InlineAlert>
-    );
-  }
-
   return (
     <div
       class={props.detailsEnabled ? "chat-topbar-notices chat-gutter-stack" : "chat-topbar-notices"}
@@ -123,7 +119,15 @@ export function renderChatTopbarNotices(
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>
-      <Show when={props.error}>{requestError}</Show>
+      <Show when={props.error}>
+        {(error) => (
+          <ChatRequestError
+            error={error()}
+            detail={props.errorDetail}
+            onDismiss={props.onDismissError}
+          />
+        )}
+      </Show>
     </div>
   );
 }

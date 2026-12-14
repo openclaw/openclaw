@@ -2,8 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-const recallFailure = "Couldn’t load the full message. Your draft is unchanged.";
-
 const catalog = {
   chat: {
     view: {
@@ -42,9 +40,12 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      recallUnavailable: `${recallFailure} Press ArrowUp to try again.`,
-      recallUnavailableTouch: `${recallFailure} Open the sidebar and tap Search.`,
-      recallOffline: `${recallFailure} Try Search when you’re back online.`,
+      recallUnavailable:
+        "Couldn’t load the full message. Your draft is unchanged. Press ArrowUp to try again.",
+      recallUnavailableTouch:
+        "Couldn’t load the full message. Your draft is unchanged. Open the sidebar and tap Search.",
+      recallOffline:
+        "Couldn’t load the full message. Your draft is unchanged. Try Search when you’re back online.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",

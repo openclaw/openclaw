@@ -14,6 +14,12 @@ const reason = {
 
 const catalog = {
   chat: {
+    providerReview: {
+      pausedBody:
+        "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+      queuedInputHeld:
+        "Held when the provider paused this session. Review the findings before retrying this message.",
+    },
     recovery: {
       tryAt: "Try at {time}",
       tryingAt: "Trying again at {time}",

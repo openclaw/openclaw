@@ -1439,7 +1439,6 @@
   "ui/src/components/workspace-icon.tsx",
   "ui/src/i18n/locales/en-chat-details.ts",
   "ui/src/i18n/locales/en-chat-media.ts",
-  "ui/src/i18n/locales/en-chat-provider-review.ts",
   "ui/src/i18n/locales/en-chat-questions.ts",
   "ui/src/i18n/locales/en-chat-system-notice.ts",
   "ui/src/i18n/locales/en-chat-tool-content.ts",

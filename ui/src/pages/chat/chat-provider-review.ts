@@ -1,6 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
-import { registerChatProviderReviewEnglish } from "../../i18n/locales/en-chat-provider-review.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   isUiGlobalSessionKey,
@@ -12,7 +12,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatQueueForScope } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
-registerChatProviderReviewEnglish();
+registerChatSystemNoticeEnglish();
 
 export type ChatProviderReview = NonNullable<GatewaySessionRow["providerReview"]>;
 
