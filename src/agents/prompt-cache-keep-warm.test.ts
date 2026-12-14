@@ -2,6 +2,7 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -304,6 +305,9 @@ describe("keep-warm eligibility", () => {
     firstAnswer?: { provider: string; bytes: number };
     silentFirst?: { provider: string; bytes: number };
     middleProvider?: string;
+    signedReasoning?: number;
+    backgroundResult?: true;
+    compacted?: { thinking: number };
     copiedFork?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
@@ -357,8 +361,23 @@ describe("keep-warm eligibility", () => {
         : {}),
     });
     const manager = await SessionManager.openAsync(scope);
+    let firstKeptId: string | undefined;
     for (let turn = 0; turn < 3; turn++) {
-      await manager.appendMessageAsync({
+      const provider =
+        (turn === 0 ? (params.firstAnswer ?? params.silentFirst)?.provider : undefined) ??
+        (turn === 1 && params.middleProvider
+          ? params.middleProvider
+          : (params.earlierProvider ?? "openai"));
+      if (params.signedReasoning) {
+        // Each request records the model it ran on; a change is a model switch.
+        await manager.appendCustomEntryAsync("model-snapshot", {
+          timestamp: earlierAt + turn * 2,
+          provider,
+          modelApi: "openai-responses",
+          modelId: "gpt-5.6",
+        });
+      }
+      const userId = await manager.appendMessageAsync({
         role: "user",
         content:
           turn === 0 && params.silentFirst
@@ -367,11 +386,24 @@ describe("keep-warm eligibility", () => {
         timestamp: earlierAt + turn * 2,
         ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
+      firstKeptId ??= userId;
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
+          ...(turn === 0 && params.compacted?.thinking
+            ? [{ type: "thinking" as const, thinking: "t".repeat(params.compacted.thinking) }]
+            : []),
+          ...(turn === 0 && params.signedReasoning
+            ? [
+                {
+                  type: "thinking" as const,
+                  thinking: "r".repeat(params.signedReasoning),
+                  thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_earlier" }),
+                },
+              ]
+            : []),
           {
-            type: "text",
+            type: "text" as const,
             text:
               turn === 0 && params.silentFirst
                 ? "NO_REPLY"
@@ -381,11 +413,7 @@ describe("keep-warm eligibility", () => {
           },
         ],
         api: "openai-responses",
-        provider:
-          (turn === 0 ? (params.firstAnswer ?? params.silentFirst)?.provider : undefined) ??
-          (turn === 1 && params.middleProvider
-            ? params.middleProvider
-            : (params.earlierProvider ?? "openai")),
+        provider,
         model: "gpt-5.6",
         usage: {
           input: 10,
@@ -399,6 +427,31 @@ describe("keep-warm eligibility", () => {
         stopReason: "stop",
         timestamp: earlierAt + turn * 2 + 1,
       });
+      for (let job = 0; turn === 0 && params.backgroundResult && job < 2; job++) {
+        // Scheduled jobs' messages to this chat, recorded after the first answer.
+        await manager.appendMessageAsync({
+          role: "assistant",
+          content: [{ type: "text", text: `Nightly report ${job}: all checks passed.` }],
+          api: "openclaw-transcript",
+          provider: "openclaw",
+          model: "automation-result",
+          openclawAutomation: { kind: "cron", jobId: "job-1", runId: `run-${job}` },
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "stop",
+          timestamp: earlierAt + 1,
+        } as AgentMessage);
+      }
+    }
+    if (params.compacted && firstKeptId) {
+      // A summary of work before the first turn, which every turn is kept after.
+      await manager.appendCompactionAsync("Earlier work summarized.", firstKeptId, 1_000);
     }
     for (const [index, delegation] of delegations.entries()) {
       const at = delegatedAt(index);
@@ -1708,6 +1761,42 @@ describe("keep-warm eligibility", () => {
       historyLimit: 50,
       slot: "summary",
     },
+    // The window keeps up to 1.5 times its limit: all four turns.
+    {
+      name: "a group session whose window of three keeps its four turns",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 3,
+      slot: "summary",
+    },
+    // A summary kept every turn; its prompt holds no thinking from before it.
+    {
+      name: "a session kept whole by its summary, under a byte limit",
+      promptTokens: 160_000,
+      pings: 2,
+      compacted: { thinking: 0 },
+      maxBytes: 100_000,
+      slot: "summary",
+    },
+    // The request drops thinking written before the summary, so the history fits the byte limit.
+    {
+      name: "a session past thinking from before its summary, under a byte limit",
+      promptTokens: 160_000,
+      pings: 2,
+      compacted: { thinking: 200_000 },
+      maxBytes: 100_000,
+      slot: "summary",
+    },
+    // The request replays scheduled jobs' messages as user turns: six turns, so the window leaves
+    // out the first turn the summary would replace.
+    {
+      name: "a group session whose window of three background results overflow",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 3,
+      backgroundResult: true,
+      slot: "ping",
+    },
     // The DM's per-peer window, resolved from the observed peer as the foreground reads it,
     // leaves out another model's answer that the summary's cut would replace.
     {
@@ -1733,6 +1822,17 @@ describe("keep-warm eligibility", () => {
       promptTokens: 160_000,
       pings: 2,
       middleProvider: "anthropic",
+      slot: "summary",
+    },
+    // The request drops reasoning written before the switch back, so the history fits the byte
+    // limit and the idle summary stays eligible.
+    {
+      name: "a session that returned warm from another model, past its pre-switch reasoning",
+      promptTokens: 160_000,
+      pings: 2,
+      middleProvider: "anthropic",
+      signedReasoning: 200_000,
+      maxBytes: 100_000,
       slot: "summary",
     },
     // The same, when that answer lies before the bounded suffix the plan reads: the summary
@@ -1930,6 +2030,9 @@ describe("keep-warm eligibility", () => {
           ...("firstAnswer" in row ? { firstAnswer: row.firstAnswer } : {}),
           ...("silentFirst" in row ? { silentFirst: row.silentFirst } : {}),
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
+          ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
+          ...("backgroundResult" in row ? { backgroundResult: true as const } : {}),
+          ...("compacted" in row ? { compacted: row.compacted } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
         });
         if ("nativeMemory" in row) {

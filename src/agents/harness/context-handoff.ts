@@ -121,29 +121,72 @@ function messageRoute(message: AgentMessage): string | undefined {
     : undefined;
 }
 
+function recordedReplyKey(message: AgentMessage): string | undefined {
+  const route = messageRoute(message);
+  const timestamp = Reflect.get(message, "timestamp");
+  return route !== undefined && typeof timestamp === "number"
+    ? `${route}\n${timestamp}\n${String(Reflect.get(message, "stopReason"))}`
+    : undefined;
+}
+
 /**
- * Whether a request on `route` can get a switch view of `messages[start, end)`: a reply another
- * route recorded is in it. Without one (no replies, or only silent replies replay dropped) the
- * request is not a switch.
+ * Which replayed rows are answers. Replay can rewrite a row (reasoning dropped from history leaves
+ * a placeholder text), so a row the recorded transcript holds is judged as it was recorded.
  */
-export function mayUseSwitchView(
+function createSwitchAnswerPredicate(
+  messages: readonly AgentMessage[],
+  recorded: readonly AgentMessage[] | undefined,
+): (message: AgentMessage) => boolean {
+  const replayed = createReplayAnswerPredicate(messages);
+  if (!recorded || recorded === messages) {
+    return replayed;
+  }
+  let verdicts: Map<string, boolean> | undefined;
+  return (message) => {
+    const key = recordedReplyKey(message);
+    if (key === undefined) {
+      return replayed(message);
+    }
+    if (!verdicts) {
+      verdicts = new Map();
+      const answers = createReplayAnswerPredicate(recorded);
+      for (const row of recorded) {
+        const rowKey = recordedReplyKey(row);
+        if (rowKey !== undefined) {
+          verdicts.set(rowKey, verdicts.get(rowKey) === true || answers(row));
+        }
+      }
+    }
+    return verdicts.get(key) ?? replayed(message);
+  };
+}
+
+function hasOtherRouteAnswer(
   messages: readonly AgentMessage[],
   route: string,
-  start = 0,
-  end = messages.length,
+  answers: (message: AgentMessage) => boolean,
+  start: number,
 ): boolean {
-  let answers: ((message: AgentMessage) => boolean) | undefined;
-  for (let index = start; index < end; index++) {
+  for (let index = start; index < messages.length; index++) {
     const replyRoute = messageRoute(messages[index]!);
-    if (
-      replyRoute !== undefined &&
-      replyRoute !== route &&
-      (answers ??= createReplayAnswerPredicate(messages))(messages[index]!)
-    ) {
+    if (replyRoute !== undefined && replyRoute !== route && answers(messages[index]!)) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Whether a request on `route` can get a switch view of `messages`: a reply another route
+ * recorded is in it. Without one (no replies, or only silent or failed replies replay drops) the
+ * request is not a switch. `recorded` is the transcript `messages` was replayed from.
+ */
+export function mayUseSwitchView(
+  messages: readonly AgentMessage[],
+  route: string,
+  recorded?: readonly AgentMessage[],
+): boolean {
+  return hasOtherRouteAnswer(messages, route, createSwitchAnswerPredicate(messages, recorded), 0);
 }
 
 function admissionKey(message: AgentMessage | undefined): string | undefined {
@@ -202,7 +245,7 @@ export function replaysWholeHistory(params: {
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
 }): boolean {
   return (
-    !mayUseSwitchView(params.messages, params.route) ||
+    !mayUseSwitchView(params.messages, params.route, params.recorded) ||
     selectSwitchView({
       ...params,
       pendingStart: params.messages.length,
@@ -562,8 +605,11 @@ export function selectSwitchView(params: {
   const hasSummary = messages[0]?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
   const { pendingStart } = params;
+  // Replay may keep a row that is no answer (a failed attempt's reasoning, even rewritten);
+  // recorded replies and replayed rows count answers alike.
+  const replayedAnswers = createSwitchAnswerPredicate(messages, params.recorded);
   // Skip measuring when no other route answered, the admitted turn's tool work included.
-  if (!mayUseSwitchView(messages, route, first)) {
+  if (!hasOtherRouteAnswer(messages, route, replayedAnswers, first)) {
     return undefined;
   }
   // Rows between a tool call and its result (even a displaced one) never start a turn or a
@@ -581,9 +627,6 @@ export function selectSwitchView(params: {
     pairedSpan[index]! += pairedSpan[index - 1]!;
   }
   const insidePair = (index: number) => pairedSpan[index]! > 0;
-  // Replay may keep a row that is no answer (a failed attempt's reasoning); recorded replies and
-  // replayed rows count answers alike.
-  const replayedAnswers = createReplayAnswerPredicate(messages);
   const recorded = params.recorded ?? messages;
   const recordedAnswers = params.recorded
     ? createReplayAnswerPredicate(params.recorded)
@@ -735,7 +778,7 @@ export function selectSwitchView(params: {
   };
   // Another route's work in the admitted turn (a fallback back to this route) ends this route's
   // run, as a mixed turn does on later requests.
-  const pendingForeign = mayUseSwitchView(messages, route, pendingStart);
+  const pendingForeign = hasOtherRouteAnswer(messages, route, replayedAnswers, pendingStart);
   const current = !pendingForeign && runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
   const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;

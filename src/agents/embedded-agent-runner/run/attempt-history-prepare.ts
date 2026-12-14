@@ -325,7 +325,7 @@ export async function prepareEmbeddedAttemptHistory(
         heartbeatFiltered,
         activeContextEngine &&
           (attempt.resumeAfterEngineCompaction ||
-            (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route)))
+            (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route, replaySource)))
           ? admission?.idempotencyKey
           : undefined,
       );

@@ -11,6 +11,7 @@ import {
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import { createReplayAnswerPredicate } from "../replay-history-sanitization.js";
 import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 import { requestImagePressure } from "./request-image-pressure.js";
@@ -53,13 +54,15 @@ function resolveProviderContextBoundary(
   messages: AgentMessage[],
   model?: Pick<Model, "provider" | "id">,
 ): { index: number; totalTokens: number; unmeasured: AgentMessage[] } | undefined {
+  let answers: ((message: AgentMessage) => boolean) | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message && isProviderContextUsageBarrier(message)) {
       return undefined;
     }
     // Another model answered a different request, measured or not: a model-switch view
-    // replays less history than an earlier measurement saw, a full replay more.
+    // replays less history than an earlier measurement saw, a full replay more. Its attempt
+    // that replay counts as no answer neither ends nor provides the measurement.
     if (
       model &&
       message?.role === "assistant" &&
@@ -67,7 +70,10 @@ function resolveProviderContextBoundary(
       message.model &&
       (message.provider !== model.provider || message.model !== model.id)
     ) {
-      return undefined;
+      if ((answers ??= createReplayAnswerPredicate(messages))(message)) {
+        return undefined;
+      }
+      continue;
     }
     const contextUsage = message?.role === "assistant" ? message.usage?.contextUsage : undefined;
     if (

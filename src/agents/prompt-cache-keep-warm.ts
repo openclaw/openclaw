@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi, resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
@@ -50,7 +50,13 @@ import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-sett
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
-import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
+import { sanitizeSessionMessagesImages } from "./embedded-agent-helpers/images.js";
+import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
+import {
+  providerRequiresSignedThinking,
+  shouldAllowProviderOwnedThinkingReplay,
+  shouldMergeConsecutiveTurns,
+} from "./embedded-agent-helpers/turns.js";
 import {
   resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
@@ -62,9 +68,19 @@ import {
   limitHistoryTurns,
 } from "./embedded-agent-runner/history.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
-import { normalizeAssistantReplayContent } from "./embedded-agent-runner/replay-history-sanitization.js";
+import { sanitizeGenericReplayHistory } from "./embedded-agent-runner/replay-history-sanitization.js";
+import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
+import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
+import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
+import {
+  dropReasoningFromHistory,
+  dropThinkingBlocks,
+  shouldPreserveLatestAssistantThinking,
+  stripInvalidThinkingSignatures,
+} from "./embedded-agent-runner/thinking.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { resolveImageSanitizationLimits } from "./image-sanitization.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -79,6 +95,7 @@ import {
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
+import { annotateCrossSessionMessages } from "./replay-provenance.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
@@ -149,9 +166,9 @@ type Series = {
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
   copiedChat: boolean;
   /** Whether this route's next request replays these messages whole, not a switch view. */
-  replaysWhole: (messages: readonly AgentMessage[]) => boolean;
+  replaysWhole: (messages: readonly AgentMessage[]) => Promise<boolean>;
   /** Whether the foreground history window keeps every one of these messages. */
-  windowCovers: (messages: readonly AgentMessage[]) => boolean;
+  windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
 };
 
 const TRANSCRIPT_LIMITS = {
@@ -386,30 +403,88 @@ async function readPlan(
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
   const replayModel = resolved.model;
-  // The foreground request reads this window of the history: replay rows normalized as its
-  // sanitizer does (silent and failed replies dropped), heartbeat rows filtered and the
-  // conversation's history-turn limit applied.
-  const replayed = (messages: readonly AgentMessage[]) =>
-    filterHeartbeatTranscriptArtifacts(normalizeAssistantReplayContent([...messages]));
+  const replayPolicy = resolveTranscriptPolicy({
+    modelApi: replayModel.api,
+    provider: route.provider,
+    modelId: route.model,
+    model: replayModel,
+    config: cfg,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
+  });
+  // A Responses request drops OpenAI reasoning written before the latest model switch, which the
+  // transcript's model snapshots record; read as the foreground reads them, once, for a history
+  // that holds such reasoning.
+  let switchedAt: Promise<number | undefined> | undefined;
+  const staleReasoningBefore = async (messages: AgentMessage[]) => {
+    if (
+      !isOpenAIResponsesApi(replayModel.api) ||
+      dropStaleOpenAIReasoning(messages, Number.POSITIVE_INFINITY) === messages
+    ) {
+      return undefined;
+    }
+    switchedAt ??= SessionManager.openAsync(
+      scope,
+      undefined,
+      resolveEmbeddedSessionContextLimits({ contextTokenBudget: contextWindow }),
+      signal,
+    ).then((opened) => {
+      const { lastSnapshot, latestSwitchTimestamp } = readModelSnapshotState(opened);
+      const current = {
+        timestamp: Date.now(),
+        provider: route.provider,
+        modelApi: replayModel.api,
+        modelId: route.model,
+      };
+      return lastSnapshot && !isSameModelSnapshot(lastSnapshot, current)
+        ? current.timestamp
+        : (latestSwitchTimestamp ?? undefined);
+    });
+    return switchedAt;
+  };
+  // The foreground request reads this window of the history: rows its replay sanitizer projects
+  // for this route (background results as user turns, silent and failed replies dropped,
+  // thinking the route's policy removes), heartbeat rows filtered and the conversation's
+  // history-turn limit applied.
+  const replayed = async (messages: readonly AgentMessage[]) => {
+    const projected = annotateCrossSessionMessages([...messages]);
+    return filterHeartbeatTranscriptArtifacts(
+      await sanitizeGenericReplayHistory(
+        {
+          messages: projected,
+          policy: replayPolicy,
+          imageLimits: resolveImageSanitizationLimits(cfg),
+          signedThinkingProvider: providerRequiresSignedThinking(route.provider),
+          allowProviderOwnedThinkingReplay: shouldAllowProviderOwnedThinkingReplay({
+            modelApi: replayModel.api,
+            provider: route.provider,
+            policy: replayPolicy,
+          }),
+          isOpenAIResponsesApi: isOpenAIResponsesApi(replayModel.api),
+          latestModelSwitchTimestamp: await staleReasoningBefore(projected),
+        },
+        {
+          sanitizeSessionMessagesImages,
+          shouldPreserveLatestAssistantThinking,
+          stripInvalidThinkingSignatures,
+          dropReasoningFromHistory,
+          dropThinkingBlocks,
+        },
+      ),
+    );
+  };
   const historyLimit = getHistoryLimitFromSessionKey(candidate.sessionKey, cfg, {
     accountId: deliveryContextFromSession(entry)?.accountId,
     peerId: (await resolveCurrentSessionPrimaryConversation(scope))?.routeContext?.peerId,
     chatType: entry.chatType,
   });
   const groupConsecutiveUserTurns =
-    shouldMergeConsecutiveTurns(replayModel.api) &&
-    resolveTranscriptPolicy({
-      modelApi: replayModel.api,
-      provider: route.provider,
-      modelId: route.model,
-      model: replayModel,
-      config: cfg,
-      workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
-    }).validateAnthropicTurns;
+    shouldMergeConsecutiveTurns(replayModel.api) && replayPolicy.validateAnthropicTurns;
   const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(cfg);
-  const replaysWhole = (messages: readonly AgentMessage[]) =>
+  const replaysWhole = async (messages: readonly AgentMessage[]) =>
     replaysWholeHistory({
-      messages: limitHistoryTurns(replayed(messages), historyLimit, { groupConsecutiveUserTurns }),
+      messages: limitHistoryTurns(await replayed(messages), historyLimit, {
+        groupConsecutiveUserTurns,
+      }),
       route: `${route.provider}/${route.model}`,
       maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
       maxSerializedBytes: maxActiveTranscriptBytes,
@@ -426,12 +501,12 @@ async function readPlan(
     });
   const contextMessages = manager.buildSessionContext().messages;
   let sourceMessages: readonly AgentMessage[] | undefined;
-  let switchView = !replaysWhole(contextMessages);
+  let switchView = !(await replaysWhole(contextMessages));
   if (!switchView && (copiedChat || (!interactive && summaryCandidate))) {
     sourceMessages = (
       await SessionManager.openModelContextAsync(scope, { signal })
     ).buildSessionContext().messages;
-    switchView = !replaysWhole(sourceMessages);
+    switchView = !(await replaysWhole(sourceMessages));
   }
   if (copiedChat && switchView) {
     return "copied chat fork with a switch view";
@@ -442,8 +517,8 @@ async function readPlan(
   // warm that view, and an idle summary would read the whole history instead.
   // The summary request reads the foreground window and the transcript byte cut, but its cut
   // replaces all history before the kept tail, so either leaving out earlier messages only pings.
-  const windowCovers = (messages: readonly AgentMessage[]) => {
-    const filtered = replayed(messages);
+  const windowCovers = async (messages: readonly AgentMessage[]) => {
+    const filtered = await replayed(messages);
     const windowed = limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns });
     return (
       windowed.length === filtered.length &&
@@ -457,8 +532,8 @@ async function readPlan(
   if (
     summaryCandidate &&
     !switchView &&
-    windowCovers(contextMessages) &&
-    (sourceMessages === undefined || windowCovers(sourceMessages))
+    (await windowCovers(contextMessages)) &&
+    (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
@@ -644,7 +719,7 @@ async function summarizeIdleSession(params: {
   // requests a switch view, which a whole-history summary request would not reuse, and older
   // turns before it can fall outside the window the summary request reads.
   const sourceMessages = manager.buildSessionContext().messages;
-  if (!params.series.replaysWhole(sourceMessages)) {
+  if (!(await params.series.replaysWhole(sourceMessages))) {
     return {
       ok: false,
       error: "the history uses a switch view",
@@ -652,7 +727,7 @@ async function summarizeIdleSession(params: {
       refusedOnSource: true,
     };
   }
-  if (!params.series.windowCovers(sourceMessages)) {
+  if (!(await params.series.windowCovers(sourceMessages))) {
     return {
       ok: false,
       error: "the history window leaves out messages the summary would replace",
@@ -941,10 +1016,10 @@ async function processCandidate(
     held &&
     foreignHeld &&
     series.compaction &&
-    series.replaysWhole(
+    (await series.replaysWhole(
       (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
         .messages,
-    )
+    ))
   ) {
     state.held.discard(key, held);
     foreignHeld = false;

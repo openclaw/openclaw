@@ -35,6 +35,8 @@ import { buildInitialContext } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { resolveTranscriptPolicy } from "../../transcript-policy.js";
+import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
 import {
   beginPromptCacheObservation,
@@ -662,6 +664,7 @@ async function prepareSanitizedTurn(
   transcript: AgentMessage[],
   idempotencyKey: unknown = Reflect.get(transcript.at(-1)!, "idempotencyKey"),
   maxActiveTranscriptBytes?: number,
+  transcriptPolicy?: TranscriptPolicy,
 ) {
   mocks.realReplay.on = true;
   const fixture = createFixture();
@@ -691,6 +694,7 @@ async function prepareSanitizedTurn(
   Object.assign(fixture.input.prepared.sessionRuntime, {
     sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
     transport: { effectiveExtraParams: {} },
+    ...(transcriptPolicy ? { transcriptPolicy } : {}),
   });
   Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
     capabilityToolNames: new Set(["sessions_history"]),
@@ -1125,6 +1129,75 @@ it.each([
       vi.unstubAllEnvs();
       clearPromptCacheObservations("parent-session");
     }
+  },
+);
+
+it.each([
+  { engine: "legacy", failed: "earlier" },
+  { engine: "none", failed: "earlier" },
+  { engine: "legacy", failed: "admitted" },
+  { engine: "none", failed: "admitted" },
+] as const)(
+  "replays a cold model's own history whole past another model's failed reasoning ($engine engine, $failed turn)",
+  async ({ engine, failed: where }) => {
+    // An OpenAI-compatible chat model without reasoning replays history with reasoning dropped.
+    const transcriptPolicy = resolveTranscriptPolicy({
+      modelApi: "openai-completions",
+      provider: "test-provider",
+      modelId: "test-model",
+      model: { ...anthropicModel, api: "openai-completions", reasoning: false },
+    });
+    expect(transcriptPolicy.dropReasoningFromHistory).toBe(true);
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const minute = 60_000;
+    const start = Date.now();
+    const answer = (writer: typeof other, text: string, at: number) =>
+      Object.assign(createAssistantOutput(writer), {
+        content: [{ type: "text", text }],
+        timestamp: at,
+      });
+    const ask = (key: string, content: string, at: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp: at,
+    });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", start - 60 * minute)];
+    for (let turn = 0; turn < 40; turn++) {
+      const at = start - 59 * minute + turn;
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, at),
+        answer(current, `answer ${turn} ${"a".repeat(2_000)}`, at),
+      );
+    }
+    // Another model was tried and failed while reasoning, before any answer.
+    const failedAt = where === "earlier" ? start - 30 * minute : start;
+    const failed = Object.assign(createAssistantOutput(other), {
+      content: [{ type: "thinking" as const, thinking: "Planning the next step." }],
+      stopReason: "error" as const,
+      errorMessage: "overloaded",
+      timestamp: failedAt,
+    });
+    if (where === "earlier") {
+      transcript.push(
+        ask("retry", "Keep going", failedAt),
+        failed,
+        ask("back", "Back again", start),
+      );
+    } else {
+      transcript.push(ask("back", "Back again", start), failed);
+    }
+    const sent = await prepareSanitizedTurn(
+      engine,
+      transcript,
+      "back:user",
+      undefined,
+      transcriptPolicy,
+    );
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+    expect(texts.some((text) => text.includes("answer 0 "))).toBe(true);
   },
 );
 
