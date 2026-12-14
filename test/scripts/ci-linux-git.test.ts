@@ -21,7 +21,6 @@ function timed(test: typeof it.concurrent) {
   });
 }
 const linuxIt = timed(it.skipIf(process.platform !== "linux").concurrent);
-// Raw owner lifecycle checks use the shared POSIX census on Linux and macOS.
 const posixIt = timed(it.skipIf(process.platform === "win32").concurrent);
 const noOutputs = { githubOutput: "", githubEnv: "", githubSummary: "", githubPath: "" };
 const docsClone = "Clone publish repo";
@@ -56,7 +55,6 @@ const resetProfiles = (
     ],
   ] as const
 ).map(([job, step, target, remote]) => ({ job, step, target, remote }));
-// Retry, extinction and reset ordering are owned by ci-platform-checkout.test.ts.
 linuxIt.for(resetProfiles)(
   "$job checks out its repository and target",
   async ({ job, step, target, remote }, { signal }) => {
@@ -285,7 +283,6 @@ posixIt("fetches only the harness bloblessly", async ({ signal }) => {
 
 const qaMainFetch = command("fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main");
 const qaBootstrapFetch = command("fetch --no-tags --no-recurse-submodules --depth=1 origin");
-// Real topology and protocol-base fetch proof lives in ci-workflow-evidence.test.ts.
 posixIt.for([
   { step: "Restore trusted QA harness revision", ref: harness, checkout: harness, selected: false },
   { step: "Checkout selected ref", ref: candidate, checkout: "FETCH_HEAD", selected: true },
@@ -780,14 +777,12 @@ function runDocsAgent(signal: AbortSignal, step: string, options: GitOptions = {
     ...options,
     workflow: {
       file: ".github/workflows/docs-agent.yml",
-      // Codex and its gate run read-only; only the write job holds the token.
       job: step === agentGate || step === agentCapture ? "update-docs" : "commit-docs",
       step,
     },
     fetchResults: options.fetchResults ?? [],
     gitFault: undefined,
     gitFaults: [
-      // The shared fixture already owns command outcomes, including success.
       { match: "^apply --cached --whitespace=nowarn ", code: 0 },
       { match: "^restore --worktree -- docs README.md CHANGELOG$", code: 0 },
       ...(options.gitFault ? [options.gitFault] : []),
@@ -938,7 +933,6 @@ posixIt.for(["gate", "commit fetch", "commit push"])(
   },
 );
 
-// Only `output` producers feed a policy decision; the others fail the step directly.
 const agentProducers = [
   { step: agentCapture, args: ["ls-files", "--others", "--exclude-standard"], output: true },
   { step: agentCapture, args: ["diff", "HEAD", "--binary"], output: true },

@@ -645,7 +645,6 @@ console.log(JSON.stringify(result));
       return test.run(
         "verify",
         {
-          // Recovery tooling can differ; original identities come only from root.
           PARENT_WORKFLOW_SHA: "f".repeat(40),
           PLUGIN_NPM_REQUIRED: withPayloads ? "true" : "false",
           ...env,
@@ -1392,7 +1391,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
   it("preserves jobs API diagnostics while authenticating the raw producer", () => {
     const test = fixture();
     test.rawArtifact();
-    // The first read authenticates the producer; fail the preservation lookup.
     test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
       total_count: test.jobs.length,
       jobs: test.jobs,
@@ -1806,7 +1804,6 @@ async function selectedPublicationFixture(preflightFirst = false) {
         : current.client.getRunAttempt(id, attempt),
     getRunAttemptJobs: async (id: string) => {
       if (id === "51") {
-        // Preserve the original fixture's job identities for source authentication.
         const jobs = structuredClone(await client.getRunAttemptJobs(id));
         for (const job of jobs) {
           job.id = Number(job.id) + 1e12;
@@ -2022,7 +2019,6 @@ describe("explicit publication artifact selection", () => {
       const evaluate = (expression: string) =>
         runInNewContext(expression.replace(/^\s*\$\{\{|\}\}\s*$/gu, "").trim(), context);
       for (const checkout of ["workflow", "qualification-verifier"]) {
-        // Copy real scripts, not a symlink that could resolve dependencies in the source checkout.
         cpSync("scripts", join(test.root, checkout, "scripts"), { recursive: true });
       }
       const provisioned = evaluate(install["working-directory"]);
@@ -2058,7 +2054,6 @@ describe("explicit publication artifact selection", () => {
   );
   it("runs explicit selection through the direct CLI and reports asynchronous evidence rejection", () => {
     const test = fixture();
-    // Match the workflow node command, without preloads or the test runner's Bun executable.
     const result = test.run(
       "reuse",
       {

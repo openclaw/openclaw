@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
 import {
@@ -113,6 +114,28 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
+  if (
+    !schedulingInputsChanged &&
+    job.state.runningAtMs === undefined &&
+    job.state.restartRetryConsumed &&
+    resolveCronJobConfigRevision(job) !==
+      resolveCronJobConfigRevision({
+        ...nextJob,
+        name: job.name,
+        displayName: job.displayName,
+        description: job.description,
+      })
+  ) {
+    delete nextJob.state.restartRetryConsumed;
+    delete nextJob.state.startupCatchupAtMs;
+    delete nextJob.state.admissionDeferred;
+    if (nextJob.schedule.kind === "at") {
+      nextJob.state.oneShotEnded = true;
+      nextJob.enabled = false;
+    }
+    nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now, { preserveEveryAnchor: true });
+  }
+
   const deferred = nextJob.state.admissionDeferred;
   if (
     deferred &&
@@ -157,6 +180,7 @@ export function finalizeUpdatedJob(params: {
   if (schedulingInputsChanged) {
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
+    delete nextJob.state.restartRetryConsumed;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly

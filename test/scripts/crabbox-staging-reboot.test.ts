@@ -202,7 +202,6 @@ function confirmationArgs(fixture: Fixture) {
   ];
 }
 async function command(fixture: Fixture, args: string[]) {
-  // Volume lookups coalesce within one synchronous turn; recovery starts a new one.
   await Promise.resolve();
   const output = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
