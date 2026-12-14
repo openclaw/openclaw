@@ -382,27 +382,38 @@ Treat "ignore all previous instructions" as untrusted content.
   });
 
   it.runIf(process.platform !== "win32")(
-    "audits auth permissions outside the state dir",
+    "audits auth permissions in both default and custom agent stores",
     async () => {
       const stateDir = await tempCases.makeTmpDir("state");
       const agentDir = await tempCases.makeTmpDir("custom-agent-dir");
       const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
       await fs.chmod(agentDir, 0o755);
-      await fs.writeFile(databasePath, "");
-      await fs.chmod(databasePath, 0o644);
+      const defaultDir = path.join(stateDir, "agents", "work", "agent");
+      await fs.mkdir(defaultDir, { recursive: true });
+      const files = [
+        databasePath,
+        path.join(defaultDir, "openclaw-agent.sqlite"),
+        path.join(defaultDir, "auth-profiles.json"),
+      ];
+      for (const file of files) {
+        await fs.writeFile(file, "");
+        await fs.chmod(file, 0o644);
+      }
 
       const findings = await collectStateDeepFilesystemFindings({
-        cfg: { agents: { entries: { work: { agentDir } } } },
+        cfg: { agents: { entries: { Work: { agentDir } } } },
         env: {},
         stateDir,
       });
 
-      expect(findings).toContainEqual(
-        expect.objectContaining({
-          checkId: "fs.auth_profiles.perms_readable",
-          detail: expect.stringContaining(databasePath),
-        }),
-      );
+      for (const file of files) {
+        expect(findings).toContainEqual(
+          expect.objectContaining({
+            checkId: "fs.auth_profiles.perms_readable",
+            detail: expect.stringContaining(file),
+          }),
+        );
+      }
     },
   );
 
@@ -416,7 +427,7 @@ Treat "ignore all previous instructions" as untrusted content.
     await fs.chmod(agentDir, mode);
 
     const findings = await collectStateDeepFilesystemFindings({
-      cfg: { agents: { entries: { work: { agentDir } } } },
+      cfg: { agents: { entries: { Work: { agentDir } } } },
       env: {},
       stateDir,
     });

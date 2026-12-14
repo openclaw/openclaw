@@ -4,12 +4,6 @@ import path from "node:path";
 import { createIcaclsResetCommand, formatIcaclsResetCommand } from "@openclaw/fs-safe/advanced";
 import { inspectPathPermissions, modeBits } from "@openclaw/fs-safe/permissions";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
-import {
-  listAgentEntries,
-  listAgentIds,
-  resolveEffectiveAgentDir,
-  tryResolveDefaultAgentId,
-} from "../agents/agent-scope-config.js";
 import { resolveAuthProfileDatabaseFilePaths } from "../agents/auth-profiles/sqlite.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { createConfigIO, replaceConfigFile } from "../config/config.js";
@@ -18,9 +12,8 @@ import { resolveConfigPath, resolveOAuthDir, resolveStateDir } from "../config/p
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { runExec } from "../process/exec.js";
-import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
+import { listAgentStorePaths } from "./agent-store-paths.js";
 import { hasWritableDarwinAcl } from "./audit-extra.async.js";
-import { isPathInsideWithRealpath } from "./scan-paths.js";
 
 type SecurityFixAction = {
   path: string;
@@ -336,49 +329,24 @@ async function collectSecurityPermissionTargets(params: {
   };
   await collectFiles(credsDir, ".json");
 
-  const ids = new Set([LEGACY_IMPLICIT_AGENT_ID]);
-  const defaultAgentId = tryResolveDefaultAgentId(params.cfg);
-  if (defaultAgentId) {
-    ids.add(defaultAgentId);
-  }
-  for (const id of listAgentIds(params.cfg)) {
-    ids.add(id);
-  }
-  const configuredStores = new Set(
-    listAgentEntries(params.cfg)
-      .filter((entry) => entry.agentDir?.trim())
-      .map((entry) => entry.id),
-  );
-  const realpaths = new Map<string, string>();
-
-  for (const normalizedAgentId of ids) {
-    const agentRoot = path.join(params.stateDir, "agents", normalizedAgentId);
-    const agentDir = resolveEffectiveAgentDir(params.cfg, normalizedAgentId, params);
+  for (const { agentRoot, stores } of listAgentStorePaths(params)) {
     const sessionsDir = path.join(agentRoot, "sessions");
-    const externalStore =
-      configuredStores.has(normalizedAgentId) &&
-      !isPathInsideWithRealpath(params.stateDir, agentDir, {
-        cache: realpaths,
-        requireRealpath: false,
-      })
-        ? path.resolve(agentDir)
-        : undefined;
-
     targets.push({ path: agentRoot, mode: 0o700, require: "dir" });
-    targets.push({ path: agentDir, mode: 0o700, require: "dir", externalStore });
+    for (const { agentDir, externalStore } of stores) {
+      targets.push({ path: agentDir, mode: 0o700, require: "dir", externalStore });
 
-    const customAgentDirIsSymlink =
-      !externalStore &&
-      agentDir !== path.join(agentRoot, "agent") &&
-      (await fs.lstat(agentDir).catch(() => null))?.isSymbolicLink();
-    if (!customAgentDirIsSymlink) {
-      for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
-        targets.push({ path: databasePath, mode: 0o600, require: "file", externalStore });
+      const customAgentDirIsSymlink =
+        !externalStore &&
+        agentDir !== path.join(agentRoot, "agent") &&
+        (await fs.lstat(agentDir).catch(() => null))?.isSymbolicLink();
+      if (!customAgentDirIsSymlink) {
+        for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
+          targets.push({ path: databasePath, mode: 0o600, require: "file", externalStore });
+        }
+        const authPath = path.join(agentDir, "auth-profiles.json");
+        targets.push({ path: authPath, mode: 0o600, require: "file", externalStore });
       }
-      const authPath = path.join(agentDir, "auth-profiles.json");
-      targets.push({ path: authPath, mode: 0o600, require: "file", externalStore });
     }
-
     targets.push({ path: sessionsDir, mode: 0o700, require: "dir" });
 
     const storePath = path.join(sessionsDir, "sessions.json");

@@ -284,16 +284,23 @@ describe("security fix", () => {
   });
 
   it.runIf(!isWindows)(
-    "tightens a custom agent store without changing symlink targets",
+    "tightens default and custom agent stores without changing symlink targets",
     async () => {
       const stateDir = await createStateDir("custom-agent-state");
       const agentDir = await createStateDir("custom-agent-dir");
       const configPath = path.join(stateDir, "openclaw.json");
       await fs.writeFile(
         configPath,
-        JSON.stringify({ agents: { entries: { work: { agentDir } } } }),
+        JSON.stringify({ agents: { entries: { Work: { agentDir } } } }),
       );
       const db = path.join(agentDir, "openclaw-agent.sqlite");
+      const defaultDir = path.join(stateDir, "agents", "work", "agent");
+      const previous = ["openclaw-agent.sqlite", "auth-profiles.json"].map((name) =>
+        path.join(defaultDir, name),
+      );
+      for (const file of previous) {
+        await writePublicFile(file);
+      }
       const linkTarget = path.join(fixtureRoot, "custom-agent-wal-target");
       await writePublicFile(db);
       await writePublicFile(linkTarget);
@@ -303,6 +310,9 @@ describe("security fix", () => {
       const result = await runFix(stateDir, configPath, []);
 
       expect(result.ok).toBe(true);
+      for (const file of previous) {
+        expectPerms((await fs.stat(file)).mode & 0o777, 0o600);
+      }
       expectPerms((await fs.stat(agentDir)).mode & 0o777, 0o700);
       expectPerms((await fs.stat(db)).mode & 0o777, 0o600);
       expect(result.actions).toContainEqual(
@@ -317,7 +327,7 @@ describe("security fix", () => {
     const linkTarget = await createStateDir("linked-agent-target");
     const agentDir = path.join(fixtureRoot, "linked-agent-dir");
     const configPath = path.join(stateDir, "openclaw.json");
-    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { work: { agentDir } } } }));
+    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { Work: { agentDir } } } }));
     const db = path.join(linkTarget, "openclaw-agent.sqlite");
     await writePublicFile(db);
     await fs.symlink(linkTarget, agentDir, "dir");
@@ -358,7 +368,7 @@ describe("security fix", () => {
     }
     const agentDir = path.join(configuredParent, "store");
     const configPath = path.join(stateDir, "openclaw.json");
-    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { work: { agentDir } } } }));
+    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { Work: { agentDir } } } }));
 
     const result = await runFix(stateDir, configPath, []);
 
