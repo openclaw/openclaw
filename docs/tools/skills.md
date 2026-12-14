@@ -583,16 +583,23 @@ metadata:
   skill's running step in the transcript: the turn keeps running in its own chat
   with the tools and approvals it already has, and the conversation continues in a
   copy of the chat taken at the last finished reply. The copy takes the original
-  chat's name, group and pin at the top level of the sidebar, the original chat is
-  snoozed for a week, and the turn's result comes back to the copy when it ends.
+  chat's name, group, and pin at the top level of the sidebar. OpenClaw snoozes
+  the original chat for a week.
+
+  When a moved workflow finishes, its result appears in both chats.
   If you return to the original chat after the workflow finishes, later replies
   and their costs stay in that chat. The copy counts the original chat's usage
   through the end of the workflow.
-  The option is unavailable in Incognito, in the main chat and in chats connected
-  to or started from a channel. Results stay in the original chat. Skills that
-  only change how the agent behaves or replies should not set it; a missing
-  `kind` never qualifies. A Gateway restart before the turn ends drops the
-  hand-back; the result stays in the original chat.
+
+  If you don't move the workflow, its result stays in the original chat.
+  **Run in background** is unavailable in Incognito, in the main chat, and
+  in chats connected to or started from a channel.
+
+  A Gateway restart can interrupt a moved workflow before the copy receives
+  a result. After a restart, check the original chat for the last saved state.
+
+  Omit `kind` for skills that only change how the agent behaves or replies.
+  Without `kind`, a skill doesn't qualify as a workflow.
 </ParamField>
 
 <ParamField path="homepage" type="string">
