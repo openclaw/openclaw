@@ -348,7 +348,7 @@ export function collectSyncedFolderFindings(params: {
     });
   }
   for (const agent of listAgentEntries(params.cfg)) {
-    if (!agent.agentDir?.trim()) {
+    if (!normalizeOptionalString(agent.agentDir)) {
       continue;
     }
     const agentDir = resolveEffectiveAgentDir(params.cfg, agent.id, params);

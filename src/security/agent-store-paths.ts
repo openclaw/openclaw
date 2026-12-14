@@ -1,4 +1,5 @@
 import path from "node:path";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   listAgentIds,
   readAgentConfigEntry,
@@ -19,7 +20,7 @@ export function listAgentStorePaths(params: {
     const agentRoot = path.join(params.stateDir, "agents", id);
     const defaultDir = path.join(agentRoot, "agent");
     const stores: { agentDir: string; externalStore?: string }[] = [];
-    if (readAgentConfigEntry(params.cfg, id)?.agentDir?.trim()) {
+    if (normalizeOptionalString(readAgentConfigEntry(params.cfg, id)?.agentDir)) {
       const agentDir = resolveEffectiveAgentDir(params.cfg, id, params);
       const externalStore = isPathInsideWithRealpath(params.stateDir, agentDir, {
         cache: realpaths,

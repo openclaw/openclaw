@@ -163,6 +163,9 @@ async function applyPermissionFix(
           if (target.require === "file" && !st.isFile()) {
             return { ...action, skipped: "not-a-file" };
           }
+          if (target.require === "file" && st.nlink > 1) {
+            return { ...action, skipped: "hardlink" };
+          }
           if (
             target.require === "dir" &&
             ((st.uid !== 0 && st.uid !== process.getuid?.()) || (st.mode & 0o022) !== 0)
@@ -188,6 +191,9 @@ async function applyPermissionFix(
     }
     if (target.require === "file" && !st.isFile()) {
       return { ...action, skipped: "not-a-file" };
+    }
+    if (target.externalStore && target.require === "file" && st.nlink > 1) {
+      return { ...action, skipped: "hardlink" };
     }
     if (action.kind === "chmod") {
       if (modeBits(st.mode) === target.mode) {

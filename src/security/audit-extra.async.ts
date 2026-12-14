@@ -416,7 +416,9 @@ export async function collectStateDeepFilesystemFindings(params: {
                 checkId: "fs.auth_profiles.perms_writable",
                 severity: "critical",
                 title: "External auth store directory is writable by others",
-                detail: "another user could replace stored model credentials.",
+                detail: aclWritable
+                  ? "another user could replace stored model credentials. Review the macOS access control list and remove unintended write access. Changing mode bits alone does not remove ACL entries."
+                  : "another user could replace stored model credentials.",
               }
             : undefined,
         );

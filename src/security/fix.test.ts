@@ -284,7 +284,7 @@ describe("security fix", () => {
   });
 
   it.runIf(!isWindows)(
-    "tightens default and custom agent stores without changing symlink targets",
+    "tightens default and custom agent stores without changing linked files",
     async () => {
       const stateDir = await createStateDir("custom-agent-state");
       const agentDir = await createStateDir("custom-agent-dir");
@@ -306,6 +306,7 @@ describe("security fix", () => {
       await writePublicFile(linkTarget);
       await fs.chmod(agentDir, 0o755);
       await fs.symlink(linkTarget, `${db}-wal`);
+      await fs.link(linkTarget, `${db}-shm`);
 
       const result = await runFix(stateDir, configPath, []);
 
@@ -318,7 +319,31 @@ describe("security fix", () => {
       expect(result.actions).toContainEqual(
         expect.objectContaining({ path: `${db}-wal`, skipped: "symlink" }),
       );
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({ path: `${db}-shm`, skipped: "hardlink" }),
+      );
       expectPerms((await fs.stat(linkTarget)).mode & 0o777, 0o644);
+    },
+  );
+
+  it.runIf(!isWindows)(
+    "keeps default repairs when a custom agent directory is invalid",
+    async () => {
+      const stateDir = await createStateDir("invalid-agent-dir");
+      const configPath = path.join(stateDir, "openclaw.json");
+      await writePublicFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { work: { agentDir: 42 } } } }),
+      );
+      const legacy = path.join(stateDir, "agents", "work", "agent", "auth-profiles.json");
+      await writePublicFile(legacy);
+
+      const result = await runFix(stateDir, configPath, []);
+
+      expect(result.ok).toBe(false);
+      expect(result.errors.some((error) => error.includes("agentDir"))).toBe(true);
+      expectPerms((await fs.stat(configPath)).mode & 0o777, 0o600);
+      expectPerms((await fs.stat(legacy)).mode & 0o777, 0o600);
     },
   );
 
