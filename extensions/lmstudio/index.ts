@@ -56,6 +56,10 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   },
 };
 
+function usesLmstudioChat(api: string) {
+  return api === "openai-completions" || api === "anthropic-messages";
+}
+
 const PROVIDER_ID = "lmstudio";
 const loadSetup = createLazyRuntimeModule(() => import("./src/setup.js"));
 const setupMethod = createLazyRuntimeMethodBinder(loadSetup);
@@ -125,13 +129,11 @@ export default definePluginEntry({
       augmentModelCatalog: ({ config }) =>
         normalizeLmstudioConfiguredCatalogEntries(config?.models?.providers?.lmstudio?.models),
       resolveRequestOutputTokens: (model, options) =>
-        options.maxTokens === undefined
+        !usesLmstudioChat(model.api) || options.maxTokens === undefined
           ? undefined
           : resolveLmstudioReplyLimit(model, options.maxTokens),
       createStreamFn: ({ model }) =>
-        model.api === "openai-completions" || model.api === "anthropic-messages"
-          ? createLmstudioChatStream()
-          : undefined,
+        usesLmstudioChat(model.api) ? createLmstudioChatStream() : undefined,
       wrapStreamFn: wrapLmstudioInferencePreload,
       wrapSimpleCompletionStreamFn: (ctx) =>
         ctx.agentDir ? wrapLmstudioInferencePreload(ctx) : undefined,
