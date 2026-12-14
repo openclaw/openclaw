@@ -273,6 +273,21 @@ try {
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
     }
+    $GitDir = Join-Path $script:InstallerTempDirectory ([guid]::NewGuid().ToString('N'))
+    $cli = Join-Path $GitDir 'dist/cli'
+    try {
+        [IO.Directory]::CreateDirectory($cli) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $GitDir 'package.json'), '{"type":"module"}')
+        [IO.File]::WriteAllText((Join-Path $cli 'daemon-cli.js'), 'export {}')
+        [IO.File]::WriteAllText((Join-Path $cli 'run-main.js'), 'export function runCli() { process.loadEnvFile(new URL("../../.env", import.meta.url)) }')
+        $script:ExpectedTask = 'Gateway from dotenv'
+        $script:Enabled = $false
+        $env:OPENCLAW_WINDOWS_TASK_NAME = $null
+        [IO.File]::WriteAllText((Join-Path $GitDir '.env'), "OPENCLAW_WINDOWS_TASK_NAME=$script:ExpectedTask")
+        $blocked = $false
+        try { $null = Refresh-DisabledGatewayTask -PreviousNpmRoot $GitDir } catch { $blocked = $_ -match 'disabled Gateway' }
+        if (!$blocked -or $script:SelectedTask -cne $script:ExpectedTask) { throw 'Legacy Doctor missed the dotenv task' }
+    } finally { Remove-Item -LiteralPath $GitDir -Recurse -Force }
 } finally {
     $env:OPENCLAW_PROFILE = $previousProfile
     $env:OPENCLAW_WINDOWS_TASK_NAME = $previousTaskName

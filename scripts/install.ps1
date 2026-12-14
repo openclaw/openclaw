@@ -2313,10 +2313,32 @@ function Run-Doctor {
 }
 
 function Get-GatewayTaskEnabled {
-    $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+    param([string]$Checkout)
+    $taskName = $env:OPENCLAW_WINDOWS_TASK_NAME
+    $profile = $env:OPENCLAW_PROFILE
+    if ($Checkout) {
+        $probe = @'
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const root = path.resolve(process.argv[2]);
+process.argv = [process.execPath, path.join(root, "openclaw.mjs"), "config", "file", "--json"];
+const { runCli } = await import(pathToFileURL(path.join(root, "dist", "cli", "run-main.js")).href);
+await runCli(process.argv);
+const { OPENCLAW_WINDOWS_TASK_NAME: task, OPENCLAW_PROFILE: profile } = process.env;
+console.log("OPENCLAW_TASK=" + Buffer.from(JSON.stringify({ task, profile })).toString("base64"));
+'@
+        $result = @($probe | & node --input-type=module - $Checkout)
+        if ($LASTEXITCODE -ne 0 -or !$result.Count -or $result[-1] -notmatch '^OPENCLAW_TASK=([A-Za-z0-9+/]+=*)$') {
+            throw "Could not determine the Gateway task used by this checkout."
+        }
+        $selection = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1])) | ConvertFrom-Json
+        $taskName = $selection.task
+        $profile = $selection.profile
+    }
+    $taskName = ([string]$taskName).Trim()
     if (-not $taskName) {
         $taskName = "OpenClaw Gateway"
-        $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+        $profile = ([string]$profile).Trim()
         if ($profile -and $profile -ine "default") {
             $taskName += " ($profile)"
         }
@@ -2356,7 +2378,7 @@ import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
 '@
     $refresh | & node - $installRoot $PreviousNpmRoot | Out-Host
     if ($LASTEXITCODE -eq 3) {
-        try { $enabled = Get-GatewayTaskEnabled } catch {
+        try { $enabled = Get-GatewayTaskEnabled -Checkout $installRoot } catch {
             throw "Cannot verify the Gateway task with this checkout. Update the checkout and retry."
         }
         if ($enabled -eq $false) {
@@ -2389,7 +2411,8 @@ function Refresh-GatewayServiceIfLoaded {
         }
     } else {
         try {
-            $taskEnabled = Get-GatewayTaskEnabled
+            $checkout = if ($PreviousNpmRoot) { $GitDir }
+            $taskEnabled = Get-GatewayTaskEnabled -Checkout $checkout
             if ($null -eq $taskEnabled) { throw "Scheduled Task is missing." }
             if (-not $taskEnabled) { return }
         } catch {
