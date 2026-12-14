@@ -772,57 +772,62 @@ it("uses committed nested-tool details rather than a successful content fallback
   }
 });
 
-it("snapshots completed probe failures without quiet-period RPCs or closing the client", async () => {
-  const observed = Promise.withResolvers<void>();
-  const methods: string[] = [];
-  const close = vi.fn();
-  const recorder = await startSreFaultModes({
-    connectParams: {},
-    paramsFor: () => ({}),
-    probes: { intervalMs: 5000, stopSessionKey: "idle" },
-    createClient: () => ({
-      waitOpen: async () => {},
-      close,
-      request: async (method) => {
-        methods.push(method);
-        if (method === "health")
+it.each([false, true])(
+  "snapshots completed probe failures without quiet-period RPCs (interrupted: %s)",
+  async (interrupted) => {
+    const observed = Promise.withResolvers<void>();
+    const methods: string[] = [];
+    const close = vi.fn();
+    const recorder = await startSreFaultModes({
+      connectParams: {},
+      paramsFor: () => ({}),
+      probes: { intervalMs: 5000, stopSessionKey: "idle" },
+      createClient: () => ({
+        waitOpen: async () => {},
+        close,
+        request: async (method) => {
+          methods.push(method);
+          if (method === "health")
+            return {
+              type: "res",
+              id: "fixture",
+              ok: false,
+              error: { code: "ERROR", message: "synthetic outage" },
+            };
+          if (method === "chat.abort") observed.resolve();
           return {
             type: "res",
             id: "fixture",
-            ok: false,
-            error: { code: "ERROR", message: "synthetic outage" },
+            ok: true,
+            payload:
+              method === "connect"
+                ? { auth: { scopes: ["operator.read", "operator.admin"] } }
+                : method === "chat.abort"
+                  ? { ok: true, aborted: false, runIds: [] }
+                  : { shutdownBudget: { activeWork: { rootRequests: 0 } } },
           };
-        if (method === "chat.abort") observed.resolve();
-        return {
-          type: "res",
-          id: "fixture",
-          ok: true,
-          payload:
-            method === "connect"
-              ? { auth: { scopes: ["operator.read", "operator.admin"] } }
-              : method === "chat.abort"
-                ? { ok: true, aborted: false, runIds: [] }
-                : { shutdownBudget: { activeWork: { rootRequests: 0 } } },
-        };
-      },
-    }),
-  });
-  try {
-    recorder.beginMeasurementWindow(Date.now());
-    await observed.promise;
-    await recorder.stop();
-    const calls = methods.length;
-    const snapshot = recorder.snapshot();
-    expect(snapshot.probes?.byMethod.health?.codes).toEqual({ RPC_ERROR: 1 });
-    expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
-    expect(methods).toHaveLength(calls);
-    expect(close).not.toHaveBeenCalled();
-    await recorder.summarize(0);
-    expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
-  } finally {
-    await recorder.dispose();
-  }
-});
+        },
+      }),
+    });
+    try {
+      recorder.beginMeasurementWindow(Date.now());
+      await observed.promise;
+      await recorder.stop(Date.now(), { complete: !interrupted });
+      const calls = methods.length;
+      const snapshot = recorder.snapshot();
+      if (interrupted)
+        expect(snapshot.probes?.failure).toBe("workload interrupted before completion");
+      expect(snapshot.probes?.byMethod.health?.codes).toEqual({ RPC_ERROR: 1 });
+      expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
+      expect(methods).toHaveLength(calls);
+      expect(close).not.toHaveBeenCalled();
+      await recorder.summarize(0);
+      expect(snapshot.probes?.rootRequests.quiesce).toBeNull();
+    } finally {
+      await recorder.dispose();
+    }
+  },
+);
 
 it.each(["refuse", "timeout"])(
   "retains invalid preload-stop evidence on real IPC %s",
@@ -863,3 +868,53 @@ it.each(["refuse", "timeout"])(
   },
   20_000,
 );
+
+it("requires nested-tool errors and coordination receipts despite successful display blocks", () => {
+  const block = { type: "toolResult", toolName: "read", toolCallId: "call", content: [] };
+  for (const extra of [
+    { isError: true },
+    { subagentCompletions: [{}] },
+    { subagentCollectionErrors: [{}] },
+    {},
+  ]) {
+    const receipts = createTeamStressFanoutReceipts(2, [], {
+      optionalRosterClient: (i) => i === 1,
+    });
+    receipts.trackForeground(["parent"], false);
+    receipts.observe(0, "session.message", {
+      sessionKey: "parent",
+      messageId: "one",
+      hasActiveRun: true,
+      session: {},
+      message: {
+        role: "custom",
+        customType: "openclaw.nested-tool.v1",
+        details: { toolName: "read", toolCallId: "call", ...extra },
+        content: [block],
+      },
+    });
+    if (Object.keys(extra).length)
+      expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+    else expect(() => receipts.assertComplete()).not.toThrow();
+  }
+});
+
+it.each([
+  [false, true, false],
+  [true, false, false],
+  [true, true, true],
+  [undefined, true, true],
+  [null, true, false],
+])("requires parity for inactive or conflicting active flags: %j/%j", (envelope, row, allowed) => {
+  const receipts = createTeamStressFanoutReceipts(2, [], { optionalRosterClient: (i) => i === 1 });
+  receipts.trackForeground(["parent"], false);
+  receipts.observe(0, "session.message", {
+    sessionKey: "parent",
+    messageId: "one",
+    session: { hasActiveRun: row },
+    ...(envelope === undefined ? {} : { hasActiveRun: envelope }),
+    message: { role: "toolResult", toolName: "read", toolCallId: "call", content: [] },
+  });
+  if (allowed) expect(() => receipts.assertComplete()).not.toThrow();
+  else expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+});

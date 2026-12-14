@@ -109,10 +109,20 @@ function classifyMessageReceipt(
   ) {
     return "malformed";
   }
-  return typeof payload.messageId === "string" &&
+  const eligibility = nested ? (isRecord(message.details) ? message.details : undefined) : receipt;
+  return eligibility !== undefined &&
+    eligibility.toolName === receipt.toolName &&
+    eligibility.toolCallId === receipt.toolCallId &&
+    eligibility.isError !== true &&
+    !eligibility.subagentCompletions &&
+    !eligibility.subagentCollectionErrors &&
+    typeof payload.messageId === "string" &&
     isRecord(payload.session) &&
     payload.session.incognito !== true &&
-    (payload.hasActiveRun === true || payload.session.hasActiveRun === true) &&
+    (Object.hasOwn(payload, "hasActiveRun")
+      ? payload.hasActiveRun === true
+      : payload.session.hasActiveRun === true) &&
+    (payload.session.hasActiveRun === undefined || payload.session.hasActiveRun === true) &&
     typeof payload.sessionKey === "string" &&
     !payload.sessionKey.includes(":cron:") &&
     typeof receipt.toolName === "string" &&

@@ -5712,10 +5712,23 @@ async function connectClient(index: number) {
 const sreOwner = new AbortController();
 let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
 let sreCutoffSaved: Promise<void> | undefined;
+function persistSreCutoff(end: number, complete: boolean) {
+  if (!sreFaults || sreCutoffSaved) return;
+  const recorder = sreFaults;
+  sreCutoffSaved = recorder.stop(end, { complete }).then(() => {
+    writePrivateTextFileAtomicSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(recorder.snapshot(), null, 2),
+      root,
+    );
+  });
+  void sreCutoffSaved.catch(() => undefined);
+}
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
     closing = true;
+    persistSreCutoff(Date.now(), false);
     sreOwner.abort();
     await sreFaults?.dispose();
     for (const bridge of githubVolumeUi.values()) {
@@ -8185,34 +8198,28 @@ try {
   const workloadCutoffAt = Date.now();
   const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
   teamStressFanout?.seal();
-  const pendingSreStop = sreFaults?.stop(workloadCutoffAt);
-  if (sreFaults && pendingSreStop) {
-    const recorder = sreFaults;
-    sreCutoffSaved = pendingSreStop.then(() => {
-      writeFileSync(
-        path.join(output, "sre-faults.json"),
-        JSON.stringify(recorder.snapshot(), null, 2),
-      );
-    });
-    void sreCutoffSaved.catch(() => undefined);
+  persistSreCutoff(workloadCutoffAt, true);
+  if (values["team-stress"]) {
+    teamStressTelemetryActive = false;
+    flushTeamStressRpcMinute();
   }
-  if (
-    builtinSrePreload &&
-    !(await stopSrePreload(
-      gateway,
-      {
-        start: measurementStartedAt,
-        end: workloadCutoffAt,
-      },
-      output,
-    ))
-  )
-    console.warn("SRE preload stop was not acknowledged; comparison withheld");
-  const wholeSoakResourcesAfter =
+  const pendingCpu = wholeSoakCpuBefore ? readGatewayCpuUsage(gateway) : undefined;
+  const pendingDiagnostics = finishWholeWorkloadDiagnostics?.();
+  const pendingResources =
     soakScenario || values["turn-start-phases"]
-      ? await readGatewayResources(gateway, { includeWorkers: true })
+      ? readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
-  const wholeWorkloadDiagnostics = await finishWholeWorkloadDiagnostics?.();
+  const [wholeSoakCpuAfter, wholeWorkloadDiagnostics, wholeSoakResourcesAfter, , preloadStopped] =
+    await Promise.all([
+      pendingCpu,
+      pendingDiagnostics,
+      pendingResources,
+      values["team-stress"] ? controlTeamStressTelemetry(gateway, "stop") : undefined,
+      builtinSrePreload
+        ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
+        : true,
+    ]);
+  if (!preloadStopped) console.warn("SRE preload stop was not acknowledged; comparison withheld");
   if (values["turn-start-phases"]) {
     const child = gateway;
     await new Promise<void>((resolve, reject) => {
@@ -8262,22 +8269,19 @@ try {
       ),
     );
   }
-  const wholeSoakCpu = wholeSoakCpuBefore
-    ? measureGatewayCpuUsage(wholeSoakCpuBefore, await readGatewayCpuUsage(gateway))
-    : undefined;
-  const measurementEndedAt = Date.now();
-  if (values["team-stress"]) {
-    teamStressTelemetryActive = false;
-    flushTeamStressRpcMinute();
-    await controlTeamStressTelemetry(gateway, "stop");
-  }
+  const wholeSoakCpu =
+    wholeSoakCpuBefore && wholeSoakCpuAfter
+      ? measureGatewayCpuUsage(wholeSoakCpuBefore, wholeSoakCpuAfter)
+      : undefined;
+  const measurementEndedAt = workloadCutoffAt;
   await sreCutoffSaved;
   sreFaults?.closeStormClients();
   if (sreFaults) {
     // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
-    writeFileSync(
+    writePrivateTextFileAtomicSync(
       path.join(output, "sre-faults.json"),
       JSON.stringify(await sreFaults.summarize(60_000), null, 2),
+      root,
     );
   }
   if (teamStressFanout) {

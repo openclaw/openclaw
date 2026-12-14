@@ -733,7 +733,11 @@ export async function startSreFaultModes(params: {
       probeStart.resolve(start);
     },
     /** Call at the end of the measured window: ends the storm and the probe loops. */
-    stop(end = Date.now()): Promise<void> {
+    stop(end = Date.now(), options: { complete?: boolean } = {}): Promise<void> {
+      if (!stopPromise && options.complete === false) {
+        invalidReason ??= "workload interrupted before completion";
+        probeFailure ??= "workload interrupted before completion";
+      }
       return (stopPromise ??= (async () => {
         stoppedAtEpochMs = end;
         cutoffRequested = true;
