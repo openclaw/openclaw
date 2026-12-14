@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   setChannelSourceTurnId,
   setChannelSourceTurnSameThreadRequired,
@@ -76,6 +76,8 @@ describe("createRecoveryMessageActionTurnCapability", () => {
         sessionKey: "agent:main:telegram:direct:chat-1",
         sessionId: "session-1",
       };
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 73 * 60 * 60_000);
+      onTestFinished(() => clock.mockRestore());
       expect(resolveMessageActionTurnCapability(lookup)).toBeDefined();
       revokeMessageActionTurnCapability(token);
       expect(resolveMessageActionTurnCapability(lookup)).toBeUndefined();
