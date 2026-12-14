@@ -8,6 +8,8 @@ import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtim
 import type { CoreConfig } from "../types.js";
 import {
   createMatrixPlannedEvents,
+  isMatrixMissingAttachmentGuardEvent,
+  isMatrixMissingAttachmentPlan,
   loadMatrixDeliveryPlan,
   persistMatrixDeliveryPlan,
   resolveMatrixDurableDeliveryIdentity,
@@ -131,7 +133,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingAttachment = storedPlan?.partialDelivery === "missing-attachment";
+      let missingAttachment = storedPlan ? isMatrixMissingAttachmentPlan(storedPlan) : false;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -261,6 +263,9 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
+        if (isMatrixMissingAttachmentGuardEvent(planned)) {
+          continue;
+        }
         const eventId = await client.sendMessage(
           roomId,
           planned.content,
