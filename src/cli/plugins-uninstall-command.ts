@@ -28,9 +28,7 @@ export async function runPluginUninstallCommand(
     assertConfigWriteAllowedInCurrentMode();
   }
   const gateway =
-    opts.dryRun || opts.beforePersistentApply || opts.approvedPluginId !== undefined
-      ? null
-      : await resolvePluginLifecycleGateway();
+    opts.dryRun || opts.beforePersistentApply ? null : await resolvePluginLifecycleGateway();
   const { preparePluginUninstall, uninstallPluginWithPolicy } =
     await import("../plugins/management-uninstall.js");
   const { formatUninstallActionLabels, resolveUninstallChannelConfigKeys } =
@@ -68,23 +66,13 @@ export async function runPluginUninstallCommand(
       pluginId: targetPluginId,
       keepFiles,
       caller: "cli",
+      exactOnly: opts.approvedPluginId !== undefined,
       beforePersistentApply: () => {
         assertCurrent();
         opts.beforePersistentApply?.();
       },
       invalidateRuntimeCache: opts.invalidateRuntimeCache,
       onPreview: async (preview) => {
-        const approved = opts.approvedPluginId;
-        if (
-          approved !== undefined &&
-          (preview.requestedPluginId !== approved ||
-            preview.pluginId !== approved ||
-            preview.plan.runtimePluginIds.some((id) => id !== approved))
-        ) {
-          throw new Error(
-            `Uninstall would remove plugins outside the approved target "${approved}". Review the package with openclaw plugins uninstall ${approved} --dry-run.`,
-          );
-        }
         if (skipPreview && preview.pluginId !== targetPluginId) {
           throw new Error(`Plugin package owner changed for "${targetPluginId}"; retry uninstall.`);
         }
@@ -110,10 +98,28 @@ export async function runPluginUninstallCommand(
     }
     return result.ok;
   };
-  const execute = (targetPluginId: string, skipPreview: boolean) =>
-    runWithLocalPluginState("uninstall", (assertCurrent) =>
+  const execute = async (targetPluginId: string, skipPreview: boolean) => {
+    if (gateway) {
+      const result = await gateway<{ pluginId: string; removed: string[]; warnings?: string[] }>(
+        "plugins.uninstall",
+        {
+          pluginId: targetPluginId,
+          keepFiles,
+          ...(opts.approvedPluginId !== undefined ? { exactOnly: true } : {}),
+        },
+      );
+      for (const warning of result.warnings ?? []) {
+        runtime.log(theme.warn(terminalText`${warning}`));
+      }
+      runtime.log(
+        terminalText`Uninstalled plugin "${result.pluginId}". Removed: ${result.removed.join(", ") || "nothing"}.`,
+      );
+      return true;
+    }
+    return runWithLocalPluginState("uninstall", (assertCurrent) =>
       withPluginLifecycleLease({}, () => executeLocal(targetPluginId, skipPreview, assertCurrent)),
     );
+  };
   if (opts.keepConfig) {
     runtime.log(theme.warn("`--keep-config` is deprecated, use `--keep-files`."));
   }
@@ -172,18 +178,7 @@ export async function runPluginUninstallCommand(
         return;
       }
     }
-    if (gateway) {
-      const result = await gateway<{ pluginId: string; removed: string[]; warnings?: string[] }>(
-        "plugins.uninstall",
-        { pluginId: preview.pluginId, keepFiles },
-      );
-      for (const warning of result.warnings ?? []) {
-        runtime.log(theme.warn(terminalText`${warning}`));
-      }
-      runtime.log(
-        terminalText`Uninstalled plugin "${result.pluginId}". Removed: ${result.removed.join(", ") || "nothing"}.`,
-      );
-    } else if (!(await execute(preview.pluginId, true))) {
+    if (!(await execute(preview.pluginId, true))) {
       return;
     }
   }

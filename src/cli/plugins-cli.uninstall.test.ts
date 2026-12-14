@@ -281,10 +281,26 @@ it("removes the approved system-agent plugin without a second prompt", async () 
   await expect(fs.stat(alphaInstallPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("sends the approved ID to the running Gateway without prompting or writing locally", async () => {
+  configureManagedAlphaInstall();
+  cli.resolvePluginLifecycleGatewayMock.mockResolvedValue(cli.pluginLifecycleGatewayMock);
+  cli.pluginLifecycleGatewayMock.mockResolvedValue({ pluginId: "alpha", removed: ["directory"] });
+  await expect(approvedUninstall("alpha")).resolves.toMatchObject({ applied: true });
+  expect(cli.pluginLifecycleGatewayMock).toHaveBeenCalledWith("plugins.uninstall", {
+    pluginId: "alpha",
+    keepFiles: false,
+    exactOnly: true,
+  });
+  expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
+  await expectFilesKept();
+});
+
 it("does not treat an approved id as another plugin's display name", async () => {
   configureAlphaInstall();
   setPluginSnapshot({ id: "alpha", name: "calendar" });
-  await expect(approvedUninstall("calendar")).rejects.toThrow("outside the approved target");
+  await expect(approvedUninstall("calendar")).rejects.toThrow(
+    "openclaw plugins uninstall alpha --dry-run",
+  );
   expectNoCalls(cli.promptYesNoMock, cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
   await expectFilesKept();
 });
