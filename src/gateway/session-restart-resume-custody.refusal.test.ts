@@ -6,10 +6,12 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest
 import * as continuationAccounting from "../agents/subagent-announce.continuation.accounting.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { createSubagentRegistrationRecord } from "../agents/subagents/registry/subagent-registry-run-launch-record.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import { initSubagentRegistry } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -293,6 +295,7 @@ it("does not debit a replacement requester when another process replaces the ses
     );
     const child = owedChild(chat, "replaced-requester-child", Date.now() - DAY_MS);
     child.task = "[continuation:chain-hop:1] replaced-requester-task";
+    child.completionRequesterContinuationChainId = "orig-chain";
     child.childSessionIdentity = { sessionId: "child-sess", lifecycleRevision: "child-rev" };
     child.completion = {
       ...child.completion,
@@ -497,6 +500,7 @@ it("credits an unchanged named-chain requester through restart discovery without
     );
     const child = owedChild(chat, "named-requester-child", Date.now() - DAY_MS);
     child.task = "[continuation:chain-hop:1] named-credit-task";
+    child.completionRequesterContinuationChainId = "named-chain-1";
     child.childSessionIdentity = {
       sessionId: "child-named-sess",
       lifecycleRevision: "child-rev",
@@ -641,6 +645,7 @@ it.for([
       child.task = `[continuation:chain-hop:1] strict-bind-${slug}`;
       child.completionRequesterSessionId = recordedSessionId;
       child.completionRequesterLifecycleRevision = recordedRevision;
+      child.completionRequesterContinuationChainId = recordedChainId;
       child.childSessionIdentity = {
         sessionId: `child-sess-${slug}`,
         lifecycleRevision: "child-rev",
@@ -705,7 +710,7 @@ it.for([
     }),
 );
 
-it("matches an unnamed-root requester when both recorded and live chains are absent on matching session id and revision", () =>
+it("matches an unnamed-root requester when provably recorded as unnamed root and live chain is absent", () =>
   withState(async () => {
     const chat = openChat("unnamed-root-positive");
     replaceSessionEntrySync(
@@ -718,15 +723,265 @@ it("matches an unnamed-root requester when both recorded and live chains are abs
       },
     );
     const child = owedChild(chat, "unnamed-root-child", Date.now() - DAY_MS);
+    child.task = "[continuation:chain-hop:1] unnamed-root-task";
     child.completionRequesterSessionId = chat.sessionId;
     child.completionRequesterLifecycleRevision = chat.lifecycleRevision;
+    child.completionRequesterContinuationChainId = UNNAMED_ROOT_REQUESTER_CHAIN_ID;
+    child.childSessionIdentity = {
+      sessionId: "unnamed-root-child-sess",
+      lifecycleRevision: "child-rev",
+      continuationChainId: "child-hop-chain",
+    };
+    child.completion = {
+      ...child.completion,
+      required: true,
+      usage: { inputTokens: 200, outputTokens: 50 },
+    };
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: child.childSessionKey },
+      {
+        sessionId: "unnamed-root-child-sess",
+        lifecycleRevision: "child-rev",
+        updatedAt: 1,
+        continuationChainId: "child-hop-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 0,
+        inputTokens: 200,
+        outputTokens: 50,
+        totalTokens: 250,
+      },
+    );
     saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
     restore.mockRejectedValue(refusal("grant-revoked"));
 
     await restartRecovery();
 
+    const updated = loadSessionEntry({
+      sessionKey: chat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(updated?.continuationChainTokens).toBe(350);
+    expect(updated?.continuationChainFoldReceipts?.length).toBe(1);
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
     expect(await notices(chat)).toHaveLength(1);
+  }));
+
+it("pays a real-registered named requester once (1000->1500) and preserves true original named chain on held cohorts after pre-accounting replacement", () =>
+  withState(async () => {
+    const namedChat = openChat("real-reg-named");
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: namedChat.sessionKey },
+      {
+        sessionId: namedChat.sessionId,
+        lifecycleRevision: namedChat.lifecycleRevision,
+        updatedAt: 1,
+        continuationChainId: "real-reg-named-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 1_000,
+      },
+    );
+    const childKey = "agent:main:subagent:real-reg-child";
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: childKey },
+      {
+        sessionId: "real-reg-child-sess",
+        lifecycleRevision: "real-reg-child-rev",
+        updatedAt: 1,
+        continuationChainId: "real-reg-named-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 0,
+        inputTokens: 400,
+        outputTokens: 100,
+        totalTokens: 500,
+      },
+    );
+    const regRecord = createSubagentRegistrationRecord(
+      {
+        runId: "real-reg-run-1",
+        childSessionKey: childKey,
+        childAgentId: "main",
+        requesterSessionKey: namedChat.sessionKey,
+        requesterOrigin: {},
+        requesterDisplayKey: namedChat.sessionKey,
+        task: "[continuation:chain-hop:1] real-registered-named-task",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        completionTarget: "parent",
+        completionRequesterSessionId: namedChat.sessionId,
+        completionRequesterLifecycleRevision: namedChat.lifecycleRevision,
+        completionRequesterContinuationChainId: "real-reg-named-chain",
+        sessionEntry: {
+          sessionId: "real-reg-child-sess",
+          lifecycleRevision: "real-reg-child-rev",
+          continuationChainId: "real-reg-named-chain",
+        },
+      },
+      {
+        now: Date.now() - DAY_MS - 1_000,
+        generation: 1,
+        lifecycleGeneration: "gen-1",
+        requesterOrigin: {},
+        childAgentId: "main",
+        requesterAgentId: "main",
+        swarmWaitOwnerSessionKeys: undefined,
+      },
+    );
+    regRecord.requesterStorePath = target().storePath;
+    regRecord.requesterOperatorSource = { kind: "unavailable", reason: "real-reg-run-1" } as never;
+    regRecord.execution = {
+      status: "terminal",
+      startedAt: Date.now() - DAY_MS - 1_000,
+      endedAt: Date.now() - DAY_MS,
+      outcome: { status: "ok" },
+    };
+    regRecord.delivery = { status: "pending" };
+    regRecord.completion = {
+      required: true,
+      resultText: "Real registered output",
+      usage: { inputTokens: 400, outputTokens: 100 },
+    };
+    subagentRuns.set(regRecord.runId, regRecord);
+    subagentRuns.retireCompletionAuthority(regRecord);
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [regRecord.runId]);
+    created.push(regRecord.runId);
+    restore.mockRejectedValue(refusal("grant-revoked"));
+
+    // Cold reload via initSubagentRegistry + recovery twice.
+    subagentRuns.clear();
+    clearSubagentRunsReadCacheForTest();
+    await initSubagentRegistry();
+    await restartRecovery();
+    subagentRuns.clear();
+    clearSubagentRunsReadCacheForTest();
+    await initSubagentRegistry();
+    await restartRecovery();
+
+    const paid = loadSessionEntry({
+      sessionKey: namedChat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(paid?.continuationChainTokens).toBe(1_500);
+    expect(paid?.continuationChainFoldReceipts?.length).toBe(1);
+    expect(await notices(namedChat)).toHaveLength(1);
+
+    // Second real-registered run: requester replaced BEFORE first accounting write ->
+    // held cohort MUST preserve the true original named chain (not __unnamed_root_requester__).
+    const heldChat = openChat("real-reg-held-orig-chain");
+    const heldChildKey = "agent:main:subagent:real-reg-held-child";
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: heldChildKey },
+      {
+        sessionId: "real-reg-held-child-sess",
+        lifecycleRevision: "real-reg-held-child-rev",
+        updatedAt: 1,
+        continuationChainId: "true-original-chain",
+        continuationChainCount: 1,
+        continuationChainTokens: 0,
+        inputTokens: 400,
+        outputTokens: 100,
+        totalTokens: 500,
+      },
+    );
+    const heldRecord = createSubagentRegistrationRecord(
+      {
+        runId: "real-reg-held-run",
+        childSessionKey: heldChildKey,
+        childAgentId: "main",
+        requesterSessionKey: heldChat.sessionKey,
+        requesterOrigin: {},
+        requesterDisplayKey: heldChat.sessionKey,
+        task: "[continuation:chain-hop:1] real-registered-held-task",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        completionTarget: "parent",
+        completionRequesterSessionId: heldChat.sessionId,
+        completionRequesterLifecycleRevision: heldChat.lifecycleRevision,
+        completionRequesterContinuationChainId: "true-original-chain",
+        sessionEntry: {
+          sessionId: "real-reg-held-child-sess",
+          lifecycleRevision: "real-reg-held-child-rev",
+          continuationChainId: "true-original-chain",
+        },
+      },
+      {
+        now: Date.now() - DAY_MS - 1_000,
+        generation: 1,
+        lifecycleGeneration: "gen-1",
+        requesterOrigin: {},
+        childAgentId: "main",
+        requesterAgentId: "main",
+        swarmWaitOwnerSessionKeys: undefined,
+      },
+    );
+    heldRecord.requesterStorePath = target().storePath;
+    heldRecord.requesterOperatorSource = {
+      kind: "unavailable",
+      reason: "real-reg-held-run",
+    } as never;
+    heldRecord.execution = {
+      status: "terminal",
+      startedAt: Date.now() - DAY_MS - 1_000,
+      endedAt: Date.now() - DAY_MS,
+      outcome: { status: "ok" },
+    };
+    heldRecord.delivery = { status: "pending" };
+    heldRecord.completion = {
+      required: true,
+      resultText: "Real registered held output",
+      usage: { inputTokens: 400, outputTokens: 100 },
+    };
+    subagentRuns.set(heldRecord.runId, heldRecord);
+    subagentRuns.retireCompletionAuthority(heldRecord);
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [heldRecord.runId]);
+    created.push(heldRecord.runId);
+
+    // Replace requester before recovery runs.
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: heldChat.sessionKey },
+      {
+        sessionId: "repl-before-accounting",
+        lifecycleRevision: "repl-before-rev",
+        updatedAt: 2,
+        continuationChainTokens: 200,
+      },
+    );
+    await restartRecovery();
+
+    const replAfter = loadSessionEntry({
+      sessionKey: heldChat.sessionKey,
+      storePath: target().storePath,
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    expect(replAfter?.continuationChainTokens).toBe(200);
+    expect(replAfter?.continuationChainFoldReceipts ?? []).toEqual([]);
+
+    const stateDbPath = join(process.env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite");
+    const db = new DatabaseSync(stateDbPath, { readOnly: true });
+    try {
+      const heldCohorts = db
+        .prepare(
+          "SELECT state, target_session_id, target_chain_id FROM continuation_fold_cohorts WHERE owner_session_key = ?",
+        )
+        .all(heldChat.sessionKey) as Array<{
+        state: string;
+        target_session_id: string | null;
+        target_chain_id: string | null;
+      }>;
+      expect(heldCohorts).toEqual([
+        {
+          state: "held",
+          target_session_id: heldChat.sessionId,
+          target_chain_id: "true-original-chain",
+        },
+      ]);
+    } finally {
+      db.close();
+    }
   }));
 
 it("never debits an unnamed root replacement or posts old refusal notices to a replacement across cold starts", () =>

@@ -54,6 +54,7 @@ export type RegisterSubagentRunParams = {
   completionTarget?: "parent";
   completionRequesterSessionId?: string;
   completionRequesterLifecycleRevision?: string;
+  completionRequesterContinuationChainId?: string;
   spawnMode?: "run" | "session";
   attachmentId?: string;
   retainAttachmentsOnKeep?: boolean;
@@ -136,6 +137,12 @@ export function createSubagentRegistrationRecord(
     completionTarget: registerParams.completionTarget,
     completionRequesterSessionId: registerParams.completionRequesterSessionId,
     completionRequesterLifecycleRevision: registerParams.completionRequesterLifecycleRevision,
+    ...(registerParams.completionRequesterContinuationChainId
+      ? {
+          completionRequesterContinuationChainId:
+            registerParams.completionRequesterContinuationChainId,
+        }
+      : {}),
     spawnMode: registerParams.spawnMode === "session" ? "session" : "run",
     label: registerParams.label,
     model: registerParams.model,

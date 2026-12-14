@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { Value } from "typebox/value";
 import { readMissingScopeErrorDetails } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { SessionsDispatchResult } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../../auto-reply/continuation/delegate-fold-payment.js";
 import { readChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../../config/agent-limits.js";
 import { getRuntimeConfig } from "../../config/config.js";
@@ -204,6 +205,9 @@ export async function maybeSpawnVisibleSession(
   const completionEntry = requesterTarget.store[requesterTarget.canonicalKey];
   const completionRequesterSessionId = completionEntry?.sessionId;
   const completionRequesterLifecycleRevision = completionEntry?.lifecycleRevision;
+  const completionRequesterContinuationChainId = completionEntry?.sessionId
+    ? completionEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID
+    : undefined;
   const requesterKey = ownership.controllerSessionKey;
   const controllerTarget =
     requesterKey === ownership.completionRequesterSessionKey
@@ -674,6 +678,7 @@ export async function maybeSpawnVisibleSession(
           requesterSessionKey: ownership.completionRequesterSessionKey,
           completionRequesterSessionId,
           completionRequesterLifecycleRevision,
+          completionRequesterContinuationChainId,
           requesterOrigin: normalizeDeliveryContext({
             channel: params.options?.agentChannel,
             accountId: params.options?.agentAccountId,

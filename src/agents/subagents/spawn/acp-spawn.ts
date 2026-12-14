@@ -8,6 +8,7 @@ import {
   withAcpResumeSessionAuthorization,
 } from "../../../acp/runtime/session-meta-resume-authorization.js";
 import { isExecutionIdentityCollectionEnabled } from "../../../audit/audit-config.js";
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../../../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
@@ -305,6 +306,9 @@ export async function spawnAcpDirect(
   const requesterEntry = requesterTarget.store[requesterTarget.canonicalKey];
   const completionRequesterSessionId = requesterEntry?.sessionId;
   const completionRequesterLifecycleRevision = requesterEntry?.lifecycleRevision;
+  const completionRequesterContinuationChainId = requesterEntry?.sessionId
+    ? requesterEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID
+    : undefined;
   const hasSubagentEnvelope = await withPreparedSessionCapabilityRead(() =>
     isSubagentEnvelopeSession(requesterInternalKey, { cfg, store: subagentStore }),
   );
@@ -691,6 +695,7 @@ export async function spawnAcpDirect(
         requesterSessionKey: ownership.completionRequesterSessionKey,
         completionRequesterSessionId,
         completionRequesterLifecycleRevision,
+        completionRequesterContinuationChainId,
         requesterOrigin,
         progressOrigin,
         requesterDisplayKey: ownership.completionRequesterDisplayKey,

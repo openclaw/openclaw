@@ -267,6 +267,8 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   completionTarget?: "parent";
   completionRequesterSessionId?: string;
   completionRequesterLifecycleRevision?: string;
+  /** Requester continuation chain recorded at spawn (`UNNAMED_ROOT_REQUESTER_CHAIN_ID` when provably unnamed root). */
+  completionRequesterContinuationChainId?: string;
   wakeOnDescendantSettle?: boolean;
   execution: SubagentExecutionState;
   completion?: SubagentCompletionState;

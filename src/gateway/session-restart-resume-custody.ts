@@ -29,6 +29,7 @@ import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-
 import { quarantineBracketElection } from "../auto-reply/continuation/bracket-election-quarantine.js";
 import { isHeldContinuationQuarantine } from "../auto-reply/continuation/custody/custody-record-codec.js";
 import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
 import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { getRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
@@ -718,6 +719,8 @@ function latestRecordedTime(child: SubagentRunRecord): number {
   return times.length ? Math.max(...times) : child.createdAt;
 }
 
+const CONTINUATION_CHAIN_HOP_TASK_PATTERN = /\[continuation:chain-hop:(\d+)\]/;
+
 function matchesOriginalRequesterIncarnation(
   child: SubagentRunRecord,
   entry: { sessionId: string; lifecycleRevision?: string; chainId?: string },
@@ -736,15 +739,22 @@ function matchesOriginalRequesterIncarnation(
   ) {
     return false;
   }
-  const recordedChainId = child.childSessionIdentity?.continuationChainId;
-  if (entry.chainId !== undefined) {
-    if (!recordedChainId || recordedChainId !== entry.chainId) {
-      return false;
-    }
-  } else if (recordedChainId !== undefined) {
+  const recordedRequesterChainId = child.completionRequesterContinuationChainId;
+  const requiresChainProof =
+    CONTINUATION_CHAIN_HOP_TASK_PATTERN.test(child.task) ||
+    recordedRequesterChainId !== undefined ||
+    entry.chainId !== undefined;
+  if (!requiresChainProof) {
+    return true;
+  }
+  // Missing historical chain evidence is never treated as an unnamed root.
+  if (!recordedRequesterChainId) {
     return false;
   }
-  return true;
+  if (recordedRequesterChainId === UNNAMED_ROOT_REQUESTER_CHAIN_ID) {
+    return entry.chainId === undefined;
+  }
+  return entry.chainId === recordedRequesterChainId;
 }
 
 /**
@@ -773,8 +783,8 @@ async function settleRefusedRestartCompletions(params: {
       : child.completionRequesterSessionId
         ? {
             sessionId: child.completionRequesterSessionId,
-            ...(child.childSessionIdentity?.continuationChainId
-              ? { chainId: child.childSessionIdentity.continuationChainId }
+            ...(child.completionRequesterContinuationChainId
+              ? { chainId: child.completionRequesterContinuationChainId }
               : {}),
             ...(child.completionRequesterLifecycleRevision
               ? { lifecycleRevision: child.completionRequesterLifecycleRevision }
