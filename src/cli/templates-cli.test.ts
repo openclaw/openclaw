@@ -218,7 +218,9 @@ describe("templates cli", () => {
     mocks.applyTemplateAddPlanStateless.mockClear();
     const stateDir = tempDirs.make("blocked-template-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const blocked = await registryFixture("dependency");
     expect(await add(["--acknowledge-clawhub-risk", "--json"], registry.name)).toMatchObject({
       summary: { blockedActions: 1 },
