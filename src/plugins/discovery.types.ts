@@ -48,7 +48,7 @@ export type PluginDiscoveryResult = {
   resourceDeclarations?: PluginResourceDeclaration[];
 };
 
-export type PluginResourceDeclaration = {
+type PluginResourceDeclaration = {
   pluginId: string;
   rootDir: string;
   manifestPath: string;
