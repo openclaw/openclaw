@@ -12,7 +12,7 @@ import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runti
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createClaudeUserInput } from "./cli-input-message.js";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
@@ -27,6 +27,12 @@ const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
   prepareCredentialUse?: () => Promise<void>;
+  runBeforeAgentFinalize?: (stop: {
+    stopHookActive: boolean;
+    lastAssistantMessage?: string;
+    transcriptPath?: string;
+    cwd?: string;
+  }) => Promise<{ action: "continue" | "finalize" } | { action: "revise"; reason: string }>;
 };
 type ClaudeCliTurn = {
   context: ClaudeCliExecuteContext;
@@ -40,6 +46,7 @@ type ClaudeCliTurn = {
   promptInputUuid: string;
   sawTerminalResult: boolean;
   interrupted: boolean;
+  finalizeRevisions: number;
   promptIds: Set<string>;
   childLaunches: Map<string, string>;
   childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
@@ -184,6 +191,23 @@ async function handleRequest(
     return additionalContext
       ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }
       : {};
+  }
+  if (request.callback_id === "Stop" && input.hook_event_name === "Stop") {
+    const finalize = turn && !signal.aborted ? turn.context.runBeforeAgentFinalize : undefined;
+    if (!turn || !finalize || turn.finalizeRevisions >= 3) {
+      return {};
+    }
+    const outcome = await finalize({
+      stopHookActive: input.stop_hook_active === true,
+      lastAssistantMessage: readStringValue(input.last_assistant_message),
+      transcriptPath: readStringValue(input.transcript_path),
+      cwd: readStringValue(input.cwd),
+    });
+    if (outcome.action !== "revise") {
+      return {};
+    }
+    turn.finalizeRevisions += 1;
+    return { decision: "block", reason: outcome.reason };
   }
   if (request.callback_id === "PreToolUse" && input.hook_event_name === "PreToolUse") {
     if (
@@ -647,6 +671,7 @@ function startSessionTransport(
         hooks: {
           UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
           PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+          Stop: [{ hookCallbackIds: ["Stop"] }],
         },
       },
     }),
@@ -689,6 +714,7 @@ export async function* executeClaudeCli(
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
+    finalizeRevisions: 0,
     promptIds: new Set(),
     childLaunches: new Map(),
     childRuns: new Map(),
