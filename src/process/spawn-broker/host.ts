@@ -33,7 +33,7 @@ import {
   type BrokerCommandRequest as Request,
 } from "./commands.js";
 import { BrokerFileReads } from "./file-reads.js";
-import type { SpawnBrokerHost } from "./host-contract.js";
+import type { HostResponse, SpawnBrokerHost, SpawnBrokerHostOptions } from "./host-contract.js";
 import * as brokerIpc from "./ipc.js";
 import {
   childCapacityError,
@@ -42,7 +42,6 @@ import {
   MAX_PENDING_SPAWNS,
   SpawnBrokerError,
   type BrokerRequest,
-  type BrokerResponse,
 } from "./protocol.js";
 import { createNativeResourceAuthority } from "./resource-authority.js";
 import {
@@ -56,7 +55,6 @@ import {
   spawnBrokerStartupNowMs,
   type BrokerBootstrap,
   type BrokerResourceRequest,
-  type BrokerResourceResponse,
 } from "./resource-protocol.js";
 
 export type { SpawnBrokerHost };
@@ -109,14 +107,7 @@ class BrokerHost implements SpawnBrokerHost {
     }
   };
 
-  constructor(
-    private readonly options: {
-      onReady?: (pid: number, restarted: boolean) => void;
-      onClosed?: () => void;
-      workerUrl?: URL;
-      nativeResources?: true;
-    } = {},
-  ) {
+  constructor(private readonly options: SpawnBrokerHostOptions = {}) {
     this.workerUrl =
       options.workerUrl ?? resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.spawnBroker);
     this.entryPath = fileURLToPath(this.workerUrl);
@@ -560,7 +551,7 @@ class BrokerHost implements SpawnBrokerHost {
         return;
       }
       // SAFETY: The version-matched broker is the sole sender on this private IPC channel.
-      const message = decoded as BrokerResponse | BrokerResourceResponse;
+      const message = decoded as HostResponse;
       if (message.type === "startup-failed") {
         if (!ready && this.resourceClaims) {
           const claims = this.resourceClaims;
