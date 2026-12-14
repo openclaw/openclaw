@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
-import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -13,20 +12,16 @@ import {
 } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { selectNextTemplateAgentId } from "./add-agent-id.js";
-import {
-  configuredPlanDigest,
-  isRetainedTemplateInitialization,
-  readTemplateMainSession,
-} from "./add-checkpoint.js";
+import { isRetainedTemplateInitialization, readTemplateMainSession } from "./add-checkpoint.js";
 import {
   applyTemplateAddPlanStateless,
   type StatelessTemplateAddOptions,
 } from "./add-stateless.js";
 import { TemplateAddMutationError } from "./add.js";
-import { readVerifiedArtifactSource } from "./clawhub-source-artifact.js";
 import { withResolvedClawHubSource, type PrefetchedClawHubSource } from "./clawhub-source.js";
 import { readTemplateSetupDeclarations, type TemplateSetupReport } from "./conversation.js";
 import {
+  configuredTemplateCheckpoint,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
 } from "./gateway-add-continuation.js";
@@ -36,7 +31,6 @@ import {
   type GatewayTemplateAddPlanningContext,
 } from "./gateway-add-plan.js";
 import type { GatewayTemplateAddApplyResult } from "./gateway-add-result.js";
-import { templateSourceDirectory } from "./manifest-contract.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { continueTemplateSetup } from "./setup-continuation.js";
 import { measureTemplateAddStage } from "./timings.js";
@@ -152,14 +146,10 @@ export async function createTemplateAgentFromChat(
   };
   const agentLease = { scope: "core:agent-deletion", key: agentId, leaseMs: 60_000, waitMs: 5_000 };
 
-  const configure = async (
+  const buildPlan = async (
     source: VerifiedTemplateSource,
-    lease: OpenClawStateAsyncLeaseContext,
-  ): Promise<StatelessTemplateAddOptions> => {
-    const assertCurrent = () => {
-      input.assertCurrent();
-      lease.assertCurrent();
-    };
+    assertCurrent: () => void,
+  ): Promise<TemplateAddPlan> => {
     const planningContext = await input.getPlanningContext();
     const { config } = planningContext;
     const planned = await buildGatewayTemplateAddPlan(
@@ -185,7 +175,7 @@ export async function createTemplateAgentFromChat(
         `${MANIFEST_FILE} is reserved for the unchanged Template manifest in chat-based Add.`,
       );
     }
-    const plan: TemplateAddPlan = {
+    return {
       ...planned,
       agent: {
         ...planned.agent,
@@ -209,26 +199,23 @@ export async function createTemplateAgentFromChat(
         },
       ],
     };
-    if (
-      admitted.configured &&
-      source.source.scripts &&
-      configuredPlanDigest(plan) !== admitted.configured.planDigest
-    ) {
-      const { integrity, name, version, byteLength } = source.source;
-      const artifactSha256 = integrity.slice("sha256:".length);
-      const original = await readVerifiedArtifactSource({
-        sourceRoot: resolve(
-          input.stateDir ?? resolveStateDir(),
-          templateSourceDirectory(artifactSha256),
-        ),
-        packageName: name,
-        version,
-        artifactSha256,
-        artifactByteLength: byteLength,
-      });
-      assertCurrent();
-      return configure(original, lease);
-    }
+  };
+  const configure = async (
+    source: VerifiedTemplateSource,
+    lease: OpenClawStateAsyncLeaseContext,
+  ): Promise<StatelessTemplateAddOptions> => {
+    const assertCurrent = () => {
+      input.assertCurrent();
+      lease.assertCurrent();
+    };
+    const plan = await buildPlan(source, assertCurrent);
+    const checkpoint = await configuredTemplateCheckpoint(
+      admitted.configured,
+      plan,
+      input.stateDir,
+      (original) => buildPlan(original, assertCurrent),
+    );
+    assertCurrent();
     const options: StatelessTemplateAddOptions = {
       stateMode: "worker",
       assertCurrent,
@@ -244,7 +231,7 @@ export async function createTemplateAgentFromChat(
         config: admitted.config,
         workspaceIdentity: admitted.workspaceIdentity,
         preparing: admitted.preparing,
-        ...(admitted.configured ? { phase: "configured" as const, ...admitted.configured } : {}),
+        ...(checkpoint ? { phase: "configured" as const, ...checkpoint } : {}),
         assertCurrent: async () => {
           input.assertCurrent();
           await admitted.chat.assertCurrent?.();

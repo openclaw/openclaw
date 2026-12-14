@@ -573,17 +573,6 @@ export async function applyTemplateAddPlanStateless(
     if (configuredCheckpoint) {
       await assertConfigured(configuredCheckpoint);
     }
-    if (plan.template.scripts?.length) {
-      await rememberTemplateScripts(
-        plan.agent.finalId,
-        plan.agent.workspace,
-        {
-          integrity: plan.template.integrity,
-          files: plan.template.scripts,
-        },
-        () => assertForwardCurrent("after-agent-commit"),
-      );
-    }
     if (options.onAgentReady) {
       if (
         (!options.prepareAgentSession && !options.admittedAgent) ||
@@ -602,6 +591,17 @@ export async function applyTemplateAddPlanStateless(
     }
     if (plan.actions.some((action) => action.kind === "package")) {
       packages = await installTemplatePackages(plan, stageOptions("after-agent-commit"));
+    }
+    if (plan.template.scripts?.length) {
+      await rememberTemplateScripts(
+        plan.agent.finalId,
+        plan.agent.workspace,
+        {
+          integrity: plan.template.integrity,
+          files: plan.template.scripts,
+        },
+        () => assertForwardCurrent("after-agent-commit"),
+      );
     }
     await installTemplateMcpServersStateless(plan, {
       ...stageOptions("after-agent-commit"),

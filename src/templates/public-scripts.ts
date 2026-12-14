@@ -112,11 +112,7 @@ export async function separatePublicTemplateScripts(
       return true;
     }
     if (purpose === "publish") {
-      if (
-        !bundles.some((bundle) => bundle.kind === "plugin" && source.startsWith(bundle.path + "/"))
-      ) {
-        removed.add(source);
-      }
+      removed.add(source);
     } else if (kind === "skill") {
       withheldSkillSources.push(source);
     }
@@ -136,7 +132,7 @@ export async function separatePublicTemplateScripts(
     relocated.add(destination);
     return true;
   };
-  const bootstrapSources: string[] = [];
+  const automatic = new Set<string>();
   for (const [name, file] of Object.entries(manifest.workspace.bootstrapFiles)) {
     if (!file) {
       continue;
@@ -144,7 +140,7 @@ export async function separatePublicTemplateScripts(
     if (await separate(file.source, name, "bootstrap")) {
       withheldWorkspacePaths.push(name);
     } else {
-      bootstrapSources.push(file.source);
+      automatic.add(file.source);
     }
   }
   const kept: typeof manifest.workspace.files = [];
@@ -152,12 +148,16 @@ export async function separatePublicTemplateScripts(
     if (await separate(file.source, file.path, "workspace")) {
       withheldWorkspacePaths.push(file.path);
     } else {
+      automatic.add(file.source);
       kept.push(file);
     }
   }
   const skillFiles: string[] = [];
   for (const bundle of bundles) {
     if (bundle.kind !== "skill") {
+      for (const file of bundle.snapshot.files) {
+        automatic.add(bundle.path + "/" + file.path);
+      }
       continue;
     }
     const { installId } = inspectTemplateBundledSkill(
@@ -169,7 +169,7 @@ export async function separatePublicTemplateScripts(
       const source = bundle.path + "/" + file.path;
       const target = "skills/" + installId + "/" + file.path;
       if (file.path === "SKILL.md" || !(await separate(source, target, "skill"))) {
-        removed.delete(source);
+        automatic.add(source);
         skillFiles.push(target);
       }
     }
@@ -187,15 +187,13 @@ export async function separatePublicTemplateScripts(
       ]),
     );
   }
-  const automatic = new Set([
-    ...kept.map((file) => file.source),
-    ...bootstrapSources,
-    manifestPath,
-  ]);
+  for (const path of [manifestPath, "BOOTSTRAP.md", "package.json", "LICENSE"]) {
+    automatic.add(path);
+  }
+  for (const path of automatic) {
+    removed.delete(path);
+  }
   for (const path of removed) {
-    if (automatic.has(path) || ["BOOTSTRAP.md", "package.json", "LICENSE"].includes(path)) {
-      throw new Error("A script cannot also be an instruction or a required package file.");
-    }
     await root.remove(path);
   }
   if (purpose === "import") {

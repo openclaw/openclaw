@@ -21,6 +21,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { ClawHubSourceError } from "../../templates/clawhub-source-artifact.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
 import { digestTemplateBytes } from "../../templates/digest.js";
+import { planTemplateAddForGateway } from "../../templates/gateway-add-plan.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
@@ -164,7 +165,7 @@ function deliver(source: Awaited<ReturnType<typeof writeTemplate>>) {
 const chatAdd = { mode: "chat", source: coordinate, agentId: "travel-copilot" };
 const sessionKey = "agent:travel-copilot:main";
 
-it("keeps optional scripts out of Add and only copies the reviewed bytes", async () => {
+it.each(["chat", "reviewed"])("keeps optional scripts off during %s Add", async (mode) => {
   await withGateway(async (gateway) => {
     const source = await writeTemplate(gateway.root, {
       schemaVersion: 1,
@@ -209,7 +210,18 @@ it("keeps optional scripts out of Add and only copies the reviewed bytes", async
       }
       args[6]?.();
     });
-    const [ok, result] = await gateway.add(chatAdd);
+    const input = { source: coordinate, agentId: chatAdd.agentId };
+    const review =
+      mode === "reviewed"
+        ? await planTemplateAddForGateway({
+            ...input,
+            config: gateway.config(),
+            sourceMcpServers: {},
+          })
+        : undefined;
+    const [ok, result] = await gateway.add(
+      review ? { ...input, planIntegrity: review.planIntegrity } : chatAdd,
+    );
     expect.soft(enabledDuringSetup).toBe(false);
     expect(ok).toBe(true);
     expect(result).toMatchObject({ status: "complete" });

@@ -1,13 +1,22 @@
 import { rmdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core";
+import { resolveStateDir } from "../config/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { defaultRuntime } from "../runtime.js";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { configuredPlanDigest, configuredSourceIntegrity } from "./add-checkpoint.js";
 import type { StatelessTemplateAddOptions } from "./add-stateless-contract.js";
+import {
+  readVerifiedArtifactSource,
+  type ResolvedClawHubSource,
+} from "./clawhub-source-artifact.js";
 import type { ClawHubCoordinate } from "./clawhub-source.js";
 import type { ChatTemplateAddInput, PreparedAgentChat } from "./gateway-add-input.js";
+import { templateSourceDirectory } from "./manifest-contract.js";
+import type { TemplateAddPlan } from "./types.js";
 
 type Initialization = NonNullable<SessionEntry["templateInitialization"]>;
 export type AdmittedTemplateAgent = {
@@ -21,6 +30,38 @@ export type AdmittedTemplateAgent = {
   preparing?: Initialization["preparing"];
   createdByRequest?: true;
 };
+
+export async function configuredTemplateCheckpoint(
+  saved: Initialization["configured"],
+  plan: TemplateAddPlan,
+  stateDir: string | undefined,
+  buildPlan: (source: ResolvedClawHubSource) => Promise<TemplateAddPlan>,
+) {
+  if (!saved || !plan.template.scripts) {
+    return saved;
+  }
+  const planDigest = configuredPlanDigest(plan);
+  if (planDigest === saved.planDigest) {
+    return saved;
+  }
+  const { integrity, name, version, byteLength } = plan.template;
+  const artifactSha256 = integrity.slice("sha256:".length);
+  const original = await readVerifiedArtifactSource({
+    sourceRoot: resolve(stateDir ?? resolveStateDir(), templateSourceDirectory(artifactSha256)),
+    packageName: name,
+    version,
+    artifactSha256,
+    artifactByteLength: byteLength,
+  });
+  const prior = await buildPlan(original);
+  if (
+    configuredPlanDigest(prior) !== saved.planDigest ||
+    (await configuredSourceIntegrity(prior)) !== saved.sourceIntegrity
+  ) {
+    throw new Error("The configured Template plan or source changed");
+  }
+  return { planDigest, sourceIntegrity: await configuredSourceIntegrity(plan) };
+}
 
 export function templateInitializationCheckpoints(
   pending: AdmittedTemplateAgent,

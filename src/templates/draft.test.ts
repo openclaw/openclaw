@@ -82,6 +82,25 @@ describe("agent-created Template drafts", () => {
     );
   });
 
+  it("keeps a single source used by notes, instructions and an optional script", async () => {
+    const shared = { path: "shared.txt", content: "Cite sources." };
+    const draft = await draftFixture({
+      ...proposal,
+      manifest: proposal.manifest.replace(
+        "---\nCompare",
+        "workspace:\n  bootstrapFiles: {AGENTS.md: {source: shared.txt}}\n  files: [{source: shared.txt, path: notes.txt}, {source: shared.txt, path: tools/run.py}]\n---\nCompare",
+      ),
+      files: [shared],
+    });
+    await using published = await draft.prepare();
+    expect(published.files).toContainEqual({
+      ...shared,
+      workspacePaths: ["AGENTS.md", "notes.txt"],
+    });
+    expect(published.files).toContainEqual({ ...shared, path: "template-scripts/tools/run.py" });
+    expect(manifestText(published)).not.toContain("tools/run.py");
+  });
+
   it("keeps a plugin entry when withholding its workspace copy", async () => {
     const entry = {
       path: "notes/index.js",

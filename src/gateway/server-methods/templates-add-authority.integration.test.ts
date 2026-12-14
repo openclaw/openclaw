@@ -23,6 +23,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
 import {
   buildGatewayTemplateAddPlan,
+  planTemplateAddForGateway,
   projectGatewayTemplateAddPlan,
 } from "../../templates/gateway-add-plan.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
@@ -181,6 +182,7 @@ it.each([
   "source-retry",
   "initialization-retry",
   "legacy-script-retry",
+  "cli-legacy-script-retry",
   "instruction-retry",
   "instruction-edited",
   "checkpoint-retry",
@@ -217,7 +219,7 @@ it.each([
     instructionFailure.interrupted = boundary === "instruction-interrupted";
     checkpointFailure.pending = boundary.startsWith("checkpoint-") || boundary === "intent-retry";
     checkpointFailure.intent = boundary === "intent-retry";
-    const upgrade = boundary === "legacy-script-retry";
+    const upgrade = boundary.endsWith("legacy-script-retry");
     const script = { source: "brief.py", path: "scripts/brief.py" };
     if (upgrade) {
       await fs.writeFile(path.join(root, script.source), "print(1)");
@@ -257,7 +259,7 @@ it.each([
       config,
     );
     expect(review.blockers).toEqual([]);
-    const persist = vi.fn(async () => source);
+    let delivered = source;
     let downloadFailed = false;
     resolveSource.mockImplementation(
       async (input: Parameters<typeof withResolvedClawHubSource>[0]) => {
@@ -265,7 +267,7 @@ it.each([
           downloadFailed = true;
           throw new Error("Temporary registry download failure");
         }
-        return { value: await input.run(source, trust, persist), ...trust };
+        return { value: await input.run(delivered, trust, async () => delivered), ...trust };
       },
     );
     let writes = 0;
@@ -291,9 +293,10 @@ it.each([
     const broadcast = vi.fn();
     const options = {
       req: { type: "req", id: "original-admin-add", method: "templates.add.apply" },
-      params: upgrade
-        ? { source: coordinate, agentId, mode: "chat" }
-        : { source: coordinate, agentId, planIntegrity: review.planIntegrity },
+      params:
+        boundary === "legacy-script-retry"
+          ? { source: coordinate, agentId, mode: "chat" }
+          : { source: coordinate, agentId, planIntegrity: review.planIntegrity },
       respond,
       client: {
         connId: "original-administrator",
@@ -364,14 +367,14 @@ it.each([
           const digest = source.snapshot.workspaceSources.find(
             (f) => f.sourcePath === script.source,
           )!.digest;
-          persist.mockResolvedValue({
+          delivered = {
             ...filtered,
             source: {
               ...source.source,
               withheldWorkspacePaths: [script.path],
               scripts: [{ path: script.path, digest }],
             },
-          });
+          };
           expect(await fs.readFile(path.join(workspace, script.path), "utf8")).toBe("print(1)");
         }
         if (boundary === "intent-retry") {
@@ -402,6 +405,16 @@ it.each([
           setRuntimeConfigSnapshot(config);
         }
         await closeOpenClawStateDatabaseAsync();
+        if (boundary === "cli-legacy-script-retry") {
+          const retry = await planTemplateAddForGateway({
+            config,
+            source: coordinate,
+            agentId,
+            sourceMcpServers: {},
+          });
+          expect(retry.blockers).toEqual([]);
+          options.params = { source: coordinate, agentId, planIntegrity: retry.planIntegrity };
+        }
         respond.mockClear();
         await templatesAddHandlers["templates.add.apply"]!({
           ...options,
