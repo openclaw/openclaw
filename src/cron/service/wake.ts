@@ -92,15 +92,15 @@ export function resolveDeferredReceiver(
   }
   const paced =
     job.pacing && !preservesOccurrence && job.state.runningScheduleChangeId === undefined;
-  const usePacedSlot =
+  const useActualSlot =
     hookAction === "wake" &&
-    paced &&
-    (runningAtMs !== undefined || job.state.lastRunAtMs !== undefined);
+    (runningAtMs !== undefined ||
+      (job.state.lastRunAtMs !== undefined && !shouldPreserveEveryAnchor(job)));
   const schedule =
     job.schedule.kind === "every"
       ? {
           ...job.schedule,
-          anchorMs: usePacedSlot
+          anchorMs: useActualSlot
             ? runAt
             : resolveEveryAnchorMs({
                 schedule: job.schedule,
@@ -127,7 +127,7 @@ export function resolveDeferredReceiver(
         return { ...occurrence, runAtMs: first };
       }
     } else {
-      const through = runAt + ACTIVE_WINDOW_LOOKAHEAD_MS;
+      let through = runAt + ACTIVE_WINDOW_LOOKAHEAD_MS;
       let cursor = runAt;
       while (cursor <= through) {
         const opening = firstCronActiveTimeInRange(activeHours, cursor, through, userTimezone);
@@ -137,6 +137,9 @@ export function resolveDeferredReceiver(
         }
         if (isCronWithinActiveHours(activeHours, later, userTimezone)) {
           return { ...occurrence, runAtMs: later };
+        }
+        if (cursor === runAt) {
+          through = Math.max(through, later + 86_400_000);
         }
         cursor = later + 1;
       }
