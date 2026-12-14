@@ -109,6 +109,20 @@ describe("narration delivery through the Gateway broadcaster", () => {
     },
   );
 
+  it("omits the command from in-place approval waits for narration subscribers", () => {
+    const h = harness();
+    const identity = {
+      phase: "waiting-approval",
+      approvalId: "approval-1",
+      toolCallId: "tool-1",
+      host: "gateway",
+    };
+    const payload = activity("lifecycle", { ...identity, command: "printf synthetic" });
+    h.broadcast("agent", payload);
+    expect(h.narration.frames[0]?.payload).toEqual(activity("lifecycle", identity));
+    expect(h.foreground.frames[0]?.payload).toEqual(payload);
+  });
+
   it.each(["agent", "session.tool"])(
     "gives narration precedence over compact %s progress, and a live-output lease over both",
     (event) => {
