@@ -1772,6 +1772,48 @@ describe("runCliAgent reliability", () => {
     },
   );
 
+  it.each([
+    {
+      label: "inter-session relay",
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_announce",
+        sourceRole: "subagent",
+      },
+    },
+    {
+      label: "exec completion",
+      provenance: { kind: "internal_system", sourceTool: "exec", runId: "run-exec-1" },
+    },
+    {
+      label: "external user",
+      provenance: { kind: "external_user", sourceChannel: "telegram" },
+    },
+  ] as const)(
+    "passes $label input provenance on the agent_end user message",
+    async ({ provenance }) => {
+      const hookRunner = createLifecycleHooks(["agent_end"]);
+      queueRuns({ stdout: "done" });
+
+      const context = makeClaudePreparedContext({
+        sessionKey: `agent:main:provenance-${provenance.kind}`,
+        runId: "run-agent-end-provenance",
+      });
+      context.params.inputProvenance = provenance;
+
+      await runPreparedCliAgent(context);
+
+      const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+      const messages = requireArray(agentEndEvent.messages, "agent_end messages");
+      const userMessage = requireRecord(
+        messages.find((message) => requireRecord(message, "message").role === "user"),
+        "agent_end user message",
+      );
+      expect(userMessage).toMatchObject({ role: "user", content: "hi", provenance });
+      expect(userMessage).not.toHaveProperty("display");
+    },
+  );
+
   it("emits agent_end with failure details when the CLI run fails", async () => {
     const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();
     const hookRunner = createLifecycleHooks(["llm_input", "agent_end"], () => agentEndSettled);

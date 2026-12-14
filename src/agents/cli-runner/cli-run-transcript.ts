@@ -38,6 +38,10 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  applyInputProvenanceToUserMessage,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -75,12 +79,18 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-export function buildCliHookUserMessage(prompt: string): Extract<AgentMessage, { role: "user" }> {
-  return {
-    role: "user",
-    content: prompt,
-    timestamp: Date.now(),
-  };
+export function buildCliHookUserMessage(
+  prompt: string,
+  inputProvenance?: InputProvenance,
+): Extract<AgentMessage, { role: "user" }> {
+  return applyInputProvenanceToUserMessage(
+    {
+      role: "user",
+      content: prompt,
+      timestamp: Date.now(),
+    },
+    inputProvenance,
+  );
 }
 
 export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
@@ -752,7 +762,9 @@ export async function finalizeCliContextEngineTurn(params: {
     const prePromptMessages = params.historyMessages;
     const turnMessages: AgentMessage[] = [];
     if (context.contextEngineTurnPrompt) {
-      turnMessages.push(buildCliHookUserMessage(context.contextEngineTurnPrompt));
+      turnMessages.push(
+        buildCliHookUserMessage(context.contextEngineTurnPrompt, runParams.inputProvenance),
+      );
     }
     if (params.assistantText) {
       turnMessages.push(
