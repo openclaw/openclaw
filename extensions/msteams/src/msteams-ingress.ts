@@ -11,7 +11,7 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeNullableString as nonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
-import { normalizeMSTeamsConversationId } from "./inbound.js";
+import { extractMSTeamsConversationMessageId, normalizeMSTeamsConversationId } from "./inbound.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -185,7 +185,17 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       deriveLaneKey: (record) => {
         try {
           const activity = parseClaimedActivity(record.payload, record.id);
-          return normalizeMSTeamsConversationId(activity.conversation?.id ?? "");
+          const rawConversationId = activity.conversation?.id ?? "";
+          const threadId =
+            activity.conversation?.conversationType === "channel"
+              ? (extractMSTeamsConversationMessageId(rawConversationId) ?? activity.replyToId)
+              : undefined;
+          return JSON.stringify([
+            "msteams",
+            options.accountId,
+            normalizeMSTeamsConversationId(rawConversationId),
+            threadId ?? null,
+          ]);
         } catch {
           return record.laneKey;
         }

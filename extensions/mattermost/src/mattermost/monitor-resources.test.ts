@@ -326,13 +326,14 @@ it.each([503, 404])(
             channelTypeFallback: "O",
             teamId: "team",
             dropLabel: "post",
+            retryChannelLookup: true,
           }),
         ).resolves.toMatchObject({ kind: "channel", teamId: "team" });
 
         if (status === 503) {
-          await expect(resources.resolveChannelInfo(channel.id)).rejects.toThrow(
-            "Mattermost API 503",
-          );
+          await expect(
+            resources.resolveChannelInfo(channel.id, { retryTransientErrors: true }),
+          ).rejects.toThrow("Mattermost API 503");
         } else {
           await expect(resources.resolveChannelInfo(channel.id)).resolves.toBeNull();
         }

@@ -1127,26 +1127,42 @@ describe("msteams message authorization and supplemental context", () => {
       },
     );
 
-    it("keeps addressed messages in one ordinary batch through an accepted edit", async () => {
+    it.each([1, 2])("projects edits into %s addressed pending messages", async (count) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const clock = createDebounceControl();
-      const { handle } = setup(
+      const { deps } = setup(
         { groupAllowFrom: ["alice-aad"] },
-        {
-          createInboundDebouncer: clock.createDebouncer,
-          resolveInboundDebounceMs: () => 1000,
-        },
+        { createInboundDebouncer: clock.createDebouncer, resolveInboundDebounceMs: () => 1000 },
       );
+      const handler = createMSTeamsActivityHandler(deps);
+      const handle = (input: Partial<MSTeamsTurnContext["activity"]>) => handler(activity(input));
       const entities = buildChannelActivity().entities;
       await handle({ id: "first", text: "first", entities });
       await vi.advanceTimersByTimeAsync(200);
-      await handle({ id: "first", type: "messageUpdate", text: "/reset", entities });
+      await handle({
+        id: "first",
+        type: "messageUpdate",
+        channelData: { eventType: "editMessage" },
+        text: "/reset",
+        timestamp: "2026-01-01T12:02:00Z",
+      });
+      await handle({
+        id: "first",
+        type: "messageUpdate",
+        channelData: { eventType: "editMessage" },
+        text: "older",
+        timestamp: "2026-01-01T12:01:00Z",
+      });
       expect(dispatch).not.toHaveBeenCalled();
-      await handle({ id: "second", text: "second", entities });
-      await clock.flush(1000);
-      expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(context().BodyForAgent).toBe("/reset\nsecond");
-      expect(context().CommandBody).toBe("first\nsecond");
+      if (count === 2) {
+        await handle({ id: "second", text: "second", entities });
+      }
+      await vi.advanceTimersByTimeAsync(count === 1 ? 799 : 999);
+      expect(dispatch).not.toHaveBeenCalled();
+      await clock.flush(1);
+      expect(context().BodyForAgent).toBe(count === 1 ? "/reset" : "/reset\nsecond");
+      expect(context().CommandBody).toBe(count === 1 ? "first" : "first\nsecond");
+      expect(context().WasMentioned).toBe(true);
     });
 
     it.each(["missing-text", "personal", "denied", "history-disabled"])(

@@ -132,6 +132,7 @@ export function createMattermostPostHandler(
       channelName: payload.data?.channel_name,
       channelDisplay: payload.data?.channel_display_name,
       dropLabel: "post",
+      retryChannelLookup: true,
     });
     if (!eventPlan) {
       return;
@@ -473,15 +474,14 @@ export function createMattermostPostHandler(
     }
 
     const mediaList = await resolveMattermostMedia(fileIds);
-    const modelText =
-      batch && historyEdits?.length
-        ? recordPendingHistory(
-            createChannelHistoryWindow({
-              historyMap: new Map<string, HistoryEntry[]>(),
-              editable: true,
-            }),
-          )
-        : rawText;
+    const modelText = historyEdits?.length
+      ? recordPendingHistory(
+          createChannelHistoryWindow({
+            historyMap: new Map<string, HistoryEntry[]>(),
+            editable: true,
+          }),
+        )
+      : rawText;
     const bodySource = oncharTriggered
       ? stripOncharPrefix(modelText, oncharPrefixes).stripped
       : modelText;

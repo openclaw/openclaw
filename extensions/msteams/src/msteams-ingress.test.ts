@@ -335,6 +335,59 @@ describe("Microsoft Teams durable ingress", () => {
     },
   );
 
+  it.each(["channel", "groupChat", "personal"])(
+    "keeps %s retries in their logical thread scope",
+    async (conversationType) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+      const delivered: string[] = [];
+      let attempts = 0;
+      const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
+      const ingress = makeIngress(async (incoming, lifecycle) => {
+        delivered.push(incoming.id!);
+        if (incoming.id === "root-a" && attempts++ === 0) {
+          throw new Error("temporary dispatch outage");
+        }
+        await lifecycle.onAdopted();
+      });
+      const result = factory.mock.results[0];
+      factory.mockRestore();
+      if (result?.type !== "return") {
+        throw new Error("Microsoft Teams ingress did not create its ingress monitor");
+      }
+      const monitor = result.value;
+      const rootA = activity({
+        id: "root-a",
+        conversationType,
+        conversationId: "room;messageid=rootA",
+      });
+      await ingress.accept(rootA);
+      ingress.start();
+      await monitor.waitForIdle();
+      expect(await queue.listPending()).toEqual([
+        expect.objectContaining({ id: "root-a", attempts: 1, laneKey: "room;messageid=rootA" }),
+      ]);
+      await ingress.accept(
+        activity({ id: "root-b", conversationType, conversationId: "room;messageid=rootB" }),
+      );
+      await monitor.waitForIdle();
+      expect(delivered).toEqual(conversationType === "channel" ? ["root-a", "root-b"] : ["root-a"]);
+      await ingress.accept(
+        activity({ id: "alias-a", conversationType, conversationId: "room", replyToId: "rootA" }),
+      );
+      await monitor.waitForIdle();
+      expect(delivered).toEqual(conversationType === "channel" ? ["root-a", "root-b"] : ["root-a"]);
+      now.mockReturnValue(11_001);
+      monitor.requestDrain();
+      await monitor.waitForIdle();
+      expect(delivered).toEqual(
+        conversationType === "channel"
+          ? ["root-a", "root-b", "root-a", "alias-a"]
+          : ["root-a", "root-a", "root-b", "alias-a"],
+      );
+      expect(await queue.listPending()).toEqual([]);
+    },
+  );
+
   it("dead-letters malformed persisted JSON without dispatch", async () => {
     await queue.enqueue(
       "activity-malformed",

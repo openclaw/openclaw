@@ -772,6 +772,55 @@ describe("mattermost inbound user posts", () => {
     }
   });
 
+  it("projects edits into one addressed pending message", async () => {
+    const config = mattermostConfig({ chatmode: "oncall" });
+    let drain = async () => {};
+    installRuntime(config, undefined, {
+      inboundDebounceMs: 1000,
+      createInboundDebouncer: (params) => {
+        const debouncer = createInboundDebouncer(params);
+        drain = debouncer.drain;
+        return debouncer;
+      },
+    });
+    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+    const provider = await openMonitor(config);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await emitMattermostChannelPost(provider.socket, {
+        id: "question",
+        message: "@openclaw first",
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      const edit = mattermostPostEvent({ id: "question", message: "/reset" });
+      for (const [message, editAt] of [
+        ["/reset", 2000],
+        ["older", 1000],
+      ] as const) {
+        const post = { ...JSON.parse(edit.data.post), message, edit_at: editAt };
+        await provider.socket.emitMessage({
+          ...edit,
+          event: "post_edited",
+          data: { ...edit.data, post: JSON.stringify(post) },
+        });
+        await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
+      }
+      await vi.advanceTimersByTimeAsync(799);
+      expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await drain();
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
+      const ctx = mockState.dispatchInboundMessage.mock.calls[0]?.[0].ctx;
+      expect(ctx.BodyForAgent).toBe("/reset");
+      expect(ctx.CommandBody).toBe("first");
+      expect(ctx.WasMentioned).toBe(true);
+      expect(ctx.MessageSid).toBe("question");
+    } finally {
+      await provider.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])(
     "preserves the pending deadline and ordinary batch through an accepted edit (addressed: %s)",
     async (addressed) => {

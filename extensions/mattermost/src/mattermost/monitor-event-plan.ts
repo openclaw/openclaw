@@ -127,16 +127,15 @@ export function planMattermostEventRoute(
 
 export async function buildMattermostEventPlan(
   monitor: MattermostMonitorContext,
-  params: MattermostEventRouteParams & { dropLabel: string },
+  params: MattermostEventRouteParams & { dropLabel: string; retryChannelLookup?: boolean },
 ) {
   const channelInfo =
-    params.channelInfo ??
-    (await monitor.resources.resolveChannelInfo(params.channelId).catch((error: unknown) => {
-      if (!params.channelTypeFallback?.trim()) {
-        throw error;
-      }
-      return null;
-    }));
+    params.channelInfo !== undefined
+      ? params.channelInfo
+      : await monitor.resources.resolveChannelInfo(params.channelId, {
+          retryTransientErrors:
+            params.retryChannelLookup === true && !params.channelTypeFallback?.trim(),
+        });
   const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
   if (!channelType) {
     monitor.logVerboseMessage(

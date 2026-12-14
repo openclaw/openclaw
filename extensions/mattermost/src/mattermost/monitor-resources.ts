@@ -103,10 +103,9 @@ export function createMattermostMonitorResources(params: {
     label: string,
     ttlMs: number,
     fetchValue: (id: string) => Promise<T>,
-    retryTransientErrors = false,
-  ): (id: string) => Promise<T | null> {
+  ): (id: string, options?: { retryTransientErrors?: boolean }) => Promise<T | null> {
     const cache = new Map<string, { value: T; expiresAt: number }>();
-    return async (id) => {
+    return async (id, options) => {
       const now = Date.now();
       const cached = cache.get(id);
       if (cached && cached.expiresAt > now) {
@@ -121,7 +120,7 @@ export function createMattermostMonitorResources(params: {
         return value;
       } catch (err) {
         logger.debug?.(`mattermost: ${label} lookup failed: ${String(err)}`);
-        if (retryTransientErrors && err instanceof Error && isRetryableError(err)) {
+        if (options?.retryTransientErrors && err instanceof Error && isRetryableError(err)) {
           throw err;
         }
         return null;
@@ -193,11 +192,8 @@ export function createMattermostMonitorResources(params: {
     await sendMattermostTyping(client, { channelId, parentId });
   };
 
-  const resolveChannelInfo = createCachedLookup(
-    "channel",
-    CHANNEL_CACHE_TTL_MS,
-    (channelId) => fetchMattermostChannel(client, channelId),
-    true,
+  const resolveChannelInfo = createCachedLookup("channel", CHANNEL_CACHE_TTL_MS, (channelId) =>
+    fetchMattermostChannel(client, channelId),
   );
   const resolveUserInfo = createCachedLookup("user", USER_CACHE_TTL_MS, (userId) =>
     fetchMattermostUser(client, userId),

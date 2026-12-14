@@ -392,7 +392,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         return;
       }
     }
-    const correctedBody = params.batch?.some((entry) => entry.historyEdits?.length)
+    const correctedBody = (params.batch ?? [params]).some((entry) => entry.historyEdits?.length)
       ? recordHistory(
           createChannelHistoryWindow({
             historyMap: new Map<string, HistoryEntry[]>(),
