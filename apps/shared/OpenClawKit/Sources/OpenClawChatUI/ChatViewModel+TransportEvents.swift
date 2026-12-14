@@ -777,9 +777,14 @@ extension OpenClawChatViewModel {
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
-        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
-            (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
-        let content = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
+        let eventWords = event.flatMap(OpenClawChatEventText.assistantText(from:))
+        // The stop carries the run's whole text; rows already recorded for the run keep their part.
+        let tail = eventWords.flatMap { self.unrecordedText($0, run: run) }
+        let words = eventWords == nil
+            ? (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
+            : tail
+        let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
+        let content = (tail == eventWords ? receivedContent : nil) ??
             words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         var message = OpenClawChatMessage(
             role: "assistant",
@@ -811,6 +816,19 @@ extension OpenClawChatViewModel {
             return
         }
         self.appendTerminalReply(message, runId: run)
+    }
+
+    private func unrecordedText(_ text: String, run: String) -> String? {
+        var rest = Substring(text)
+        for message in self.messages where Self.isAssistantMessage(message) && message.workRunID == run &&
+            !message.isInterruptedReply
+        {
+            let recorded = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let remaining = rest.drop(while: \.isWhitespace)
+            guard !recorded.isEmpty, remaining.hasPrefix(recorded) else { continue }
+            rest = remaining.dropFirst(recorded.count)
+        }
+        return ChatPayloadDecoding.trimmedNonEmptyString(String(rest))
     }
     #endif
 
