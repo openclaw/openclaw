@@ -257,9 +257,9 @@ function describeFailure(error: unknown): string {
   if (error instanceof AggregateError) {
     return error.errors.map(describeFailure).join("; ");
   }
-  return error instanceof Error
-    ? error.message.split(String.fromCharCode(10))[0]
-    : "Unknown Google plan QA failure";
+  const firstLine =
+    error instanceof Error ? error.message.split(String.fromCharCode(10), 1)[0] : undefined;
+  return firstLine ?? "Unknown Google plan QA failure";
 }
 
 const start = Date.now();
