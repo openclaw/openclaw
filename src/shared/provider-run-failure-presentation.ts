@@ -1,15 +1,18 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
+  formatProviderCyberPolicyText,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   INLINE_PROVIDER_FAILURE_TITLES,
   PROVIDER_MODELS_TITLES,
-  readProviderRunFailureShape,
+  readProviderModelsTitle,
   readRequestFailureId,
+  readTypedProviderInlineTitle,
   REQUEST_REASONS,
   type ProviderRunFailureCapabilities,
   type RequestFailureFacts,
@@ -181,6 +184,52 @@ export function renderClassifiedAssistantRequestFailureCopy(
 ): string | undefined {
   const id = readRequestFailureId(facts);
   return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
+}
+
+function readProviderRunFailureShape(
+  observation: unknown,
+  available?: ProviderRunFailureCapabilities,
+) {
+  const facts = asOptionalRecord(observation);
+  const code = facts?.providerErrorCode ?? facts?.code;
+  const policy = formatProviderCyberPolicyText(code);
+  if (policy) {
+    return { kind: "text", title: policy } as const;
+  }
+  const id = readRequestFailureId({
+    reason: facts?.failoverReason,
+    status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
+    code,
+  });
+  if (!id) {
+    return undefined;
+  }
+  const modelTitle = readProviderModelsTitle(id);
+  const modelsTitle = modelTitle && available?.openModelsAvailable?.() ? modelTitle : undefined;
+  const inlineTitle = readTypedProviderInlineTitle(id);
+  if (inlineTitle) {
+    return { kind: "text", title: inlineTitle } as const;
+  }
+  switch (id) {
+    case "free_tier_client_restricted":
+      return modelsTitle || available?.chooseModelAvailable
+        ? ({ kind: "card", id, modelsTitle } as const)
+        : ({ kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const);
+    case "auth":
+    case "auth_permanent":
+    case "rate_limit":
+    case "billing": {
+      const provider = readStringValue(facts?.provider) ?? "unknown";
+      if (provider) {
+        return { kind: "provider", id, modelsTitle, provider, facts } as const;
+      }
+      return id === "billing"
+        ? ({ kind: "card", id, modelsTitle: undefined } as const)
+        : ({ kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const);
+    }
+    default:
+      return { kind: "card", id, modelsTitle } as const;
+  }
 }
 
 /** Existing chat.errorDetail and recorded cause/observation carry these same facts. */

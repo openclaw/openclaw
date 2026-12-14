@@ -17,11 +17,7 @@ import {
 } from "./chat-failure-text.ts";
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
 
-export { readModelProviderSettingsLink } from "../../model-providers/settings-link.ts";
-export {
-  createChatPaneRunRecoveryActions,
-  readRunFailureNewSessionAction,
-} from "../chat-pane-run-recovery.ts";
+export { bindChatPaneRunRecovery } from "../chat-pane-run-recovery.ts";
 
 export function ChatFailedReply(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
@@ -59,14 +55,14 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       ? { resetAt: deadline, time: retryTime(), title: retryDate(), cancel: timer.cancel }
       : undefined;
   };
-  const modelsLink = createMemo(() => {
+  const modelsAction = createMemo(() => {
     const { runId, cause } = failure();
-    return cause && activeRecovery()?.runFailureModelsLink?.(runId, cause.provider);
+    return cause && activeRecovery()?.runFailureModelsAction?.(runId, cause.provider);
   });
   const resolvedPresentation = createMemo(() =>
     readChatFailurePresentation(failure(), props.modelCatalog, {
       startNewSession: Boolean(activeRecovery()?.onStartNewSession),
-      openModels: () => Boolean(modelsLink()),
+      openModels: () => Boolean(modelsAction()),
       chooseModel: Boolean(activeRecovery()?.onChooseRunFailureModel),
     }),
   );
@@ -136,9 +132,11 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     if (chatAction && chatAction !== "open_models") {
       add(chatAction);
     }
-    const link = requested.includes("open_models") ? modelsLink() : undefined;
-    if (link) {
-      admitted.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
+    if (requested.includes("open_models") && modelsAction()) {
+      admitted.push({
+        id: "open_models",
+        run: () => modelsAction()?.(),
+      });
     }
     if (deadline !== undefined && resetRetry) {
       const timer = recovery.retryTimer;

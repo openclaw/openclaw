@@ -1337,7 +1337,6 @@
   "src/media/parse-output.ts",
   "src/sessions/classify-session-kind.ts",
   "src/shared/assistant-display-content.ts",
-  "src/shared/assistant-error-format.ts",
   "src/shared/automation-creation.ts",
   "src/shared/automation-saved-definition.ts",
   "src/shared/clawhub-recommendations.ts",

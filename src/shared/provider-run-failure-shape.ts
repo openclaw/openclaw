@@ -1,7 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { formatProviderCyberPolicyText } from "./assistant-error-format.js";
-
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
 const OVERRIDE_CODES = [
   API_KEY_EXPIRED_ERROR_CODE,
@@ -63,46 +59,10 @@ export type ProviderRunFailureCapabilities = {
   chooseModelAvailable?: boolean;
 };
 
-export function readProviderRunFailureShape(
-  observation: unknown,
-  available?: ProviderRunFailureCapabilities,
-) {
-  const facts = asOptionalRecord(observation);
-  const code = facts?.providerErrorCode ?? facts?.code;
-  const policy = formatProviderCyberPolicyText(code);
-  if (policy) {
-    return { kind: "text", title: policy } as const;
-  }
-  const id = readRequestFailureId({
-    reason: facts?.failoverReason,
-    status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
-    code,
-  });
-  if (!id) {
-    return undefined;
-  }
-  const modelTitle = MODELS_TITLES[id];
-  const modelsTitle = modelTitle && available?.openModelsAvailable?.() ? modelTitle : undefined;
-  switch (id) {
-    case "tls_certificate":
-      return { kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const;
-    case "free_tier_client_restricted":
-      return modelsTitle || available?.chooseModelAvailable
-        ? ({ kind: "card", id, modelsTitle } as const)
-        : ({ kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const);
-    case "auth":
-    case "auth_permanent":
-    case "rate_limit":
-    case "billing": {
-      const provider = readStringValue(facts?.provider) ?? "unknown";
-      if (provider) {
-        return { kind: "provider", id, modelsTitle, provider, facts } as const;
-      }
-      return id === "billing"
-        ? ({ kind: "card", id, modelsTitle: undefined } as const)
-        : ({ kind: "text", title: INLINE_PROVIDER_FAILURE_TITLES[id] } as const);
-    }
-    default:
-      return { kind: "card", id, modelsTitle } as const;
-  }
+export function readProviderModelsTitle(id: RequestFailureId) {
+  return MODELS_TITLES[id];
+}
+
+export function readTypedProviderInlineTitle(id: RequestFailureId) {
+  return id === "tls_certificate" ? INLINE_PROVIDER_FAILURE_TITLES[id] : undefined;
 }

@@ -41,7 +41,7 @@ export type ChatNoticeProps = {
       | "onChooseRunFailureModel"
       | "providerFailureContinue"
       | "onStartNewSession"
-      | "runFailureModelsLink"
+      | "runFailureModelsAction"
       | "onRefreshRunFailure"
       | "onDismissPendingInput"
     >;

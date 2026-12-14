@@ -1,4 +1,8 @@
-import { readProviderRunFailureShape } from "../../../../../src/shared/provider-run-failure-shape.js";
+import {
+  readProviderModelsTitle,
+  readRequestFailureId,
+  readTypedProviderInlineTitle,
+} from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   type RunFailureNotice,
@@ -18,8 +22,6 @@ export function requestedFailureRecoveries(presentation: RunFailurePresentation 
   return presentation ? (presentation.recoveries ?? []) : (["retry"] as const);
 }
 
-const possibleRecovery = { openModelsAvailable: () => true, chooseModelAvailable: true };
-
 export function readRetiredChatFailureTitle(failure: RunFailureNotice, repeatCount?: number) {
   if (usesProviderModelRecovery(failure) || failure.cause?.rateLimitResetAt !== undefined) {
     return undefined;
@@ -30,19 +32,20 @@ export function readRetiredChatFailureTitle(failure: RunFailureNotice, repeatCou
       return undefined;
     }
   } else if (cause) {
-    const shape = readProviderRunFailureShape(cause, possibleRecovery);
-    if (!summaryAsTitle && shape) {
-      return shape.kind === "text" ? shape.title : undefined;
-    }
-    if (
-      shape &&
-      shape.kind !== "text" &&
-      shape.modelsTitle &&
-      presentation?.title &&
-      !presentation.description &&
-      presentation.title !== shape.modelsTitle
-    ) {
-      return undefined;
+    const id = readRequestFailureId({ reason: cause.failoverReason, code: cause.code });
+    if (id) {
+      if (!summaryAsTitle) {
+        return readTypedProviderInlineTitle(id);
+      }
+      const modelsTitle = readProviderModelsTitle(id);
+      if (
+        modelsTitle &&
+        presentation?.title &&
+        !presentation.description &&
+        presentation.title !== modelsTitle
+      ) {
+        return undefined;
+      }
     }
   }
   return !presentation?.description &&

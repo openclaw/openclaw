@@ -116,7 +116,7 @@ export function transcriptContextDependencies(
     | "onChooseRunFailureModel"
     | "providerFailureContinue"
     | "onStartNewSession"
-    | "runFailureModelsLink"
+    | "runFailureModelsAction"
     | "onRefreshRunFailure"
     | "failureActionsRunId"
     | "isFailureRetired"
@@ -139,7 +139,7 @@ export function transcriptContextDependencies(
       item.runError ? props.onChooseRunFailureModel : undefined,
       item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
-      item.runError ? props.runFailureModelsLink : undefined,
+      item.runError ? props.runFailureModelsAction : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
       props.failureActionsRunId,
       item.runError && props.isFailureRetired?.(item.runError.runId),

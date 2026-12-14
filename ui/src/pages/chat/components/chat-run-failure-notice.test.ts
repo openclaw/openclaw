@@ -333,7 +333,7 @@ it("keeps the provider's declared billing label and independent Models access", 
     runError: { ...base.runError, cause: { provider: "acme", failoverReason: "billing" } },
   };
   const open = vi.fn();
-  const modelsLink = vi.fn(() => ({ href: "/settings/model-providers", open }));
+  const modelsAction = vi.fn(() => open);
   const onChooseRunFailureModel = vi.fn();
   const onRetryRun = vi.fn();
   const modelCatalog = [
@@ -357,18 +357,18 @@ it("keeps the provider's declared billing label and independent Models access", 
   expect(continueOnAlternateProvider).toHaveBeenCalledExactlyOnceWith();
   drawNotice(
     item,
-    { ...recovery, runFailureModelsLink: modelsLink, onChooseRunFailureModel },
+    { ...recovery, runFailureModelsAction: modelsAction, onChooseRunFailureModel },
     modelCatalog,
   );
   expect(part("actions")?.textContent).toBe("Choose another modelOpen Models");
   part("action")?.click();
   expect(onChooseRunFailureModel).toHaveBeenCalledExactlyOnceWith("run-a");
-  query("a.chat-run-failure__action")?.click();
+  container.querySelectorAll<HTMLButtonElement>("button.chat-run-failure__action")[1]?.click();
   expect(open).toHaveBeenCalledExactlyOnceWith();
   expect(onRetryRun).not.toHaveBeenCalled();
 });
 
-it("links a recoverable sign-in failure to the exact Models row only when usable", () => {
+it("offers the Models command for a recoverable sign-in only when usable", () => {
   const base = failure("Sign-in error");
   const item = {
     ...base,
@@ -380,17 +380,17 @@ it("links a recoverable sign-in failure to the exact Models row only when usable
   };
   const recovery = { failureActionsRunId: "run-a" };
   const open = vi.fn();
-  const href = "/control/settings/model-providers#providers.acme";
-  const resolveLink = vi.fn(() => ({ href, open }));
+  const resolveAction = vi.fn(() => open);
   drawNotice(item, recovery);
   expect(part("action")).toBeNull();
   expect(query(".chat-run-failure--card")).toBeNull();
-  drawNotice(item, { ...recovery, runFailureModelsLink: resolveLink });
+  drawNotice(item, { ...recovery, runFailureModelsAction: resolveAction });
   expect(part("title")?.textContent).toBe("Sign-in failed");
   expect(part("description")?.textContent).toBe("OpenClaw couldn’t sign in to the model provider.");
-  expect(query("a.chat-run-failure__action")?.getAttribute("href")).toBe(href);
+  expect(query("a[href]")).toBeNull();
+  expect(part("action")?.matches("button[type=button]")).toBe(true);
   expect(part("action")?.matches(".btn.primary")).toBe(true);
-  expect(resolveLink).toHaveBeenCalledWith("run-a", "acme");
+  expect(resolveAction).toHaveBeenCalledWith("run-a", "acme");
   part("action")?.click();
   expect(open).toHaveBeenCalledExactlyOnceWith();
   drawNotice(
@@ -398,7 +398,7 @@ it("links a recoverable sign-in failure to the exact Models row only when usable
       ...item,
       runError: { ...item.runError, cause: { provider: "acme", failoverReason: "auth_permanent" } },
     },
-    { ...recovery, runFailureModelsLink: resolveLink },
+    { ...recovery, runFailureModelsAction: resolveAction },
   );
   expect(part("title")?.textContent).toBe("Account rejected");
   expect(part("action")?.textContent).toBe("Open Models");
@@ -414,9 +414,9 @@ it("does not turn expired-key provenance into an account edit or resend", () => 
     },
   };
   const open = vi.fn();
-  const resolver = vi.fn(() => ({ href: "/settings/model-providers#providers.acme", open }));
+  const resolver = vi.fn(() => open);
   const onRetryRun = vi.fn();
-  drawNotice(item, { failureActionsRunId: "run-a", runFailureModelsLink: resolver, onRetryRun });
+  drawNotice(item, { failureActionsRunId: "run-a", runFailureModelsAction: resolver, onRetryRun });
   expect(part("title")?.textContent).toBe("API key expired");
   expect(part("description")?.textContent).toBe(
     "Create a new key with your model provider and replace the one OpenClaw uses.",
@@ -482,7 +482,7 @@ it.each<{
   { cause: undefined, action: { onRetryRun: vi.fn() } },
   {
     cause: { provider: "acme", failoverReason: "auth" },
-    action: { runFailureModelsLink: () => ({ href: "/settings/model-providers", open: vi.fn() }) },
+    action: { runFailureModelsAction: () => vi.fn() },
   },
   {
     cause: { provider: "acme", code: "free_tier_client_restricted" },

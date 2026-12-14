@@ -1,13 +1,74 @@
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import type { ModelProviderSettingsLink } from "../model-providers/settings-link.ts";
+import {
+  readModelProviderSettingsAction,
+  type ModelProviderSettingsAction,
+} from "../model-providers/settings-action.ts";
 import { newSessionSearch } from "../new-session/location.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { canCreateChatSession, resolveChatAgentId } from "./chat-state-route.ts";
+import {
+  canCreateChatSession,
+  resolveChatAgentId,
+  selectedChatSessionRow,
+} from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
+
+export function bindChatPaneRunRecovery(
+  state: ChatPageHost,
+  context: Pick<
+    ApplicationContext,
+    "gateway" | "navigate" | "placementStartup" | "settingsAgentSelection"
+  >,
+  options: Omit<
+    Parameters<typeof createChatPaneRunRecoveryActions>[1],
+    "canContinue" | "onStartNewSession" | "runFailureModelsAction" | "onRefreshRunFailure"
+  > & {
+    isArchived: () => boolean;
+    modelSettingsAgentId?: string;
+    refreshHistory?: () => void;
+  },
+  createSession: ((summary: string) => Promise<boolean>) | undefined,
+) {
+  const { modelSettingsAgentId, refreshHistory } = options;
+  return createChatPaneRunRecoveryActions(state, {
+    ...options,
+    canContinue: () => {
+      const row = selectedChatSessionRow(state);
+      return (
+        !options.isArchived() &&
+        row?.sharingRole !== "viewer" &&
+        !row?.sendDisabledReason &&
+        !row?.providerReview &&
+        context.placementStartup.get(state.sessionKey) === null &&
+        readSessionMethodAccess(context.gateway.snapshot, {
+          method: "chat.send",
+          requiredScope: "operator.write",
+          sessionScope: true,
+          session: row,
+        }).allowed
+      );
+    },
+    runFailureModelsAction: modelSettingsAgentId
+      ? (provider) =>
+          readModelProviderSettingsAction(
+            context,
+            modelSettingsAgentId,
+            provider,
+            state.modelAuthStatusResult,
+          )
+      : undefined,
+    onStartNewSession:
+      createSession && readRunFailureNewSessionAction(state, context, createSession),
+    onRefreshRunFailure:
+      state.connected && hasOperatorSelfReadAccess(context.gateway.snapshot.hello?.auth ?? null)
+        ? refreshHistory
+        : undefined,
+  });
+}
 
 export function readRunFailureNewSessionAction(
   state: ChatPageHost,
@@ -52,7 +113,7 @@ export function createChatPaneRunRecoveryActions(
     readConfirmedModel?: () => Pick<GatewaySessionRow, "modelProvider" | "model"> | undefined;
     openFailureModelPicker?: () => void;
     onStartNewSession?: (harnessUpdateSummary?: string) => void;
-    runFailureModelsLink?: (provider: string) => ModelProviderSettingsLink | undefined;
+    runFailureModelsAction?: (provider: string) => ModelProviderSettingsAction | undefined;
     onRefreshRunFailure?: () => void;
   },
 ): Pick<
@@ -61,7 +122,7 @@ export function createChatPaneRunRecoveryActions(
   | "providerFailureContinue"
   | "onChooseRunFailureModel"
   | "onStartNewSession"
-  | "runFailureModelsLink"
+  | "runFailureModelsAction"
   | "onRefreshRunFailure"
 > {
   const sessionKey = state.sessionKey;
@@ -149,19 +210,16 @@ export function createChatPaneRunRecoveryActions(
             }
           }
         : undefined,
-    runFailureModelsLink: options.runFailureModelsLink
+    runFailureModelsAction: options.runFailureModelsAction
       ? (runId, provider) => {
-          const link = ownsFailure(runId) && options.runFailureModelsLink?.(provider);
-          return link
-            ? {
-                href: link.href,
-                open: () => {
-                  if (canAct(runId)) {
-                    options.runFailureModelsLink?.(provider)?.open();
-                  }
-                },
-              }
-            : undefined;
+          if (!ownsFailure(runId) || !options.runFailureModelsAction?.(provider)) {
+            return undefined;
+          }
+          return () => {
+            if (canAct(runId)) {
+              options.runFailureModelsAction?.(provider)?.();
+            }
+          };
         }
       : undefined,
     onRefreshRunFailure: options.onRefreshRunFailure

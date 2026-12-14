@@ -552,25 +552,25 @@ describe("failed run recovery actions", () => {
       canRetry: false,
       isCurrent: () => true,
       latestFailedRunId: () => latestFailedRunId,
-      runFailureModelsLink: (provider) => ({ href: "#providers." + provider, open: openModels }),
+      runFailureModelsAction: (provider) => (provider === "acme" ? openModels : undefined),
       onRefreshRunFailure: refresh,
       onStartNewSession: start,
     });
-    const modelsLink = actions.runFailureModelsLink?.("run-a", "acme");
-    expect(modelsLink?.href).toBe("#providers.acme");
+    const modelsAction = actions.runFailureModelsAction?.("run-a", "acme");
+    expect(modelsAction).toBeTypeOf("function");
     const invoke = () => {
-      modelsLink?.open();
+      modelsAction?.();
       actions.onRefreshRunFailure?.("run-a");
       actions.onStartNewSession?.("run-a");
     };
     expect(actions.onRetryRun).toBeUndefined();
     invoke();
     state.chatSending = true;
-    expect(actions.runFailureModelsLink?.("run-a", "acme")?.href).toBe("#providers.acme");
+    expect(actions.runFailureModelsAction?.("run-a", "acme")).toBeTypeOf("function");
     invoke();
     state.chatSending = false;
     state.chatRunId = "active-run";
-    expect(actions.runFailureModelsLink?.("run-a", "acme")).toBeUndefined();
+    expect(actions.runFailureModelsAction?.("run-a", "acme")).toBeUndefined();
     invoke();
     state.chatRunId = null;
     latestFailedRunId = "run-b";
@@ -630,7 +630,7 @@ describe("failed run recovery actions", () => {
     ).toMatchObject({
       onRetryRun: undefined,
       onStartNewSession: undefined,
-      runFailureModelsLink: undefined,
+      runFailureModelsAction: undefined,
       onRefreshRunFailure: undefined,
     });
   });

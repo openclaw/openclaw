@@ -20,7 +20,6 @@ export type ChatRunFailureAction = (
   | { id: "schedule_retry"; label: string; title: string }
 ) & {
   run: () => void;
-  href?: string;
 };
 
 export function ChatRunFailureNotice(props: {
@@ -82,53 +81,35 @@ export function ChatRunFailureNotice(props: {
                 }
               >
                 <For each={props.actions}>
-                  {(action, index) =>
-                    action.id === "open_models" ? (
-                      <a
-                        class={[
-                          "btn btn--sm chat-run-failure__action",
-                          {
-                            primary: index() === props.actions.length - 1,
-                          },
-                        ]}
-                        href={action.href}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          action.run();
-                        }}
-                      >
-                        {t(RECOVERY_LABELS.open_models)}
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        title={action.id === "schedule_retry" ? action.title : undefined}
-                        class={[
-                          "btn btn--sm chat-run-failure__action",
-                          {
-                            "chat-run-failure__retry":
-                              action.id === "retry" || action.id === "continue",
-                            primary: index() === props.actions.length - 1,
-                          },
-                        ]}
-                        onClick={(event) => {
-                          if (
-                            (action.id === "retry" ||
-                              action.id === "continue" ||
-                              action.id === "schedule_retry") &&
-                            event.currentTarget.ownerDocument.activeElement === event.currentTarget
-                          ) {
-                            props.onFocusComposer?.();
-                          }
-                          action.run();
-                        }}
-                      >
-                        {action.id === "schedule_retry"
-                          ? action.label
-                          : t(RECOVERY_LABELS[action.id])}
-                      </button>
-                    )
-                  }
+                  {(action, index) => (
+                    <button
+                      type="button"
+                      title={action.id === "schedule_retry" ? action.title : undefined}
+                      class={[
+                        "btn btn--sm chat-run-failure__action",
+                        {
+                          "chat-run-failure__retry":
+                            action.id === "retry" || action.id === "continue",
+                          primary: index() === props.actions.length - 1,
+                        },
+                      ]}
+                      onClick={(event) => {
+                        if (
+                          (action.id === "retry" ||
+                            action.id === "continue" ||
+                            action.id === "schedule_retry") &&
+                          event.currentTarget.ownerDocument.activeElement === event.currentTarget
+                        ) {
+                          props.onFocusComposer?.();
+                        }
+                        action.run();
+                      }}
+                    >
+                      {action.id === "schedule_retry"
+                        ? action.label
+                        : t(RECOVERY_LABELS[action.id])}
+                    </button>
+                  )}
                 </For>
               </Show>
             </div>

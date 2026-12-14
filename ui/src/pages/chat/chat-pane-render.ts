@@ -4,7 +4,6 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import {
   canSuggestInSession,
   hasOperatorAdminAccess,
-  hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
 import { patchSettings } from "../../app/settings.ts";
@@ -20,7 +19,6 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
   resolveUiConversationIdentity,
@@ -634,23 +632,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           nativeConversation && available && !modelSetupRequired
             ? composerControls?.openFailureModelPicker
             : undefined,
-        canContinue: () => {
-          const row = selectedChatSessionRow(state);
-          const snapshot = this.context.gateway.snapshot;
-          return (
-            !this.isCurrentSessionArchived(state) &&
-            row?.sharingRole !== "viewer" &&
-            !row?.sendDisabledReason &&
-            !row?.providerReview &&
-            this.context.placementStartup.get(state.sessionKey) === null &&
-            readSessionMethodAccess(snapshot, {
-              method: "chat.send",
-              requiredScope: "operator.write",
-              sessionScope: true,
-              session: row,
-            }).allowed
-          );
-        },
+        isArchived: () => this.isCurrentSessionArchived(state),
         readConfirmedModel: () =>
           state.chatModelSwitchPromises[state.sessionKey] || this.cachedSessionStatePending()
             ? undefined
@@ -662,12 +644,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           selectedAgent.kind !== "system"
             ? currentAgentId
             : undefined,
-        onRefreshRunFailure:
-          !catalogKey &&
-          state.connected &&
-          hasOperatorSelfReadAccess(gatewaySnapshot.hello?.auth ?? null)
-            ? () => void this.refreshHistory()
-            : undefined,
+        refreshHistory: catalogKey ? undefined : () => void this.refreshHistory(),
       }),
       onUseSystemDefaultMicrophone:
         state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault ?? undefined,

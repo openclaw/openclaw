@@ -31,7 +31,7 @@ import type {
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import type { ModelProviderSettingsLink } from "../../model-providers/settings-link.ts";
+import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
@@ -193,10 +193,10 @@ export type ChatThreadProps = Omit<
     onChooseRunFailureModel?: (runId: string) => void;
     providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
     onStartNewSession?: (runId: string, harnessUpdateSummary?: string) => void;
-    runFailureModelsLink?: (
+    runFailureModelsAction?: (
       runId: string,
       provider: string,
-    ) => ModelProviderSettingsLink | undefined;
+    ) => ModelProviderSettingsAction | undefined;
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
     isFailureRetired?: (runId: string) => boolean;

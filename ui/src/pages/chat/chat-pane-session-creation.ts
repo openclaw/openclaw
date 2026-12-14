@@ -26,7 +26,7 @@ import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneRetainedPresentation } from "./chat-pane-retained-presentation.ts";
-import type { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import type { bindChatPaneRunRecovery } from "./chat-pane-run-recovery.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   canCreateChatSession,
@@ -224,10 +224,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
   /** General recovery opens a fresh composer; harness updates keep their existing creation path. */
   protected runRecoveryActions(
     state: ChatPageHost,
-    options: Omit<
-      Parameters<typeof createChatPaneRunRecoveryActions>[1],
-      "onStartNewSession" | "runFailureModelsLink"
-    > & { modelSettingsAgentId?: string },
+    options: Parameters<typeof bindChatPaneRunRecovery>[2],
   ) {
     const dismiss = {
       onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
@@ -236,27 +233,18 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     if (!recovery) {
       return dismiss;
     }
-    const { modelSettingsAgentId } = options;
     return {
       ...dismiss,
-      ...recovery.createChatPaneRunRecoveryActions(state, {
-        ...options,
-        runFailureModelsLink: modelSettingsAgentId
-          ? (provider) =>
-              recovery.readModelProviderSettingsLink(
-                this.context,
-                modelSettingsAgentId,
-                provider,
-                state.modelAuthStatusResult,
-              )
-          : undefined,
-        onStartNewSession:
-          options.canSend &&
+      ...recovery.bindChatPaneRunRecovery(
+        state,
+        this.context,
+        options,
+        options.canSend &&
           !this.sessionCreation.creatingIncognito &&
           !this.sessionCreation.creatingHarnessUpdate
-            ? recovery.readRunFailureNewSessionAction(state, this.context, this.createSession)
-            : undefined,
-      }),
+          ? this.createSession
+          : undefined,
+      ),
     };
   }
 

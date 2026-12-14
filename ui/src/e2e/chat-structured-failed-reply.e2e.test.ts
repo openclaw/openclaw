@@ -8,10 +8,10 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { loginOption } from "../test-helpers/model-providers.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Structured failed replies" });
-const sessionKey = "agent:main:main";
 const runId = "failed-run";
 const partial = "I found three items worth reviewing.";
 const fixtures = {
@@ -50,6 +50,7 @@ suite.define(() => {
     await suite.withPage(
       { locale: "en-US", colorScheme: "dark", viewport: { width, height: 900 } },
       async ({ page }) => {
+        const sessionKey = kind === "card" ? "agent:writer:main" : "agent:main:main";
         const notice = fixtures[kind];
         const summary =
           kind === "savedLogin"
@@ -93,6 +94,7 @@ suite.define(() => {
             : {}),
           agentModel: "openai/gpt-4.1",
           methodResponses: {
+            "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "agent"),
             "models.authStatus": {
               ts: 1,
               providers: [
@@ -156,10 +158,12 @@ suite.define(() => {
             expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
               fixtures.card.description,
             );
-            const action = row.getByRole("link", { name: "Open Models", exact: true });
-            expect(await action.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
-            expect(await row.getByRole("link").count()).toBe(1);
-            expect(await row.getByRole("button").count()).toBe(0);
+            const action = row.getByRole("button", { name: "Open Models", exact: true });
+            expect(
+              await action.evaluate((node) => node.matches("button[type=button].btn.primary")),
+            ).toBe(true);
+            expect(await row.locator("a[href]").count()).toBe(0);
+            expect(await row.getByRole("button").count()).toBe(1);
           } else if (kind === "fallback") {
             const retry = row.getByRole("button", { name: "Try again", exact: true });
             expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
@@ -199,17 +203,32 @@ suite.define(() => {
             frame.png,
           );
         }
-        if (!before && kind === "card" && width === 1280) {
-          const link = row.getByRole("link", { name: "Open Models", exact: true });
-          expect(await link.getAttribute("href")).toBe(
-            "/settings/model-providers#providers.openai",
-          );
-          await link.click();
+        if (!before && kind === "card") {
+          const action = row.getByRole("button", { name: "Open Models", exact: true });
+          await action.focus();
+          await action.press(width === 1280 ? "Enter" : "Space");
+          await page.getByText("Accounts for Writer", { exact: false }).first().waitFor();
           const provider = page.locator('[id="providers.openai"]');
           await provider.and(page.locator("[data-settings-arrival]")).waitFor();
           expect(await provider.evaluate((element) => element === document.activeElement)).toBe(
             true,
           );
+          const reads = await gateway.getRequests("models.authStatus");
+          expect(reads.at(-1)?.params).toMatchObject({ agentId: "writer" });
+          if (proofDir) {
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              page.locator(".shell"),
+              [provider],
+              {
+                animations: "disabled",
+              },
+            );
+            await writeFile(
+              path.join(proofDir, (stage ?? "after") + "-destination-" + width + ".png"),
+              frame.png,
+            );
+          }
           for (const method of [
             "models.authLogin",
             "models.authSetApiKey",
@@ -252,7 +271,11 @@ suite.define(() => {
               },
             ],
           });
-          await page.reload();
+          if (kind === "card") {
+            await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          } else {
+            await page.reload();
+          }
           await page.getByText(newer, { exact: true }).waitFor();
           await assistant.waitFor();
           if (kind === "inline") {

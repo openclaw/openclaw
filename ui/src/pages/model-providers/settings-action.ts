@@ -1,19 +1,18 @@
 import type { ControlUiSettingId } from "../../../../src/shared/control-ui-settings/index.ts";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 
-export type ModelProviderSettingsLink = { href: string; open: () => void };
+export type ModelProviderSettingsAction = () => void;
 
 /** Open Models, focusing a verified provider row without starting sign-in. */
-export function readModelProviderSettingsLink(
-  context: Pick<ApplicationContext, "basePath" | "navigate" | "settingsAgentSelection" | "gateway">,
+export function readModelProviderSettingsAction(
+  context: Pick<ApplicationContext, "navigate" | "settingsAgentSelection" | "gateway">,
   agentId: string,
   provider: string,
   authStatus: ModelAuthStatusResult | null | undefined,
-): ModelProviderSettingsLink | undefined {
+): ModelProviderSettingsAction | undefined {
   if (!canCallGatewayMethod(context.gateway.snapshot, "models.authStatus", "operator.read")) {
     return undefined;
   }
@@ -42,11 +41,8 @@ export function readModelProviderSettingsLink(
     !hash && providerRow && providerRow.status !== "missing"
       ? "?provider=" + encodeURIComponent(cardId)
       : undefined;
-  return {
-    href: pathForRoute("model-providers", context.basePath) + (search ?? "") + (hash ?? ""),
-    open: () => {
-      context.settingsAgentSelection.set(agentId);
-      context.navigate("model-providers", hash ? { hash } : search ? { search } : undefined);
-    },
+  return () => {
+    context.settingsAgentSelection.set(agentId);
+    context.navigate("model-providers", hash ? { hash } : search ? { search } : undefined);
   };
 }
