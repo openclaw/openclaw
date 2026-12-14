@@ -24,16 +24,89 @@ import {
 import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
 
 const observedCiRuns = new Map();
+const ciObservationsEnv = "OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS";
+let observedCiHead;
+let forwardedCiObservations;
+
+function hasCiRunIdentity(run) {
+  return (
+    Number.isSafeInteger(run?.id) &&
+    run.id > 0 &&
+    Number.isSafeInteger(run.run_number) &&
+    run.run_number > 0 &&
+    Number.isSafeInteger(run.run_attempt) &&
+    run.run_attempt > 0
+  );
+}
+
+function loadCiObservations(headSha) {
+  if (observedCiHead !== undefined) {
+    if (observedCiHead !== headSha) {
+      throw new GitHubCiEvidenceError("The CI observation head changed during security review.");
+    }
+    return;
+  }
+  const serialized = process.env[ciObservationsEnv];
+  if (serialized !== undefined) {
+    let state;
+    try {
+      state = JSON.parse(serialized);
+    } catch (error) {
+      throw new GitHubCiEvidenceError("Invalid CI observation handoff.", { cause: error });
+    }
+    if (
+      !state ||
+      typeof state !== "object" ||
+      Object.keys(state).length !== 2 ||
+      typeof state.head !== "string" ||
+      !/^[a-f0-9]{40}$/u.test(state.head) ||
+      !Array.isArray(state.runs) ||
+      state.runs.some(
+        (entry) =>
+          !hasCiRunIdentity(entry) ||
+          Object.keys(entry).length !== 4 ||
+          typeof entry.skipped !== "boolean",
+      ) ||
+      new Set(state.runs.map((entry) => entry.id)).size !== state.runs.length ||
+      new Set(state.runs.map((entry) => entry.run_number)).size !== state.runs.length
+    ) {
+      throw new GitHubCiEvidenceError("Invalid CI observation handoff.");
+    }
+    if (state.head === headSha) {
+      for (const entry of state.runs) {
+        observedCiRuns.set(entry.id, entry);
+      }
+      forwardedCiObservations = serialized;
+    }
+  }
+  observedCiHead = headSha;
+}
+
+async function forwardCiObservations() {
+  if (
+    process.env.OPENCLAW_SECURITY_REVIEW_MODE !== "prepare" ||
+    !process.env.GITHUB_ENV ||
+    observedCiRuns.size === 0
+  ) {
+    return;
+  }
+  const serialized = JSON.stringify({
+    head: observedCiHead,
+    runs: Array.from(observedCiRuns.values()),
+  });
+  if (serialized === forwardedCiObservations) {
+    return;
+  }
+  try {
+    await appendFile(process.env.GITHUB_ENV, `${ciObservationsEnv}=${serialized}\n`);
+  } catch (error) {
+    throw new GitHubCiEvidenceError("The CI observation handoff is unavailable.", { cause: error });
+  }
+  forwardedCiObservations = serialized;
+}
 
 function ciRunState(run) {
-  if (
-    !Number.isSafeInteger(run.id) ||
-    run.id <= 0 ||
-    !Number.isSafeInteger(run.run_number) ||
-    run.run_number <= 0 ||
-    !Number.isSafeInteger(run.run_attempt) ||
-    run.run_attempt <= 0
-  ) {
+  if (!hasCiRunIdentity(run)) {
     throw new Error("CI returned an invalid run identity.");
   }
   switch (run.status) {
@@ -69,9 +142,9 @@ function isSkippedPrRun(run) {
   return run.event === "pull_request" && run.status === "completed" && run.conclusion === "skipped";
 }
 
-function observeCiRun(run) {
+async function observeCiRun(run) {
   const previous = run && observedCiRuns.get(run.id);
-  const active = [...observedCiRuns.values()].filter((observed) => !isSkippedPrRun(observed));
+  const active = Array.from(observedCiRuns.values()).filter((observed) => !observed.skipped);
   if (
     (!run && active.length > 0) ||
     (previous &&
@@ -83,8 +156,14 @@ function observeCiRun(run) {
     throw new GitHubCiEvidenceError("CI returned an older or inconsistent run observation.");
   }
   if (run) {
-    observedCiRuns.set(run.id, run);
+    observedCiRuns.set(run.id, {
+      id: run.id,
+      run_number: run.run_number,
+      run_attempt: run.run_attempt,
+      skipped: isSkippedPrRun(run),
+    });
   }
+  await forwardCiObservations();
 }
 
 async function readCiRun(api, root, id) {
@@ -137,7 +216,7 @@ async function ciGatePassedFromChecks(api, root, run) {
       throw new Error("CI returned an unrelated gate job.");
     }
     if (job.run_attempt > run.run_attempt) {
-      observeCiRun({
+      await observeCiRun({
         id: job.run_id,
         run_number: run.run_number,
         run_attempt: job.run_attempt,
@@ -159,6 +238,8 @@ async function ciGatePassedFromChecks(api, root, run) {
 
 async function ciState(review) {
   const { api, owner, repo, pullRequest } = review;
+  loadCiObservations(pullRequest.head.sha);
+  await forwardCiObservations();
   const completedRunId = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ID || 0);
   const completedRunNumber = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER || 0);
   const completedAttempt = Number(process.env.OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT || 0);
@@ -229,12 +310,12 @@ async function ciState(review) {
       candidate.status !== "completed" &&
       (!observed || candidate.run_attempt > observed.run_attempt)
     ) {
-      observeCiRun(candidate);
+      await observeCiRun(candidate);
     }
     const current = await readCiRun(api, root, candidate.id);
     ciRunState(current);
     assertCiRunIdentity(current, candidate);
-    observeCiRun(current);
+    await observeCiRun(current);
     if (!isSkippedPrRun(current)) {
       run = current;
       break;
@@ -248,7 +329,7 @@ async function ciState(review) {
     run = current;
   }
   assertCompletedRunObserved(run);
-  observeCiRun(run);
+  await observeCiRun(run);
   if (!run || run.status !== "completed") {
     return "pending";
   }
@@ -272,7 +353,28 @@ async function ciState(review) {
           page = 2 * page - 2;
           continue;
         }
-        if (!Array.isArray(result.jobs) || !Number.isSafeInteger(result.total_count)) {
+        if (!Array.isArray(result.jobs)) {
+          throw new Error("CI returned an invalid job list.");
+        }
+        let newerAttempt = run.run_attempt;
+        for (const job of result.jobs) {
+          if (
+            job?.run_id === run.id &&
+            job.head_sha === run.head_sha &&
+            Number.isSafeInteger(job.run_attempt) &&
+            job.run_attempt > newerAttempt
+          ) {
+            newerAttempt = job.run_attempt;
+          }
+        }
+        if (newerAttempt > observedCiRuns.get(run.id).run_attempt) {
+          await observeCiRun({
+            id: run.id,
+            run_number: run.run_number,
+            run_attempt: newerAttempt,
+          });
+        }
+        if (!Number.isSafeInteger(result.total_count)) {
           throw new Error("CI returned an invalid job list.");
         }
         jobs.push(...result.jobs);
@@ -309,7 +411,7 @@ async function ciState(review) {
         const currentState = ciRunState(current);
         assertCiRunIdentity(current, run);
         assertCompletedRunObserved(current);
-        observeCiRun(current);
+        await observeCiRun(current);
         if (currentState === "pending") {
           return "pending";
         }
@@ -337,7 +439,7 @@ async function ciState(review) {
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, run);
     assertCompletedRunObserved(current);
-    observeCiRun(current);
+    await observeCiRun(current);
     if (currentState === "pending") {
       return "pending";
     }

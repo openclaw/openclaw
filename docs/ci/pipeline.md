@@ -829,7 +829,10 @@ checks named `openclaw/ci-gate` in its check suite and reading their native Acti
 jobs. Exactly one job must belong to the selected attempt and have completed
 successfully. An incomplete list, an unreadable historical job, an unrelated job,
 or a same-named commit status cannot authorize success. The review rereads the
-CI run before publishing its result.
+CI run before publishing its result. Matching native job run IDs and heads establish
+attempt lower bounds as each primary page arrives, even when a later page cannot
+be read. These observations do not establish workflow completion and cannot
+authorize an older attempt after recovery.
 
 A newer completed attempt is re-evaluated once from fresh run metadata. Repeated
 changes, inconsistent identities, or unavailable exact-run/fallback evidence
@@ -858,9 +861,18 @@ preparation step analyzes dependencies and completes both guards in one process
 when no lockfile cleanup is needed. A cleanup candidate still passes through the
 existing App-token/autoscrub steps and a fresh final enforcement. Only a completed
 evaluation can skip the duplicate enforcement process; errors and ineligible PRs
-leave that step active. CI-completion, scheduled, and command reviews keep their
-separate enforcement step and publication admission. Recovery also runs within
-the detection step, so a recovered mismatch does not leave an earlier step red.
+leave that step active. Preparation forwards verified CI observations through one
+job-local `GITHUB_ENV` value, `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so final
+enforcement cannot forget a newer run or attempt after preparation fails. The
+same trusted checkout produces and consumes this current-head handoff: it contains
+only numeric run identities and attempt floors plus verified wholly skipped
+pull-request run facts, not API responses or approval authority. The entire value
+must validate before any observation is loaded; valid other-head observations are
+ignored, and malformed state keeps CI pending. Unchanged observations are not
+rewritten; failed handoff writes retain the in-process observations and retry
+within the existing recovery budget. CI-completion, scheduled, and command reviews
+keep their separate enforcement step and publication admission. Recovery also runs
+within the detection step, so a recovered mismatch does not leave an earlier step red.
 A persistent mismatch fails the review and reports the expected, returned, and
 current file counts.
 

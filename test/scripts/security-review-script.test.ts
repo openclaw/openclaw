@@ -113,6 +113,7 @@ function evaluate(
   mode = "enforce",
   deadline?: number,
   completedCi?: { id: number; number: number; attempt: number },
+  environment = "",
 ) {
   const root = tempDirs.make("security-review-");
   const logPath = path.join(root, "requests.jsonl");
@@ -160,6 +161,15 @@ function evaluate(
     {
       encoding: "utf8",
       env: {
+        ...Object.fromEntries(
+          environment
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => {
+              const separator = line.indexOf("=");
+              return [line.slice(0, separator), line.slice(separator + 1)];
+            }),
+        ),
         GITHUB_TOKEN: "fixture-token",
         GH_APP_TOKEN: "fixture-members-token",
         OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN: "fixture-autoscrub-token",
@@ -1503,7 +1513,7 @@ describe("combined security review entry point", () => {
   ])(
     "fails the pass with mismatched primary $field while retaining pending",
     ({ field, value }) => {
-      const job = { ...gate, [field]: value };
+      const job = { ...(field === "run_attempt" ? gate : secondGate), [field]: value };
       const result = evaluate({
         [jobsPath]: { total_count: 1, jobs: [job] },
         [checksPath]: checks,
@@ -1512,7 +1522,7 @@ describe("combined security review entry point", () => {
       expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
       expect(result.stderr).toContain("CI evidence recovery budget exhausted");
       expect(result.output).not.toContain("completed=true");
-      expect(requestsFor(result, jobsPath)).toHaveLength(4);
+      expect(requestsFor(result, jobsPath)).toHaveLength(field === "run_attempt" ? 1 : 4);
       expect(requestsFor(result, checksPath)).toHaveLength(0);
       expect(requestsFor(result, gatePath)).toHaveLength(0);
       if (field === "run_id") {
@@ -1641,13 +1651,29 @@ describe("combined security review entry point", () => {
     }
   });
 
-  it.each([false, true])(
-    "remembers newer native gate attempts across recovery, metadata settles=%s",
-    (ready) => {
+  it.each(
+    ["Checks", "primary", "partial primary"].flatMap((source) =>
+      [false, true].map((ready) => ({ source, ready })),
+    ),
+  )(
+    "remembers newer native job attempts across recovery, source=$source, metadata settles=$ready",
+    ({ source, ready }) => {
       const current = { ...run, run_attempt: 2 };
       const result = evaluate({
-        [jobsPath]: { responses: [{ httpError: 400 }, jobs] },
-        [checksPath]: { total_count: 2, check_runs: [check, secondCheck] },
+        [jobsPath]: {
+          responses:
+            source === "Checks"
+              ? [{ httpError: 400 }, jobs]
+              : source === "primary"
+                ? [{ total_count: 2, jobs: [secondGate, gate] }, jobs]
+                : [
+                    { total_count: 3, jobs: [{ ...secondGate, name: "build" }, gate] },
+                    { httpError: 400 },
+                    jobs,
+                  ],
+        },
+        [checksPath]:
+          source === "Checks" ? { total_count: 2, check_runs: [check, secondCheck] } : checks,
         [gatePath]: gate,
         [secondGatePath]: { ...secondGate, status: "in_progress", conclusion: null },
         [`GET ${actions}/runs/10`]: { responses: [run, run, ready ? current : run] },
@@ -1655,7 +1681,10 @@ describe("combined security review entry point", () => {
       });
       expectReview(result, ready ? "success" : "pending", ready ? 0 : 1);
       expect(result.combined).not.toContain("failure");
-      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, jobsPath)).toHaveLength(source === "partial primary" ? 2 : 1);
+      if (source !== "Checks") {
+        expect(requestsFor(result, checksPath)).toHaveLength(0);
+      }
       if (ready) {
         const verified = result.requests.findIndex(
           (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
@@ -1670,6 +1699,113 @@ describe("combined security review entry point", () => {
       }
     },
   );
+
+  it("hands failed preparation observations to enforcement without authorizing an older attempt", () => {
+    const current = { ...run, run_attempt: 2 };
+    const prepared = evaluate(
+      {
+        ...skippedRunRoutes,
+        ...listedRuns([skippedRun, current]),
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+        [checksPath]: checks,
+        [gatePath]: gate,
+      },
+      "prepare",
+    );
+    expectReview(prepared, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(prepared.output).not.toContain("completed=true");
+    const observations = prepared.environment
+      .split("\n")
+      .filter((line) => line.startsWith("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS="));
+    expect(observations).toHaveLength(2);
+    const serialized = observations.at(-1)!;
+    expect(JSON.parse(serialized.slice(serialized.indexOf("=") + 1))).toEqual({
+      head,
+      runs: [
+        { id: skippedRun.id, run_number: skippedRun.run_number, run_attempt: 1, skipped: true },
+        { id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false },
+      ],
+    });
+
+    const stale = evaluate({}, "enforce", undefined, undefined, prepared.environment);
+    expectReview(stale, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(requestsFor(stale, jobsPath)).toHaveLength(0);
+
+    const recovered = evaluate(
+      {
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      },
+      "enforce",
+      undefined,
+      undefined,
+      prepared.environment,
+    );
+    expectReview(recovered, ["pending", "success"], 0, []);
+    expect(requestsFor(recovered, jobsPath)).toHaveLength(0);
+    expect(requestsFor(recovered, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+    expect(recovered.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+  });
+
+  it.each([
+    { name: "invalid JSON", serialized: `{"head":"${head}","runs":[` },
+    ...[
+      {
+        name: "a non-numeric attempt",
+        entry: { id: 11, run_number: 21, run_attempt: "2", skipped: false },
+      },
+      {
+        name: "a non-boolean skipped fact",
+        entry: { id: 11, run_number: 21, run_attempt: 2, skipped: "false" },
+      },
+      {
+        name: "a duplicate run ID",
+        entry: { id: 10, run_number: 21, run_attempt: 2, skipped: false },
+      },
+      {
+        name: "a duplicate run number",
+        entry: { id: 11, run_number: 20, run_attempt: 2, skipped: false },
+      },
+      {
+        name: "an extra workflow status",
+        entry: { id: 11, run_number: 21, run_attempt: 2, skipped: false, status: "completed" },
+      },
+    ].map(({ name, entry }) => ({
+      name,
+      serialized: JSON.stringify({
+        head,
+        runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }, entry],
+      }),
+    })),
+  ])("rejects the whole CI handoff with $name", ({ serialized }) => {
+    const result = evaluate(
+      {},
+      "enforce",
+      undefined,
+      undefined,
+      `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=${serialized}\n`,
+    );
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(result.stderr).toContain("Invalid CI observation handoff.");
+    expect(requestsFor(result, runsPath)).toHaveLength(0);
+  });
+
+  it("ignores valid CI observations for a different review head", () => {
+    const serialized = JSON.stringify({
+      head: "d".repeat(40),
+      runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }],
+    });
+    const result = evaluate(
+      {},
+      "enforce",
+      undefined,
+      undefined,
+      `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=${serialized}\n`,
+    );
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, jobsPath)).toHaveLength(1);
+  });
 
   it("keeps normal read retries before verifying the gate after all job page sizes fail", () => {
     const result = evaluate({
