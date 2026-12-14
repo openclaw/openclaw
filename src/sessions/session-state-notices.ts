@@ -104,6 +104,10 @@ function runWithOptionalGatewayResolver<T>(
     : run();
 }
 
+function reportNoticeFailure(error: unknown): void {
+  log.warn(`Session state notice was not delivered: ${String(error)}`);
+}
+
 const notices = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionStateNotices"),
   () => {
@@ -191,12 +195,12 @@ const notices = resolveGlobalSingleton(
                 if (outcome.status === "failed") {
                   throw new Error(outcome.error ?? "Session state notice failed");
                 }
-              });
+              }).catch(reportNoticeFailure);
             }
           },
         });
       },
-      onError: (error) => log.warn(`Session state notice was not delivered: ${String(error)}`),
+      onError: reportNoticeFailure,
     });
     return {
       enqueue(notice: PendingNotice) {

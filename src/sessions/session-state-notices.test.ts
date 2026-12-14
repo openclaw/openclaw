@@ -287,7 +287,7 @@ it("coalesces mixed bound, canonical-alias, and unbound notices in one 20s batch
   ]);
 });
 
-it("preserves the full 20s debounce window and FIFO order without mixing distinct Gateway owners", async () => {
+it.each(["completed", "failed"] as const)("keeps FIFO after %s", async (status) => {
   const gatewayA: GatewayContextResolver = () => undefined;
   const gatewayB: GatewayContextResolver = () => undefined;
   const firstSettled = createDeferred<SessionEventOutcome>();
@@ -315,7 +315,7 @@ it("preserves the full 20s debounce window and FIFO order without mixing distinc
   expect(observed[0]?.[0]).toBe(gatewayA);
   expect(observed[0]?.[1]).toHaveLength(1);
 
-  firstSettled.resolve(done);
+  firstSettled.resolve({ ...done, status });
   await vi.advanceTimersByTimeAsync(0);
   expect(observed).toHaveLength(2);
   expect(observed[1]?.[0]).toBe(gatewayB);
