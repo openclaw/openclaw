@@ -489,7 +489,7 @@ exit "$CHECK_STATUS"
 set -euo pipefail
 [[ ! -e .release-harness ]]
 printf '%s\\n' "node $*" >> "$TRACE"
-printf '%s\\n' "\${GOMAXPROCS:-} \${GOMEMLIMIT:-}" > "$TRACE.limits"
+printf '%s\\n' "\${OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE:-} \${GOMAXPROCS:-} \${GOMEMLIMIT:-}" > "$TRACE.limits"
 exit "$CHECK_STATUS"
 `,
     { mode: 0o755 },
@@ -506,8 +506,9 @@ exit "$CHECK_STATUS"
         RUNNER_TEMP: join(root, "temp"),
         SOURCE_STAGE: stage,
         TRACE: trace,
-        GOMAXPROCS: "",
-        GOMEMLIMIT: "",
+        OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE: "",
+        GOMAXPROCS: "1",
+        GOMEMLIMIT: "2GiB",
         PROBE_STATUS: String(probeStatus),
         CHECK_STATUS: String(checkStatus),
       },
@@ -526,7 +527,7 @@ it("partitions the complete source inventory across five isolated workers", () =
   const expected = [
     ["check --include-test-types --include-architecture --stage preflight --stage policy"],
     ["check --include-test-types --include-architecture --stage typecheck"],
-    ["node --import tsx scripts/run-oxlint-shards.mts --only=core --threads=2"],
+    ["node --import tsx scripts/run-oxlint-shards.mts --only=core"],
     ["node --import tsx scripts/run-oxlint-shards.mts --only=extensions"],
     ["lint --only=scripts", "format:check"],
   ];
@@ -535,7 +536,7 @@ it("partitions the complete source inventory across five isolated workers", () =
     const run = runSourceWorker(stage, "  --stage <name>\n");
     expect(run.result.status, run.result.stderr).toBe(0);
     if (stage.startsWith("lint-")) {
-      expect(run.limits).toBe(stage === "lint-core" ? "4 8GiB" : "");
+      expect(run.limits).toBe(stage === "lint-core" ? "1 1 2GiB" : "1 2GiB");
     }
     expect(run.calls).toEqual(["check --help", ...expected[index]!]);
     for (const command of run.calls.filter((call) => call.includes("--only="))) {
