@@ -322,29 +322,6 @@ describe("prepared catalog identity", () => {
 });
 
 describe("provider profiles", () => {
-  it("omits a declared advanced effort whose mapped value is rejected", () => {
-    mocks.profile.mockReturnValue(undefined);
-    const compat = {
-      supportedReasoningEfforts: ["high", "xhigh"],
-      reasoningEffortMap: { xhigh: "none" },
-    };
-    const ids = resolveThinkingProfile({
-      provider: "custom-openai",
-      model: "reasoner",
-      catalog: [
-        {
-          provider: "custom-openai",
-          id: "reasoner",
-          reasoning: true,
-          api: "openai-completions",
-          compat,
-        },
-      ],
-    }).levels.map(({ id }) => id);
-    expect(ids).toContain("high");
-    expect(ids).not.toContain("xhigh");
-  });
-
   it("retains medium defaults for Qwen chat-template models that declare efforts", () => {
     mocks.profile.mockReturnValue(undefined);
     const declaredCompat = {
