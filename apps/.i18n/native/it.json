@@ -539,6 +539,7 @@
     "native.android.4580522d689b458a": "Talk nativo: il relay Gateway non è disponibile per questa configurazione; vengono utilizzati il riconoscimento vocale del dispositivo e la voce configurata per Talk.",
     "native.android.45bec804a626b06c": "Collegato",
     "native.android.45c6f55256b33df9": "Interfacce di messaggistica connesse a questo Gateway.",
+    "native.android.45d5127f5d98a9ad": "Seleziona una conversazione con un agente per avviare Talk.",
     "native.android.45f04c306ee1c618": "events",
     "native.android.4608f3640e7fca6f": "Catalogo dei provider",
     "native.android.4687112738251d73": "Impossibile aprire la guida alla configurazione.",
