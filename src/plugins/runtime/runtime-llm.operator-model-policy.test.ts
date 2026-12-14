@@ -765,7 +765,12 @@ it("binds an authorized session action through the lazy SDK without enabling ove
       });
     },
   };
-  const run = (agentId: string | undefined, agents = ["work"], after?: Promise<void>) => {
+  const run = (
+    agentId: string | undefined,
+    agents = ["work"],
+    after?: Promise<void>,
+    signal?: AbortSignal,
+  ) => {
     const request = captureGatewayDeviceRevocation({}, {}, () => true);
     return withPluginRuntimeGatewayRequestScope(
       {
@@ -778,6 +783,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
               rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents },
               modelPolicy: preparePolicy(),
               retain: () => retainGatewayDeviceRevocation(request.isCurrent)!,
+              signal,
             }),
           },
         },
@@ -806,5 +812,9 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   await expectDenied(late);
   await expectDenied(run(undefined, ["main"], settled.promise));
   await expectDenied(run("main", ["main"], settled.promise));
+  const stopped = new AbortController();
+  const stopping = run("work", ["work"], undefined, stopped.signal);
+  stopped.abort(new Error("Stopped model work"));
+  await expect(stopping).rejects.toThrow("Stopped model work");
   expect(mocks.acquire).toHaveBeenCalledTimes(2);
 });
