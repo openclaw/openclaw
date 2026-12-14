@@ -82,7 +82,7 @@ The detail levels are:
 
 Detailed text is flattened to plain text, bounded, and passed through the same sanitizer as approval commands, which redacts secrets. The summary prompt tells the model never to include tool output, file contents, or secrets. Raw prompts, tool output, environment values, and errors never enter a notification at any level.
 
-The Gateway generates at most one summary per notification, only after a recipient with **Detailed** passes the access recheck, and reuses it for every browser and chat app. It waits at most 4 seconds. On a timeout, a refusal by the session owner's model policy, a disabled utility model, or any error, the notification is sent with the **Names only** wording instead; nothing retries. Summaries use the configured utility model chain, including its fallbacks, inside that same bound.
+The Gateway generates at most one summary per notification, only after a recipient with **Detailed** passes the access recheck, and reuses it for every browser and chat app. It waits at most 4 seconds. On a timeout, a refusal by the session owner's model policy, a disabled utility model, or any error, the notification is sent with the **Names only** wording instead; nothing retries. Summaries use the configured utility model chain, including its fallbacks, inside that same bound. A notification about a [private session](/concepts/session#private-dm-sessions) never gets a summary or reply excerpt: **Detailed** recipients get the **Names only** wording.
 
 For **Agent finished**, question, and approval alerts, **Names only** and **Detailed**
 use the current explicit session label as the title when the event has exactly one

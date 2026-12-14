@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -30,6 +30,13 @@ import { handlePrivateCommand } from "./commands-private.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { resolveSessionResetCommand } from "./session-reset-command.js";
 
+const resetMock = vi.hoisted(() =>
+  vi.fn(async (request: { key: string }) => ({ ok: true as const, key: request.key })),
+);
+vi.mock("../../gateway/session-reset-service.js", () => ({
+  performGatewaySessionReset: resetMock,
+}));
+
 const channel = "telegram";
 const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
@@ -43,6 +50,7 @@ beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
   bindFailure = undefined;
+  resetMock.mockClear();
   lifetimeFailure = false;
   lifecycle.clear();
   testing.resetSessionBindingAdaptersForTests();
@@ -167,37 +175,8 @@ function params(body: string, cfg: OpenClawConfig, ctx: Partial<MsgContext> = {}
   return value;
 }
 
-function resetCommand(
-  body: string,
-  cfg: OpenClawConfig,
-  isGroup = false,
-  sessionKey?: string,
-  ctx: Partial<MsgContext> = {},
-  commandsAuthorized = true,
-) {
-  return resolveSessionResetCommand({
-    ctx: {
-      Body: body,
-      CommandBody: body,
-      SessionKey: sessionKey,
-      Provider: channel,
-      Surface: channel,
-      ChatType: "direct",
-      OriginatingChannel: channel,
-      OriginatingTo: "user-1",
-      From: "user-1",
-      To: "user-1",
-      ...ctx,
-    } as MsgContext,
-    cfg,
-    agentId: "main",
-    isGroup,
-    commandText: body,
-    rawText: body,
-    resetTriggers: ["/new", "/reset"],
-    resetAuthorized: true,
-    commandsAuthorized,
-  });
+function configWithWorkspace(workspaceDir: string) {
+  return { ...isolatedDms, agents: { defaults: { workspace: workspaceDir } } } as OpenClawConfig;
 }
 
 it("registers /private as a reserved built-in command", () => {
@@ -208,38 +187,21 @@ it("registers /private as a reserved built-in command", () => {
   expect(isReservedCommandName("private")).toBe(true);
 });
 
-it("rolls the routed DM session over for /private on and off only where DMs are isolated", () => {
-  expect(resetCommand("/private on", isolatedDms).matchedResetTriggerLower).toBe("/private on");
-  expect(resetCommand("/private off", isolatedDms).matchedResetTriggerLower).toBe("/private off");
-  expect(resetCommand("/private", isolatedDms).matchedResetTriggerLower).toBeUndefined();
-  expect(resetCommand("/private on", {}).matchedResetTriggerLower).toBeUndefined();
-  expect(resetCommand("/private on", isolatedDms, true).matchedResetTriggerLower).toBeUndefined();
-});
-
-it("does not roll the session over for a text /private where text commands are off", () => {
-  const textOff = { ...isolatedDms, commands: { text: false } } as OpenClawConfig;
-  const resolve = (CommandSource?: "native") =>
-    resolveSessionResetCommand({
-      ctx: {
-        Body: "/private on",
-        Provider: channel,
-        Surface: channel,
-        ChatType: "direct",
-        OriginatingTo: "user-1",
-        To: "user-1",
-        CommandSource,
-      } as MsgContext,
-      cfg: textOff,
-      agentId: "main",
-      isGroup: false,
-      commandText: "/private on",
-      rawText: "/private on",
-      resetTriggers: ["/new", "/reset"],
-      resetAuthorized: true,
-      commandsAuthorized: true,
-    }).matchedResetTriggerLower;
-  expect(resolve()).toBeUndefined();
-  expect(resolve("native")).toBe("/private on");
+it("leaves /private to its handler instead of resetting the DM during session setup", () => {
+  for (const body of ["/private on", "/private off"]) {
+    expect(
+      resolveSessionResetCommand({
+        ctx: { Body: body, CommandBody: body, SessionKey: dmKey } as MsgContext,
+        cfg: isolatedDms,
+        agentId: "main",
+        isGroup: false,
+        commandText: body,
+        rawText: body,
+        resetTriggers: ["/new", "/reset"],
+        resetAuthorized: true,
+      }).matchedResetTriggerLower,
+    ).toBeUndefined();
+  }
 });
 
 it("refuses /private off without ending a session that is not private", async () => {
@@ -249,99 +211,77 @@ it("refuses /private off without ending a session that is not private", async ()
   );
 });
 
-it("rolls the routed DM session over for a /private toggle typed with extra spaces", () => {
-  expect(resetCommand("/private  on", isolatedDms).matchedResetTriggerLower).toBe("/private on");
-  expect(resetCommand("/private   OFF ", isolatedDms).matchedResetTriggerLower).toBe(
-    "/private off",
-  );
-  expect(resetCommand("/private on now", isolatedDms).matchedResetTriggerLower).toBeUndefined();
+it("answers /private on in a private session without starting another one", async () => {
+  const on = params("/private on", isolatedDms);
+  on.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+  expect((await handlePrivateCommand(on, true))?.reply?.text).toContain("This session is private");
+  expect(records).toEqual([]);
 });
 
-it("does not roll the session over for /private from a sender with only reset permission", () => {
-  expect(
-    resetCommand("/private on", isolatedDms, false, undefined, {}, false).matchedResetTriggerLower,
-  ).toBeUndefined();
-});
-
-it("tells the sender how to check the result when a private switch fails partway", async () => {
+it("keeps the current session when the private binding cannot be created", async () => {
   await withOpenClawTestState({ label: "private-command-failure" }, async (state) => {
-    const cfg = {
-      ...isolatedDms,
-      agents: { defaults: { workspace: state.workspaceDir } },
-    } as OpenClawConfig;
+    const cfg = configWithWorkspace(state.workspaceDir);
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     bindFailure = "binding store unavailable";
     const result = await handlePrivateCommand(params("/private on", cfg), true);
     expect(result?.reply?.text).toBe(
-      "Could not complete /private on: binding store unavailable. Send /private status to check whether this session is private before you continue.",
+      "Could not complete /private on: binding store unavailable. Your current session is unchanged.",
     );
-  });
-});
-
-it("removes the new binding when the private binding's lifetime cannot be kept", async () => {
-  await withOpenClawTestState({ label: "private-command-lifetime" }, async (state) => {
-    const cfg = {
-      ...isolatedDms,
-      agents: { defaults: { workspace: state.workspaceDir } },
-    } as OpenClawConfig;
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    lifetimeFailure = true;
-    const result = await handlePrivateCommand(params("/private on", cfg), true);
-    expect(result?.reply?.text).toContain("Could not complete /private on");
     expect(records).toEqual([]);
   });
 });
 
+it.each([
+  ["no earlier binding", undefined],
+  ["an earlier binding", "agent:main:focus"],
+])(
+  "restores the DM's route when the private lifetime cannot be kept, with %s",
+  async (_, previousTarget) => {
+    await withOpenClawTestState({ label: "private-command-lifetime" }, async (state) => {
+      const cfg = configWithWorkspace(state.workspaceDir);
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      if (previousTarget) {
+        records.push({
+          bindingId: "binding-previous",
+          targetSessionKey: previousTarget,
+          targetKind: "session",
+          conversation: { channel, accountId: "default", conversationId: "user-1" },
+          status: "active",
+          boundAt: 1,
+        });
+      }
+      lifetimeFailure = true;
+      const result = await handlePrivateCommand(params("/private on", cfg), true);
+      expect(result?.reply?.text).toContain("Your current session is unchanged.");
+      expect(records.map((record) => record.targetSessionKey)).toEqual(
+        previousTarget ? [previousTarget] : [],
+      );
+    });
+  },
+);
+
 it("leaves private mode where the channel account can no longer bind the DM", async () => {
-  expect(
-    resetCommand("/private off", isolatedDms, false, undefined, { AccountId: "work" })
-      .matchedResetTriggerLower,
-  ).toBe("/private off");
   await withOpenClawTestState({ label: "private-command-off-unbindable" }, async (state) => {
-    const cfg = {
-      ...isolatedDms,
-      agents: { defaults: { workspace: state.workspaceDir } },
-    } as OpenClawConfig;
+    const cfg = configWithWorkspace(state.workspaceDir);
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     const off = params("/private off", cfg, { AccountId: "work" });
     off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
     expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
-      "Private session closed and sealed. Started a fresh normal session.",
+      "Private session closed and sealed.",
     );
   });
 });
 
-it("refuses a /private switch with more text after the mode, as the reset does", async () => {
-  const body = "/private on\nplease keep this separate";
-  expect(resetCommand(body, isolatedDms).matchedResetTriggerLower).toBeUndefined();
-  const result = await handlePrivateCommand(params(body, isolatedDms), true);
-  expect(result?.reply?.text).toBe("To switch, send /private on as the whole message.");
-  expect(records).toHaveLength(0);
-});
-
-it("does not roll the session over where the DM cannot be bound to a private session", async () => {
-  expect(
-    resetCommand("/private on", isolatedDms, false, undefined, { AccountId: "work" })
-      .matchedResetTriggerLower,
-  ).toBeUndefined();
+it("refuses /private on where the DM cannot be bound to a private session", async () => {
   const result = await handlePrivateCommand(
     params("/private on", isolatedDms, { AccountId: "work" }),
     true,
   );
   expect(result?.reply?.text).toBe("/private is unavailable in this conversation.");
   expect(records).toHaveLength(0);
-});
-
-it("decides the shared-main refusal from the session the DM routed to", () => {
-  expect(resetCommand("/private on", {}, false, dmKey).matchedResetTriggerLower).toBe(
-    "/private on",
-  );
-  expect(
-    resetCommand("/private on", isolatedDms, false, "agent:main:main").matchedResetTriggerLower,
-  ).toBeUndefined();
 });
 
 it("allows /private where a route binding isolates DMs under a shared-main default", async () => {
@@ -351,14 +291,13 @@ it("allows /private where a route binding isolates DMs under a shared-main defau
   );
 });
 
-it("reports private state from the native menu's status choice without rolling the session", async () => {
+it("reports private state from the native menu's status choice", async () => {
   const command = buildBuiltinChatCommands().find((c) => c.key === "private");
   if (!command) {
     throw new Error("missing /private");
   }
   const menu = await resolveCommandArgMenuAsync({ command, cfg: isolatedDms });
   expect(menu?.choices.map((choice) => choice.value)).toEqual(["on", "off", "status"]);
-  expect(resetCommand("/private status", isolatedDms).matchedResetTriggerLower).toBeUndefined();
   const result = await handlePrivateCommand(params("/private status", isolatedDms), true);
   expect(result?.reply?.text).toBe(
     "This session is not private. Send /private on to start a private session.",
@@ -393,6 +332,10 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    await replaceSessionEntry(
+      { storePath, sessionKey: dmKey },
+      { sessionId: "dm-before", updatedAt: Date.now() },
+    );
 
     const on = await handlePrivateCommand(params("/private on", cfg), true);
     expect(on?.reply?.text).toBe(
@@ -402,7 +345,12 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
     const privateKey = records[0]!.targetSessionKey;
     expect(privateKey).toMatch(/^agent:main:private:[0-9a-f-]{36}$/);
     expect(records[0]!.conversation).toMatchObject({ channel, conversationId: "user-1" });
-    expect(records[0]!.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+    expect(records[0]!.metadata).toMatchObject({
+      idleTimeoutMs: 0,
+      maxAgeMs: 0,
+      privateReturnSessionKey: dmKey,
+    });
+    expect(loadSessionEntryReadOnly({ storePath, sessionKey: dmKey })?.sessionId).toBe("dm-before");
     expect(lifecycle.get(privateKey)).toEqual({ idleTimeoutMs: 0, maxAgeMs: 0 });
     const privateEntry = loadSessionEntryReadOnly({ storePath, sessionKey: privateKey });
     expect(privateEntry?.privateSession).toBe(true);
@@ -420,6 +368,9 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
       "Private session closed and sealed. Started a fresh normal session.",
     );
     expect(records).toEqual([]);
+    expect(resetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ key: dmKey, reason: "new", commandSource: "telegram:private-off" }),
+    );
     expect(loadSessionEntryReadOnly({ storePath, sessionKey: privateKey })?.privateSession).toBe(
       true,
     );

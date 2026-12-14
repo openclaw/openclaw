@@ -53,9 +53,19 @@ beforeEach(() => {
         conversation: input.conversation,
         status: "active",
         boundAt: 1,
+        metadata: input.metadata,
       };
       records.push(record);
       return record;
+    },
+    unbind: async (input) => {
+      const removed = records.filter((record) => record.bindingId === input.bindingId);
+      records.splice(
+        0,
+        records.length,
+        ...records.filter((record) => record.bindingId !== input.bindingId),
+      );
+      return removed;
     },
   });
 });
@@ -106,7 +116,7 @@ function fullRuntimeCfg(home: string) {
 }
 
 describe("/private", () => {
-  it("ends the routed DM session like /new and binds the DM to a new private session", async () => {
+  it("binds the DM to a new private session, and off returns it to a fresh normal session", async () => {
     await withTempHome(async (home) => {
       const cfg = fullRuntimeCfg(home);
       const storePath = requireSessionStorePath(cfg);
@@ -121,12 +131,23 @@ describe("/private", () => {
       expect(replies).toEqual([
         expect.objectContaining({ text: expect.stringContaining("Started a private session") }),
       ]);
-      expect(loadSessionEntry({ storePath, sessionKey: dmKey })?.lifecycleRevision).not.toBe(
-        "before",
-      );
+      expect(loadSessionEntry({ storePath, sessionKey: dmKey })?.lifecycleRevision).toBe("before");
       expect(loadSessionEntry({ storePath, sessionKey: dmKey })?.privateSession).toBeUndefined();
       expect(records).toHaveLength(1);
       const privateKey = records[0]!.targetSessionKey;
+      expect(loadSessionEntry({ storePath, sessionKey: privateKey })?.privateSession).toBe(true);
+
+      const off = await sendDirect(cfg, "/private off", privateKey);
+
+      expect(off).toEqual([
+        expect.objectContaining({
+          text: "Private session closed and sealed. Started a fresh normal session.",
+        }),
+      ]);
+      expect(records).toHaveLength(0);
+      expect(loadSessionEntry({ storePath, sessionKey: dmKey })?.lifecycleRevision).not.toBe(
+        "before",
+      );
       expect(loadSessionEntry({ storePath, sessionKey: privateKey })?.privateSession).toBe(true);
     });
   });
@@ -155,7 +176,6 @@ describe("/private", () => {
   it.each([
     ["a sender with only reset permission", { ownerAllowFrom: ["999"] }, {}, "/private on"],
     ["a DM whose channel account cannot bind", {}, { AccountId: "work" }, "/private on"],
-    ["a message with more text after the mode", {}, {}, "/private on\nplease keep this separate"],
   ])(
     "leaves the DM session intact for /private on from %s",
     async (_, commands, overrides, body) => {

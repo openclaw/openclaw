@@ -241,9 +241,9 @@ On multi-user gateways, incognito threads are visible only to admin-scope connec
 
 ## Private DM sessions
 
-In a direct message, `/private on` starts a fresh private session. The agent still reads and uses existing memory, but OpenClaw's memory writers do not save anything from the private session, and other sessions cannot find or read it. `/private off` seals the private session for good and starts a fresh normal session. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
+In a direct message, `/private on` starts a fresh private session and routes the DM to it. The agent still reads and uses existing memory, but OpenClaw's memory writers do not save anything from the private session, and other sessions cannot find or read it. `/private off` seals the private session for good and returns the DM to a fresh normal session. `/private status` (or `/private` with no argument) reports the current state, and `/status` marks a private session.
 
-- Both `on` and `off` end the current session the way `/new` does.
+- `/private on` leaves the normal session as it was, and `/private off` resets it the way `/new` does before the DM returns to it. If a switch fails, the DM stays where it was and the reply says so.
 - `/new` and `/reset` inside a private session keep it private.
 - The private flag is set when the session is created and is never cleared, by any command, RPC, or Doctor repair.
 - The DM stays in the private session until `/private off`: the binding has no idle or max-age expiry on channels that support per-binding lifetimes (Telegram, Discord, Matrix). Changing it with `/session idle` or `/session max-age` is an explicit opt-in to expiry. Feishu bindings follow the channel-wide binding lifetime, so there the DM returns to its normal session when that lifetime ends.
@@ -254,7 +254,8 @@ In a direct message, `/private on` starts a fresh private session. The agent sti
 - Memory tools and file edits, including the Claude CLI's native Write and Edit, refuse memory writes from a private session, but a shell command run through `exec` can still write a memory file directly. On the Codex runtime, a private session uses OpenClaw's file tools instead of Codex's native file editing, so the same refusal applies, and Codex native memories are off for its threads.
 - A private session never leaves a transcript archive: deleting or resetting it, or one of its subagents or forks, keeps no archive, and disk-budget cleanup does not move its history into one.
 - Like Incognito, a private session is left out of plugin observers of model input and output (`llm_input`, `llm_output`, and the messages in `agent_end`), the Web App session observer's headlines, and the opt-in raw-stream, cache-trace and Anthropic payload logs.
-- Not covered yet: scheduler jobs created in another session can still target the private session, and Web App browser notifications set to **Detailed** can show a private session's reply text (the **Private** setting keeps them generic).
+- Notifications about a private session never include its reply text or a summary of it: **Detailed** notifications use the **Names only** wording instead.
+- Not covered yet: scheduler jobs created in another session can still target the private session.
 
 ## Remember across conversations
 

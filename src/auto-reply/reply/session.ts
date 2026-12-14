@@ -136,10 +136,7 @@ import {
   prepareSessionResetCleanupGuard,
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
-import {
-  isInapplicablePrivateToggle,
-  resolveAuthorizedSessionResetCommand,
-} from "./session-reset-command.js";
+import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
 import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
 import {
   resolveReplySessionFreshness,
@@ -315,6 +312,8 @@ async function initSessionStateAttemptLocked(
     ? undefined
     : resetCommand.matchedResetTriggerLower;
   const { softResetMatched, triggerBodyNormalized } = resetCommand;
+  const resetTriggered = matchedResetTriggerLower !== undefined;
+  const bodyStripped = resetTriggered ? (resetCommand.payload ?? "") : undefined;
 
   const softResetAllowed =
     softResetMatched &&
@@ -366,10 +365,6 @@ async function initSessionStateAttemptLocked(
     inputDeliveryKey: attemptContext.inputDeliveryKey,
   });
   const entry = initializationSnapshot.currentEntry;
-  const resetTriggered =
-    matchedResetTriggerLower !== undefined &&
-    !isInapplicablePrivateToggle(matchedResetTriggerLower, entry);
-  const bodyStripped = resetTriggered ? (resetCommand.payload ?? "") : undefined;
   const creationSandbox =
     !entry && params.operatorAuthority?.rolePolicy?.sandboxRequired ? "required" : undefined;
   admitOperatorSessionTarget(params.operatorAuthority, {

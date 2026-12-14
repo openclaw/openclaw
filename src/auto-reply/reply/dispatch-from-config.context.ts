@@ -33,10 +33,7 @@ import {
   assertPreparedConversationBindingRoute,
   readPreparedConversationBindingRouteCurrent,
 } from "./session-conversation-binding.js";
-import {
-  isInapplicablePrivateToggle,
-  resolveAuthorizedSessionResetCommand,
-} from "./session-reset-command.js";
+import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
 
 export function shouldLetSlackRoutedThreadBypassBusyReplyOperation(params: {
   activeOperation?: ReplyOperation;
@@ -211,9 +208,7 @@ export async function resolveDispatchResetAdmission(params: {
       ctx,
       isGroup,
     });
-    resetTriggered =
-      resetCommand.matchedResetTriggerLower !== undefined &&
-      !isInapplicablePrivateToggle(resetCommand.matchedResetTriggerLower, entry);
+    resetTriggered = resetCommand.matchedResetTriggerLower !== undefined;
   }
   return {
     resetTriggered,
