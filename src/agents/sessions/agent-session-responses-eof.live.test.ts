@@ -172,7 +172,6 @@ describeLive("AgentSession Responses EOF live", () => {
             throw new Error("Live EOF probe exceeded three Responses requests");
           }
           const response = await fetch(input, init);
-          // End a genuine provider stream locally; keep request policy and parsing unchanged.
           return requestNumber === 2 && response.ok
             ? truncateAfterToolArguments(response, (callId) => {
                 unfinishedCallId = callId;

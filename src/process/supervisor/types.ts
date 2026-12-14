@@ -4,7 +4,6 @@ import type { SpawnInitiation } from "../spawn-initiation.js";
 
 export type ReleasedProcess = { pid: number; command?: string };
 
-/** Custody ended without signalling: these processes outlived their command. */
 export type ProcessRelease = { status: "released"; survivors: ReleasedProcess[] };
 
 export type ProcessExtinctionResult = void | WindowsJobExtinction | ProcessRelease;
@@ -18,9 +17,7 @@ export type TerminationReason =
   | "signal"
   | "exit";
 
-/** Producer-owned activity; a settled result does not establish descendant extinction. */
 export type ProcessRunActivity = {
-  /** Absolute deadline accepted when the supervisor armed the overall timeout. */
   readonly deadlineAtMs?: number;
   readonly resultSettled: boolean;
   readonly lastOutputAtMs: number;
@@ -45,15 +42,9 @@ export type ManagedRun = {
   startedAtMs: number;
   stdin?: ManagedRunStdin;
   wait: () => Promise<RunExit>;
-  /** Join cleanup; unavailable Windows Job certification resolves with an uncertain outcome. */
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
   cancel: (reason?: TerminationReason) => void;
-  /**
-   * The owner hands off descendants when the root exits normally. Callers must
-   * not cancel such a run after a normal exit; that would stop what was handed off.
-   */
   releasesOnRootExit?: true;
-  /** Stop every decoded, raw, captured, and output-clock update for this run. */
   detachOutput?: () => void;
 };
 
@@ -74,20 +65,17 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;
-  /** Stable session budget identity, independent of command cancellation ownership. */
   executionScopeKey?: string;
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
-  /** Synchronous launch admission; never recheck after the target command starts. */
   beforeSpawn?: () => void;
   abortSignal?: AbortSignal;
-  /** Publish resource cleanup before readiness or private-input delivery can fail. */
   onSpawnCleanup?: (cleanup: Promise<ProcessExtinctionResult>) => void;
 };
 
 export type AwaitedStdoutConsumer = {
-  /** Subscribe once; EOF, decoder flush, and every accepted chunk settle before resolution. */
   consumeStdout: (listener: (chunk: string) => void | Promise<void>) => Promise<void>;
 };
 
@@ -102,11 +90,9 @@ export type ProcessCleanupResult = {
 
 export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   pid?: number;
-  /** Retained tree root, including descendants adopted after the command exits. */
   memoryRootPid?: number;
   stdin?: ManagedRunStdin;
   oomScoreWrapperSelected?: boolean;
-  /** Both output subscriptions observe bytes separately from decoded text. */
   supportsRawOutput: boolean;
   onStdout: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => void;
   onStderr: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => void;
@@ -116,32 +102,25 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   ) => void;
   wait: () => Promise<{ code: number | null; signal: WaitSignal }>;
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
-  /** Hand off a running root without signalling; undefined when cancellation already won. */
   release?: () => Promise<ReleasedProcess[] | undefined>;
   readonly cleanupResult?: ProcessCleanupResult;
   kill: (signal?: NodeJS.Signals) => void;
   dispose: () => void;
 };
 
-/** Observe output before joining startup and private-input delivery. */
 export type ProcessAdapterStartup<Adapter extends SpawnProcessAdapter> = {
   adapter: Adapter;
   ready: Promise<void>;
 };
 
 type SpawnBaseInput = {
-  /** Admitted outer Sandbox limit, consumed only by the deployed worker. */
   workerMemoryBoundary?: "sandbox";
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   initiateSpawn?: SpawnInitiation;
-  /** The local subprocess transports execution owned outside its local process tree. */
   cleanupOwnership?: "external";
-  /** Revalidate the caller at deferred spawn and private-input delivery boundaries. */
   assertCurrent?: () => void;
-  /** Prepare async launch authority after queued scope admission and before replacing a live run. */
   prepareSpawn?: () => void | Promise<void>;
-  /** Revalidate launch policy at admission and immediately before each native launch attempt. */
   beforeSpawn?: () => void;
   runId?: string;
   scopeKey?: string;
@@ -150,18 +129,10 @@ type SpawnBaseInput = {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   noOutputTimeoutMs?: number;
-  /**
-   * When false, stdout/stderr are streamed via callbacks only and not retained in RunExit payload.
-   */
   captureOutput?: boolean;
-  /**
-   * Maximum retained stdout/stderr characters per stream when captureOutput is enabled.
-   * Streaming callbacks still receive full chunks.
-   */
   maxCapturedOutputChars?: number;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
-  /** Revoke caller-owned capabilities when cancellation starts, before native termination. */
   onCancel?: (reason: TerminationReason) => void;
 };
 
@@ -171,24 +142,15 @@ export type SpawnInput =
   | (SpawnBaseInput & {
       mode: "child";
       argv: string[];
-      /** Append invocation arguments after queued scope admission, immediately before child construction. */
       resolveArgs?: () => string[];
-      /** Preserve a distinct invocation name while executing argv[0]. */
       argv0?: string;
-      /** Preserve a caller-prepared environment without environment-mutating spawn wrappers. */
       exactEnv?: true;
       windowsVerbatimArguments?: boolean;
       input?: string;
-      /** Prepare input authority at the adapter's stdin delivery boundary. */
       prepareInput?: () => void | Promise<void>;
-      /** Prepare async policy after transport setup, before the target starts. */
       prepareTargetSpawn?: () => void | Promise<void>;
       stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;
-      /**
-       * Processes still running when the root exits normally keep running.
-       * A `required-all` scope owner keeps strict tree cleanup instead.
-       */
       releaseOnRootExit?: true;
       onStdoutRaw?: (chunk: Buffer) => void;
       onStderrRaw?: (chunk: Buffer) => void;
@@ -202,14 +164,9 @@ export type SpawnInput =
       command: string;
     });
 
-/**
- * required-all includes external execution; owned-only leaves explicit backend
- * lifetimes with that backend; transport-only makes no execution-tree claim.
- */
 export type ProcessScopeCleanupPolicy = "required-all" | "owned-only" | "transport-only";
 
 export interface ProcessSupervisor {
-  /** Register before spawning; close caller admission before joining this exact cleanup owner. */
   acquireScopeCleanup(
     scopeKey: string,
     options: { processTree: ProcessScopeCleanupPolicy },
@@ -217,10 +174,6 @@ export interface ProcessSupervisor {
   spawn(input: SpawnInput): Promise<ManagedRun>;
   cancel(runId: string, reason?: TerminationReason): void;
   cancelScope(scopeKey: string, reason?: TerminationReason): void;
-  /**
-   * Hand off a running command without signalling it. Resolves the processes
-   * left running, or undefined when the run cannot be handed off (cancel it instead).
-   */
   release(runId: string): Promise<ReleasedProcess[] | undefined>;
 }
 

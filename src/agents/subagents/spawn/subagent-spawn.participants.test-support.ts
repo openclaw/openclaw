@@ -325,7 +325,6 @@ export function registerParticipantSpawnCases(
                   });
                   expect(parentEnvelope).toEqual(originalParentEnvelope);
                   if (visible) {
-                    // Alice remains the initiator when Bob is selected for execution.
                     const owner = { type: "human", id: "alice" };
                     expect(entry?.owner?.actor).toMatchObject(owner);
                     if (!independent) {
@@ -390,7 +389,6 @@ export function registerParticipantSpawnCases(
               const bobChild = await spawn("bob", "bob");
               const aliceChild = queued ? undefined : await spawn(undefined, "alice");
               if (independent) {
-                // Selection is per call, not whichever participant most recently spoke.
                 await spawn("alice", "alice");
                 return;
               }

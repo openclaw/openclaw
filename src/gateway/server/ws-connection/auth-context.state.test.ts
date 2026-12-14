@@ -93,25 +93,26 @@ it("sets sharedAuthOk false when auth mode is none (no shared secret provided)",
   expect(state).toMatchObject({ authOk: true, authMethod: "none", sharedAuthOk: false });
 });
 
-it("does not reset the shared-secret limiter after device-token auth succeeds", async () => {
-  const rateLimiter = createLimiter();
-  await resolveDeviceAuth(
-    {
-      authResult: { ok: false, reason: "token_mismatch" },
-      authOk: false,
-      authMethod: "token",
-      sharedAuthOk: false,
-      pendingSharedAuthFailure: true,
-      sharedSecretMatchesDeviceToken: false,
-      deviceTokenCandidate: "device-token",
-      deviceTokenCandidateSource: "explicit-device-token",
-    },
-    rateLimiter,
-  );
+it.each(["token", "password"] as const)(
+  "records a wrong shared %s after device-token auth succeeds",
+  async (mode) => {
+    const rateLimiter = createLimiter();
+    const state = await resolveTokenAuthState({
+      resolvedAuth: { mode, [mode]: "correct-secret", allowTailscale: false },
+      connectAuth: { [mode]: "wrong-secret", deviceToken: DEVICE_TOKEN },
+      rateLimiter,
+    });
+    const decision = await resolveDeviceAuth(state, rateLimiter);
 
-  expect(rateLimiter.reset).not.toHaveBeenCalledWith(CLIENT_IP, "shared-secret");
-  expect(rateLimiter.reset).toHaveBeenCalledWith(CLIENT_IP, "device-token");
-});
+    expect(decision).toMatchObject({ authOk: true, authMethod: "device-token" });
+    expect(rateLimiter.recordFailureAndDelay).toHaveBeenCalledExactlyOnceWith(
+      CLIENT_IP,
+      "shared-secret",
+    );
+    expect(rateLimiter.reset).not.toHaveBeenCalledWith(CLIENT_IP, "shared-secret");
+    expect(rateLimiter.reset).toHaveBeenCalledWith(CLIENT_IP, "device-token");
+  },
+);
 
 it("does not let valid device reconnects consume remote shared-secret attempts", async () => {
   const limiter = createGatewayAuthRateLimiter(

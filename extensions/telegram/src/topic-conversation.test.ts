@@ -1,27 +1,12 @@
-// Telegram tests cover topic conversation plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseTelegramTopicConversation } from "./topic-conversation.js";
 
 describe("parseTelegramTopicConversation", () => {
-  it("parses direct chatId:topic:topicId strings", () => {
-    expect(
-      parseTelegramTopicConversation({
-        conversationId: "-1001234567890:topic:42",
-      }),
-    ).toEqual({
-      chatId: "-1001234567890",
-      thread: { id: 42, scope: "forum" },
-      canonicalConversationId: "-1001234567890:topic:42",
-    });
-  });
-
-  it("parses a bare topic id against a group parentConversationId", () => {
-    expect(
-      parseTelegramTopicConversation({
-        conversationId: "42",
-        parentConversationId: "-1001234567890",
-      }),
-    ).toEqual({
+  it.each([
+    { conversationId: "-1001234567890:topic:42" },
+    { conversationId: "42", parentConversationId: "-1001234567890" },
+  ])("parses forum topic %j", (input) => {
+    expect(parseTelegramTopicConversation(input)).toEqual({
       chatId: "-1001234567890",
       thread: { id: 42, scope: "forum" },
       canonicalConversationId: "-1001234567890:topic:42",

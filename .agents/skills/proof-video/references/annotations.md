@@ -5,14 +5,10 @@ the annotation tools, but cannot prove a product fix. Keep the raw screenshot or
 recording and the measured rectangles alongside the annotated output.
 
 For PRs, follow the shared [visual-proof workflow and comparison layout](../../openclaw-pr-maintainer/references/media.md#pr-visual-proof).
-The annotation renderer
-works on captured images; it does not choose a scenario or establish product proof.
 
 ## Choose marks that explain the fix
 
-The implementing agent selects targets from the PR's visible change, measures
-them, and writes factual labels. Use the fewest marks that make the difference
-clear, not a box around every changed component:
+Measure the fewest targets that explain the visible change:
 
 | Visible change      | Mark                                                    | Example label pair                                  |
 | ------------------- | ------------------------------------------------------- | --------------------------------------------------- |
@@ -29,25 +25,11 @@ bounds for alignment/spacing even if an outline needs visual padding.
 
 ## Callout appearance and color
 
-Use a filled, softly rounded card with a prominent sans-serif title, quieter
-secondary detail, and an optional compact pill for a meaningful measured delta.
-The shared renderer supplies this layout, fine outlines, and thin pointers; do
-not build a separate per-PR card renderer or recolor its generated markup.
+Use the shared renderer’s rounded card, sans-serif title, subdued detail, optional pill, fine outlines, and thin pointers. Never rebuild or recolor generated markup.
 
-The annotating agent chooses `color` (a `#RRGGBB` accent) after inspecting the
-actual screenshot, its theme, and the area behind the annotation. The renderer
-derives the card, border, text, and pill colors from that accent. Lilac is not a
-fixed default for every image. Keep a matched before/after pair on the same
-palette when it remains readable in both. Check the resulting text, pointer,
-and target outline at the intended display size; color choice is not an
-automatic contrast guarantee. When omitted, the existing mark-specific accent
-is used.
+Choose `color` (`#RRGGBB`) against the screenshot’s theme and local background. The renderer derives card, border, text, and pill colors. Omitting it uses the mark-specific accent, not universal lilac. Match palettes across revisions where readable. Check text, pointer, and outline contrast at display size.
 
-For arrows and outlines, `text` is the title. Add `detail` only when it helps
-explain the observation, and `badge` only for a verified delta or similarly
-useful short value. Alignment and spacing retain their renderer-calculated
-titles; secondary fields never replace those measurements. Do not make up a
-number just to fill the pill.
+For arrows and outlines, `text` titles the card. Alignment and spacing always use calculated titles. Add `detail` for context and `badge` for a verified delta or useful short value. Keep growing cards clear of the evidence. Replace these illustrative values with actual measurements:
 
 ```json
 {
@@ -61,10 +43,6 @@ number just to fill the pill.
   "color": "#8570ad"
 }
 ```
-
-This is an annotation example, not a measurement of your screenshot. Use the
-actual saved bounds and comparison values. Cards grow with their content; keep
-the title/detail short and place the whole card in clear space.
 
 ## Geometry
 

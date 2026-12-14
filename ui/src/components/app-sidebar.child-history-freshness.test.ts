@@ -451,7 +451,6 @@ it.each([
         expect(data.sessionsLoading).toBe(false);
         expect(data.sessionsResult?.sessions.map((row) => row.key)).toEqual([initial.key]);
       });
-      // Finish the initial filter request before opening the held successor read.
       await data.refreshSidebarSessions();
       holdFiltered = true;
       if (first === "filtered list") {

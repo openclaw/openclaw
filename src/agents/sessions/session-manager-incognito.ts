@@ -37,12 +37,10 @@ import {
   prepareSessionManagerMemoryRead,
 } from "./session-manager-memory-read.js";
 
-/** Exact owner postimages can validate metadata, never replace bounded payload reads. */
 export function readSessionManagerActorTranscript(
   target: SessionTranscriptRuntimeTarget,
   version: SessionTranscriptContextVersion | undefined,
 ) {
-  // Anchors do not carry roles; an admitted user boundary keeps its full validator.
   if (!version || resolveSessionTranscriptReadFence(target)) {
     return undefined;
   }
@@ -70,7 +68,6 @@ export function readSessionManagerActorTranscript(
   return state.transcript;
 }
 
-/** SessionManager planning uses the same actor as its subsequent metadata command. */
 export function prepareSessionManagerHydration(
   source: SessionTranscriptRuntimeTarget,
   options: {

@@ -201,7 +201,6 @@ describe("private node worker bootstrap", () => {
     const pinned = getRuntimeConfig();
     expect(pinned.nodeHost).toEqual(config.nodeHost);
     expect(pinned.channels).toMatchObject(config.channels);
-    // A cold worker must admit mature state even when snapshot storage is full.
     closeOpenClawStateDatabaseForTest();
     const allocateSnapshot = vi.spyOn(fs, "mkdtempSync").mockImplementation(() => {
       throw Object.assign(new Error("snapshot storage is full"), { code: "ENOSPC" });
@@ -229,7 +228,6 @@ describe("private node worker bootstrap", () => {
         },
       })
       .close();
-    // Drain workers and checkpoint WAL before comparing the complete persisted state.
     await closeOpenClawStateDatabaseAsync();
     expect(readFiles(configPath, includePath, databasePath)).toEqual(filesBefore);
   });

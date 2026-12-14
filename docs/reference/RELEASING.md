@@ -47,7 +47,8 @@ and live-authority gates.
   Shared publication verifies signatures before checkout/evidence download,
   including recovery/republishing; lightweight, unsigned, and unverified tags
   are ineligible. Recover historical unsigned releases with a new signed version.
-- Never replace published npm versions or tags; fixes get new versions.
+- Never replace published versions or their tags; fixes get new versions.
+  Before publication, a release owner may authorize moving a tag or recreating one a human deleted.
   Retired alpha-only versions do not advance regular numbering.
 
 ## Release cadence
@@ -191,7 +192,9 @@ derives protected tooling tag/SHA from the parent. Both correlate npm/ClawHub
 children by exact parent run, attempt, and tooling identity. They stop for pending
 parent/child approvals or failed runs/jobs (including `continue-on-error` Windows
 notification); otherwise wait for tree success. GitHub reads only: no approval,
-rerun, cancel, dispatch, or publication. Rate limits trigger extended backoff.
+rerun, cancel, dispatch, or publication. A pending gate prints the next action:
+approve it now, except a fast-track run's initial `npm-release` gate, which a
+human release manager approves. Rate limits trigger extended backoff.
 
 | Exit | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |

@@ -81,8 +81,6 @@ const stage = process.argv[3];
 if (stage === "seed") {
   seed();
 } else if (stage === "unavailable") {
-  // Published loaders may compile the fixture; bind activation to its seeded bytes,
-  // not to the runtime module URL chosen by that loader.
   assert.equal(
     readJson(registrationPath).registrationToken,
     readJson(fixturePath).registrationToken,

@@ -62,7 +62,7 @@ async function readAvailableMemory(
   signal?: AbortSignal,
 ): Promise<number> {
   if (platform === "linux") {
-    const meminfo = await fs.readFile("/proc/meminfo", "utf8").catch(() => "");
+    const meminfo = await readLinuxMeminfo().catch(() => "");
     const available = /^MemAvailable:\s+(\d+)\s+kB$/mu.exec(meminfo)?.[1];
     if (available) {
       return Number(available) * 1024;
@@ -74,12 +74,21 @@ async function readAvailableMemory(
     const free = /^Pages free:\s+(\d+)\./mu.exec(vmstat ?? "")?.[1];
     const inactive = /^Pages inactive:\s+(\d+)\./mu.exec(vmstat ?? "")?.[1];
     if (pageSize && free && inactive) {
-      // Inactive pages are reclaimable; os.freemem alone mistakes file cache for pressure.
-      // Purgeable pages overlap these categories and must not be counted twice.
       return (Number(free) + Number(inactive)) * Number(pageSize);
     }
   }
   return os.freemem();
+}
+
+async function readLinuxMeminfo(): Promise<string> {
+  const buffer = Buffer.allocUnsafe(4096);
+  const file = await fs.open("/proc/meminfo", "r");
+  try {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await file.close();
+  }
 }
 
 async function readAvailableDisk(
@@ -92,15 +101,10 @@ async function readAvailableDisk(
     try {
       const [capacity, stat] = await Promise.all([fs.statfs(directory), fs.stat(directory)]);
       let capacityGroup: string | undefined = `device:${stat.dev}`;
-      // Linux magic.h identifies ext2/3/4, XFS, and F2FS device filesystems.
-      // Pooled/layered filesystems (including Btrfs subvolumes) can share capacity
-      // across device IDs; leave their allocation group unknown.
       if (platform === "linux" && ![0xef53, 0x58465342, 0xf2f52010].includes(capacity.type)) {
         capacityGroup = undefined;
       }
       if (platform === "darwin") {
-        // APFS volumes have distinct device IDs but share their container's free space.
-        // diskutil accepts a device or mount point, not an arbitrary cache directory.
         const disk = /^\/dev\/(disk\d+(?:s\d+)*)\s/mu.exec(
           (await runHardwareProbe("/bin/df", ["-P", directory], signal)) ?? "",
         )?.[1];
@@ -187,7 +191,6 @@ async function readAccelerator(
     : { kind: "cpu", reason: "nvidia-smi did not report a usable NVIDIA GPU." };
 }
 
-/** Read the Gateway host once during setup; never probe on inference requests. */
 export async function detectLlamaCppHardware(params: {
   cacheDir: string;
   signal?: AbortSignal;
@@ -217,8 +220,6 @@ export async function detectLlamaCppHardware(params: {
     ),
     availableDiskBytes: modelDisk?.availableBytes,
     availableRuntimeDiskBytes: runtimeDisk?.availableBytes,
-    // Unknown allocation groups retain the combined reserve instead of counting
-    // potentially shared free space twice.
     sharedDisk:
       !modelDisk?.capacityGroup ||
       !runtimeDisk?.capacityGroup ||

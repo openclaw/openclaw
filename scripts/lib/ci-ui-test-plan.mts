@@ -68,6 +68,7 @@ export const UI_REAL_GATEWAY_TEST_CONFIG = "test/vitest/vitest.ui-e2e-prebuilt.c
 export function createUiRealGatewayTestShards(
   e2eGroups: ReturnType<typeof createUiTestShardGroups>["e2e"],
   env: Readonly<Record<string, string | undefined>> = process.env,
+  shardCount: 2 | 3 = 2,
 ) {
   const selected = new Set(
     e2eGroups.flatMap((group) => group.includePatterns ?? uiE2eRealGatewayTestFiles),
@@ -76,8 +77,6 @@ export function createUiRealGatewayTestShards(
   const desktop = resolveUiTypeScriptPath("ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts");
   const files = uiE2eRealGatewayTestFiles.filter((file) => selected.has(file) && file !== desktop);
   const timings = readUiE2eFileTimings();
-  // Disabled proofs still collect. An enabled DeepSeek flag retains full pricing
-  // without requiring preflight to receive the test job's credentials.
   const optInEnabled = new Map([
     [
       resolveUiTypeScriptPath("ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts"),
@@ -88,24 +87,25 @@ export function createUiRealGatewayTestShards(
       Boolean(env.OPENCLAW_STEER_CUSTODY_PROOF),
     ],
   ]);
-  // Cold Gateway files use the observed roughly 30s file cost until two CI samples exist.
   const seconds = (file: string) =>
     (optInEnabled.get(file) === false ? 0 : (timings.fileSeconds[file] ?? 30)) +
     timings.perFileOverheadSeconds;
   const serial = files.filter((file) => !parallelFiles.has(file));
-  // The desktop driver runs outside Vitest: scheduled run 39872214487 took 120s.
   const desktopSeconds = selected.has(desktop) ? (timings.fileSeconds[desktop] ?? 120) : 0;
-  // Each runner keeps unqualified fixtures serial. Split that work before placing
-  // qualified fixtures so one runner does not wait behind every serial file.
-  const buckets: { serialSeconds: number; workerSeconds: [number, number]; files: string[] }[] = [
-    { serialSeconds: 0, workerSeconds: [0, 0], files: [] },
-    { serialSeconds: 0, workerSeconds: [0, 0], files: [] },
-  ];
+  const buckets = Array.from(
+    { length: shardCount },
+    (): { serialSeconds: number; workerSeconds: [number, number]; files: string[] } => ({
+      serialSeconds: 0,
+      workerSeconds: [0, 0],
+      files: [],
+    }),
+  );
   for (const file of serial.toSorted(
     (left, right) => seconds(right) - seconds(left) || left.localeCompare(right),
   )) {
-    const bucket =
-      buckets[0]!.serialSeconds <= buckets[1]!.serialSeconds ? buckets[0]! : buckets[1]!;
+    const bucket = buckets.reduce((earliest, candidate) =>
+      candidate.serialSeconds < earliest.serialSeconds ? candidate : earliest,
+    );
     bucket.files.push(file);
     bucket.serialSeconds += seconds(file);
   }
@@ -113,8 +113,6 @@ export function createUiRealGatewayTestShards(
     const initialSeconds = Math.max(bucket.serialSeconds, index === 0 ? desktopSeconds : 0);
     bucket.workerSeconds = [initialSeconds, initialSeconds];
   }
-  // Qualified fixtures use each job's existing two workers after its serial
-  // phase and, on the first runner, overlapping desktop proof have joined.
   for (const file of files
     .filter((candidate) => parallelFiles.has(candidate))
     .toSorted((left, right) => seconds(right) - seconds(left) || left.localeCompare(right))) {
@@ -127,15 +125,15 @@ export function createUiRealGatewayTestShards(
     bucket.files.push(file);
     bucket.workerSeconds[worker] += seconds(file);
   }
-  return ([1, 2] as const).map((shard) => ({
-    shard,
-    shard_count: 2 as const,
-    run_desktop: shard === 1 && selected.has(desktop),
+  return buckets.map((bucket, index) => ({
+    shard: index + 1,
+    shard_count: shardCount,
+    run_desktop: index === 0 && selected.has(desktop),
     groups: [
       {
         configs: [UI_REAL_GATEWAY_TEST_CONFIG],
-        shard_name: `ui-e2e-real-gateway-${shard === 1 ? "desktop" : "parallel"}`,
-        includePatterns: buckets[shard - 1]!.files.toSorted(),
+        shard_name: `ui-e2e-real-gateway-${index === 0 ? "desktop" : index === 1 ? "parallel" : "parallel-2"}`,
+        includePatterns: bucket.files.toSorted(),
       },
     ],
   }));

@@ -66,7 +66,6 @@ class MemoryWatchTransport {
         if (event.error) {
           run.failure = new Error(event.error);
           materializeErrorStack(run.failure);
-          // Native close failed; joining termination releases any remaining handles.
           void run.worker.terminate().catch((error: unknown) => run.exited.reject(error));
         }
       } else {
@@ -90,8 +89,6 @@ class MemoryWatchTransport {
     });
     for (const [id, { watcher, closing }] of this.subscriptions) {
       if (!closing) {
-        // Rebuilding through the existing owner restores shared scopes and its
-        // baseline reconciliation catches edits missed while the worker was down.
         run.worker.postMessage(watcher.openCommand(id), []);
       }
     }
@@ -148,7 +145,6 @@ class MemoryWatchTransport {
         if (!run.failure) {
           run.worker.postMessage({ type: "close", id } satisfies LocalWatchCommand, []);
         }
-        // An unexpected exit also retires every native subscription it owned.
         await Promise.race([retired, run.exited.promise]);
         if (run.failure) {
           await run.exited.promise;
@@ -184,7 +180,6 @@ class MemoryWatchTransport {
   }
 }
 
-/** Local proxy; the shared file worker owns traversal, native watches and settling. */
 export class LocalMemoryFileWatcher {
   private facts: MemoryWatchFacts = { health: [], capacityDegraded: false };
   private readonly ready = createDeferred<void>();
@@ -199,7 +194,6 @@ export class LocalMemoryFileWatcher {
   private settled = false;
 
   constructor(private readonly options: MemoryFileWatcherOptions) {
-    // A worker failure may precede the caller joining start or close.
     void this.ready.promise.catch(() => undefined);
     void this.retired.promise.catch(() => undefined);
   }
@@ -217,7 +211,6 @@ export class LocalMemoryFileWatcher {
       return this.starting;
     }
     this.attachment = (async () => {
-      // Final retirement joins native cleanup and exit before a new owner starts.
       while (owner.transport?.retiring) {
         await owner.transport.waitForExit();
       }
@@ -280,7 +273,6 @@ export class LocalMemoryFileWatcher {
             this.options.onState?.(event.facts);
             break;
           case "dirty":
-            // A newer edit invalidates a settled notification waiting behind indexing.
             this.settled = false;
             this.options.onDirty?.();
             break;

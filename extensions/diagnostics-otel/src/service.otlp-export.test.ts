@@ -337,7 +337,6 @@ test("exports cache-write TTL facts without duplicate generic usage", async () =
     [0, 0, 0, 0],
     [1_000_000, 1_000_000, undefined, undefined],
   ]);
-  // Generic consumers price every bucket, so TTL subsets must stay OpenClaw-only.
   const ttlKeys = [generic, local, `${local}_1h`, `${local}_5m`].toSorted();
   expect(
     attrs.map((a) =>

@@ -112,7 +112,6 @@ export async function checkIMessageResourceBinding(params: {
       return "unavailable";
     }
     const rows = await store.execute({ type: "messageChats", input: { messageGuid } });
-    // LEFT JOIN keeps existing messages without a chat binding distinct from absent GUIDs.
     if (rows.length === 0) {
       return "missing";
     }
@@ -132,8 +131,6 @@ export async function checkIMessageResourceBinding(params: {
   } finally {
     try {
       await store?.close();
-    } catch {
-      // Best-effort cleanup after a read-only authorization query.
-    }
+    } catch {}
   }
 }

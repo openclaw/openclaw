@@ -8,7 +8,6 @@ type ParticipantRead = (
 ) => SessionParticipantProjection | undefined;
 let preparedRead: ParticipantRead | undefined;
 
-/** Only synchronous materialization borrows facts; transaction authority always reads its owner. */
 export function withPreparedSessionParticipants<T>(read: ParticipantRead, consume: () => T): T {
   const previous = preparedRead;
   preparedRead = read;

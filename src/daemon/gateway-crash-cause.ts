@@ -6,7 +6,6 @@ import { execFileUtf8 } from "./exec-file.js";
 const PROCESS_EXIT_MESSAGE_ID = "98e322203f7a4ed290d09fe03c09fe15";
 const INSPECTION_TIMEOUT_MS = 1_000;
 
-/** Native evidence is optional; an absent journal never changes the recorded crash. */
 export async function readGatewayCrashCause(
   crash: GatewayCrashRecord,
   env = process.env,
@@ -52,7 +51,6 @@ export async function readGatewayCrashCause(
           : [];
       });
     };
-    // Manager exit records are indexed; never grep a process's entire lifetime.
     const exits = await readRows(crash.startedAtMs, crash.detectedAtMs, [
       `MESSAGE_ID=${PROCESS_EXIT_MESSAGE_ID}`,
       externalInvocation ? `INVOCATION_ID=${externalInvocation}` : `UNIT=${unitName}`,
@@ -65,8 +63,6 @@ export async function readGatewayCrashCause(
     for (const { row, atMs } of exits) {
       const status = row.EXIT_STATUS;
       const unit = externalInvocation ? (row.USER_UNIT ?? row.UNIT) : unitName;
-      // systemd uses this message ID for control-command exits too. The bounded
-      // row filter identifies the main process; only structured fields supply its cause.
       if (
         row["_COMM"] !== "systemd" ||
         row.MESSAGE_ID !== PROCESS_EXIT_MESSAGE_ID ||
@@ -91,8 +87,6 @@ export async function readGatewayCrashCause(
       evidence.uptimeMs = atMs - crash.startedAtMs;
       break;
     }
-    // Stall recovery writes immediately before killing itself. Cap the fallback
-    // window too: a stale heartbeat or delayed restart must not revive a day-long scan.
     const until = exitedAtMs ?? crash.detectedAtMs;
     const since = Math.max(crash.startedAtMs, crash.lastHeartbeatAtMs ?? 0, until - 30_000);
     const stalls = await readRows(since, until, [
@@ -125,8 +119,6 @@ export async function readGatewayCrashCause(
         runtime = { ...runtime, ...probe.runtime };
       }
     }
-    // launchd exposes no predecessor timestamp: retain its explicit observation,
-    // never reinterpret an integer status as a Unix signal.
     return {
       ...(runtime.lastExitStatus !== undefined ? { exitCode: runtime.lastExitStatus } : {}),
       ...(runtime.lastExitReason ? { reason: runtime.lastExitReason } : {}),

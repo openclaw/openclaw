@@ -78,7 +78,6 @@ registerAgentSessionLoopTestLifecycle();
 const steeringOptions = {
   isInboundUserMessage: true,
   toolAuthorityFingerprint: "test-steering",
-  // Source-bound steering is checked again at final dispatch.
   assertCurrent: () => {},
 };
 
@@ -171,8 +170,6 @@ describe("prepareEmbeddedAttemptStream", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     const runs = await vi.importActual<typeof import("../runs.js")>("../runs.js");
-    // Stream preparation retains its already imported spies. Fixture admission
-    // must bind the real registry, not recursively call those registration spies.
     vi.doUnmock("../runs.js");
     const { testing, registerTestEmbeddedRun } = await import("../runs.test-support.js");
     testing.resetActiveEmbeddedRuns();
@@ -195,8 +192,6 @@ describe("prepareEmbeddedAttemptStream", () => {
     const record = (...values: unknown[]) => {
       effects.push(values);
     };
-    // Populate all inherited subscriber facts, including optional undefined values,
-    // so the legacy spread and projection can compare property presence as well.
     const attempt = {
       runId: "stream-projection",
       sessionId: "stream-projection-session",
@@ -221,8 +216,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       blockReplyChunking: undefined,
       onPartialReply: record,
       onAssistantMessageStart: record,
-      // A callback here causes the real subscriber to spread its input again;
-      // keeping it absent lets the Proxy observe the nested event consumers.
       onAgentEvent: undefined,
       onExecutionPhase: record,
       onToolStreamBoundary: record,
@@ -257,7 +250,6 @@ describe("prepareEmbeddedAttemptStream", () => {
     expect(projected.config).toBe(attempt.config);
     expect(projected.builtinToolNames).toBe(prepared.input.agentSession.builtinToolNames);
 
-    // These are precisely the explicit overrides of the former spread caller.
     const legacy: SubscribeEmbeddedAgentSessionParams = {
       ...prepared.input.attempt,
       ...prepared.input.agentSession,
@@ -303,7 +295,6 @@ describe("prepareEmbeddedAttemptStream", () => {
     expect(projectedResult.effects.length).toBeGreaterThan(0);
     expect(projectedResult.assistantTexts).toEqual(["Projected stream answer"]);
     expect(projectedResult.compactions).toBe(1);
-    // Every real callee read is present, including inherited attempt callbacks.
     expect([
       ...new Set(projectedResult.reads.filter((read) => !read.present).map((read) => read.key)),
     ]).toEqual([]);
@@ -515,7 +506,6 @@ describe("prepareEmbeddedAttemptStream", () => {
               if (transition.startsWith("source-recovered-")) {
                 expect(assertCurrent).toThrow("The message input is no longer available");
                 sourceCurrent = true;
-                // A fresh injection can proceed; recovery cannot revive this one.
                 expect(createMessageInjectionAuthority(() => sourceCurrent)).not.toThrow();
               }
               release.resolve();
@@ -720,7 +710,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       expect(getActiveNativeAttempt(sessionId)).toBe(prepared.queueHandle);
       const { steerTestSessionTurn: queueMessage } = await import("../runs.test-support.js");
       const expected = { status: "rejected", reason: "injection_unavailable" };
-      // The nonwaiting call makes the old late-admission bug fail without a delivery timeout.
       await expect(
         queueMessage(sessionId, "Start the next turn.", steeringOptions),
       ).resolves.toMatchObject(expected);
@@ -770,7 +759,6 @@ describe("prepareEmbeddedAttemptStream", () => {
     const { steerTestSessionTurn: queueMessage } = await import("../runs.test-support.js");
     const events: string[] = [];
     let queued: Awaited<ReturnType<typeof queueMessage>> | undefined;
-    // Register after preparation so an accidental raw agent_end closure is observable.
     const unsubscribe = session.subscribe(async (event) => {
       if (event.type === "agent_settled") {
         events.push(event.type);
@@ -897,17 +885,22 @@ describe("prepareEmbeddedAttemptStream", () => {
   it("distinguishes an accepted abort from normal steering closure and sessions_yield", () => {
     const runAbortController = new AbortController();
     let aborted = false;
+    let yieldDetected = false;
     const prepared = prepareCatalogExecutor({
       runAbortController,
       getRunState: () => ({
         aborted,
         promptError: undefined,
         timedOut: false,
-        yieldDetected: false,
+        yieldDetected,
       }),
     });
 
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
+    yieldDetected = true;
+    expect(prepared.queueHandle.messageInjectionV2?.isAvailable()).toBe(false);
+    expect(prepared.queueHandle.isStopped?.()).toBe(false);
+
     prepared.stopAcceptingSteerMessages();
     expect(prepared.queueHandle.isStopped?.()).toBe(true);
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
@@ -1005,8 +998,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       expect(abortState.terminal).toEqual({ kind: "aborted", source: "external" });
       expect(abortActiveSession).toHaveBeenCalledOnce();
       expect(cancel).toHaveBeenCalledExactlyOnceWith("superseded");
-      // The controller signal reaches the attempt before backend cancellation;
-      // reentrant cancellation must preserve that first owner-provided reason.
       expect(runAbortController.signal.reason).toBe(operation.abortSignal.reason);
       expect(runAbortController.signal.reason).toMatchObject({ name: "AbortError" });
       expect(operation.result).toEqual({ kind: "failed", code: "run_stalled" });

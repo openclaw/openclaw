@@ -10,7 +10,6 @@ import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { resetPluginRuntimeStateForTest } from "./runtime.js";
 
 const mocks = vi.hoisted(() => {
-  // Shared workers must import the graph after this file's mocks are installed.
   vi.resetModules();
   return { registry: vi.fn(), manifests: vi.fn() };
 });

@@ -133,7 +133,6 @@ suite.define(() => {
             await page.keyboard.press("ControlOrMeta+B");
             await shellClass().toContain("shell--nav-collapsed");
           }
-          // Show all opens the Sessions sidebar, not the Sessions page.
           await switcher.click();
           await page.getByRole("menuitem", { name: "Show all", exact: true }).click();
           await waitForControlUiRoute(page, { routeId });

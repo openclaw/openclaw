@@ -15,7 +15,6 @@ function terminalLatch() {
   return owner?.terminal;
 }
 
-/** Read the existing damage latch without acquiring the writable database lifecycle. */
 export function assertAgentDatabaseTerminalOpenAllowed(pathname: string): void {
   const failure = terminalLatch()?.get(pathname);
   if (failure) {
@@ -23,7 +22,6 @@ export function assertAgentDatabaseTerminalOpenAllowed(pathname: string): void {
   }
 }
 
-/** Only latched integrity failures need a fresh native check after external repair. */
 export function revalidateAgentDatabaseTerminalOpen(pathname: string): void {
   const latch = terminalLatch();
   const failure = latch?.peek(pathname);

@@ -15,7 +15,6 @@ import { matchesSessionParticipationRevocation } from "./session-participation-s
 import { markParticipationRevokedMessageJson } from "./session-pending-input-audience.js";
 import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 
-/** A committed reduction retires persisted input custody before a re-invitation can occur. */
 export function revokeSessionParticipationQueueInTransaction(
   database: OpenClawAgentDatabase,
   target: { sessionKey: string; sessionId: string; profileId: string },

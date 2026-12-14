@@ -383,7 +383,6 @@ describe("retained npm package integrity", () => {
       await fs.rename(transaction.backupRoot, `${transaction.backupRoot}.original`);
       await fs.rename(fixture.checkout, transaction.backupRoot);
     };
-    // The check sees the old link; removal must remain non-recursive afterward.
     afterLinkObservation(transaction.backupRoot, async () => {
       if (!replaced) {
         await replaceLink();
@@ -391,7 +390,6 @@ describe("retained npm package integrity", () => {
     });
     const retention = await transaction.complete({ activationVerified: true }, () => {});
     expect(retention).toMatchObject({ name: "package-backup-retention", exitCode: 1 });
-    // The refused unlink names a foreign entry, so it is not pending cleanup.
     expect(retention?.advisory).toBeUndefined();
     expect(replaced).toBe(true);
     const retained = await fs.lstat(transaction.backupRoot);
@@ -565,7 +563,6 @@ describe("retained npm package integrity", () => {
       const lstat = fs.lstat.bind(fs);
       vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
         const file = String(args[0]);
-        // Change real files only at the final rescan, after their hashes settle.
         if (changed && (file === first || file === second) && seen.has(file)) {
           await fs.appendFile(file, "more");
           await fs.utimes(file, new Date(0), new Date(0));
@@ -615,7 +612,6 @@ describe("retained npm package integrity", () => {
       const lstat = fs.lstat.bind(fs);
       let observations = 0;
       vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-        // The second observation is the baseline's final sweep: change only metadata.
         if (String(args[0]) === entry && ++observations === 2) {
           await fs.chmod(entry, (await fs.stat(entry)).mode & 0o7777);
         }
@@ -633,7 +629,6 @@ describe("retained npm package integrity", () => {
       );
       vi.restoreAllMocks();
       if (retainedChanged) {
-        // A same-size write with restored times after the baseline is still caught at restore.
         const retained = path.join(transaction.backupRoot, relative);
         await fs.writeFile(retained, "EXPORT {};\n");
         await fs.utimes(retained, settled, settled);
@@ -698,7 +693,6 @@ describe("retained npm package integrity", () => {
                 Object.assign(stat, { ino: 0n });
               };
             } else {
-              // Set both retained and current observations to zero at final inspection.
               clearOriginalInode?.();
               Object.assign(stat, { ino: 0n });
             }

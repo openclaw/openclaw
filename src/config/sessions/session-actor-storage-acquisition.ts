@@ -13,11 +13,9 @@ import type { SessionActorStorageAuthority } from "./session-actor-storage-contr
 export type SessionActorStorageAcquisitionOptions = {
   lifetime: SessionActorLifetime;
   authority: SessionActorStorageAuthority;
-  /** Only entry creation may allocate a previously absent memory owner/session. */
   create?: boolean;
 };
 
-/** Select once at the root; the returned handle owns its release. */
 export async function acquireSessionActorStorage(
   scope: SessionActorStorageScope,
   options: SessionActorStorageAcquisitionOptions,
@@ -86,7 +84,6 @@ export async function acquireSessionActorStorage(
   return binding;
 }
 
-/** Async roots retain exactly one handle and bind descendants until all accepted work settles. */
 export async function withSessionActorStorage<T>(
   scope: SessionActorStorageScope,
   options: SessionActorStorageAcquisitionOptions,

@@ -369,7 +369,6 @@ describe("sessionsCommand", () => {
     }
 
     const logs = await readSessionsText(store);
-    // Flags may wrap between words or within a long participant identifier.
     expect(singleSessionTableCells(logs).at(-1)?.replace(/\s/gu, "")).toBe(
       "visibility:suggestowner:profile-ownerparticipants:profile:profile-ada,profile:profile-ben,profile:profile-cam,profile:profile-dee,+1id:shared-session",
     );
@@ -571,7 +570,6 @@ async function legacySessionJson(
   sessionKey = "agent:main:main",
 ): Promise<SessionsJsonPayload> {
   const databasePath = await writeSession(sessionId, fields, sessionKey);
-  // The fixture seeds through this legacy path; exercise command-side resolution too.
   return readSessionsJson(path.join(path.dirname(databasePath), "sessions.json"));
 }
 

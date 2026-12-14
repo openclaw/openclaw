@@ -83,7 +83,6 @@ it.each([false, true])(
       await write(path.join(proposalRoot, "legacy-procedure-1", "PROPOSAL.md"), "# Legacy\n");
       await write(skillFile, "# Before\n");
       await write(path.join(skillDir, "references", "notes.md"), "new notes\n");
-      // An earlier Doctor exported drafts under the archive; they move into the inbox too.
       if (blocked) {
         await write(drafts, "operator-owned blocker\n");
       } else {

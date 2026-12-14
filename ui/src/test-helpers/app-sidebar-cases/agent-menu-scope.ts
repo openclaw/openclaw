@@ -88,7 +88,6 @@ describe("AppSidebar agent menu scope", () => {
         activeRouteId: "skills",
         sidebarAgentsMode: mode,
       });
-      // Skills opens the Customize list; the agent menu belongs to Sessions.
       await dom.update({ navigationView: "sessions" });
       await open();
       const gear = dom.query<HTMLButtonElement>(
@@ -117,7 +116,6 @@ describe("AppSidebar agent menu scope", () => {
       patchSettings({ sidebarAgentsMode: "roster" });
       context.agentSelection.setScope(null);
       await sidebar.updateComplete;
-      // Skills opens the Customize list; the agent menu belongs to Sessions.
       sidebar.navigationView = "sessions";
       sidebar.invalidate();
       await sidebar.updateComplete;

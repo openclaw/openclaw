@@ -118,6 +118,23 @@ row as lost through the same completion path, then deletes it. The Gateway boot 
 tells it whether the previous Gateway shut down or crashed while the command ran. An older binary reads such a row as a durable process with a missing unit
 and reports it as lost, which remains accurate.
 
+### Session inbox
+
+`session_inbox` in the shared state database is the single record of work owed to
+a session: a subagent completion, a final reply, a scheduled-run notice or a
+cross-session message. Each row names the target agent and session key, its kind, a
+producer-derived `idempotency_key` (unique, so a repeated producer commit adds
+nothing), the payload as JSON, and its state: `pending`, `appended` (the content
+is in the target's history) or `delivered`. `send_started_at` is reserved to mark a
+channel send that may have reached the platform; `attempts`, `next_attempt_at` and
+`last_error` are reserved for retries.
+
+The owner installs the STRICT table and its open-row index on first write; reads of
+absent storage create nothing. This additive table leaves state schema version 42
+unchanged, and PostgreSQL receives the equivalent first-use fragment. Older binaries
+on the same version ignore the table. Producers insert in their own write
+transaction inside the shared state worker. No producer writes rows yet.
+
 ### Linux database page cache
 
 After readiness, the Gateway samples Linux file-cache residency and checks it again
@@ -276,6 +293,13 @@ pass examines at most 128 archive records and 65,536 transcript rows, resuming b
 session ID and event sequence. Discovery wraps after the final archive; restarting
 the process resets its position. Newly archived transcripts are cleaned immediately.
 Cleanup still commits in batches of at most 256 rows and yields between batches.
+After one uninterrupted pass over every file archive finds nothing to clean,
+discovery pauses for that database for up to six hours. Archiving or a restore
+attempt in the Gateway, a change in the number of file archives or their newest
+archive time, a replaced database file, or a process restart resumes it on the
+next maintenance pass. A pass that fails, finds cleanup work, or leaves a sweep
+unfinished never starts the pause. Archiving, externalization, and
+other maintenance keep running every minute while discovery is paused.
 
 The default archive directory is
 `~/.openclaw/agents/<agentId>/sessions/cold/`, with filenames

@@ -1,4 +1,3 @@
-// Real TLS Gateway, profile editor RPCs, session creation, and agent provider I/O.
 import "../agents/prepared-model-runtime.js";
 import { randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
@@ -136,12 +135,10 @@ it(
         { signal, timeoutMs: 65_000 },
       );
       expect(waited.status).toBe("ok");
-      // Session naming is a separate request; inspect the agent's project context.
       const request = requests.findLast((body) => body.includes("WORKTREE_PROJECT_RULE"));
       expect(request, "agent request with worktree instructions").toBeDefined();
       expect(request?.includes(marker), "saved preferences reach the agent request").toBe(true);
       expect(request?.includes("WORKTREE_PERSONAL_DECOY")).toBe(false);
-      // A project worktree keeps the agent's own identity files.
       expect(request?.includes("AGENT_WORKSPACE_SOUL")).toBe(true);
     }
     expect(requests.filter((body) => body.includes("WORKTREE_PROJECT_RULE"))).toHaveLength(2);

@@ -1,4 +1,3 @@
-// Runtime logging tests cover plugin runtime log routing and verbosity behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const loggingMocks = vi.hoisted(() => {
@@ -65,17 +64,13 @@ describe("createRuntimeLogging", () => {
 
   it("resolves the child logger per call so a runtime log-level change takes effect", () => {
     const logging = createRuntimeLogging();
-    // Mirror a long-lived channel monitor: capture the logger once, log later.
     const logger = logging.getChildLogger({ module: "mattermost" });
 
-    // Level is below debug when the monitor starts: the write is dropped.
     loggingMocks.isFileLogLevelEnabled.mockReturnValue(false);
     logger.debug?.("dropped before debug enabled");
     expect(loggingMocks.childLogger.debug).not.toHaveBeenCalled();
     expect(loggingMocks.getChildLogger).not.toHaveBeenCalled();
 
-    // Log level raised to debug on the running gateway: the same captured logger
-    // must now write, because it re-resolves the child logger per call.
     loggingMocks.isFileLogLevelEnabled.mockReturnValue(true);
     logger.debug?.("written after debug enabled");
     expect(loggingMocks.getChildLogger).toHaveBeenCalledWith({ module: "mattermost" }, undefined);

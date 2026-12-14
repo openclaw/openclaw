@@ -39,7 +39,6 @@ it("counts one logical call when the inner production-order recovery sends two r
       stream.end(makeAssistantMessageFixture({ stopReason: "stop", errorMessage: undefined }));
       return stream;
     });
-  // attempt-stream installs recovery first, then the diagnostic wrapper around it.
   const wrapped = wrapStreamFnWithDiagnosticModelCallEvents(
     wrapAnthropicStreamWithRecovery(transport, { id: "session" }),
     {
@@ -61,7 +60,6 @@ it("counts one logical call when the inner production-order recovery sends two r
     ],
   });
   for await (const _ of stream) {
-    /* drain */
   }
   await stream.result();
   flushDiagnosticsTimeline();

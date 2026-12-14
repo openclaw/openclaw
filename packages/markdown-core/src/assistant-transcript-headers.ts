@@ -59,8 +59,6 @@ function findDelimitedEnd(
   const searchEnd = Math.min(lineEnd, contentStart + 160 + 1);
   for (let index = contentStart; index < searchEnd; index += 1) {
     const char = text[index];
-    // Paired backticks are parsed as code and excluded earlier. An unmatched
-    // delimiter leaves a header that target renderers cannot wrap consistently.
     if (char === "`") {
       return null;
     }
@@ -132,7 +130,6 @@ function rangesOverlap(left: TextRange, right: TextRange): boolean {
   return left.start < right.end && left.end > right.start;
 }
 
-/** Finds supported transcript-role headers in parser-visible text. */
 export function findAssistantTranscriptRoleHeaderSpans(
   text: string,
   excludedRanges: readonly TextRange[] = [],

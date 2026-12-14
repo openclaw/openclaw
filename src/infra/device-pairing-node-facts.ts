@@ -4,7 +4,6 @@ import {
   executeDevicePairingMutation,
 } from "./device-pairing-worker.js";
 
-/** Update remote skill bins while the probe still owns the durable node generation. */
 export async function updatePairedNodeBins(
   nodeId: string,
   bins: string[],
@@ -26,7 +25,6 @@ export async function updatePairedNodeBins(
   );
 }
 
-/** Persist runner-host consent only while its connection still owns the durable generation. */
 export async function updatePairedNodeSessionHost(params: {
   nodeId: string;
   sessionHost: boolean;

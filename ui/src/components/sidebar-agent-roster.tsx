@@ -66,6 +66,8 @@ export function SidebarAgentRoster(props: {
   const presented = () => props.active;
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const store = rosterActivityStore(context);
+  const agents = projectOwner(context.agents, (owner) => owner);
+  const isDeleting = (id: string) => agents.read().isDeleting(id);
   const snapshot = createParkedProjection(() => {
     host();
     return store.snapshot;
@@ -91,7 +93,6 @@ export function SidebarAgentRoster(props: {
   const createAgentLinkRef = (card: () => { id: string }) => {
     let link: HTMLAnchorElement | undefined;
     onSettled(() => {
-      // The keyed row keeps this identity until its branch is removed.
       const id = card().id;
       if (link) {
         agentLinks.set(id, link);
@@ -143,9 +144,9 @@ export function SidebarAgentRoster(props: {
           ),
       )?.id,
   );
-  // Pinned tiles and roster rows share one action list; only the opening affordance differs.
   const agentMenuItems = (card: AgentMenuCard): MenuEntry[] => {
     const pinned = pinnedIds().has(card.id);
+    const deleting = isDeleting(card.id);
     return [
       {
         id: "pin",
@@ -179,16 +180,16 @@ export function SidebarAgentRoster(props: {
         id: "delete",
         label: t("common.delete"),
         class: "sidebar-customize-menu__item",
-        icon: <Icon name="trash" />,
+        icon: deleting ? <span class="btn__spinner" aria-hidden="true" /> : <Icon name="trash" />,
         variant: "danger" as const,
-        disabled: !canDeleteAgent(context, card.id),
+        disabled: deleting || !canDeleteAgent(context, card.id),
+        attributes: { "aria-busy": deleting ? "true" : undefined },
       },
     ];
   };
   const selectAgentMenuItem = (itemId: string, card: AgentMenuCard) => {
     switch (itemId) {
       case "pin":
-        // The destination row registers after the pinned/unpinned branch changes.
         focusAfterPin = card.id;
         rosterWindow.focus(card.id);
         togglePinnedAgent(context.navigation, card.id);
@@ -219,7 +220,6 @@ export function SidebarAgentRoster(props: {
   const agentMenu = (card: () => AgentMenuCard, point?: AgentContextMenu) => {
     const items = createMemo(() => agentMenuItems(card()));
     const contextId = point && `sidebar-agent-roster-context-${createUniqueId()}`;
-    // Context menus open at the pointer or shortcut target; roster rows also keep a kebab.
     const opening = point
       ? { open: true, triggerAttributes: pointMenuTriggerAttributes(point) }
       : {
@@ -435,12 +435,19 @@ export function SidebarAgentRoster(props: {
             }
           >
             <span class="sidebar-agent-roster__avatar" aria-hidden="true">
-              <SessionGlyph
-                circular
-                content={<AgentIdentityAvatar agent={card()} />}
-                running={card().activeNow}
-                runVisibility={sessionRunVisibility}
-              />
+              <Show
+                when={isDeleting(card().id)}
+                fallback={
+                  <SessionGlyph
+                    circular
+                    content={<AgentIdentityAvatar agent={card()} />}
+                    running={card().activeNow}
+                    runVisibility={sessionRunVisibility}
+                  />
+                }
+              >
+                <span class="btn__spinner" />
+              </Show>
             </span>
             <span class="sidebar-agent-roster__copy">
               <span class="sidebar-agent-roster__name">{card().name}</span>
