@@ -1,13 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { resolveInstalledPackageFrontend } from "./installation-identity.js";
 import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
@@ -720,67 +723,83 @@ describe("resident update launcher", () => {
       oldEntry,
       "import { fileURLToPath } from 'node:url'; console.log(JSON.stringify({ argv1: process.argv[1], url: fileURLToPath(import.meta.url) }));",
     );
-
-    const win32Plain = path.join(state, "win32-plain.mjs");
-    await fs.writeFile(
-      win32Plain,
-      'Object.defineProperty(process, "platform", { value: "win32" });\n',
-    );
-    const normalWin = start(launcher, ["update", "status"], win32Plain);
-    expect((await normalWin.exited)[0]).toBe(0);
-    expect(JSON.parse(normalWin.stdout()).argv1).toBe(path.join(slot, "dist", "entry.js"));
-
     const legacyPrefix = path.join(await fs.realpath(state), "legacy-install");
     await fs.mkdir(legacyPrefix, { recursive: true });
     const legacySlot = path.join(legacyPrefix, "openclaw");
     await fs.symlink(slot, legacySlot, "junction");
     const legacyLauncher = await writeGitReleaseLauncher(legacyPrefix);
 
-    const win32Blocked = path.join(state, "win32-blocked.mjs");
-    await fs.writeFile(
-      win32Blocked,
-      `
-      import fs from "node:fs";
-      Object.defineProperty(process, "platform", { value: "win32" });
-      const blocked = new Set(${JSON.stringify([slot, legacySlot])});
-      const realpathNative = fs.realpathSync.native;
-      fs.realpathSync.native = (target, options) => {
-        if (blocked.has(String(target))) {
-          throw Object.assign(new Error("UNKNOWN: unknown error, realpath"), { code: "UNKNOWN", errno: -4094 });
-        }
-        return realpathNative(target, options);
-      };
-      `,
-    );
-
-    const cliRun = start(launcher, ["update", "status"], win32Blocked);
-    expect((await cliRun.exited)[0]).toBe(0);
-    expect(JSON.parse(cliRun.stdout())).toEqual({ argv1: oldEntry, url: oldEntry });
+    const writePreload = async (name: string, err?: [string, number]) => {
+      const file = path.join(state, name);
+      await fs.writeFile(
+        file,
+        `import fs from "node:fs"; Object.defineProperty(process, "platform", { value: "win32" });` +
+          (err
+            ? `const b=new Set(${JSON.stringify([slot, legacySlot])}),r=fs.realpathSync.native;` +
+              `fs.realpathSync.native=(t,o)=>{if(b.has(String(t)))throw Object.assign(new Error("${err[0]}"),{code:"${err[0]}",errno:${err[1]}});return r(t,o);};`
+            : ""),
+      );
+      return file;
+    };
+    const [win32Plain, win32Blocked, win32Denied] = await Promise.all([
+      writePreload("win32-plain.mjs"),
+      writePreload("win32-blocked.mjs", ["UNKNOWN", -4094]),
+      writePreload("win32-denied.mjs", ["EACCES", -4092]),
+    ]);
+    const runCli = async (target: string, preload: string) => {
+      const run = start(target, ["update", "status"], preload);
+      expect((await run.exited)[0]).toBe(0);
+      return JSON.parse(run.stdout()) as { argv1: string; url: string };
+    };
+    const slotEntry = path.join(slot, "dist", "entry.js");
+    expect((await runCli(launcher, win32Plain)).argv1).toBe(slotEntry);
+    expect((await runCli(launcher, win32Denied)).argv1).toBe(slotEntry);
+    expect(await runCli(launcher, win32Blocked)).toEqual({ argv1: oldEntry, url: oldEntry });
+    expect(await runCli(legacyLauncher, win32Blocked)).toEqual({ argv1: oldEntry, url: oldEntry });
 
     await pending(prefix);
     const gwRun = start(launcher, ["gateway", "run"], win32Blocked);
     await output(gwRun.child, "OLD_ARGV1", gwRun.stdout);
-    expect(gwRun.stdout()).toContain(
-      `NEW_ARGV1 ${path.join(realPrefix, "releases", "new", "openclaw", "dist", "index.js")}`,
-    );
-    expect(gwRun.stdout()).toContain(
-      `OLD_ARGV1 ${path.join(realPrefix, "releases", "old", "openclaw", "dist", "index.js")}`,
-    );
+    const relEntry = (rel: string) =>
+      path.join(realPrefix, "releases", rel, "openclaw", "dist", "index.js");
+    expect(gwRun.stdout()).toContain(`NEW_ARGV1 ${relEntry("new")}`);
+    expect(gwRun.stdout()).toContain(`OLD_ARGV1 ${relEntry("old")}`);
     gwRun.child.kill("SIGTERM");
     await gwRun.exited;
 
-    const legacyRun = start(legacyLauncher, ["update", "status"], win32Blocked);
-    expect((await legacyRun.exited)[0]).toBe(0);
-    expect(JSON.parse(legacyRun.stdout())).toEqual({ argv1: oldEntry, url: oldEntry });
+    const origPlatform = process.platform;
+    const blocked = new Set([slot, legacySlot]);
+    const guard = <T extends fsSync.PathLike>(t: T): T => {
+      if (blocked.has(String(t))) {
+        throw Object.assign(new Error("UNKNOWN"), { code: "UNKNOWN", errno: -4094 });
+      }
+      return t;
+    };
+    const origNative = fsSync.realpathSync.native;
+    const origRealpath = fs.realpath.bind(fs);
+    const origStat = fs.stat.bind(fs);
+    const wrapAsync = <T extends (t: fsSync.PathLike, ...r: never[]) => Promise<unknown>>(f: T) =>
+      (async (t: fsSync.PathLike, ...r: never[]) => await f(guard(t), ...r)) as T;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    vi.spyOn(fsSync.realpathSync, "native").mockImplementation(((t: fsSync.PathLike, o?: never) =>
+      origNative(guard(t), o)) as typeof fsSync.realpathSync.native);
+    vi.spyOn(fs, "realpath").mockImplementation(wrapAsync(origRealpath));
+    vi.spyOn(fs, "stat").mockImplementation(wrapAsync(origStat));
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: state }, async () => {
+        expect(await resolveInstalledPackageFrontend(slot)).toBeUndefined();
+        expect(await resolveInstalledPackageFrontend(legacySlot)).toBeUndefined();
+      });
+    } finally {
+      vi.restoreAllMocks();
+      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+    }
 
     await fs.rm(slot, { force: true });
     await fs.mkdir(path.join(slot, "dist"), { recursive: true });
-    await fs.writeFile(path.join(slot, "package.json"), JSON.stringify({ type: "module" }));
-    const plainEntry = path.join(slot, "dist", "entry.js");
-    await fs.writeFile(plainEntry, "console.log('PLAIN ' + process.argv[1]);");
-    const plainRun = start(launcher, ["update", "status"], win32Blocked);
-    expect((await plainRun.exited)[0]).toBe(0);
-    expect(plainRun.stdout().trim()).toBe(`PLAIN ${plainEntry}`);
+    await fs.writeFile(path.join(slot, "package.json"), '{"type":"module"}');
+    await fs.writeFile(slotEntry, "console.log(JSON.stringify({ argv1: process.argv[1] }));");
+    expect((await runCli(launcher, win32Blocked)).argv1).toBe(slotEntry);
   });
 
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {

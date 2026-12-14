@@ -17,8 +17,7 @@ export async function attachLauncher(params: {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
-  const current = params.selected ? null : await resolvePackageReleaseRoot(slot).catch(() => null);
-  if (!params.selected && current !== runningRoot) {
+  if (!params.selected && (await resolvePackageReleaseRoot(slot).catch(() => "")) !== runningRoot) {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
   const releases = path.join(prefix, "releases") + path.sep;

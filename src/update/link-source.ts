@@ -21,11 +21,10 @@ function finishSwitch() {
     .sort((a, b) => fs.lstatSync(b).mtimeMs - fs.lstatSync(a).mtimeMs)[0];
   if (waiting) fs.renameSync(waiting, slot);
 }
-function resolveSlot() {
-  let current = slot;
+function resolveSlot(current = slot) {
   for (let i = 0; process.platform === "win32" && i < 8; i++) {
     if (!fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return current;
-    try { fs.realpathSync.native(current); return current; } catch (error) { if (error?.code === "ENOENT") return current; }
+    try { fs.realpathSync.native(current); return current; } catch (error) { if (error?.code !== "UNKNOWN" && error?.errno !== -4094) return current; }
     current = path.resolve(path.dirname(current), fs.readlinkSync(current));
   }
   return current;

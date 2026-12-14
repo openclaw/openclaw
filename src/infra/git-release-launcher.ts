@@ -163,7 +163,7 @@ const supervisorEntry =
   supervisor && gatewayRun
     ? path.join(
         trial && !trial.pending && linked(fs.readlinkSync(slot)) === linked(trial.target)
-          ? linked(trial.previous)
+          ? resolveSlot(linked(trial.previous))
           : resolveSlot(),
         "dist",
         "index.js",

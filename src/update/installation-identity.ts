@@ -69,11 +69,11 @@ export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CheckoutIdentity> {
-  const dir = await resolveUpdateGitCommonDir(root);
+  const canonicalRoot = await resolvePackageReleaseRoot(root);
+  const dir = await resolveUpdateGitCommonDir(canonicalRoot);
   if (dir) {
     return { gitCommonDir: await fs.realpath(dir) };
   }
-  const canonicalRoot = await resolvePackageReleaseRoot(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
@@ -196,9 +196,8 @@ export async function checkUpdateInstallationSlot(
 
 async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
   const prefix = resolvePrefix(env);
-  const target = await resolvePackageReleaseRoot(
-    forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"),
-  ).catch(ignoreMissingPath);
+  const slot = forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw");
+  const target = await resolvePackageReleaseRoot(slot).catch(ignoreMissingPath);
   const installedRoots: string[] = [];
   let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
@@ -281,14 +280,14 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
-export async function resolveInstalledPackageFrontend(root: string) {
+export async function resolveInstalledPackageFrontend(orig: string) {
   const prefix = resolvePrefix();
-  const selected = await resolvePackageReleaseRoot(path.join(prefix, "openclaw")).catch(
-    ignoreMissingPath,
-  );
+  const slot = path.join(prefix, "openclaw");
+  const selected = await resolvePackageReleaseRoot(slot).catch(ignoreMissingPath);
   if (!selected) {
     return undefined;
   }
+  const root = await resolvePackageReleaseRoot(orig);
   if (!(await fs.stat(root)).isDirectory()) {
     return undefined;
   }
@@ -305,7 +304,7 @@ export async function resolveInstalledPackageFrontend(root: string) {
   ) {
     return undefined;
   }
-  const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
+  const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, orig, 10_000);
   if (manager !== "npm" && manager !== "bun") {
     return undefined;
   }
@@ -316,6 +315,6 @@ export async function resolveInstalledPackageFrontend(root: string) {
     readBuiltGatewayBuildId(selected),
   ]);
   return version && selectedVersion
-    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
+    ? { root: orig, selected, version, selectedVersion, buildId, selectedBuildId }
     : undefined;
 }

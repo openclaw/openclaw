@@ -1,32 +1,31 @@
 import fs from "node:fs";
-import fsp from "node:fs/promises";
 import path from "node:path";
+import { isErrno } from "./errno.js";
 
 export const PACKAGE_RELEASES_DIR = "releases";
 
-export function resolvePackageReleaseRootSync(root: string): string {
-  let current = root;
-  for (let hop = 0; process.platform === "win32" && hop < 8; hop += 1) {
+const isBlockedJunction = (e: unknown) =>
+  process.platform === "win32" && isErrno(e) && (e.code === "UNKNOWN" || e.errno === -4094);
+function resolvePackageReleaseRootSync(root: string): string {
+  for (let current = root, hop = 0; ; hop += 1) {
     try {
       return fs.realpathSync.native(current);
     } catch (error) {
-      if (!fs.lstatSync(current).isSymbolicLink()) {
+      if (hop >= 8 || !isBlockedJunction(error) || !fs.lstatSync(current).isSymbolicLink()) {
         throw error;
       }
       current = path.resolve(path.dirname(current), fs.readlinkSync(current));
     }
   }
-  return fs.realpathSync.native(current);
 }
 
-export async function resolvePackageReleaseRoot(root: string): Promise<string> {
-  return await fsp.realpath(root).catch((error: unknown) => {
-    if (process.platform === "win32") {
+export const resolvePackageReleaseRoot = (root: string): Promise<string> =>
+  fs.promises.realpath(root).catch((e: unknown) => {
+    if (isBlockedJunction(e)) {
       return resolvePackageReleaseRootSync(root);
     }
-    throw error;
+    throw e;
   });
-}
 
 export type PackageReleaseSlot = {
   slot: string;

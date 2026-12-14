@@ -226,69 +226,56 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
 });
 
 describe("Windows junction release-slot resolution", () => {
-  it("resolves single and chained slot junctions via readlink when realpath is blocked", async () => {
+  it("resolves blocked single/chained junctions via readlink without bypassing EACCES", async () => {
     const prefix = path.join(fs.realpathSync.native(dir), "prefix");
     const releaseRoot = path.join(prefix, "releases", "2026.12.1", "openclaw");
     fs.mkdirSync(path.join(releaseRoot, "dist"), { recursive: true });
     fs.writeFileSync(
       path.join(releaseRoot, "package.json"),
-      JSON.stringify({ name: "openclaw", version: "2026.12.1" }),
+      '{"name":"openclaw","version":"2026.12.1"}',
     );
-    fs.writeFileSync(
-      path.join(releaseRoot, "dist", "build-info.json"),
-      JSON.stringify({ buildId: "build-win" }),
-    );
+    fs.writeFileSync(path.join(releaseRoot, "dist", "build-info.json"), '{"buildId":"build-win"}');
     const slot = path.join(prefix, "openclaw");
     fs.symlinkSync(releaseRoot, slot, "junction");
     const legacyDir = path.join(prefix, "lib", "node_modules");
     fs.mkdirSync(legacyDir, { recursive: true });
     const legacySlot = path.join(legacyDir, "openclaw");
     fs.symlinkSync(slot, legacySlot, "junction");
+    const deniedSlot = path.join(prefix, "denied");
+    fs.symlinkSync(releaseRoot, deniedSlot, "junction");
 
     const blockedSlots = new Set([slot, legacySlot]);
-    const untrustedMount = () =>
-      Object.assign(new Error("UNKNOWN: unknown error, realpath"), {
-        code: "UNKNOWN",
-        errno: -4094,
-      });
-
+    const checkBlocked = <T extends fs.PathLike>(t: T): T => {
+      const code = blockedSlots.has(String(t))
+        ? (["UNKNOWN", -4094] as const)
+        : String(t) === deniedSlot
+          ? (["EACCES", -4092] as const)
+          : null;
+      if (code) {
+        throw Object.assign(new Error(`${code[0]}: realpath`), { code: code[0], errno: code[1] });
+      }
+      return t;
+    };
     mockProcessPlatform("win32");
-    const realpathNative = fs.realpathSync.native;
-    vi.spyOn(fs.realpathSync, "native").mockImplementation(((
-      target: fs.PathLike,
-      options?: fs.BufferEncodingOption | BufferEncoding | null,
-    ) => {
-      if (blockedSlots.has(String(target))) {
-        throw untrustedMount();
-      }
-      return realpathNative(target, options as never);
-    }) as typeof fs.realpathSync.native);
-    const realpathAsync = fsp.realpath.bind(fsp);
-    vi.spyOn(fsp, "realpath").mockImplementation((async (
-      target: fs.PathLike,
-      options?: fs.ObjectEncodingOptions | BufferEncoding | null,
-    ) => {
-      if (blockedSlots.has(String(target))) {
-        throw untrustedMount();
-      }
-      return await realpathAsync(target, options as never);
-    }) as typeof fsp.realpath);
+    const [realpathNative, realpathAsync] = [fs.realpathSync.native, fsp.realpath.bind(fsp)];
+    vi.spyOn(fs.realpathSync, "native").mockImplementation(((t: fs.PathLike, o?: never) =>
+      realpathNative(checkBlocked(t), o)) as typeof fs.realpathSync.native);
+    vi.spyOn(fsp, "realpath").mockImplementation(
+      (async (t: fs.PathLike, o?: never) =>
+        await realpathAsync(checkBlocked(t), o)) as typeof fsp.realpath,
+    );
 
     const expectedRoot = realpathNative(releaseRoot);
+    const expected = { path: expectedRoot, version: "2026.12.1", build: "build-win" };
     expect(readPackageReleaseSlotSync(slot)?.releaseRoot).toBe(expectedRoot);
-    expect(await readPackageReleaseIdentity(slot)).toMatchObject({
-      path: expectedRoot,
-      version: "2026.12.1",
-      build: "build-win",
-    });
-    expect(await readPackageReleaseIdentity(legacySlot)).toMatchObject({
-      path: expectedRoot,
-      version: "2026.12.1",
-      build: "build-win",
-    });
+    expect(readPackageReleaseSlotSync(legacySlot)).toBeNull();
+    expect(await readPackageReleaseIdentity(slot)).toMatchObject(expected);
+    expect(await readPackageReleaseIdentity(legacySlot)).toMatchObject(expected);
     expect(await capturePackageReleaseSlot(legacySlot)).toMatchObject({
       kind: "link",
-      release: { path: expectedRoot, version: "2026.12.1", build: "build-win" },
+      release: expected,
     });
+    expect(readPackageReleaseSlotSync(deniedSlot)).toBeNull();
+    await expect(readPackageReleaseIdentity(deniedSlot)).rejects.toThrow("EACCES");
   });
 });
