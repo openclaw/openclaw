@@ -26,7 +26,8 @@ import {
   withSnapshotFrameGuard,
 } from "./pw-snapshot-page.js";
 import {
-  describeSnapshotField,
+  describeSnapshotFields,
+  isSensitiveFieldDescriptor,
   SNAPSHOT_FIELD_POLICY,
   SensitiveSnapshotValues,
 } from "./sensitive-field-values.js";
@@ -108,62 +109,32 @@ export async function snapshotRoleViaPlaywright(opts: {
         ];
         await Promise.all(
           scopes.map(async (frame) => {
-            const values = await frame
+            const fields = await frame
               .locator(
                 `input[type="password" i], input[${marker}], input[autocomplete], textarea[autocomplete]`,
               )
-              .evaluateAll((inputs, policy) => {
-                const found: (string | null)[] = [];
-                const autocomplete = new RegExp(policy.autocompletePattern, "i");
-                for (const input of inputs) {
-                  try {
-                    if (
-                      !Element.prototype.checkVisibility.call(input, { visibilityProperty: true })
-                    ) {
-                      continue;
-                    }
-                    const marked = Element.prototype.hasAttribute.call(
-                      input,
-                      policy.passwordMarker,
-                    );
-                    const type = Element.prototype.getAttribute.call(input, "type");
-                    if (!marked && type?.toLowerCase() === "password") {
-                      Element.prototype.setAttribute.call(input, policy.passwordMarker, "");
-                    } else if (
-                      !marked &&
-                      !autocomplete.test(
-                        Element.prototype.getAttribute.call(input, "autocomplete") ?? "",
-                      )
-                    ) {
-                      continue;
-                    }
-                    const prototype =
-                      input instanceof HTMLTextAreaElement
-                        ? HTMLTextAreaElement.prototype
-                        : HTMLInputElement.prototype;
-                    const value = Reflect.get(prototype, "value", input);
-                    found.push(typeof value === "string" ? value : null);
-                  } catch {
-                    // An unreadable field must not prevent inspection of its siblings.
-                    found.push(null);
-                  }
-                }
-                return found;
-              }, SNAPSHOT_FIELD_POLICY);
-            for (const value of values) {
-              sensitive.addObservedValue(value);
+              .evaluateAll(describeSnapshotFields, { ...SNAPSHOT_FIELD_POLICY, visibleOnly: true });
+            for (const field of fields) {
+              if (field && isSensitiveFieldDescriptor(field)) {
+                sensitive.addObservedValue(field.value ?? null);
+              }
             }
           }),
         );
         const snapshot = await redactAiSnapshotFieldValues(
           raw,
           async (ref) => {
-            return await page
+            const fields = await page
               .locator(`aria-ref=${ref}`)
-              .evaluate(describeSnapshotField, SNAPSHOT_FIELD_POLICY, {
-                timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
-              })
+              .evaluate(
+                describeSnapshotFields,
+                { ...SNAPSHOT_FIELD_POLICY, metadataOnly: true },
+                {
+                  timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
+                },
+              )
               .catch(() => null);
+            return fields?.[0] ?? null;
           },
           sensitive,
         );

@@ -183,6 +183,35 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
       }
     }, 120_000);
 
+    it("admits the owning frame before inspecting a password", async () => {
+      await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
+        await page.setContent(
+          `<iframe srcdoc="<input type=password value=SECRET-PIN><button>Copy SECRET-PIN</button>"></iframe>`,
+        );
+        const password = page.frameLocator("iframe").locator("input");
+        await password.waitFor();
+        const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
+        const target = { profileName, profile, targetId: tab!.targetId, timeoutMs: 10_000 };
+        await expect(
+          takeChromeMcpSnapshot({
+            ...target,
+            assertCurrentUrlAllowed: async (url) => {
+              if (url === "about:srcdoc") {
+                throw new Error("Child denied");
+              }
+            },
+          }),
+        ).rejects.toThrow("Child denied");
+        expect(await password.getAttribute("data-openclaw-password")).toBeNull();
+        const admitted = await takeChromeMcpSnapshot({
+          ...target,
+          assertCurrentUrlAllowed: async () => {},
+        });
+        expect(JSON.stringify(admitted)).not.toContain("SECRET-PIN");
+        expect(await password.getAttribute("data-openclaw-password")).toBe("");
+      });
+    }, 30_000);
+
     it("redacts sensitive field values while preserving a benign input", async () => {
       await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
         await page.setContent(`<!doctype html>

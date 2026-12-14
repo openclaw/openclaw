@@ -34,45 +34,59 @@ type SnapshotValueNode = {
   children?: SnapshotValueNode[];
 };
 
-export function describeSnapshotField(
-  element: Element,
-  policy: typeof SNAPSHOT_FIELD_POLICY,
-): FieldDescriptor | null {
-  let field: FieldDescriptor | null = null;
-  try {
-    if (!(element instanceof Element)) {
-      return null;
-    }
-    const type = Element.prototype.getAttribute.call(element, "type");
-    const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
-    if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
-      field = { tagName: "INPUT", type: "password", autocomplete: null };
-      // An empty DOM marker is also visible to native CDP when the page
-      // runtime fails after reveal. Never put a field value in the marker.
-      if (!marked) {
-        Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
+// Serialized into the browser. AI capture scans the rendered inputs once
+// for live values, then classifies individual refs using metadata alone.
+export function describeSnapshotFields(
+  input: Element | Element[],
+  policy: typeof SNAPSHOT_FIELD_POLICY & { visibleOnly?: boolean; metadataOnly?: boolean },
+): (FieldDescriptor | null)[] {
+  const elements = Array.isArray(input) ? input : [input];
+  const autocompletePattern = new RegExp(policy.autocompletePattern, "i");
+  return elements.map((element) => {
+    let field: FieldDescriptor | null = null;
+    try {
+      if (!(element instanceof Element)) {
+        return null;
       }
-    } else {
-      const autocomplete = Element.prototype.getAttribute.call(element, "autocomplete");
-      field = { tagName: element.tagName, type, autocomplete };
-      if (!new RegExp(policy.autocompletePattern, "i").test(autocomplete ?? "")) {
+      if (
+        policy.visibleOnly &&
+        !Element.prototype.checkVisibility.call(element, { visibilityProperty: true })
+      ) {
+        return null;
+      }
+      const type = Element.prototype.getAttribute.call(element, "type");
+      const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
+      if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
+        field = { tagName: "INPUT", type: "password", autocomplete: null };
+        // An empty DOM marker is also visible to native CDP when the page
+        // runtime fails after reveal. Never put a field value in the marker.
+        if (!marked && !policy.metadataOnly) {
+          Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
+        }
+      } else {
+        const autocomplete = Element.prototype.getAttribute.call(element, "autocomplete");
+        field = { tagName: element.tagName, type, autocomplete };
+        if (!autocompletePattern.test(autocomplete ?? "")) {
+          return field;
+        }
+      }
+      if (policy.metadataOnly) {
         return field;
       }
+      // Read only sensitive values. Input wrappers can shadow value and AX
+      // may supply only bullets or fold a value into an accessible name.
+      if (element instanceof HTMLInputElement) {
+        field.value = Reflect.get(HTMLInputElement.prototype, "value", element);
+      } else if (element instanceof HTMLTextAreaElement) {
+        field.value = Reflect.get(HTMLTextAreaElement.prototype, "value", element);
+      }
+      return field;
+    } catch {
+      // Keep known sensitivity if the optional value read fails. In MCP,
+      // isolate the failure to this control so sibling inspection continues.
+      return field;
     }
-    // Read only sensitive values. Input wrappers can shadow value and AX
-    // may supply only bullets or fold a value into an accessible name.
-    if (element instanceof HTMLInputElement) {
-      return { ...field, value: Reflect.get(HTMLInputElement.prototype, "value", element) };
-    }
-    if (element instanceof HTMLTextAreaElement) {
-      return { ...field, value: Reflect.get(HTMLTextAreaElement.prototype, "value", element) };
-    }
-    return field;
-  } catch {
-    // Keep known sensitivity if the optional value read fails. In MCP,
-    // isolate the failure to this control so sibling inspection continues.
-    return field;
-  }
+  });
 }
 
 function normalizeSnapshotText(text: string): string {
@@ -81,7 +95,7 @@ function normalizeSnapshotText(text: string): string {
 }
 
 // CDP and Chrome MCP evaluate the same descriptor as Playwright in the page.
-export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotField.toString()})(element, ${JSON.stringify(SNAPSHOT_FIELD_POLICY)})`;
+export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotFields.toString()})(element, ${JSON.stringify(SNAPSHOT_FIELD_POLICY)})[0]`;
 
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();

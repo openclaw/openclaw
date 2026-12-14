@@ -340,7 +340,6 @@ export async function redactAiSnapshotFieldValues(
   const fields: Array<{
     ref: string | null;
     fieldRole: boolean;
-    nameToken?: string;
     values: Array<{ index: number; head: string }>;
   }> = [];
   for (const [index, line] of lines.entries()) {
@@ -376,24 +375,23 @@ export async function redactAiSnapshotFieldValues(
       fields.push({
         ref: parseAiSnapshotRef(parsed.ref),
         fieldRole,
-        nameToken: parsed.nameToken,
         values,
       });
     }
   }
   await Promise.all(
-    fields.map(async ({ ref, fieldRole, nameToken, values }) => {
+    fields.map(async ({ ref, fieldRole, values }) => {
       const field = ref ? await describeRef(ref) : null;
       if (field ? !isSensitiveFieldDescriptor(field) : !fieldRole) {
         return;
       }
-      sensitive.add(field?.value);
-      if (field && field.value === undefined && !values.length) {
-        sensitive.add(decodeSnapshotName(nameToken));
-      }
       for (const { index, head } of values) {
         const value = lines[index]!.slice(head.length);
-        sensitive.add(decodeSnapshotScalar(value));
+        // Mask an unclassified scalar in place without treating ordinary
+        // text as a credential everywhere else in the capture.
+        if (field) {
+          sensitive.add(decodeSnapshotScalar(value));
+        }
         lines[index] = `${head}${REDACTED_FIELD_VALUE}`;
       }
     }),

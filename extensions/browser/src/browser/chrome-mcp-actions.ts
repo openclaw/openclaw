@@ -62,6 +62,11 @@ async function redactChromeMcpSensitiveFieldValues(
   }
 
   for (const [documentUid, group] of groups) {
+    // The target lease admitted the page. Child handles run in their own
+    // document, so admit it before any reads or markers, outside retries.
+    if (documentUid !== target.capturedDocument?.uid) {
+      await target.assertDocumentAllowed?.(documentUid);
+    }
     const inspect = async (uids: string[]): Promise<unknown[] | null> => {
       try {
         const result = extractJsonMessage(
