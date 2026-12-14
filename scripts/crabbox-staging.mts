@@ -2353,7 +2353,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
   } catch (error) {
     const reason =
       (error as NodeJS.ErrnoException).code === "EEXIST"
-        ? "Another or interrupted recovery owns this copy; inspect its owner before manual disposition."
+        ? "Another or interrupted recovery owns this copy; its recovery lock must remain protected."
         : error instanceof Error
           ? error.message
           : "Staging recovery could not be verified.";
