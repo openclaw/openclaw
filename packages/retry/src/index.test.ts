@@ -208,9 +208,7 @@ it.each([
   [1.4, 0, 10, 0, 2],
   [1.4, 0, 10, 0.5, 2],
   [1_000, 1, 1_000, 0.5, 1_000],
-  [10_000, 1, 1_000, 0.5, 500],
   [500, 0, 1_000, 0, 500],
-  [500, 0, 100, 0, 100],
   [50, 250, 1_000, 0, 250],
 ])("Retry-After case %#", async (hint, min, max, jitter, expected) => {
   const sleep = vi.fn(async (_ms: number) => undefined);
@@ -300,12 +298,6 @@ it.each<{
     options: { minDelayMs: 250, maxDelayMs: 1_000, retryAfterMs: () => 50 },
     delays: [375],
   },
-  {
-    name: "full jitter below an unsatisfiable Retry-After cap",
-    draw: 0.5,
-    options: { maxDelayMs: 1_000, retryAfterMs: () => 5_000 },
-    delays: [750],
-  },
 ])("preserves $name", async ({ draw, options, delays }) => {
   const operation = createRetryOperation(delays.length);
   const notified: number[] = [];
@@ -326,6 +318,80 @@ it.each<{
   expect(slept).toEqual(delays);
   expect(operation).toHaveBeenCalledTimes(delays.length + 1);
 });
+
+it.each<retry.RetryOptions["jitter"]>([0, 0.1, "full"])(
+  "stops instead of shortening an unsatisfiable Retry-After floor with jitter=%s",
+  async (jitter) => {
+    const error = new Error("429 Too Many Requests");
+    const operation = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue("ok");
+    const sleep = vi.fn(async () => undefined);
+    const onRetry = vi.fn();
+    await expect(
+      retry.retryAsync(operation, {
+        attempts: 3,
+        minDelayMs: 100,
+        maxDelayMs: 1_000,
+        jitter,
+        retryAfterMs: () => 5_000,
+        sleep,
+        onRetry,
+      }),
+    ).rejects.toBe(error);
+    expect(operation).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(onRetry).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { minimumMs: 1_000.1, retryAfterMaxDelayMs: undefined },
+  { minimumMs: Number.MAX_VALUE, retryAfterMaxDelayMs: undefined },
+  { minimumMs: 500, retryAfterMaxDelayMs: 100 },
+])(
+  "preserves server minimum $minimumMs with retry allowance $retryAfterMaxDelayMs",
+  async ({ minimumMs, retryAfterMaxDelayMs }) => {
+    const error = new Error("retryable");
+    const operation = vi.fn<() => Promise<string>>().mockRejectedValue(error);
+    const sleep = vi.fn(async () => undefined);
+    await expect(
+      retry.retryAsync(operation, {
+        attempts: 2,
+        minDelayMs: 0,
+        maxDelayMs: 1_000,
+        retryAfterMs: () => minimumMs,
+        retryAfterMaxDelayMs,
+        sleep,
+      }),
+    ).rejects.toBe(error);
+    expect(operation).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+  },
+);
+
+it.each([1_000, 5_000])(
+  "allows a server minimum at its separate retry allowance: %s",
+  async (minimumMs) => {
+    const sleep = vi.fn(async () => undefined);
+    const operation = createRetryOperation();
+    await expect(
+      retry.retryAsync(operation, {
+        attempts: 2,
+        minDelayMs: 0,
+        maxDelayMs: 1_000,
+        retryAfterMaxDelayMs: minimumMs,
+        retryAfterMs: () => minimumMs,
+        jitter: "full",
+        random: () => 0.5,
+        sleep,
+      }),
+    ).resolves.toBe("ok");
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(minimumMs);
+    expect(operation).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("supports custom schedules and async retry hooks", async () => {
   const events: string[] = [];

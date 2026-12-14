@@ -56,7 +56,28 @@ export function resolveMediaReceipt(params: {
     return undefined;
   }
   const reports = new Map<string, MessageReceiptSourceResult[]>();
-  for (const result of [...progress, ...(receipt.raw ?? []), ...(receipt.sourceResults ?? [])]) {
+  const sources: (MessageReceiptSourceResult & { receipt?: MessageReceipt })[] = [
+    ...progress,
+    ...(receipt.raw ?? []),
+    ...(receipt.sourceResults ?? []),
+  ];
+  const seen = new Set<MessageReceipt>();
+  for (const { receipt: nested, ...result } of sources) {
+    if (nested && !seen.has(nested)) {
+      seen.add(nested);
+      sources.push(...(nested.raw ?? []), ...(nested.sourceResults ?? []));
+      const shared = nested.parts.some((p) => p.threadId !== undefined)
+        ? undefined
+        : nested.threadId;
+      for (const part of nested.parts) {
+        const reportedThread = part.threadId ?? shared;
+        sources.push({
+          ...part.raw,
+          messageId: part.platformMessageId,
+          ...(reportedThread !== undefined ? { threadId: reportedThread } : {}),
+        });
+      }
+    }
     const id = result.messageId;
     if (id) {
       const entries = reports.get(id) ?? [];
