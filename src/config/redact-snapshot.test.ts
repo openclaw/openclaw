@@ -232,9 +232,19 @@ describe("generated redaction hints", () => {
     });
     const authTag = '["auth","synthetic-pubkey","","synthetic-auth-signature"]';
     const config = {
+      agents: {
+        entries: { main: { tts: { providers: { microsoft: { proxy: proxy("agent") } } } } },
+      },
       channels: {
         telegram: proxied("telegram"),
-        discord: proxied("discord"),
+        discord: {
+          ...proxied("discord"),
+          voice: {
+            tts: {
+              personas: { narrator: { providers: { microsoft: { proxy: proxy("voice") } } } },
+            },
+          },
+        },
         matrix: proxied("matrix"),
         zalo: proxied("zalo"),
         buzz: {
@@ -247,9 +257,19 @@ describe("generated redaction hints", () => {
     const masked = { proxy: REDACTED_SENTINEL, accounts: { work: { proxy: REDACTED_SENTINEL } } };
     const result = redactConfigSnapshot(makeSnapshot(config), hints);
     expectProjections(result, {
+      agents: {
+        entries: { main: { tts: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } } } },
+      },
       channels: {
         telegram: masked,
-        discord: masked,
+        discord: {
+          ...masked,
+          voice: {
+            tts: {
+              personas: { narrator: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } } },
+            },
+          },
+        },
         matrix: masked,
         zalo: masked,
         buzz: {
