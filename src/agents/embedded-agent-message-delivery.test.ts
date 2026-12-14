@@ -15,8 +15,9 @@ import {
 } from "./embedded-agent-message-delivery.js";
 
 it("keeps a steer unanswered after progress-only delivery", () => {
+  const markSourceReplyDelivered = vi.fn(() => noteReplyOperationSourceReply(operation));
   const operation = {
-    markSourceReplyDelivered: vi.fn(() => noteReplyOperationSourceReply(operation)),
+    markSourceReplyDelivered,
   } as unknown as ReplyOperation;
   noteReplyOperationSteeredUserInput(operation);
   const result = {
@@ -39,11 +40,11 @@ it("keeps a steer unanswered after progress-only delivery", () => {
 
   recordSourceReplySettlement({ ...settlement, final: false });
   expect(hasUnansweredSteeredUserInput(operation)).toBe(true);
-  expect(operation.markSourceReplyDelivered).not.toHaveBeenCalled();
+  expect(markSourceReplyDelivered).not.toHaveBeenCalled();
 
   recordSourceReplySettlement({ ...settlement, final: true });
   expect(hasUnansweredSteeredUserInput(operation)).toBe(false);
-  expect(operation.markSourceReplyDelivered).toHaveBeenCalledOnce();
+  expect(markSourceReplyDelivered).toHaveBeenCalledOnce();
 });
 
 describe("projectEmbeddedMessageDeliveryFact", () => {
