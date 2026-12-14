@@ -115,7 +115,10 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/config.js")>()),
   createConfigIO: mocks.createConfigIO,
 }));
-vi.mock("./list.probe.js", () => ({ runAuthProbes: mocks.runAuthProbes }));
+vi.mock("./list.probe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./list.probe.js")>()),
+  runAuthProbes: mocks.runAuthProbes,
+}));
 vi.mock("./load-config.js", () => ({
   loadModelsConfig: async () => mocks.loadConfig(),
 }));
@@ -990,4 +993,94 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.log).not.toHaveBeenCalled();
     expect(localRuntime.exit).toHaveBeenCalledWith(1);
   });
+});
+
+describe("models status output snapshots", () => {
+  it.each(["configured", "missing", "native", "probe"] as const)(
+    "preserves %s JSON, plain and terminal output",
+    async (scenario) => {
+      vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+      configureStatus({
+        primary: "anthropic/status-primary",
+        fallbacks: ["anthropic/status-fallback"],
+        utilityModel: "",
+        profiles: {},
+      });
+      if (scenario === "configured") {
+        mocks.loadConfig.mockReturnValue(
+          statusConfig("status", ["anthropic/status-fallback"], false, {
+            models: { "anthropic/status-primary": { alias: "status" } },
+            imageModel: {
+              primary: "google/status-image",
+              fallbacks: ["google/status-image-fallback"],
+            },
+            utilityModel: {
+              primary: "anthropic/status-utility",
+              fallbacks: ["anthropic/status-secondary"],
+            },
+          }),
+        );
+        mocks.store.profiles = {
+          "anthropic:work": createApiKeyCredential("anthropic", "synthetic-status-key"),
+          "google:work": createApiKeyCredential("google", "synthetic-image-key"),
+        };
+      }
+      if (scenario === "native") {
+        configureStatus({
+          primary: "openai/gpt-5.5",
+          profiles: {
+            "openai:work": createOAuthRefreshCredential({ expires: Date.now() + 86_400_000 }),
+          },
+        });
+        mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+        mocks.resolveProviderSyntheticAuthWithPlugin.mockResolvedValue({
+          apiKey: "synthetic-native-status",
+          source: "native fixture",
+          mode: "token",
+          expiresAt: Date.now() + 86_400_000,
+        });
+      }
+      if (scenario === "probe") {
+        mocks.runAuthProbes.mockImplementation(async ({ options }) => ({
+          startedAt: 0,
+          finishedAt: 0,
+          durationMs: 0,
+          totalTargets: 1,
+          options,
+          results: [
+            {
+              provider: "anthropic",
+              model: "anthropic/status-primary",
+              profileId: "anthropic:work",
+              label: "work",
+              source: "profile",
+              mode: "api_key",
+              status: "ok",
+              latencyMs: 12,
+            },
+          ],
+        }));
+      }
+      const captured = [];
+      for (const mode of ["json", "plain", "text"] as const) {
+        const runtime = createTestRuntime();
+        await modelsStatusCommand(
+          {
+            check: true,
+            json: mode === "json",
+            plain: mode === "plain",
+            ...(scenario === "probe" && mode !== "plain" ? { probe: true } : {}),
+          },
+          runtime,
+        );
+        captured.push({
+          mode,
+          stdout: runtime.log.mock.calls,
+          stderr: runtime.error.mock.calls,
+          exit: runtime.exit.mock.calls,
+        });
+      }
+      expect(captured).toMatchSnapshot();
+    },
+  );
 });
