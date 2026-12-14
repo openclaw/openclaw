@@ -88,7 +88,10 @@ export class AgentDatabaseStartupSupersededError extends Error {
 }
 
 class AgentDatabaseStartupAdmission {
-  constructor(private readonly deferInspections = true) {}
+  constructor(
+    private readonly deferInspections = true,
+    private readonly requiredAgentId?: string,
+  ) {}
 
   private readonly controller = new AbortController();
   readonly signal = this.controller.signal;
@@ -387,6 +390,7 @@ class AgentDatabaseStartupAdmission {
       canDefer: (target: PendingInspection["target"]) =>
         this.deferInspections &&
         target.agentId !== undefined &&
+        target.agentId !== this.requiredAgentId &&
         runtimeAgentIds.has(target.agentId) &&
         includesOpenClawAgentDatabasePath(runtimePaths, target.path, samePath),
       cleanClose: (target: PendingInspection["target"]) => {
@@ -891,11 +895,11 @@ export function getAgentDatabaseStartupAdmission(): AgentDatabaseStartupAdmissio
 
 export async function withAgentDatabaseStartupAdmission<T>(
   run: (admission: AgentDatabaseStartupAdmission) => Promise<T>,
-  options: { deferInspections?: boolean } = {},
+  options: { deferInspections?: boolean; requiredAgentId?: string } = {},
 ): Promise<T> {
   const admission =
     getAgentDatabaseStartupAdmission() ??
-    new AgentDatabaseStartupAdmission(options.deferInspections);
+    new AgentDatabaseStartupAdmission(options.deferInspections, options.requiredAgentId);
   try {
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(

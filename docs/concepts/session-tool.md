@@ -133,6 +133,8 @@ Start the Gateway with the ID of one existing agent you trust, such as `research
 OpenClaw rejects agents whose creation record names another agent or a template
 as the creator. If the record is missing, OpenClaw accepts your explicit choice
 at startup. This includes agents installed with Template Add that have no such record.
+After an unclean shutdown, OpenClaw inspects the selected agent’s database before
+checking eligibility. Other agents can still finish inspection in the background.
 
 ```sh
 openclaw gateway run --dangerously-allow-sessions-as-user research

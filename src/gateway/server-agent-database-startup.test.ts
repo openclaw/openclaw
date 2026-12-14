@@ -19,6 +19,7 @@ import {
   refreshPreparedModelRuntimeSnapshots,
 } from "../agents/prepared-model-runtime.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
+import { createGatewayStartupOperations } from "../cli/gateway-cli/run-loop-startup.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
@@ -40,6 +41,7 @@ import {
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import * as workerCpu from "../infra/worker-cpu.js";
 import * as logging from "../logging/subsystem.js";
+import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { runExec } from "../process/exec.js";
 import * as spawnBroker from "../process/spawn-broker/context.js";
 import {
@@ -66,6 +68,7 @@ import { captureOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-e
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
+import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import "./server-methods/chat-send-external-entry.js";
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { gatewayReplyMock, testState } from "./test-helpers.runtime-state.js";
@@ -699,6 +702,55 @@ it.for([
         }
       })();
       await pendingFixtureCleanup;
+    }
+  },
+);
+
+it.for(["start", "defer"] as const)(
+  "prepares an unsealed sessions-as-user agent before %s startup returns",
+  async (sidecarStartup, { signal }) => {
+    testState.agentsConfig = { ownership: "explicit", entries: { main: {}, worker: {} } };
+    testState.agentConfig = { systemAgent: { agentId: "main" } };
+    const env = { ...process.env };
+    setRuntimeConfigSnapshot(loadGatewayTestConfig());
+    const mainPath = openOpenClawAgentDatabase({ agentId: "main", env }).path;
+    const agentPath = openOpenClawAgentDatabase({ agentId: "worker", env }).path;
+    await closeDatabases();
+    retireSqliteDatabaseAdmissionForPath(mainPath);
+    revokeSqliteDatabaseAdmissionsForPath(agentPath);
+    const raw = new DatabaseSync(agentPath);
+    try {
+      raw.exec("PRAGMA journal_mode=DELETE");
+    } finally {
+      raw.close();
+    }
+    const operations = createGatewayStartupOperations();
+    const port = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+    let server: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
+    try {
+      server = await withinTest(
+        startTestGatewayServer(port, {
+          bind: "loopback",
+          auth: { mode: "none" },
+          dangerouslyAllowSessionsAsUser: "worker",
+          sidecarStartup,
+          startupOperation: operations.run,
+        }),
+        signal,
+      );
+      const runtime = getGatewayLifecycleRuntime();
+      const context = runtime && getGatewayContextResolver(runtime)?.();
+      expect(context?.isSessionOrchestrator?.("worker")).toBe(true);
+      operations.close();
+      await withinTest(server.startupSettled, signal);
+      await operations.drain();
+      expect(readAgentDatabaseAdmissionRefusal("worker", { env })).toBeUndefined();
+      expect(context?.isSessionOrchestrator?.("worker")).toBe(true);
+      expect(context?.isSessionOrchestrator?.("main")).toBe(false);
+    } finally {
+      operations.close();
+      await server?.close();
+      await port.release();
     }
   },
 );
