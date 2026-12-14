@@ -17,12 +17,15 @@ import {
 
 export { isForegroundGatewayRunArgv };
 
+// Setting process.title rewrites the arguments that Linux and macOS process inspection
+// read. Keep the entrypoint of a foreground Gateway for update ownership checks, but
+// never retain inline credentials.
 export function shouldPreserveGatewayProcessArgv(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   return (
-    platform === "linux" &&
+    (platform === "linux" || platform === "darwin") &&
     isForegroundGatewayRunArgv(argv) &&
     !argv.slice(2).some((arg) => /^--(?:token|password)(?:=|$)/u.test(arg))
   );
