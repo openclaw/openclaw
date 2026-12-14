@@ -1,7 +1,10 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
+import {
+  UNSUPPORTED_SERVICE_TIER_ERROR_CODE,
+  type ModelRequestHeaders,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -174,11 +177,14 @@ export function wrapClawRouterStream(
                 (payload, replacement) => {
                   const body = readRecord(replacement ?? payload);
                   if (body?.service_tier === "ultrafast" && !tiers.includes("ultrafast")) {
-                    throw new Error(
-                      "ClawRouter model " +
-                        model.id +
-                        " does not advertise ultrafast; supported tiers: " +
-                        tiers.join(", "),
+                    throw Object.assign(
+                      new Error(
+                        "ClawRouter model " +
+                          model.id +
+                          " does not advertise ultrafast; supported tiers: " +
+                          tiers.join(", "),
+                      ),
+                      { code: Symbol.for(UNSUPPORTED_SERVICE_TIER_ERROR_CODE) },
                     );
                   }
                   return replacement;

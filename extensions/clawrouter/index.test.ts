@@ -210,6 +210,34 @@ describe("ClawRouter plugin", () => {
     },
   );
 
+  it("reports unsupported Ultrafast on a declared Responses route without dispatching", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const model = streamModel({
+      params: {
+        clawrouterRoute: {
+          api: "openai-responses",
+          baseUrl: "https://clawrouter.example/v1",
+          permittedServiceTiers: ["default", "priority"],
+        },
+      },
+    });
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "clawrouter",
+      modelId: model.id,
+      extraParams: { serviceTier: "ultrafast" },
+      streamFn: streamSimple,
+    });
+    const stream = await wrapped!(model, { messages: [] }, { apiKey: "fixture-key" });
+    expect(await stream.result()).toMatchObject({
+      stopReason: "error",
+      errorCode: "openclaw_unsupported_service_tier",
+      errorMessage:
+        "ClawRouter model openai/gpt-5.5 does not advertise ultrafast; supported tiers: default, priority",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["a configured row", {}],
     [
