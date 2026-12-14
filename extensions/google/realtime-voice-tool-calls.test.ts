@@ -207,32 +207,48 @@ describe("Google Live repeated consult call", () => {
     expect(results.started()).toEqual(["first", "second"]);
   });
 
-  const speechStarts = (): void =>
-    receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_START } });
+  /**
+   * Voice activity the way the bridge gets it. A Gemini API message arrives as it was sent,
+   * with the field named `type`; the SDK renames it to `voiceActivityType` only for Vertex AI.
+   */
+  type Activity = (type: VoiceActivityType) => LiveServerMessage["voiceActivity"];
+  const geminiApi: Activity = (type) => {
+    const asSent = { type, audioOffset: "4.440s" };
+    return asSent;
+  };
+  const vertexAi: Activity = (voiceActivityType) => ({ voiceActivityType });
+  const speechStarts = (activity = geminiApi): void =>
+    receive({ voiceActivity: activity(VoiceActivityType.ACTIVITY_START) });
   /** The end of the person's utterance as Gemini 4 Live reports it: transcript, then the end. */
-  const speechEnds = (): void => {
+  const speechEnds = (activity = geminiApi): void => {
     receive({ serverContent: { inputTranscription: { text: ASKED } } });
-    receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_END } });
+    receive({ voiceActivity: activity(VoiceActivityType.ACTIVITY_END) });
   };
 
   // Recorded with gemini-4-live: the call came 10 ms before the transcript and the end of the
   // utterance it answers, the repeat 380 ms later, and the host ran the consult twice.
-  it("runs one consult when the first call overtook the end of the utterance it answers", async () => {
-    const results = await connectBridge();
-    speechStarts();
-    callConsult("first", ASKED);
-    results.working("first");
-    speechEnds();
-    callConsult("repeated", ASKED);
-    results.final("first");
+  it.each([
+    ["the Gemini API", geminiApi],
+    ["Vertex AI", vertexAi],
+  ] as const)(
+    "runs one consult when the first call overtook the end of the utterance %s reports",
+    async (_api, activity) => {
+      const results = await connectBridge();
+      speechStarts(activity);
+      callConsult("first", ASKED);
+      results.working("first");
+      speechEnds(activity);
+      callConsult("repeated", ASKED);
+      results.final("first");
 
-    expect(results.started()).toEqual(["first"]);
-    expect(sent()).toEqual([
-      ...INTERIMS,
-      ["first", "WHEN_IDLE", undefined],
-      ["repeated", "SILENT", undefined],
-    ]);
-  });
+      expect(results.started()).toEqual(["first"]);
+      expect(sent()).toEqual([
+        ...INTERIMS,
+        ["first", "WHEN_IDLE", undefined],
+        ["repeated", "SILENT", undefined],
+      ]);
+    },
+  );
 
   it("gives a repeat the answer again when the answered call overtook the end of its utterance", async () => {
     const results = await connectBridge();

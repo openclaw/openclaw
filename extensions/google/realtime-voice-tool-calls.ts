@@ -22,6 +22,7 @@ import {
   VoiceActivityType,
   type FunctionResponse,
   type LiveServerMessage,
+  type VoiceActivity,
 } from "@google/genai";
 
 /** A repeat joins only this soon after the working result; later calls start normally. */
@@ -37,6 +38,15 @@ const ANSWERED_CALL_REPEAT_WINDOW_MS = 3_000;
 
 /** A function response as plain data, the way it comes out of JSON normalization. */
 type ToolResponse = Pick<FunctionResponse, keyof FunctionResponse>;
+
+/**
+ * Whether the person starts or stops speaking. The SDK renames the wire field `type` to
+ * `voiceActivityType` only for Vertex AI; a Gemini API message arrives the way it was sent.
+ */
+function voiceActivityType(activity: VoiceActivity): string | undefined {
+  const sent: VoiceActivity & { type?: string } = activity;
+  return sent.voiceActivityType ?? sent.type;
+}
 
 type GoogleLivePendingCall = {
   name: string;
@@ -282,7 +292,7 @@ export class GoogleLivePendingCalls {
       this.closeToRepeats();
     }
     if (message.voiceActivity) {
-      this.observeVoiceActivity(message.voiceActivity.voiceActivityType);
+      this.observeVoiceActivity(voiceActivityType(message.voiceActivity));
     }
     if (content?.inputTranscription) {
       if (this.ownUtterance.transcript) {
@@ -293,7 +303,7 @@ export class GoogleLivePendingCalls {
     }
   }
 
-  private observeVoiceActivity(type: VoiceActivityType | undefined): void {
+  private observeVoiceActivity(type: string | undefined): void {
     if (type === VoiceActivityType.ACTIVITY_END && this.ownUtterance.end) {
       this.utteranceOpen = false;
       this.ownUtterance.end = false;
