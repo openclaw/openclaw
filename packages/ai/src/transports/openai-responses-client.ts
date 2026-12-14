@@ -384,7 +384,7 @@ function createResponsesTransportExecutor(config: {
         let continuationBaseline: ResponsesContinuationRequest | undefined;
         let dispatchedPreviousResponseId: string | undefined;
         let requestedTier: unknown;
-        let responseHeaders: Headers | undefined;
+        let httpResponse: Pick<Response, "status" | "headers"> | undefined;
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
             continuationClaim?.request ??
@@ -419,7 +419,7 @@ function createResponsesTransportExecutor(config: {
             canRetryStream: () => !persistentClaim && output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
             async wrapStream({ stream: rawResponseStream, response, attempt }) {
-              responseHeaders = response.headers;
+              httpResponse = response;
               requestedTier = attempt.request.service_tier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
               continuationBaseline =
@@ -583,7 +583,7 @@ function createResponsesTransportExecutor(config: {
                 sessionId: options?.sessionId,
               }),
               asyncToolExecution: asyncTools,
-              getResponseHeaders: () => responseHeaders,
+              getHttpResponse: () => httpResponse,
               onProviderToolResult: providerToolResultObserver.get(options),
               ...responseModelTracker.terminalOptions,
             },

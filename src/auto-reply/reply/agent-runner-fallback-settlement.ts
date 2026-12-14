@@ -1,5 +1,6 @@
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { appendProviderFailureDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
 import {
@@ -12,9 +13,11 @@ import {
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
+import { isNonDirectConversationContext } from "./agent-runner-failure-audience.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCandidatesResult } from "./agent-runner-fallback-candidate.js";
 import type {
@@ -63,9 +66,21 @@ export async function settleAgentFallbackCycle(params: {
   }
   const embeddedError = runResult.meta?.error;
   const deferredLifecycleError = settledLifecycleTerminal?.getDeferredError();
-  const userFacingErrorPayload = runResult.payloads?.find(
+  const errorPayload = runResult.payloads?.find(
     (payload) => payload.isError === true && payload.text !== undefined,
-  )?.text;
+  );
+  const originalErrorText = errorPayload?.text;
+  const providerFailure = errorPayload && getReplyPayloadMetadata(errorPayload)?.providerFailure;
+  const userFacingErrorPayload =
+    originalErrorText && providerFailure && !isNonDirectConversationContext(turn.sessionCtx)
+      ? appendProviderFailureDetail(originalErrorText, {
+          ...providerFailure,
+          providerDiagnostic: providerFailure.rawError,
+        })
+      : originalErrorText;
+  if (errorPayload && userFacingErrorPayload !== originalErrorText) {
+    errorPayload.text = userFacingErrorPayload;
+  }
   const hostMissingReplyError = isHostMissingReplyNoticeText(embeddedError?.message)
     ? embeddedError?.message
     : undefined;
@@ -192,7 +207,9 @@ export async function settleAgentFallbackCycle(params: {
       terminalError,
       embeddedError?.notice
         ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
-        : deferredTerminal.metadata,
+        : userFacingErrorPayload !== originalErrorText
+          ? { ...deferredTerminal.metadata, errorNotice: userFacingErrorPayload }
+          : deferredTerminal.metadata,
     );
     turn.replyOperation?.fail("run_failed", terminalError);
   } else {

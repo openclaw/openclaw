@@ -3,6 +3,7 @@ import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
+import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -378,6 +379,9 @@ export function formatUserFacingAssistantError(
     return { text: modelLoadCopy, modelLoadFailure: true };
   }
   const rawError = msg.errorMessage?.trim();
+  if (msg.errorCode === UNSUPPORTED_SERVICE_TIER_ERROR_CODE && rawError) {
+    return { text: redactSensitiveText(rawError, { mode: "tools" }) };
+  }
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };

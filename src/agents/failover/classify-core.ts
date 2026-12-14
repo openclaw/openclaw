@@ -1,4 +1,5 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -244,6 +245,9 @@ export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
+  if (signal.code === UNSUPPORTED_SERVICE_TIER_ERROR_CODE) {
+    return { kind: "reason", reason: "format", sameModelRetry: false };
+  }
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }

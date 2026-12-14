@@ -11,6 +11,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   formatTransportErrorCopy,
+  isCloudflareOrHtmlErrorPage,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
@@ -23,6 +24,7 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
 } from "../../shared/provider-run-failure-presentation.js";
+import { PROVIDER_FAILURE_DETAIL_SEPARATOR } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
@@ -54,6 +56,60 @@ type AssistantRequestFailureCopyFacts = {
   storageFailure?: GatewayStorageFailure;
   code?: string;
 };
+
+export function appendProviderFailureDetail(
+  text: string,
+  facts: AssistantRequestFailureCopyFacts & { providerDiagnostic?: string },
+): string {
+  if (!facts.provider || !facts.model || facts.providerDiagnostic === undefined) {
+    return text;
+  }
+  const raw = facts.providerDiagnostic.trim();
+  const requestId = /; request ID: ([\w.:-]{1,128})$/u.exec(raw)?.[1];
+  const diagnostic = requestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw;
+  const response = extractErrorHttpStatus(diagnostic);
+  const rest = response?.rest || diagnostic;
+  const parsed = parseApiErrorInfo(rest);
+  const plain =
+    parsed?.message ??
+    (rest.startsWith("{") ||
+    rest.startsWith("[") ||
+    rest.startsWith("<") ||
+    isCloudflareOrHtmlErrorPage(rest)
+      ? ""
+      : rest);
+  const safe = (value: string, limit: number) =>
+    escapeMarkdownText(
+      truncateUtf16Safe(
+        redactSensitiveText(
+          value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, "[URL redacted]"),
+          { mode: "tools" },
+        )
+          .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+          .trim(),
+        limit,
+      ),
+    );
+  const message = /^(?:unknown (?:provider )?error)(?: \(no error details in response\))?$/iu.test(
+    plain,
+  )
+    ? "Provider reported a failure without error details."
+    : plain.replace(/^Error Code [^:]+:\s*/iu, "");
+  const code = parsed?.code ?? facts.code;
+  const detail = [
+    response ? `HTTP ${response.code}` : undefined,
+    code && code !== String(response?.code) && /^[\w.:-]{1,128}$/u.test(code)
+      ? `Code ${safe(code, 80)}`
+      : undefined,
+    safe(message || "Provider reported a failure without a readable message.", 220),
+    requestId ? `Request ID: ${safe(requestId, 128)}` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return detail
+    ? `${text}${PROVIDER_FAILURE_DETAIL_SEPARATOR}${safe(facts.provider, 48)}/${safe(facts.model, 96)}: ${detail}`
+    : text;
+}
 
 const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
   "storage-worker-memory":

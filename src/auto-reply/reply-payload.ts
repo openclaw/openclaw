@@ -306,6 +306,9 @@ export type ReplyPayloadMetadata = {
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    provider?: string;
+    model?: string;
+    code?: string;
     rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };

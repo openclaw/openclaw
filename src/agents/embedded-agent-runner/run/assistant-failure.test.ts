@@ -720,6 +720,29 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it("surfaces a model's unsupported Ultrafast setting without retrying", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const message = "fast-only-model does not support Ultrafast. Choose a supported speed.";
+    setAttempt(
+      fixture.input,
+      buildEmbeddedRunnerAssistant({
+        provider: "openai",
+        model: "fast-only-model",
+        stopReason: "error",
+        errorCode: "openclaw_unsupported_service_tier",
+        errorMessage: message,
+      }),
+    );
+    fixture.input.emptyErrorRetries = 0;
+
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).rejects.toMatchObject({
+      message,
+      reason: "format",
+      code: "openclaw_unsupported_service_tier",
+    });
+    expectNoRecovery(fixture);
+  });
+
   it("retries a replay-safe reasoning-only assistant error before failover", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({

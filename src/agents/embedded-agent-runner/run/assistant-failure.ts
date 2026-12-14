@@ -579,7 +579,10 @@ export async function handleEmbeddedAssistantFailure(input: {
       authMode,
       status,
       code: listedModelRejection ? MODEL_CHAT_REJECTED_CODE : failedAssistant?.errorCode,
-      rawError: failedAssistant?.errorMessage?.trim(),
+      rawError: failedAssistant
+        ? failedAssistant.errorMessage?.trim() ||
+          "Provider reported a failure without error details."
+        : undefined,
       timeout:
         terminalOutcome.status === "timeout"
           ? {

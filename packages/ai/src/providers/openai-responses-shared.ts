@@ -245,7 +245,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     let started = false;
     let admittedRequest: OpenAIResponsesRequestParams | undefined;
     let requestedTier: unknown;
-    let responseHeaders: Headers | undefined;
+    let httpResponse: Pick<Response, "status" | "headers"> | undefined;
     const requestOptions: ResponsesRequestOptions = {
       signal: firstEvent.signal,
       ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -262,7 +262,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       canRetryStream: () => output.content.length === 0,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
       async wrapStream({ stream: openaiStream, response, attempt }) {
-        responseHeaders = response.headers;
+        httpResponse = response;
         requestedTier = attempt.request.service_tier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
         await prepareProviderResponseStream({
@@ -296,7 +296,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         : undefined;
     await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
-      getResponseHeaders: () => responseHeaders,
+      getHttpResponse: () => httpResponse,
       onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier) =>

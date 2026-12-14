@@ -6,6 +6,7 @@ import type {
   StreamOptions,
   Usage,
 } from "@openclaw/llm-core";
+import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asNonArrayRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
@@ -567,6 +568,7 @@ export function assignTransportErrorDetails(
   signal?: AbortSignal,
   diagnostic?: TransportFailureDiagnostic,
 ): ProviderErrorProjection {
+  const projection = projectProviderError(error, signal);
   try {
     const host = getAiTransportHost();
     if (!signal?.aborted && host.isLogEnabled?.("provider-error", "warn") !== false) {
@@ -580,7 +582,7 @@ export function assignTransportErrorDetails(
       const metadata: Record<string, string | number | undefined> = {
         provider: output.provider,
         model: output.model,
-        name: readTransportDiagnosticLabel(record?.name),
+        errorName: readTransportDiagnosticLabel(record?.name),
         ...diagnostic,
         status: readTransportDiagnosticLabel(
           record?.status ?? record?.statusCode ?? response?.status,
@@ -589,7 +591,9 @@ export function assignTransportErrorDetails(
         type: readTransportDiagnosticLabel(record?.errorType ?? detail?.type ?? record?.type),
         causeName: readTransportDiagnosticLabel(cause?.name),
         causeCode: readTransportDiagnosticLabel(cause?.code),
-        requestId: readTransportDiagnosticLabel(record?.request_id ?? record?.requestId),
+        requestId: readTransportDiagnosticLabel(
+          record?.requestID ?? record?.request_id ?? record?.requestId,
+        ),
         responseId: readTransportDiagnosticLabel(
           record?.responseId ?? response?.id ?? output.responseId,
         ),
@@ -599,10 +603,13 @@ export function assignTransportErrorDetails(
           delete metadata[key];
         }
       }
-      host.logWarn("provider-error", "Model request failed", metadata);
+      const message =
+        projection.errorCode === UNSUPPORTED_SERVICE_TIER_ERROR_CODE
+          ? `Model request failed: ${projection.errorMessage}`
+          : "Model request failed";
+      host.logWarn("provider-error", message, metadata);
     }
   } catch {}
-  const projection = projectProviderError(error, signal);
   Object.assign(output, projection);
   if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
     appendAssistantMessageDiagnostic(

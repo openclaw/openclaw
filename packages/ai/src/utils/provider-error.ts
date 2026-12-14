@@ -1,3 +1,4 @@
+import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -42,20 +43,24 @@ function readProviderErrorField(
     : undefined;
 }
 
-function readCauseCode(error: Record<string, unknown>): string | undefined {
+function readCauseField(error: Record<string, unknown>, field: string): string | undefined {
   const seen = new Set<Record<string, unknown>>();
+  let lastMessage: string | undefined;
   for (
     let cause = asOptionalRecord(error.cause);
     cause && seen.size < 8 && !seen.has(cause);
     cause = asOptionalRecord(cause.cause)
   ) {
     seen.add(cause);
-    const code = readProviderErrorField(cause, "code");
-    if (code) {
-      return code;
+    const value = readProviderErrorField(cause, field);
+    if (value) {
+      if (field !== "message") {
+        return value;
+      }
+      lastMessage = value;
     }
   }
-  return undefined;
+  return lastMessage;
 }
 
 function truncateField(text: string, maxLength: number): string {
@@ -93,15 +98,21 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     readProviderErrorField(error, "message") ??
     readProviderErrorField(nestedError, "message");
   const genericMessage = originalMessage === `${status} status code (no body)`;
+  const causeMessage = error ? readCauseField(error, "message") : undefined;
   let errorMessage =
     status !== undefined && body && (!originalMessage || genericMessage)
       ? `${status}: ${body}`
-      : (originalMessage ??
-        body ??
-        stringifyField(snapshot, MAX_ERROR_BODY_LENGTH) ??
-        "Unknown provider error");
+      : status !== undefined && status >= 400 && !body && (!originalMessage || genericMessage)
+        ? `${status}: empty error response body`
+        : (originalMessage ??
+          body ??
+          stringifyField(snapshot, MAX_ERROR_BODY_LENGTH) ??
+          "Unknown provider error");
   if (status !== undefined && originalMessage && !originalMessage.startsWith(String(status))) {
     errorMessage = `${status}: ${errorMessage}`;
+  }
+  if (causeMessage && !body && !errorMessage.includes(causeMessage)) {
+    errorMessage += `: ${causeMessage}`;
   }
   const metadata = asOptionalRecord(nestedError?.metadata);
   const rawMetadata = stringifyField(metadata?.raw, MAX_ERROR_BODY_LENGTH);
@@ -112,7 +123,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     readProviderErrorField(error, "errorCode") ??
     readProviderErrorField(error, "code") ??
     readProviderErrorField(nestedError, "code") ??
-    (error ? readCauseCode(error) : undefined) ??
+    (error ? readCauseField(error, "code") : undefined) ??
     (status === undefined ? undefined : String(status));
   const errorType =
     readProviderErrorField(error, "errorType") ??
@@ -133,8 +144,15 @@ export function projectProviderError(
 ): ProviderErrorProjection {
   try {
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
+    const record = asOptionalRecord(error);
+    const requestId = readTransportDiagnosticLabel(
+      record?.requestID ??
+        record?.request_id ??
+        record?.requestId ??
+        (record?.headers instanceof Headers ? record.headers.get("x-request-id") : undefined),
+    );
     let localSnapshot = projectDiagnosticValue(error);
-    let localServiceFailure = false;
+    let localErrorCode: string | undefined;
     for (
       let cause = asOptionalRecord(localSnapshot);
       cause;
@@ -142,7 +160,12 @@ export function projectProviderError(
     ) {
       if (cause.code === Symbol.for(LOCAL_SERVICE_ERROR_CODE)) {
         localSnapshot = cause.message;
-        localServiceFailure = true;
+        localErrorCode = LOCAL_SERVICE_ERROR_CODE;
+        break;
+      }
+      if (cause.code === Symbol.for(UNSUPPORTED_SERVICE_TIER_ERROR_CODE)) {
+        localSnapshot = cause.message;
+        localErrorCode = UNSUPPORTED_SERVICE_TIER_ERROR_CODE;
         break;
       }
     }
@@ -151,9 +174,12 @@ export function projectProviderError(
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
     const projection = buildProjection(snapshot, signal);
-    if (localServiceFailure) {
-      projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
-    } else if (projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    if (localErrorCode) {
+      projection.errorCode = localErrorCode;
+    } else if (
+      projection.errorCode === LOCAL_SERVICE_ERROR_CODE ||
+      projection.errorCode === UNSUPPORTED_SERVICE_TIER_ERROR_CODE
+    ) {
       projection.errorCode = "provider_error";
     }
     if (retryAfterSeconds !== undefined) {
@@ -164,6 +190,10 @@ export function projectProviderError(
         projection.retryAfterMs = null;
       }
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
+      projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
+    }
+    if (typeof requestId === "string" && redactDiagnosticText(requestId) === requestId) {
+      const suffix = `; request ID: ${requestId}`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }
     return projection;

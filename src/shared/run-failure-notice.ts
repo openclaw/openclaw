@@ -4,6 +4,8 @@ import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
 export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
 
+export const PROVIDER_FAILURE_DETAIL_SEPARATOR = "\n\nProvider detail: ";
+
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 
 const RUN_FAILURE_CAUSE_CODES = [

@@ -289,8 +289,10 @@ export async function processResponsesStream<TApi extends Api>(
     }),
     options?.signal,
   );
+  let receivedEvent = false;
   try {
     for await (const rawEvent of guardedStream) {
+      receivedEvent = true;
       const event = adaptResponsesStreamEvent(rawEvent);
       notifyLlmRequestActivity(
         options?.signal,
@@ -659,14 +661,22 @@ export async function processResponsesStream<TApi extends Api>(
         const code = normalizeStringifiedOptionalString(details.code);
         throw Object.assign(
           new Error(
-            message ? (code ? `Error Code ${code}: ${message}` : message) : "Unknown error",
+            message
+              ? code
+                ? `Error Code ${code}: ${message}`
+                : message
+              : "Provider sent an SSE error event without a message",
           ),
-          { code: details.code, error: details },
+          { code: details.code, error: details, headers: options?.getHttpResponse?.()?.headers },
         );
       } else if (event.type === "response.failed") {
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
-        throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
+        throw new ResponsesStreamFailure(
+          failure,
+          event.response,
+          options?.getHttpResponse?.()?.headers,
+        );
       }
     }
     if (options?.signal?.aborted) {
@@ -679,7 +689,17 @@ export async function processResponsesStream<TApi extends Api>(
       throw new Error("Responses stream ended with unresolved tool calls");
     }
     if (terminalResponse === undefined) {
-      throw new Error("OpenAI Responses stream ended before a terminal response event");
+      const response = options?.getHttpResponse?.();
+      throw Object.assign(
+        new Error(
+          receivedEvent
+            ? "Responses stream closed before a terminal response event"
+            : response
+              ? `Returned HTTP ${response.status} with an empty stream`
+              : "Connection closed before any response event",
+        ),
+        { headers: response?.headers },
+      );
     }
     return terminalResponse ?? undefined;
   } finally {

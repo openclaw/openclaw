@@ -225,6 +225,7 @@ export const PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE = "PROVIDER_POST_DISPAT
 export const PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE = "PROVIDER_FAILURE_WITH_OUTPUT";
 export const REPETITIVE_OUTPUT_ERROR_CODE = "openclaw_repetitive_output";
 export const DEGENERATE_OUTPUT_ERROR_CODE = "degenerate_output";
+export const UNSUPPORTED_SERVICE_TIER_ERROR_CODE = "openclaw_unsupported_service_tier";
 export const MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "malformed_tool_call_arguments";
 
 export const DEFAULT_MISSING_TOOL_RESULT_TEXT =

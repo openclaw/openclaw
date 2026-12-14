@@ -324,7 +324,9 @@ it("puts sanitized HTTP 400 prompt-size guidance in the terminal reply payload",
 
   const payload = knownReply(error);
 
-  expect(payload).toMatchObject({ isError: true, text: promptSizeGuidance });
+  expect(payload).toMatchObject({ isError: true });
+  expect(payload?.text).toContain(promptSizeGuidance);
+  expect(payload?.text).toContain("HTTP 400");
 });
 
 it("preserves local capacity guidance through provider-looking wrappers without leaking detail", () => {

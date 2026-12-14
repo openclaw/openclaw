@@ -52,7 +52,7 @@ it.each(["error", "data"] as const)(
     expect(logWarn).toHaveBeenCalledWith("provider-error", "Model request failed", {
       provider: "openai",
       model: "fixture-model",
-      name: "Error",
+      errorName: "Error",
       status: 400,
       code: "invalid_prompt",
       type: "invalid_request_error",

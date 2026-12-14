@@ -74,6 +74,32 @@ describe("projectProviderError", () => {
       expect(JSON.stringify(projection)).not.toContain("synthetic-credential");
     },
   );
+  it("preserves status and request ID when an SDK error has no body", () => {
+    const error = new APIError(
+      502,
+      undefined,
+      undefined,
+      new Headers({ "x-request-id": "req_empty" }),
+    );
+    expect(projectProviderError(error)).toMatchObject({
+      errorCode: "502",
+      errorMessage: "502: empty error response body; request ID: req_empty",
+    });
+  });
+
+  it("preserves the underlying SDK connection failure", () => {
+    const error = new Error("Connection error.", {
+      cause: new Error("fetch failed", {
+        cause: Object.assign(new Error("Connection closed before any response"), {
+          code: "ECONNRESET",
+        }),
+      }),
+    });
+    const projected = projectProviderError(error);
+    expect(projected.errorCode).toBe("ECONNRESET");
+    expect(projected.errorMessage).toContain("Connection closed before any response");
+  });
+
   it("reserves room for retry timing after truncating a long SDK message", () => {
     const error = new APIError(
       429,

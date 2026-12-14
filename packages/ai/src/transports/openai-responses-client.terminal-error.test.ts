@@ -48,6 +48,30 @@ function queueStream(events: () => AsyncIterable<unknown>) {
   sseState.outcomes.push({ data: events(), response: new Response(null, { status: 200 }) });
 }
 
+it.each([
+  { events: [], message: "HTTP 200 with an empty stream", code: undefined },
+  {
+    events: [{ type: "error", code: "fixture_failure", message: "Synthetic upstream failure" }],
+    message: "Synthetic upstream failure",
+    code: "fixture_failure",
+  },
+])(
+  "retains the failure and request ID for an SSE response: $message",
+  async ({ events, message, code }) => {
+    sseState.outcomes.push({
+      data: (async function* () {
+        yield* events;
+      })(),
+      response: new Response(null, { status: 200, headers: { "x-request-id": "req_sse" } }),
+    });
+    const { result } = await collect(run());
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe(code);
+    expect(result.errorMessage).toContain(message);
+    expect(result.errorMessage).toContain("request ID: req_sse");
+  },
+);
+
 function queueEvents(...events: unknown[]) {
   queueStream(async function* () {
     yield* events;
