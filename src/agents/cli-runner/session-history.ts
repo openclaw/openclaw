@@ -957,6 +957,7 @@ export async function loadCliSessionPromptContext(
           route: params.switchRoute,
           sessionKey: params.sessionKey,
           historyTool: params.tools?.some((tool) => tool.name === "sessions_history") === true,
+          searchTool: params.tools?.some((tool) => tool.name === "sessions_search") === true,
           contextTokens: params.contextTokens,
           config: params.config,
         })

@@ -191,7 +191,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged. The
   // turn's reply records the view, so the run's later fresh threads keep it.
   let contextHandoff: ContextHandoffRecord | undefined;
-  const switchHistory = (messages: AgentMessage[]) => {
+  const switchHistory = (messages: AgentMessage[], maxBytes?: number) => {
     if (params.continuation || params.pluginRuntimeRefreshMessages) {
       return undefined;
     }
@@ -204,8 +204,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       route: `${params.provider}/${params.modelId}`,
       sessionKey: contextSessionKey,
       historyTool: availableToolNames().includes("sessions_history"),
+      searchTool: availableToolNames().includes("sessions_search"),
       contextTokens: effectiveContextTokenBudget ?? params.model.contextWindow,
       config: params.config,
+      ...(maxBytes !== undefined && { maxBytes }),
     });
     contextHandoff = view?.record;
     return view?.messages;

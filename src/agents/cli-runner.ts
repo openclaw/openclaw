@@ -681,7 +681,8 @@ async function runPreparedCliAgentOwned(
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
-          contextHandoff: context.contextHandoff,
+          // Only a request that sent the reseed records its view; a resumed session saw none.
+          contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;

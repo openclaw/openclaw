@@ -897,13 +897,19 @@ export function selectNativeSwitchHistory(params: {
   route: string;
   sessionKey: string;
   historyTool: boolean;
+  searchTool?: boolean;
   contextTokens?: number;
   config?: OpenClawConfig;
+  /** The consumer's remaining history allowance, when smaller than the switch cap. */
+  maxBytes?: number;
   /** Size of one message as this consumer sends it, separators included. */
   messageBytes?: (message: AgentMessage) => number;
 }): { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined {
   const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(params.config);
-  const cap = handoffMaxBytes(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, transcriptMaxBytes);
+  const cap = Math.min(
+    handoffMaxBytes(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, transcriptMaxBytes),
+    params.maxBytes ?? Number.POSITIVE_INFINITY,
+  );
   const { messageBytes } = params;
   let kept = Infinity;
   for (let maxBytes = cap; ;) {
@@ -915,7 +921,11 @@ export function selectNativeSwitchHistory(params: {
       transcriptMaxBytes,
       now: Date.now(),
       cacheLifetimeMs: () => undefined,
-      pointer: () => ({ sessionKey: params.sessionKey, historyTool: params.historyTool }),
+      pointer: () => ({
+        sessionKey: params.sessionKey,
+        historyTool: params.historyTool,
+        searchTool: params.searchTool,
+      }),
       entryId: () => undefined,
       ...(messageBytes ? { messageBytes } : {}),
     });

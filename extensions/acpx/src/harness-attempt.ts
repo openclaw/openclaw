@@ -904,6 +904,7 @@ export async function runAcpHarnessAttempt(params: {
             route: `${input.provider}/${input.modelId}`,
             sessionKey,
             historyTool: targetToolNames.includes("sessions_history"),
+            searchTool: targetToolNames.includes("sessions_search"),
             contextTokens: windowTokens,
             config: input.config,
             messageBytes: (message) =>

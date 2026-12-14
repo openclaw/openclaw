@@ -1462,8 +1462,9 @@ async function prepareCliRunContextWithinReadFence(
       ? await loadCliSessionPromptContext({
           ...params,
           allowRawTranscriptReseed,
-          // A context engine owns its own selection.
+          // Claude only; a context engine owns its own selection.
           switchRoute:
+            isClaudeCli &&
             (params.contextEngineLogicalTurnLease?.engine.info.id ??
               runConfig.plugins?.slots?.contextEngine ??
               "legacy") === "legacy"
