@@ -34,7 +34,7 @@ export function createMockDraftApi(sendMessageImpl?: () => Promise<MockSentMessa
 
 export function createDraftStream(
   api: ReturnType<typeof createMockDraftApi>,
-  overrides: Omit<Partial<TelegramDraftStreamParams>, "api" | "chatId"> = {},
+  overrides: Omit<Partial<TelegramDraftStreamParams>, "api"> = {},
 ) {
   return createTelegramDraftStream({
     api: api as unknown as Bot["api"],

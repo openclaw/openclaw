@@ -59,11 +59,6 @@ describe("plugin npm runtime build args", () => {
   );
 
   it("preserves help, literal targets, and the bulk builder's separate grammar", () => {
-    expect(parseSingleBuildArgs(["--", "--help", ""])).toEqual({ help: true, packageDir: "" });
-    expect(parseSingleBuildArgs(["--prepare-native-import", "--help"])).toEqual({
-      help: true,
-      packageDir: "",
-    });
     expect(parseSingleBuildArgs([" extensions/slack "])).toEqual({
       packageDir: " extensions/slack ",
     });

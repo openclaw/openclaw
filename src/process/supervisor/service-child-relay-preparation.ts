@@ -229,6 +229,7 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
           : { lineageFd, parentLineageFds },
       spawn: {
         executionIntent: params.executionIntent,
+        sandboxTransport: params.sandboxTransport,
         workerUrl:
           useLinuxSubreaper && !retainNativeCustody
             ? new URL(nativeProcessOwner!)
@@ -274,6 +275,7 @@ export function createServiceChildStart(
     command: params.command,
     args: params.args,
     argv0: params.argv0,
+    sandboxTransport: params.sandboxTransport,
     cwd: params.cwd,
     env: toStringEnv(params.env ?? process.env),
     stdinMode: params.stdinMode,

@@ -20,6 +20,7 @@ import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
+import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendQueueMessageOptions,
@@ -46,6 +47,54 @@ import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
 import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
+type ReplyOperationBackendAuthority = {
+  operation: ReplyOperation;
+  route: ReplyToolAuthorityRoute;
+  fingerprint: string;
+};
+const replyOperationBackendAuthority = new WeakMap<object, ReplyOperationBackendAuthority>();
+
+/** Bind a native backend without Gateway tool registration to its reply operation's selected route. */
+export async function bindReplyOperationBackendToolAuthority(params: {
+  operation: ReplyOperation;
+  backend: object;
+  route: ReplyToolAuthorityRoute;
+  assertCurrent: () => void;
+}): Promise<void> {
+  const { operation } = params;
+  const fingerprint = await operation.bindToolAuthorityRouteAsync(params.route);
+  params.assertCurrent();
+  const route = operation.toolAuthorityRoute;
+  if (!route || operation.toolAuthorityFingerprint !== fingerprint) {
+    throw new Error("The reply route changed during preparation. Start a new turn to retry.");
+  }
+  replyOperationBackendAuthority.set(params.backend, { operation, route, fingerprint });
+}
+
+/** Steering authority source: CLI and route-bound native backends use the reply operation's own binding. */
+function usesReplyOperationToolAuthority(
+  operation: ReplyOperation,
+  attachment: ReturnType<typeof getSessionControllerEntryForOperation>["attachment"],
+  backend: { kind?: string } | undefined,
+): boolean {
+  if (attachment && "toolAuthority" in attachment && attachment.toolAuthority) {
+    return false;
+  }
+  if (backend?.kind === "cli") {
+    return true;
+  }
+  const bound =
+    attachment && "handle" in attachment
+      ? replyOperationBackendAuthority.get(attachment.handle)
+      : undefined;
+  return Boolean(
+    bound &&
+    bound.operation === operation &&
+    operation.toolAuthorityRoute === bound.route &&
+    operation.toolAuthorityFingerprint === bound.fingerprint,
+  );
+}
+
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
 
 export function captureReplyMessageInjectionTarget(
@@ -64,7 +113,7 @@ export function captureReplyMessageInjectionTarget(
   }
   const toolAuthority = "toolAuthority" in attachment ? attachment.toolAuthority : undefined;
   const attemptAuthority = toolAuthority?.source === "attempt" ? toolAuthority : undefined;
-  const operationAuthority = !toolAuthority && backend.kind === "cli";
+  const operationAuthority = () => usesReplyOperationToolAuthority(operation, attachment, backend);
   const participants = attemptAuthority
     ? attemptAuthority.personalToolParticipants
     : operation.personalToolParticipants;
@@ -93,12 +142,12 @@ export function captureReplyMessageInjectionTarget(
       backendIdentity: backend,
       admissionIdentity: backendAttachment,
       get toolAuthorityFingerprint() {
-        return "handle" in attachment
+        return "handle" in attachment && !operationAuthority()
           ? backend.toolAuthorityFingerprint
           : (backend.toolAuthorityFingerprint ?? operation.toolAuthorityFingerprint);
       },
       get requesterPrincipalKey() {
-        return "handle" in attachment
+        return "handle" in attachment && !operationAuthority()
           ? toolAuthority?.requesterPrincipalKey
           : operation.requesterPrincipalKey;
       },
@@ -116,7 +165,7 @@ export function captureReplyMessageInjectionTarget(
       projectToolAuthorityFingerprintAsync: projectAsync,
       projectRequesterToolAuthorityFingerprint: (requester) => {
         try {
-          return operationAuthority
+          return operationAuthority()
             ? operation.projectRequesterToolAuthorityFingerprint?.(requester)
             : toolAuthority?.projectRequester?.(requester);
         } catch {
@@ -126,7 +175,7 @@ export function captureReplyMessageInjectionTarget(
       },
       projectRequesterToolAuthorityFingerprintAsync: async (requester) => {
         try {
-          return operationAuthority
+          return operationAuthority()
             ? await operation.projectRequesterToolAuthorityFingerprintAsync?.(requester)
             : await toolAuthority?.projectRequesterAsync?.(requester);
         } catch {
@@ -189,7 +238,7 @@ function resolveReplyMessageInjectionRejection(params: {
   const toolAuthority =
     attachment && "toolAuthority" in attachment ? attachment.toolAuthority : undefined;
   const acceptsRequesterOrigin = (origin: RequesterOrigin) =>
-    !toolAuthority && backend?.kind === "cli"
+    usesReplyOperationToolAuthority(operation, attachment, backend)
       ? operation.requesterPrincipalKey !== undefined &&
         operation.requesterPrincipalKey ===
           resolveRequesterPrincipalKey({ requesterOrigin: origin })
