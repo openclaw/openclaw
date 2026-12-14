@@ -560,10 +560,10 @@ function retirePendingUserEntries(
     if (awaitTranscriptReceipt && awaitsSteerTranscript(entry.message)) {
       const message = asNullableRecord(entry.message);
       const pending = asNullableRecord(message?.["__openclaw"]);
-      if (pending?.kind !== "pending-send") {
+      if (pending?.kind !== "pending-send" || !pending.state) {
         return entry;
       }
-      const { kind: _kind, state: _state, ...metadata } = pending;
+      const { state: _state, ...metadata } = pending;
       changed = true;
       return { ...entry, message: { ...message, __openclaw: metadata } };
     }

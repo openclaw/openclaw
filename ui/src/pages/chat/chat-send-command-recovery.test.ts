@@ -6,9 +6,11 @@ import {
   captureChatOutboxAdmission,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import { row } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
@@ -19,27 +21,32 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it.each(["local", "history first", "unknown target"])(
-  "keeps a %s correction until the saved copy arrives",
+it.each(["local", "history first", "unknown target", "idle"])(
+  "hands off a %s correction to its Gateway message",
   async (mode) => {
     const runId = "steer-input";
+    const input = {
+      id: "correction",
+      runId,
+      acceptedAt: 1,
+      state: "queued" as const,
+      message: { role: "user", content: "correction" },
+    };
     const host = makeChatHost({
       chatMessage: "/steer correction",
-      chatRunId: mode === "unknown target" ? null : "original",
+      chatRunId: mode === "unknown target" || mode === "idle" ? null : "original",
+      sessionsResult:
+        mode === "unknown target"
+          ? {
+              ...sessionsResult([row("agent:main", { hasActiveRun: true, status: "running" })], 0),
+              path: "",
+            }
+          : null,
       requestHandlers: {
         "chat.send": () => {
           if (mode === "history first") {
             applyChatPendingInputs(host, {
-              items: [
-                {
-                  id: "correction",
-                  runId,
-                  acceptedAt: 1,
-                  state: "queued",
-                  message: { role: "user", content: "correction" },
-                  steerNow: { status: "blocked", tools: [] },
-                },
-              ],
+              items: [{ ...input, steerNow: { status: "blocked", tools: [] } }],
               total: 1,
             });
           }
@@ -48,6 +55,11 @@ it.each(["local", "history first", "unknown target"])(
       },
     });
     await handleSendChat(host);
+    if (mode === "idle") {
+      reconcileChatInputCustody(host, { items: [input], total: 1 });
+      expect(host.chatMessages).toEqual([]);
+      return;
+    }
     const reopened = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
     reduceChatSessionProjection(reopened, {
       type: "snapshotLoaded",

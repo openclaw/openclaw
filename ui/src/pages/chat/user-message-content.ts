@@ -39,6 +39,7 @@ type LocalUserMessageInput = {
   replyToId?: string;
   runId?: string;
   steerTargetRunId?: string;
+  pendingSteer?: boolean;
   sender?: SenderIdentity;
   text: string;
 };
@@ -129,6 +130,7 @@ export function buildLocalUserMessage(
         : {}),
       ...(input.runId ? { idempotencyKey: `${input.runId}:user` } : {}),
       ...(input.steerTargetRunId ? { steerTargetRunId: input.steerTargetRunId } : {}),
+      ...(input.pendingSteer ? { pendingSteer: true } : {}),
       ...(input.pending
         ? {
             kind: "pending-send",
