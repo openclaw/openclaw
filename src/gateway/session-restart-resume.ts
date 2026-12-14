@@ -27,6 +27,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  isCompletedRequesterSettleTurn,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
@@ -175,10 +176,7 @@ async function persistRunningSessions(
               session.parked &&
               !session.interruptedOperation &&
               !session.sourceRunId &&
-              entry.status === "done" &&
-              !entry.lifecycleRunId &&
-              entry.lastRunId?.startsWith("announce:requester-settle:") &&
-              (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId);
+              isCompletedRequesterSettleTurn(entry);
             if (!session.needsResume || completedSettleWait) {
               preserve.push(savedSession);
               summary.record(
