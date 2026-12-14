@@ -366,8 +366,6 @@ export function groupScheduledExtensionRuntimeTargets(
     ...files.filter((file) => modes.get(file) !== "runtime"),
   ];
   let offset = 0;
-  // Refill existing build shards at their original sizes. Source-only shards,
-  // private QA builds, and the leading Boat-eligible jobs keep their assignments.
   return chunks.map((chunk) => {
     if (!runtimeChunks.has(chunk)) {
       return chunk;
