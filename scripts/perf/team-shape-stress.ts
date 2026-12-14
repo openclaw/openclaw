@@ -5,6 +5,7 @@ import {
   createReadStream,
   existsSync,
   mkdirSync,
+  lstatSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -502,54 +503,86 @@ export function selectSreBaseline(
   };
 }
 
-// Compare the distributed implementation, not just its launcher. An external
-// symlink or a special file cannot attest a self-contained build.
-export async function stressBuildDigest(directoryPath: string): Promise<string | null> {
-  const directory = realpathSync(directoryPath);
-  const digest = createHash("sha256");
-  async function visit(relative: string): Promise<boolean> {
-    const entries = readdirSync(path.join(directory, relative), { withFileTypes: true });
-    for (const entry of entries.toSorted((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-    )) {
-      const child = relative ? `${relative}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        digest.update(JSON.stringify([child, "directory"]) + "\n");
-        if (!(await visit(child))) {
+export async function stressBuildDigest(
+  directoryPath: string,
+  workspacePath?: string,
+): Promise<string | null> {
+  try {
+    const directory = realpathSync(workspacePath ?? directoryPath);
+    const inputs = workspacePath
+      ? ["dist", "dist-runtime", "node_modules", "packages", "src", "extensions", "package.json"]
+      : [""];
+    if (workspacePath && realpathSync(directoryPath) !== path.join(directory, "dist")) {
+      return null;
+    }
+    const digest = createHash("sha256");
+    const caches = new Set([".cache", ".unrun", ".vite", ".vite-temp"]);
+    const excluded = (relative: string) => {
+      const parts = relative.split(path.sep);
+      return parts.some((part, i) => i > 0 && parts[i - 1] === "node_modules" && caches.has(part));
+    };
+    const covered = (relative: string) =>
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative) &&
+      !excluded(relative) &&
+      inputs.some(
+        (input) => !input || relative === input || relative.startsWith(`${input}${path.sep}`),
+      );
+    async function visit(relative: string): Promise<boolean> {
+      if (excluded(relative)) {
+        return true;
+      }
+      const absolute = path.join(directory, relative);
+      const entry = lstatSync(absolute);
+      if (entry.isSymbolicLink()) {
+        const link = readlinkSync(absolute);
+        const resolved = realpathSync(absolute);
+        const target = path.relative(directory, resolved);
+        if (path.isAbsolute(link) || !covered(target)) {
           return false;
+        }
+        const kind = statSync(resolved);
+        if (!kind.isFile() && !kind.isDirectory()) {
+          return false;
+        }
+        digest.update(JSON.stringify([relative, "link", link, target]) + "\n");
+      } else if (entry.isDirectory()) {
+        digest.update(JSON.stringify([relative, "directory"]) + "\n");
+        for (const name of readdirSync(absolute).toSorted()) {
+          if (!(await visit(path.join(relative, name)))) {
+            return false;
+          }
         }
       } else if (entry.isFile()) {
         const file = createHash("sha256");
-        for await (const bytes of createReadStream(path.join(directory, child))) {
+        for await (const bytes of createReadStream(absolute)) {
           file.update(bytes);
         }
-        digest.update(JSON.stringify([child, file.digest("hex")]) + "\n");
-      } else if (entry.isSymbolicLink()) {
-        try {
-          const link = readlinkSync(path.join(directory, child));
-          if (path.isAbsolute(link)) {
-            return false;
-          }
-          const resolved = realpathSync(path.join(directory, child));
-          const target = path.relative(directory, resolved);
-          if (target === ".." || target.startsWith(`..${path.sep}`) || path.isAbsolute(target)) {
-            return false;
-          }
-          const kind = statSync(resolved);
-          if (!kind.isFile() && !kind.isDirectory()) {
-            return false;
-          }
-          digest.update(JSON.stringify([child, "link", link, target]) + "\n");
-        } catch {
-          return false;
-        }
+        digest.update(JSON.stringify([relative, file.digest("hex")]) + "\n");
       } else {
         return false;
       }
+      return true;
     }
-    return true;
+    for (const input of inputs) {
+      try {
+        lstatSync(path.join(directory, input));
+      } catch (error) {
+        if (isRecord(error) && error.code === "ENOENT" && input !== "dist") {
+          digest.update(JSON.stringify([input, "absent"]) + "\n");
+          continue;
+        }
+        return null;
+      }
+      if (!(await visit(input))) {
+        return null;
+      }
+    }
+    return digest.digest("hex");
+  } catch {
+    return null;
   }
-  return (await visit("")) ? digest.digest("hex") : null;
 }
 
 export async function stressBuildMatches(build: unknown): Promise<boolean> {
@@ -563,7 +596,10 @@ export async function stressBuildMatches(build: unknown): Promise<boolean> {
     return false;
   }
   try {
-    if ((await stressBuildDigest(path.join(build.directory, "dist"))) !== build.distSha256) {
+    if (
+      (await stressBuildDigest(path.join(build.directory, "dist"), build.directory)) !==
+      build.distSha256
+    ) {
       return false;
     }
     const entry = realpathSync(path.join(build.directory, "dist/entry.js"));
@@ -738,7 +774,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
       Object.entries({ base: options.base, candidate: options.candidate })
         .filter((entry): entry is [string, string] => entry[1] !== undefined)
         .map(async ([label, directory]) => {
-          const distSha256 = await stressBuildDigest(path.join(directory, "dist"));
+          const distSha256 = await stressBuildDigest(path.join(directory, "dist"), directory);
           if (!distSha256) {
             throw new Error(`Unverifiable ${label} Gateway distribution`);
           }

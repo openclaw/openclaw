@@ -47,7 +47,7 @@ it("detects a rebuilt selected distribution before accepting its old identity", 
     directory,
     entry,
     entrySha256: createHash("sha256").update(fs.readFileSync(entry)).digest("hex"),
-    distSha256: await stressBuildDigest(dist),
+    distSha256: await stressBuildDigest(dist, directory),
     buildInfo,
   };
   expect(await stressBuildMatches(identity)).toBe(true);
@@ -55,7 +55,7 @@ it("detects a rebuilt selected distribution before accepting its old identity", 
   expect(await stressBuildMatches({ ...identity, distSha256: undefined })).toBe(false);
   fs.writeFileSync(path.join(dist, "chunk.js"), "export const value=2;");
   expect(await stressBuildMatches(identity)).toBe(false);
-  identity.distSha256 = await stressBuildDigest(dist);
+  identity.distSha256 = await stressBuildDigest(dist, directory);
   expect(await stressBuildMatches(identity)).toBe(true);
   fs.writeFileSync(
     path.join(dist, "build-info.json"),
@@ -1328,6 +1328,80 @@ it.runIf(process.platform !== "win32")(
     fs.unlinkSync(path.join(dist, "entry.js"));
     fs.symlinkSync("../outside.mjs", path.join(dist, "entry.js"));
     expect(await stressBuildDigest(dist)).toBeNull();
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "fingerprints workspace build links and their runtime inputs without test caches",
+  async () => {
+    const directory = temporary.make("workspace-build-links-");
+    const dist = path.join(directory, "dist");
+    const write = (name: string, body: string) => {
+      const target = path.join(directory, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, body);
+    };
+    const link = (name: string, target: string) => {
+      const location = path.join(directory, name);
+      fs.mkdirSync(path.dirname(location), { recursive: true });
+      fs.symlinkSync(path.relative(path.dirname(location), path.join(directory, target)), location);
+    };
+    write("package.json", '{"type":"module"}');
+    write("dist/entry.js", "export const gateway=1;");
+    write("packages/plugin-sdk/src/core.ts", "export * from '../../../src/plugin-sdk/core.js';");
+    write("src/plugin-sdk/core.ts", "export const api=1;");
+    write("node_modules/.pnpm/dependency/node_modules/dependency/index.js", "export const dep=1;");
+    write("extensions/codex/node_modules/.bin/tool", "node tool.js");
+    link("dist/extensions/codex/node_modules/@openclaw/plugin-sdk", "packages/plugin-sdk");
+    link(
+      "dist/extensions/codex/node_modules/dependency",
+      "node_modules/.pnpm/dependency/node_modules/dependency",
+    );
+    link("dist/extensions/codex/node_modules/.bin", "extensions/codex/node_modules/.bin");
+    link("dist-runtime/extensions/codex/index.js", "dist/entry.js");
+    const { createHash } = await import("node:crypto");
+    const identity = {
+      directory,
+      entry: path.join(dist, "entry.js"),
+      entrySha256: createHash("sha256")
+        .update(fs.readFileSync(path.join(dist, "entry.js")))
+        .digest("hex"),
+      distSha256: await stressBuildDigest(dist, directory),
+      buildInfo: null,
+    };
+    expect(identity.distSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(await stressBuildMatches(identity)).toBe(true);
+    for (const name of [
+      "node_modules/.pnpm/dependency/node_modules/dependency/index.js",
+      "packages/plugin-sdk/src/core.ts",
+      "src/plugin-sdk/core.ts",
+      "extensions/codex/node_modules/.bin/tool",
+      "package.json",
+    ]) {
+      const original = fs.readFileSync(path.join(directory, name));
+      fs.appendFileSync(path.join(directory, name), "\nchanged");
+      expect(await stressBuildMatches(identity), name).toBe(false);
+      fs.writeFileSync(path.join(directory, name), original);
+    }
+    for (const cache of [".cache", ".unrun", ".vite", ".vite-temp"]) {
+      write(`node_modules/${cache}/generated.js`, "test cache");
+    }
+    expect(await stressBuildMatches(identity)).toBe(true);
+    link("dist/cached.js", "node_modules/.cache/generated.js");
+    expect(await stressBuildDigest(dist, directory)).toBeNull();
+    fs.unlinkSync(path.join(dist, "cached.js"));
+    const dependency = path.join(dist, "extensions/codex/node_modules/dependency");
+    fs.unlinkSync(dependency);
+    link("dist/extensions/codex/node_modules/dependency", "packages/plugin-sdk");
+    expect(await stressBuildMatches(identity)).toBe(false);
+    const outside = temporary.make("outside-build-");
+    fs.writeFileSync(path.join(outside, "index.js"), "outside");
+    fs.unlinkSync(dependency);
+    fs.symlinkSync(path.relative(path.dirname(dependency), outside), dependency);
+    expect(await stressBuildDigest(dist, directory)).toBeNull();
+    fs.unlinkSync(dependency);
+    fs.symlinkSync("missing-package", dependency);
+    expect(await stressBuildDigest(dist, directory)).toBeNull();
   },
 );
 

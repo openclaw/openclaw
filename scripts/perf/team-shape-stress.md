@@ -363,8 +363,13 @@ preload stop invalidates comparison evidence without hiding those observations.
 
 Both the workload timestamps and telemetry must cover the requested duration for
 each untraced timing arm. Invalid timing evidence withholds paired comparisons;
-measured service failures stay visible. Distribution identity includes relative
-symlinks whose targets stay inside the distribution; escaping links are refused.
+measured service failures stay visible. For workspace builds, the identity covers `dist`,
+`dist-runtime`, installed `node_modules`, `packages`, `src`, `extensions`, and the root
+`package.json`. This includes the SDK and dependencies linked by the standard build.
+Relative links must resolve within those fingerprinted inputs; escapes, missing targets,
+and special files are refused. The transient `.cache`, `.unrun`, `.vite`, and `.vite-temp`
+directories under `node_modules` are excluded, and runtime links into them are refused.
+A standalone distribution digest still requires self-contained links.
 
 A completed S0 is checked again before its measurements are labeled reusable.
 An ineligible anchor is recorded in `baselineIssues`, separately from replay
