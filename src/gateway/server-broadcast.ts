@@ -122,7 +122,7 @@ type PreparedFrames = {
   healthSummary?: Buffer;
   shutdownWithoutUpdate?: Buffer;
   inlineQuestion?: Buffer;
-  toolNarration?: Buffer;
+  narration?: Buffer;
   compactTool?: Buffer;
   delta?: Buffer;
   reservedBytes?: number;
@@ -253,8 +253,11 @@ export function createGatewayBroadcaster(params: {
     const sessionSubscriptionVerified = opts?.sessionSubscriptionVerified === true;
     const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
-    const toolNarrationPayload = narration.prepareToolPayload(event, payload);
-    const tool = toolNarrationPayload && isPlainEventPayload(payload) ? payload : undefined;
+    const narrationPayload = narration.prepareNarrationPayload(event, payload);
+    const tool =
+      narrationPayload && isPlainEventPayload(payload) && payload.stream === "tool"
+        ? payload
+        : undefined;
     const toolUpdate =
       tool && isPlainEventPayload(tool.data) && tool.data.phase === "update"
         ? tool.data
@@ -562,8 +565,8 @@ export function createGatewayBroadcaster(params: {
             return (frames.inlineQuestion ??= encodePayload(questionForClient(question)));
           }
         }
-        if (toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)) {
-          return (frames.toolNarration ??= encodePayload(toolNarrationPayload()));
+        if (narrationPayload && narration.isNarration(c.connId, sessionKeys)) {
+          return (frames.narration ??= encodePayload(narrationPayload()));
         }
         if (
           toolUpdate &&

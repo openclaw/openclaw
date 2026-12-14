@@ -115,8 +115,10 @@ function createServerMcpRuntime(
   let awaitSessionRecovery = Boolean(lastListedCatalog);
   let catalogRetryAfterMs: number | undefined;
   let calledBySession = false;
+  let waitingSessionCalls = 0;
+  const hasSessionDemand = () => calledBySession || waitingSessionCalls > 0;
   const followsShared = () =>
-    !calledBySession && !currentSession && startsOnFirstUse && !catalog?.diagnostics?.length;
+    !hasSessionDemand() && !currentSession && startsOnFirstUse && !catalog?.diagnostics?.length;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
   let processStart: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
@@ -163,6 +165,17 @@ function createServerMcpRuntime(
     currentSession = undefined;
     session.nativeBridge?.emit({ kind: "closed" });
     await disposals.dispose(session);
+  };
+  const retireUnclaimedStdioSession = () => {
+    if (
+      startsOnFirstUse &&
+      listedCatalogs &&
+      !hasSessionDemand() &&
+      !catalogInFlight &&
+      currentSession
+    ) {
+      void retireSessionIfCurrent(currentSession).catch(() => undefined);
+    }
   };
   const requests = createMcpRequestLifecycle(MCP_ELICITATION_TIMEOUT_MS);
   const runGuardedServerRequest = async <T>(
@@ -608,12 +621,11 @@ function createServerMcpRuntime(
       catalogRetryAfterMs = nextCatalog.diagnostics?.length
         ? (startupRetryAfterMs ?? monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
         : undefined;
-      if (startsOnFirstUse && listedCatalogs && !calledBySession && currentSession) {
-        void retireSessionIfCurrent(currentSession).catch(() => undefined);
-      }
       return nextCatalog;
     } finally {
       catalogInFlight = undefined;
+      processStart = undefined;
+      retireUnclaimedStdioSession();
     }
   };
 
@@ -675,17 +687,25 @@ function createServerMcpRuntime(
     }
     const signal = getSessionMcpRequestSignal();
     signal?.throwIfAborted();
-    calledBySession = true;
-    if (startsOnFirstUse && !currentSession && !processStart) {
-      processStart = loadCatalog().finally(() => {
-        processStart = undefined;
-      });
+    failIfDisposed();
+    waitingSessionCalls += 1;
+    try {
+      if (startsOnFirstUse && !currentSession && !processStart) {
+        processStart = loadCatalog();
+      }
+      await racePromiseWithAbortSignal(processStart ?? getCatalog(), signal);
+      if (awaitSessionRecovery && catalogInFlight) {
+        await racePromiseWithAbortSignal(catalogInFlight, signal);
+      }
+      return requireConnectedSession();
+    } finally {
+      waitingSessionCalls -= 1;
+      if (signal?.aborted) {
+        retireUnclaimedStdioSession();
+      } else {
+        calledBySession = true;
+      }
     }
-    await racePromiseWithAbortSignal(processStart ?? getCatalog(), signal);
-    if (awaitSessionRecovery && catalogInFlight) {
-      await racePromiseWithAbortSignal(catalogInFlight, signal);
-    }
-    return requireConnectedSession();
   };
 
   const runtime: ServerMcpRuntime = {
