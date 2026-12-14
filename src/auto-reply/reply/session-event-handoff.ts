@@ -239,7 +239,8 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
   };
-  const start = () => {
+  let stopRestartTyping: (() => void) | undefined;
+  const start = (runId?: string) => {
     assertCurrent();
     if (started) {
       return;
@@ -249,6 +250,37 @@ export function enqueueSessionEventForHost(
     input.configPolicy.start();
     started = true;
     accept();
+    const progress = options.restartProgress;
+    if (!progress || options.source !== "restart" || !runId) {
+      return;
+    }
+    const progressRoute = delivery.channelRoute;
+    if (!progressRoute?.channel || !progressRoute.to) {
+      return;
+    }
+    const { channel, to, accountId, threadId } = progressRoute;
+    const isCurrent = () => {
+      if (settlement) {
+        return false;
+      }
+      assertEffectCurrent();
+      return true;
+    };
+    const destination = { channel, to, accountId, threadId, isCurrent };
+    try {
+      assertEffectCurrent();
+      void progress
+        .sendNotice({
+          ...destination,
+          replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
+          text: "Resumed after gateway restart.",
+          idempotencyKey: `restart-resume:${runId}`,
+        })
+        .catch(() => log.warn("Could not deliver restart progress notice"));
+      stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
+    } catch {
+      log.warn("Restart progress unavailable; continuing the resumed turn");
+    }
   };
   const prepareStart = async (runId?: string) => {
     await prepareCurrent();
@@ -270,6 +302,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     settlement = "settling";
+    stopRestartTyping?.();
     const complete = async () => {
       let inputSettled = true;
       try {

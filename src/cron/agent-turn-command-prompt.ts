@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
-import { exactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
+import { exactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -55,7 +55,10 @@ export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCo
     : null;
 }
 
-function allowsShell(cap: ToolGrant<readonly string[]> | undefined) {
+function allowsShell(cap: ToolGrant<readonly string[]>) {
+  if (toolGrantNames(cap).some((tool) => tool.trim().length === 0)) {
+    return false;
+  }
   return isRuntimeToolAllowed("exec", cap) || isRuntimeToolAllowed("process", cap);
 }
 
@@ -67,9 +70,6 @@ export function hasCronShellToolAccess(toolsAllow: unknown, exact = false): bool
     return false;
   }
   if (!toolsAllow.every((tool): tool is string => typeof tool === "string")) {
-    return false;
-  }
-  if (toolsAllow.some((tool) => tool.trim().length === 0)) {
     return false;
   }
   return allowsShell(exact ? exactToolGrant(toolsAllow) : toolsAllow);
