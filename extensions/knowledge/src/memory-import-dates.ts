@@ -80,12 +80,9 @@ export function memoryImportQuote(
   return index >= 0 && index === lines.lastIndexOf(quote) ? quote : undefined;
 }
 
-export function memoryImportDates(
-  learning: MemoryImportLearning,
-  entries: readonly string[] | undefined,
-): RememberItem[] {
-  const sentences = entries
-    ?.map((line) => (/^[ \t]*#{1,6}\s/u.test(line) ? "" : line))
+export function memoryImportSentences(entries: readonly string[]) {
+  return entries
+    .map((line) => (/^[ \t]*#{1,6}\s/u.test(line) ? "" : line))
     .join("\n")
     .split(/\n(?:[ \t]*\n|(?=[ \t]*(?:[-*+]|\d+[.)])\s))/u)
     .flatMap((paragraph) =>
@@ -93,6 +90,17 @@ export function memoryImportDates(
         s.segment.trim(),
       ),
     );
+}
+
+export function importSentenceText(text: string) {
+  return text.replace(listMarker, "").replace(/\r?\n/gu, " ");
+}
+
+export function memoryImportDates(
+  learning: MemoryImportLearning,
+  entries: readonly string[] | undefined,
+): RememberItem[] {
+  const sentences = entries && memoryImportSentences(entries);
   return learning.items.map(({ occurred_at, due_at, valid_from, expires_at, ...rest }) => {
     const item: RememberItem = rest;
     const proposed = { occurred_at, due_at, valid_from, expires_at };
@@ -100,15 +108,20 @@ export function memoryImportDates(
     if (!entries || !sentences || !fields.length) {
       return item;
     }
-    const text = item.text.replace(listMarker, "").replace(/\r?\n/gu, " ");
-    const dates = Array.from(text.matchAll(calendarDate), (match) =>
-      calendarValue(text, match[0], match.index),
-    );
+    const text = importSentenceText(item.text);
+    const matches = Array.from(text.matchAll(calendarDate));
+    const dates = matches.map((match) => calendarValue(text, match[0], match.index));
     const unique = sentences.filter((sentence) => sentence === text).length === 1;
     if (valid_from != null || expires_at != null) {
       const bounds = [valid_from, expires_at].filter((bound) => bound != null);
       const timestamps = dates.filter((date) => date && date.length >= 10);
-      const separateTime = /\b\d{1,2}:\d{2}\b/u.test(text.replace(calendarDate, " "));
+      const last = matches.at(-1);
+      const terminalDay =
+        last &&
+        /^[.!?]?$/u.test(text.slice(last.index + last[0].length)) &&
+        text.match(/\d+/gu)?.length === (last[0].length === 4 ? 2 : 3)
+          ? dates.at(-1)
+          : undefined;
       if (
         unique &&
         timestamps.length === bounds.length &&
@@ -116,13 +129,9 @@ export function memoryImportDates(
           (bound) =>
             bound.endsWith("Z") &&
             validSourceDate(bound) &&
-            timestamps.some(
-              (date) =>
-                date === bound ||
-                (!separateTime &&
-                  date === bound.slice(0, 10) &&
-                  Date.parse(date) === Date.parse(bound)),
-            ),
+            (timestamps.includes(bound) ||
+              (terminalDay === bound.slice(0, 10) &&
+                Date.parse(terminalDay) === Date.parse(bound))),
         ) &&
         (valid_from == null ||
           expires_at == null ||
@@ -170,15 +179,9 @@ export function unverifiedValidityWindow(
   proposal: MemoryImportLearning["items"][number],
   saved: RememberItem,
 ) {
-  if (saved.valid_from || saved.expires_at) {
-    return false;
-  }
   return (
-    proposal.valid_from != null ||
-    proposal.expires_at != null ||
-    (proposal.kind === "fact" &&
-      !saved.occurred_at &&
-      (proposal.text.match(calendarDate) ?? []).some((value) => value.includes("T")))
+    (proposal.valid_from != null && saved.valid_from == null) ||
+    (proposal.expires_at != null && saved.expires_at == null)
   );
 }
 

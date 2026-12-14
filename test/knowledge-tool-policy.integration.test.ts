@@ -163,65 +163,71 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const annual = "The 2025 gallery pass expires on " + end + ".";
   const day = "The gallery pass expires on May 1, 2025.";
   const timed = "The pass expires on 2025-05-01 17:00 UTC.";
+  const noon = "The gallery pass expires on May 1, 2025 at noon.";
   const old = "The permit expires on May 1, 2025.";
-  const { f, file } = await openImport([text, annual, day, timed, old].join("\n\n"));
-  const save = (bounds: { valid_from?: string; expires_at?: string }, claim = text) =>
+  const original = old + " Keep the receipt.\nAnother note.";
+  const clock = "The pass expires at 5pm UTC on May 1, 2025.";
+  const note = [text, annual, day, timed, noon, clock, original].join("\n\n");
+  const { f, file, workspace } = await openImport(note);
+  const save = (
+    bounds: { valid_from?: string; expires_at?: string },
+    claim = text,
+    excerpt = claim,
+  ) =>
     f.tool(progress, {
       operation: "save",
-      file,
-      result: { excerpt: claim, items: [{ kind: "fact", text: claim, ...bounds }] },
+      file: { path: file.path },
+      result: { excerpt, items: [{ kind: "fact", text: claim, ...bounds }] },
     });
   const saved = await save({ valid_from: start, expires_at: end });
   const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
   expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
   expect(saved.unresolvedDate).toBeUndefined();
-  await expect(save({}, annual)).rejects.toThrow(/validity window/);
   for (const claim of [annual, day]) {
     expect((await save({ expires_at: end }, claim)).saved).toBe(1);
   }
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
-  await expect(save({ expires_at: end }, timed)).rejects.toThrow(/validity window/);
-  await save({}, old);
-  await expect(save({ expires_at: end }, old)).rejects.toThrow(/undated claim/);
+  await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);
   const wrong = { valid_from: start, expires_at: "2025-06-01T00:00:00Z" };
-  for (const bounds of [{}, { valid_from: start }, wrong]) {
-    await expect(save(bounds)).rejects.toThrow(/validity window/);
+  await expect(save(wrong)).rejects.toThrow(/validity window/);
+  for (const qualified of [timed, noon, clock]) {
+    await expect(save({ expires_at: end }, qualified)).rejects.toThrow(/validity window/);
   }
+  await save({}, old, original);
+  await expect(save({ expires_at: end }, old, original)).rejects.toThrow(/undated claim/);
+  const edited = original.replace("Another note.", "Edited note.");
+  await writeFile(path.join(workspace, file.path), edited);
+  await expect(save({ expires_at: end }, old, edited)).rejects.toThrow(/undated claim/);
 });
 
 it("keeps a proposed date on its own Memory sentence and preserves its precision", async () => {
-  const closed = "The gallery closed.";
-  const opened = "Alice and Bob opened the gallery on 2025-04-01.";
-  const month = "Gallery2025 opened in Apr 2025.";
   const year = "The museum opened in 2025.";
-  const wrapped = "The café opened on\n2025-04-01.";
-  const imprecise = "The library opened in Mar 2025.";
-  const written = "The store opened on April 1, 2025.";
-  const reduced = "The pier opened on 1 April 2025.";
+  const events = [
+    ["The gallery closed.", "2025-04-01", undefined],
+    ["Alice and Bob opened the gallery on 2025-04-01.", "2025-04-01", "2025-04-01"],
+    ["Gallery2025 opened in Apr 2025.", "2025-04", "2025-04"],
+    ["The café opened on\n2025-04-01.", "2025-04-01", "2025-04-01"],
+    [year, "2025", "2025"],
+    ["The library opened in Mar 2025.", "2025", undefined],
+    ["The store opened on April 1, 2025.", "2025-04-01", "2025-04-01"],
+    ["The pier opened on 1 April 2025.", "2025-04", undefined],
+    ["Repairs ended on 31/12/2025.", "2025", undefined],
+    ["The gallery opened on 2025.04.01.", "2025", undefined],
+    ["The studio opened on April 1st, 2025.", "2025", undefined],
+    ["The committee meets at noon.", "12:00", undefined],
+  ] as const;
   const due = "The annual report is due on 2026-12-16.";
   const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
   const expiry = "The pass expires on 2035-01-01T00:00:00Z.";
-  const numeric = "Repairs ended on 31/12/2025.";
-  const dotted = "The gallery opened on 2025.04.01.";
-  const ordinal = "The studio opened on April 1st, 2025.";
+  const reference = "The audit fixture uses 2025-05-01T00:00:00Z as its reference value.";
   const filename = "The audit filename is 2025-05-01T00:00:00Z.json.";
   const items = [
-    { kind: "event", text: closed, occurred_at: "2025-04-01" },
-    { kind: "event", text: opened, occurred_at: "2025-04-01" },
-    { kind: "event", text: month, occurred_at: "2025-04" },
-    { kind: "event", text: wrapped, occurred_at: "2025-04-01" },
-    { kind: "event", text: year, occurred_at: "2025" },
-    { kind: "event", text: imprecise, occurred_at: "2025" },
-    { kind: "event", text: written, occurred_at: "2025-04-01" },
-    { kind: "event", text: reduced, occurred_at: "2025-04" },
+    ...events.map(([text, occurred_at]) => ({ kind: "event", text, occurred_at })),
     { kind: "commitment", text: due, due_at: "2026-12-16" },
     { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
     { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00Z" },
-    { kind: "event", text: numeric, occurred_at: "2025" },
-    { kind: "event", text: dotted, occurred_at: "2025" },
-    { kind: "event", text: ordinal, occurred_at: "2025" },
+    { kind: "fact", text: reference },
     { kind: "fact", text: filename },
-    { kind: "event", text: "The committee meets at noon.", occurred_at: "12:00" },
   ];
   const passage = items.map((item) => item.text).join(" ");
   const excerpt = passage.replace(year, "\n# Year\n" + year);
@@ -231,33 +237,21 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const hits = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
-    details.map((r) => [
-      r.body.trim(),
-      {
-        event: r.occurredAt,
-        due: r.metadata.due_at,
-        start: r.metadata.valid_from,
-        expiry: r.metadata.expires_at,
-      },
-    ]),
+    details.map(({ body, occurredAt, metadata }) => {
+      const { due_at, valid_from, expires_at } = metadata;
+      return [
+        body.trim(),
+        { event: occurredAt, due: due_at, start: valid_from, expiry: expires_at },
+      ];
+    }),
   );
   expect(dates).toEqual({
-    [closed]: {},
-    [opened]: { event: "2025-04-01" },
-    [month]: { event: "2025-04" },
-    [wrapped]: { event: "2025-04-01" },
-    [year]: { event: "2025" },
-    [imprecise]: {},
-    [written]: { event: "2025-04-01" },
-    [reduced]: {},
+    ...Object.fromEntries(events.map(([text, , expected]) => [text, { event: expected }])),
     [due]: { due: "2026-12-16" },
     [start]: { start: "2025-01-01T00:00:00Z" },
     [expiry]: { expiry: "2035-01-01T00:00:00Z" },
-    [numeric]: {},
-    [dotted]: {},
-    [ordinal]: {},
+    [reference]: {},
     [filename]: {},
-    "The committee meets at noon.": {},
   });
 });
 

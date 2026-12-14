@@ -7,7 +7,12 @@ import {
   recordOccurrence,
 } from "./claim-occurrence.js";
 import { inspectEvidence } from "./evidence-files.js";
-import { hasUnresolvedImportDate, matchingImportEntries } from "./memory-import-dates.js";
+import {
+  hasUnresolvedImportDate,
+  importSentenceText,
+  matchingImportEntries,
+  memoryImportSentences,
+} from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
@@ -278,6 +283,7 @@ function sameImportPassage(
   original: Evidence | undefined,
   text: string,
   date: string | undefined,
+  verifiedValidity = false,
 ) {
   if (!original) {
     return false;
@@ -296,7 +302,12 @@ function sameImportPassage(
   if (passage.excerptTruncated) {
     return false;
   }
-  const previous = matchingImportEntries(passage.excerpt.split(/\r?\n/u), text);
+  const lines = passage.excerpt.split(/\r?\n/u);
+  if (verifiedValidity) {
+    const sentence = importSentenceText(text);
+    return memoryImportSentences(lines).filter((entry) => entry === sentence).length === 1;
+  }
+  const previous = matchingImportEntries(lines, text);
   if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
     return false;
   }
@@ -383,8 +394,13 @@ export function planRemember(
         input.importSource &&
         r.metadata.attribution === input.attribution &&
         r.body.trim() === item.text.trim() &&
-        occurrenceEvidence(r.metadata)?.sha256 === input.importSource.hash &&
-        matchingImportEntries(input.importSource.lines, item.text).length <= 1
+        sameImportPassage(
+          input.importSource,
+          occurrenceEvidence(r.metadata),
+          item.text,
+          item.valid_from ?? item.expires_at ?? item.occurred_at ?? item.due_at,
+          Boolean(item.valid_from || item.expires_at),
+        )
       ) {
         retained = retained === undefined ? r : null;
         continue;
