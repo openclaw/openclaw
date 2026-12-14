@@ -93,6 +93,49 @@ it("admits a request naming provider and model without reading the parent sessio
   });
 });
 
+it("admits a configured ACP agent without a native model while built-in agents still need one", async () => {
+  state = await createOpenClawTestState({ label: "agent-admission-acp-agent" });
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      defaults: { workspace: state.workspaceDir },
+      entries: {
+        main: {},
+        coder: { runtime: { type: "acp", acp: { agent: "codex" } } },
+      },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const admitAgent = async (agentId: string) => {
+    const emitAcceptance = vi.fn();
+    const admission = await resolveAgentRunAdmissionModel({
+      cfg,
+      request: {},
+      sessionEntry: { sessionId: `${agentId}-session`, updatedAt: 1 },
+      resolvedSessionKey: `agent:${agentId}:main`,
+      activeSessionAgentId: agentId,
+      allowModelOverride: false,
+      lifecycleStorePath: "",
+      io: { emitAcceptance },
+    });
+    return { admission, emitAcceptance };
+  };
+
+  const acp = await admitAgent("coder");
+  expect(acp.emitAcceptance).not.toHaveBeenCalled();
+  expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
+
+  const builtIn = await admitAgent("main");
+  expect(builtIn.admission).toBeUndefined();
+  expect(builtIn.emitAcceptance).toHaveBeenCalledWith([
+    false,
+    undefined,
+    expect.objectContaining({ message: expect.stringContaining("No model is configured") }),
+  ]);
+});
+
 it("admits a subagent settle turn on its spawning run's model when none is configured", async () => {
   state = await createOpenClawTestState({ label: "agent-admission-producing-model" });
   const cfg: OpenClawConfig = {

@@ -441,11 +441,9 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
-    const listing = waitForPendingAgentModel(
-      params,
-      resolvedRuntime,
-      activeRunAbort.controller.signal,
-    );
+    const listing =
+      resolvedRuntime &&
+      waitForPendingAgentModel(params, resolvedRuntime, activeRunAbort.controller.signal);
     if (listing) {
       await listing;
     }
@@ -477,7 +475,7 @@ export async function prepareAgentRunDispatch(
             agentDir: replyDispatchRuntime.agentDir,
             allowGatewaySubagentBinding: true,
             workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
-            runtimePluginSelections: [
+            runtimePluginSelections: resolvedRuntime && [
               {
                 provider: resolvedRuntime.provider,
                 modelId: resolvedRuntime.model,
@@ -671,7 +669,7 @@ export async function prepareAgentRunDispatch(
     agentId: params.activeSessionAgentId,
     status: "accepted" as const,
     acceptedAt: Date.now(),
-    ...(pluginSubagent ? { runtime: resolvedRuntime } : {}),
+    ...(pluginSubagent && resolvedRuntime ? { runtime: resolvedRuntime } : {}),
     ...(parentResume ? { taskRunId: parentResume.taskRunId } : {}),
   };
   const completedInput = reconcileAgentRunUserTurnCompletion(
@@ -702,11 +700,13 @@ export async function prepareAgentRunDispatch(
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
   }
   try {
-    const trustedInternalHandoff = consumeGatewaySubagentCompletionToolHandoff(
-      params,
-      userTurn.inputProvenance,
-      resolvedRuntime,
-    );
+    const trustedInternalHandoff =
+      resolvedRuntime &&
+      consumeGatewaySubagentCompletionToolHandoff(
+        params,
+        userTurn.inputProvenance,
+        resolvedRuntime,
+      );
     if (followupCompletion) {
       assertInputOwnerCurrent();
       params.assertGatewayWorkAdmissionAllowed();

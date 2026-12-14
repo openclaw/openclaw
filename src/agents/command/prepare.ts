@@ -1,5 +1,9 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  isConfiguredAcpAgent,
+  resolveConfiguredAcpAgentTarget,
+} from "../../acp/configured-agent-target.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
 import {
   formatThinkingLevels,
@@ -317,18 +321,36 @@ export async function prepareAgentCommandExecution(
       assertPreparationCurrent();
       assertAgentDatabaseAdmitted(sessionAgentId);
     };
-    const acpResolution = sessionKey
-      ? await acpManager.resolveSessionAsync({
-          cfg,
-          sessionKey,
-          agentId: sessionAgentId,
-          assertCurrent: assertAcpPreparationCurrent,
-        })
-      : null;
+    const resolveAcpSession = (key: string) =>
+      acpManager.resolveSessionAsync({
+        cfg,
+        sessionKey: key,
+        agentId: sessionAgentId,
+        assertCurrent: assertAcpPreparationCurrent,
+      });
+    let acpResolution = sessionKey ? await resolveAcpSession(sessionKey) : null;
     assertAcpPreparationCurrent();
-    const isAcpPlacedSession = acpResolution !== null && acpResolution.kind !== "none";
+    const placesConfiguredAcpSession =
+      !isRawModelRun && acpResolution?.kind === "none" && isConfiguredAcpAgent(cfg, sessionAgentId);
+    const isAcpPlacedSession =
+      placesConfiguredAcpSession || (acpResolution !== null && acpResolution.kind !== "none");
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
+    }
+    if (placesConfiguredAcpSession && sessionKey) {
+      const { ensureConfiguredAcpSession } =
+        await import("../../acp/persistent-bindings.lifecycle.js");
+      const placed = await ensureConfiguredAcpSession({
+        assertActive: assertAcpPreparationCurrent,
+        cfg,
+        sessionKey,
+        spec: resolveConfiguredAcpAgentTarget(cfg, sessionAgentId),
+      });
+      if (!placed.ok) {
+        throw new Error(placed.error);
+      }
+      acpResolution = await resolveAcpSession(sessionKey);
+      assertAcpPreparationCurrent();
     }
     const cwd =
       normalizeOptionalString(opts.cwd) ??

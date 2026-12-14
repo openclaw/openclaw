@@ -24,6 +24,8 @@ For Gateway-backed turns, the Gateway resolves `--session-id`, including when it
 
 A session created this way has no chat type, so it gets no [memory audience](/plugins/sdk-overview/memory-and-context#memory-audience) for owner-private or conversation memory. For new work on the same Gateway, create a standalone session as an operator with `openclaw gateway call sessions.create --params '{"agentId":"<agent-id>"}'`. Pass the returned `key` to `openclaw agent --session-key`. By contrast, `openclaw agent exec` starts a separate local session with temporary state by default.
 
+When the selected agent sets `agents.entries.<id>.runtime.type: "acp"`, the turn runs through the ACP runtime with that agent's [ACP runtime defaults](/tools/acp-agents/bindings#runtime-defaults-per-agent), through the Gateway and with `--local`. A session that is not yet an ACP session becomes one on its first turn. These turns do not need `agents.defaults.model`; built-in agents still report a missing model.
+
 A completed turn exits `0`. Error, timeout, and cancellation outcomes exit `1`, after any text or JSON result is written. When the CLI stops waiting for a yielded turn's subagents while they keep running (an explicit `--timeout` or a dropped connection), it exits `75`: the work was not lost, and its result will be added to the session. A received `SIGINT` or `SIGTERM` instead preserves the signal-specific exit status described below.
 
 The CLI prints Gateway warnings for the accepted run to stderr, so `--json` keeps stdout machine-readable. A tool can fail even when the turn completes.

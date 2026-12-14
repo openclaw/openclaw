@@ -371,6 +371,50 @@ it("delivers a literal sentinel after stripping the leading control line", () =>
     expect(logLines).toContain("NO_REPLY");
   }));
 
+it("runs a configured ACP agent's session through ACP instead of the built-in runtime", () =>
+  withAcpSession(async () => {
+    const cfg = configIoModule.loadConfig();
+    const configured: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        ...cfg.agents,
+        entries: { coder: { runtime: { type: "acp", acp: { agent: "codex" } } } },
+      },
+    };
+    loadConfigSpy.mockReturnValue(configured);
+    configIoModule.setRuntimeConfigSnapshot(configured, configured);
+    let placed = false;
+    const initializeSession = vi.fn(async () => {
+      placed = true;
+    });
+    const runTurn = vi.fn(async (params: acpManagerModule.AcpRunTurnInput) => {
+      await params.onEvent?.({ type: "text_delta", text: "ACP reply" });
+      await params.onEvent?.({ type: "done", stopReason: "stop" });
+    });
+    getAcpSessionManagerSpy.mockReturnValue({
+      initializeSession,
+      runTurn,
+      resolveSessionAsync: async ({ sessionKey }: { sessionKey: string }) =>
+        placed
+          ? { ...resolveReadySession(sessionKey), agentId: "coder" }
+          : { kind: "none", sessionKey },
+    } as unknown as ReturnType<typeof acpManagerModule.getAcpSessionManager>);
+
+    const result = await runCommand({ sessionKey: "agent:coder:main", json: true });
+
+    expect(initializeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "coder",
+        sessionKey: "agent:coder:main",
+        agent: "codex",
+        mode: "persistent",
+      }),
+    );
+    expect(runTurn).toHaveBeenCalledTimes(1);
+    expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
+    expect(result?.payloads).toEqual([{ text: "ACP reply", mediaUrl: null }]);
+  }));
+
 it("fails closed for ACP-shaped session keys missing ACP metadata", () =>
   withAcpSession(
     async () => {

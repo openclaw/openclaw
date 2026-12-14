@@ -1,4 +1,5 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { isConfiguredAcpAgent } from "../../acp/configured-agent-target.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
   resolvePersistedOverrideModelRef,
@@ -23,7 +24,10 @@ export async function resolveAgentRunAdmissionModel(
     | "lifecycleStorePath"
     | "inputProvenance"
   > & {
-    request: Pick<PrepareAgentRunDispatchParams["request"], "thinking" | "internalEvents">;
+    request: Pick<
+      PrepareAgentRunDispatchParams["request"],
+      "thinking" | "internalEvents" | "modelRun" | "promptMode"
+    >;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
 ) {
@@ -55,7 +59,22 @@ export async function resolveAgentRunAdmissionModel(
         provider: effectiveProviderOverride ?? sessionModel.provider,
         model: sessionModel.model,
       };
+  const modelSelection = {
+    effectiveProviderOverride,
+    effectiveModelOverride,
+    effectiveThinking,
+    effectiveAllowModelOverride,
+    lifecycleStorePath: params.lifecycleStorePath,
+  };
   if (!activeModel) {
+    if (
+      params.request.modelRun !== true &&
+      params.request.promptMode !== "none" &&
+      isConfiguredAcpAgent(runtimeConfig, params.activeSessionAgentId)
+    ) {
+      const providerFacts: { providerId?: string; authProviderId?: string } = {};
+      return { resolvedRuntime: undefined, providerFacts, modelSelection };
+    }
     params.io.emitAcceptance([
       false,
       undefined,
@@ -81,12 +100,6 @@ export async function resolveAgentRunAdmissionModel(
       providerId: activeModel.provider,
       authProviderId: resolveProviderIdForAuth(activeModel.provider, { config: runtimeConfig }),
     },
-    modelSelection: {
-      effectiveProviderOverride,
-      effectiveModelOverride,
-      effectiveThinking,
-      effectiveAllowModelOverride,
-      lifecycleStorePath: params.lifecycleStorePath,
-    },
+    modelSelection,
   };
 }
