@@ -202,6 +202,7 @@ function boundReplayContext(
   },
   maxBytes: number,
   maxTokens: number,
+  expandOlder = true,
 ) {
   const join = (...parts: string[]) => parts.filter(Boolean).join(PART_SEPARATOR);
   const fits = (text: string) =>
@@ -260,6 +261,10 @@ function boundReplayContext(
   const head = join(summary, HISTORY_OMITTED);
   if (!newestWhole) {
     const excerpt = clipTurn(newest, head, "");
+    const alone = excerpt ? "" : clipTurn(newest, "", "");
+    if (alone) {
+      return { text: alone, priority: REPLAY_PRIORITY.excerpt };
+    }
     return {
       text: join(head, excerpt),
       priority: excerpt
@@ -286,7 +291,7 @@ function boundReplayContext(
   }
   const kept = join(...replay.turns.slice(first).map((turn) => turn.text));
   return {
-    text: join(head, clipTurn(replay.turns[first - 1], head, kept), kept),
+    text: join(head, expandOlder ? clipTurn(replay.turns[first - 1], head, kept) : "", kept),
     priority:
       summary === replay.summary ? REPLAY_PRIORITY.newestAndSummary : REPLAY_PRIORITY.newest,
   };
@@ -881,7 +886,7 @@ export async function runAcpHarnessAttempt(params: {
       fullReplay !== undefined && fullReplay.priority > reservePriority
         ? fullReplay
         : reserveReplay;
-    const replay = selected?.text;
+    let replay = selected?.text;
     const promptParts = handoffContext?.promptParts ?? [
       ...(instructions ? [instructions] : []),
       ...(replay === undefined ? [] : [`${CONTEXT_HEADER}${replay}`]),
@@ -928,6 +933,35 @@ export async function runAcpHarnessAttempt(params: {
           0,
         );
         const imageTokens = Math.ceil(imageSize / 4);
+        if (
+          message === previous.at(-1) &&
+          media.images.length &&
+          serializedReplay &&
+          replay !== undefined &&
+          (imageSize > remainingBytes + reservedWindowBytes ||
+            imageTokens > remainingTokens + reservedTokens)
+        ) {
+          const shrunk = boundReplayContext(
+            serializedReplay,
+            Buffer.byteLength(replay),
+            estimateTextTokens(replay),
+            false,
+          );
+          const freedBytes = Buffer.byteLength(replay) - Buffer.byteLength(shrunk?.text ?? replay);
+          const freedTokens =
+            estimateTextTokens(replay) - estimateTextTokens(shrunk?.text ?? replay);
+          if (
+            shrunk &&
+            imageSize <= remainingBytes + reservedWindowBytes + freedBytes &&
+            imageTokens <= remainingTokens + reservedTokens + freedTokens
+          ) {
+            promptParts.splice(historyIndex - 1, 1, `${CONTEXT_HEADER}${shrunk.text}`);
+            remainingBytes += freedBytes;
+            remainingTokens += freedTokens;
+            textBytes += freedBytes;
+            replay = shrunk.text;
+          }
+        }
         const wholeText = media.text ? `${mediaHeader}${media.text}` : undefined;
         const wholeTextSize = wholeText ? Buffer.byteLength(wholeText) + separatorBytes : 0;
         const wholeTextTokens = wholeText ? estimateTextTokens(`${PART_SEPARATOR}${wholeText}`) : 0;
