@@ -746,6 +746,13 @@ async function summarizeIdleSession(params: {
   let endedAt: number | undefined;
   let expiresAt = params.expiresAt;
   const billed: Record<string, unknown>[] = [];
+  const record = (summaryUsage: object) =>
+    billed.push({
+      usage: summaryUsage,
+      provider: model.provider,
+      model: model.model,
+      timestamp: Date.now(),
+    });
   const result = await runCheckpointCompaction({
     preparation,
     source: {
@@ -790,6 +797,10 @@ async function summarizeIdleSession(params: {
         async (settled) => settled,
       );
       if (!outcome.ok) {
+        const measured = forkSummaryUsage(outcome.result?.meta.agentMeta?.usage);
+        if (measured) {
+          record(measured);
+        }
         failure ??= outcome;
         throw outcome.error;
       }
@@ -800,26 +811,16 @@ async function summarizeIdleSession(params: {
       }
       const { meta } = outcome.result;
       const text = meta.finalAssistantMessageRawText ?? "";
-      const forkUsage = meta.agentMeta?.usage;
-      const cost =
-        forkUsage?.cost && forkUsage.costStatus !== "unavailable"
-          ? { ...forkUsage.cost, status: forkUsage.costStatus }
-          : { total: 0, status: "unavailable" as const };
+      const forkUsage = forkSummaryUsage(meta.agentMeta?.usage);
       return {
         content: text ? [{ type: "text", text }] : [],
         stopReason: meta.stopReason === "stop" ? "stop" : "error",
         errorMessage: meta.stopReason,
-        ...(forkUsage ? { usage: { ...forkUsage, cost } } : {}),
+        ...(forkUsage ? { usage: forkUsage } : {}),
       };
     },
     signal,
-    recordUsage: (summaryUsage) =>
-      billed.push({
-        usage: summaryUsage,
-        provider: model.provider,
-        model: model.model,
-        timestamp: Date.now(),
-      }),
+    recordUsage: record,
   }).catch((error: unknown) => {
     if (!failure && !signal.aborted) {
       log.warn(`Prompt cache idle summary failed: ${formatErrorMessage(error)}`);
@@ -849,6 +850,17 @@ async function summarizeIdleSession(params: {
         }
       : {}),
   };
+}
+
+function forkSummaryUsage(usage: NormalizedUsage | undefined) {
+  if (!usage) {
+    return undefined;
+  }
+  const cost =
+    usage.cost && usage.costStatus !== "unavailable"
+      ? { ...usage.cost, status: usage.costStatus }
+      : { total: 0, status: "unavailable" as const };
+  return { ...usage, cost };
 }
 
 async function recordIdleSummaryUsage(

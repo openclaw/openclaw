@@ -396,7 +396,7 @@ async function markRunningToolCalls(manager: SessionManager): Promise<void> {
 
 type SessionForkOutcome =
   | { ok: true; result: EmbeddedAgentRunResult }
-  | { ok: false; error: unknown; cancelled: boolean };
+  | { ok: false; error: unknown; cancelled: boolean; result?: EmbeddedAgentRunResult };
 
 export async function runSessionFork<T>(
   params: SessionForkRunParams,
@@ -408,14 +408,16 @@ export async function runSessionFork<T>(
   return await runWithGatewayDetachedWorkAdmission(
     async () => {
       let outcome: SessionForkOutcome;
+      let result: EmbeddedAgentRunResult | undefined;
       try {
-        const result = await runSessionForkInner(params, abortSignal);
+        result = await runSessionForkInner(params, abortSignal);
         assertSessionForkRunSucceeded(result);
         outcome = { ok: true, result };
       } catch (error) {
         outcome = {
           ok: false,
           error,
+          ...(result ? { result } : {}),
           cancelled:
             abortSignal.aborted ||
             isExpectedRunCancellation(error) ||
