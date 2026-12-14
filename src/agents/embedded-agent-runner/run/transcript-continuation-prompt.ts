@@ -10,5 +10,5 @@ const REPETITION_RECOVERY_REMINDER =
   "Your previous response was stopped for repetition. Return to the user’s outstanding request. Use recorded results; do not repeat completed actions or the repeated passage. Take the next useful step, or give the final answer if finished.";
 
 export function buildRepetitionRecoveryReminder(): RuntimeContextCustomMessage {
-  return buildSystemUpdateMessage(REPETITION_RECOVERY_REMINDER, "runtime-context", true);
+  return buildSystemUpdateMessage(REPETITION_RECOVERY_REMINDER, "runtime-context", true, "append");
 }

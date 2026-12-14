@@ -150,7 +150,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   const promptContextMessages = [
     ...(input.runtimeContextMessage ? [input.runtimeContextMessage] : []),
     ...(attempt.replayCurrentTranscript === "with_tool_failure_instruction"
-      ? [buildSystemUpdateMessage(TOOL_FAILURE_INSTRUCTION, "runtime-context", true)]
+      ? [buildSystemUpdateMessage(TOOL_FAILURE_INSTRUCTION, "runtime-context", true, "append")]
       : []),
     ...(attempt.afterRepetition && attempt.skipPreparedUserTurnMessage
       ? [buildRepetitionRecoveryReminder()]
