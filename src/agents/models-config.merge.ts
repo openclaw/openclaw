@@ -9,7 +9,10 @@ import type {
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
-import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "./model-thinking-compat.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -182,11 +185,16 @@ export function mergeProviderModels(
       parameterCount: _parameterCount,
       family: _family,
       inference: _inference,
+      catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
+    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},
       implicitMetadata,
+      ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
+        ? [{ catalogReasoningEfforts: true }]
+        : []),
       explicitModel,
       {
         input,

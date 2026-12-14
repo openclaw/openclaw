@@ -50,6 +50,7 @@ const POOL_OWNERS = [
   "summary",
   "content",
   "workspace",
+  "workspaceReconciliationOutput",
   "worktrees",
   "worktreeMaintenance",
   "worktreeAdmissionEviction",
@@ -162,11 +163,14 @@ function poolFor(
             command.type === "github.profile-stage" ||
             command.type === "github.profile-refresh"
           ? "worktrees"
-          : command.type.startsWith("workspace.")
-            ? "workspace"
-            : contentRead
-              ? "content"
-              : "reads";
+          : command.type === "workspace.reconcile.patch" ||
+              command.type === "workspace.reconcile.diff"
+            ? "workspaceReconciliationOutput"
+            : command.type.startsWith("workspace.")
+              ? "workspace"
+              : contentRead
+                ? "content"
+                : "reads";
   return (state[owner] ??= createOwnedWorkerTaskPool(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.gitOperations),
@@ -179,13 +183,15 @@ function poolFor(
               ? "compute"
               : "writer",
       workerOptions:
-        owner === "summary" || owner === "workspace"
+        owner === "summary" || owner === "workspace" || owner === "workspaceReconciliationOutput"
           ? { resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 } }
           : undefined,
       idleTimeoutMs: owner === "reads" ? 120_000 : undefined,
       sharedCompute: owner === "workspace",
     },
-    owner === "content" || owner === "workspace" ? { retainOneIdleWorker: true } : undefined,
+    owner === "content" || owner === "workspace" || owner === "workspaceReconciliationOutput"
+      ? { retainOneIdleWorker: true }
+      : undefined,
   ));
 }
 

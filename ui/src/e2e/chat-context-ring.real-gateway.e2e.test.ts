@@ -48,7 +48,12 @@ async function startScriptedProvider() {
       await write(response, step.next);
       return;
     }
-    const usage = { input_tokens: step.input, output_tokens: 400, total_tokens: step.input + 400 };
+    const usage = {
+      input_tokens: step.input,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: 400,
+      total_tokens: step.input + 400,
+    };
     if (step.kind === "text") {
       writeOpenAiResponsesText(response, {
         text: step.text,

@@ -45,6 +45,13 @@ private func historyRow(_ text: String, id: String? = nil, seq: Int, timestamp: 
     ])
 }
 
+private func historyQuestion(_ text: String, seq: Int) -> AnyCodable {
+    AnyCodable([
+        "role": "user", "content": [["type": "text", "text": text]],
+        "timestamp": seq * 1000, "__openclaw": ["id": "m\(seq)", "seq": seq],
+    ])
+}
+
 private func historyPage(
     _ messages: [AnyCodable],
     olderCursor: String? = nil,
@@ -85,6 +92,155 @@ struct ChatViewModelOlderHistoryTests {
     @MainActor
     private static func texts(_ model: OpenClawChatViewModel) -> [String] {
         model.messages.flatMap { $0.content.compactMap(\.text) }
+    }
+
+    enum PageChange: CaseIterable {
+        case removeB, removeC, insertAnotherB, evictB
+    }
+
+    @Test(arguments: PageChange.allCases) @MainActor
+    func `recalling a provisional prompt tracks its occurrence through revalidation`(change: PageChange) async throws {
+        try await self.checkProvisionalRecall(change: change, latestIsQuestion: true)
+    }
+
+    @Test @MainActor
+    func `confirming older prompts keeps the selection below an assistant-only page`() async throws {
+        try await self.checkProvisionalRecall(change: .removeC, latestIsQuestion: false)
+    }
+
+    @MainActor
+    private func checkProvisionalRecall(change: PageChange, latestIsQuestion: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let older = [historyQuestion("A", seq: 1), historyQuestion("B", seq: 2), historyQuestion("C", seq: 3)]
+        let latest = latestIsQuestion
+            ? historyQuestion("latest", seq: 105)
+            : historyRow("latest", id: "m105", seq: 105)
+        var confirmed = older
+        switch change {
+        case .removeB: confirmed.remove(at: 1)
+        case .removeC: confirmed.remove(at: 2)
+        case .insertAnotherB: confirmed.append(historyQuestion("B", seq: 4))
+        case .evictB: confirmed += (4...103).map { historyQuestion("extra \($0)", seq: $0) }
+        }
+        await cache.storeHistoryPage(
+            OpenClawChatViewModel.decodeMessages(older),
+            sessionKey: "main",
+            agentID: nil,
+            cursor: "page",
+            depth: 0)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: [historyPage([latest], olderCursor: "page")],
+            older: ["page": historyPage(confirmed)],
+            gate: gate,
+            cache: cache)
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while reader.messages.count == 1, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(Self.texts(reader) == ["A", "B", "C", "latest"])
+        reader.input = "draft"
+        for expected in latestIsQuestion ? ["latest", "C", "B"] : ["C", "B"] {
+            let recalled = reader.recallPreviousInput(caretOnFirstLine: true)
+            #expect(recalled)
+            #expect(reader.input == expected)
+        }
+        let selected = reader.messages.first { $0.content.first?.text == "B" }?.id
+        await gate.open()
+        #expect(await load.value)
+        if change == .removeC || change == .insertAnotherB {
+            #expect(reader.input == "B")
+            #expect(reader.messages.contains { $0.id == selected && $0.content.first?.text == "B" })
+            if change == .removeC, latestIsQuestion {
+                #expect(reader.recallNextInput())
+                #expect(reader.input == "latest")
+                #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+                #expect(reader.input == "B")
+            }
+            #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+            #expect(reader.input == "A")
+            var path = change == .insertAnotherB ? ["B", "C", "B"] : ["B"]
+            if latestIsQuestion { path.append("latest") }
+            path.append("draft")
+            for expected in path {
+                let moved = reader.recallNextInput()
+                #expect(moved)
+                #expect(reader.input == expected)
+            }
+        }
+        #expect(reader.input == "draft")
+        await reader.pendingCacheWriteTask?.value
+    }
+
+    @Test(arguments: [1, 200]) @MainActor
+    func `revalidating an earlier page keeps prompt order and a clean second open`(repetitions: Int) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let cache = databases.store(gatewayID: "gateway")
+        let links = String(repeating: "https://example.org/apps/chat/old/page/01/part/2 ", count: repetitions)
+        let prefix = (1...49).map { historyRow(links, id: "m\($0)", seq: $0) }
+        let older = prefix + [historyQuestion("old?", seq: 50), historyQuestion("deleted?", seq: 51)]
+        let newest = [historyPage([historyQuestion("latest?", seq: 52)], olderCursor: "page")]
+        await cache.storeHistoryPage(
+            OpenClawChatViewModel.decodeMessages(older),
+            sessionKey: "main",
+            agentID: nil,
+            cursor: "page",
+            depth: 0)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: newest,
+            older: ["page": historyPage(prefix + [historyQuestion("corrected?", seq: 50)])],
+            gate: gate,
+            cache: cache)
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while reader.messages.count == 1, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(reader.messages.count == 52)
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        await reader.pendingCacheWriteTask?.value
+        await gate.open()
+        #expect(await load.value)
+        #expect(reader.messages.count == 51)
+        #expect(Array(Self.texts(reader).suffix(2)) == ["corrected?", "latest?"])
+        #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+        #expect(reader.input == "latest?")
+        #expect(reader.recallPreviousInput(caretOnFirstLine: true))
+        #expect(reader.input == "corrected?")
+        #expect(!reader.recallPreviousInput(caretOnFirstLine: true))
+        reader.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let (_, returning) = self.fixture(newest: newest, older: [:], cache: reopened.store(gatewayID: "gateway"))
+        defer { returning.detachTransport() }
+        returning.paintFromCacheIfNeeded(session: returning.currentSessionSnapshot())
+        await returning.transcriptCacheReadTask?.value
+        #expect(Self.texts(returning) == ["latest?"])
+        try #require(await returning.refreshHistoryAfterRun().applied)
+        #expect(await returning.loadOlderHistory())
+        #expect(returning.olderHistoryLoadFailed)
+        #expect(returning.messages.count == 51)
+        #expect(Array(Self.texts(returning).suffix(2)) == ["corrected?", "latest?"])
+        #expect(returning.recallPreviousInput(caretOnFirstLine: true))
+        #expect(returning.input == "latest?")
+        #expect(returning.recallPreviousInput(caretOnFirstLine: true))
+        #expect(returning.input == "corrected?")
+        await returning.pendingCacheWriteTask?.value
     }
 
     @Test @MainActor
@@ -162,6 +318,31 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `refresh keeps the questions from earlier pages with their cached answers`() async throws {
+        let (cache, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let question = AnyCodable([
+            "role": "user",
+            "content": [["type": "text", "text": "Question"]],
+            "timestamp": 1000,
+            "__openclaw": ["id": "m1", "seq": 1, "idempotencyKey": "turn:user"],
+        ])
+        let (_, model) = self.fixture(
+            newest: [historyPage([historyRow("Latest", id: "m3", seq: 3)], olderCursor: "before-m3")],
+            older: ["before-m3": historyPage([question, historyRow("Answer", id: "m2", seq: 2)])],
+            cache: cache)
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await model.pendingCacheWriteTask?.value
+
+        let saved = await cache.loadTranscript(sessionKey: "main")
+        #expect(Self.texts(model) == ["Question", "Answer", "Latest"])
+        #expect(saved.flatMap { $0.content.compactMap(\.text) } == ["Question", "Answer", "Latest"])
+    }
+
+    @Test @MainActor
     func `older page uses the returned cursor and prepends in order without duplicates`() async {
         let (log, model) = self.fixture(
             newest: [historyPage(
@@ -189,6 +370,56 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.historyOlderCursor == nil)
         #expect(await !(model.loadOlderHistory()))
         #expect(await log.cursors == ["page-1"])
+    }
+
+    @Test @MainActor
+    func `paged history keeps row identities across empty delta and repeated out of order delivery`() async throws {
+        let initial = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [historyRow("two", id: "m2", seq: 2)],
+            thinkingLevel: nil,
+            deltaCursor: "c0",
+            olderCursor: "older")
+        let empty = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: nil, messages: [], thinkingLevel: nil, kind: "delta", deltaCursor: "c1")
+        let catchUp = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: nil,
+            messages: [
+                AnyCodable(["message": historyRow("three", id: "m3", seq: 3).value]),
+                AnyCodable(["message": historyRow("four", id: "m4", seq: 4).value]),
+            ],
+            thinkingLevel: nil,
+            kind: "delta",
+            deltaCursor: "c2")
+        let (log, model) = self.fixture(
+            newest: [initial],
+            older: ["older": historyPage([historyRow("one", id: "m1", seq: 1)]), "c0": empty, "c1": catchUp])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        let ids = model.messages.map(\.id)
+        #expect(Self.texts(model) == ["one", "two"])
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(model.messages.map(\.id) == ids)
+        #expect(model.historyDeltaCursor == "c1")
+
+        let live = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "four")], timestamp: 4000)
+        for _ in 0..<2 {
+            model.handleTransportEvent(.sessionMessage(.init(
+                sessionKey: "main", message: live, messageId: "m4", messageSeq: 4)))
+        }
+        #expect(Self.texts(model) == ["one", "two", "four"])
+        let liveID = try #require(model.messages.last?.id)
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["one", "two", "three", "four"])
+        #expect(model.messages.prefix(2).map(\.id) == ids)
+        #expect(model.messages.last?.id == liveID)
+        #expect(Set(model.messages.map(\.id)).count == 4)
+        #expect(model.historyDeltaCursor == "c2")
+        #expect(await log.cursors == ["older", "c0", "c1"])
     }
 
     @Test(arguments: [false, true], [false, true]) @MainActor
@@ -281,6 +512,28 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `editing an earlier question cannot consume the next local message`() async throws {
+        func page(_ text: String) -> OpenClawChatHistoryPayload {
+            let question = AnyCodable([
+                "role": "user", "timestamp": 1000, "content": text, "idempotencyKey": "first:user",
+            ])
+            return historyPage([question, historyRow("answer", seq: 2)])
+        }
+        let (_, model) = self.fixture(newest: [page("original"), page("retry")], older: [:])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let local = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "retry")], timestamp: 3000, idempotencyKey: "next:user")
+        model.appendMessage(local)
+        let ids = model.messages.map(\.id)
+        try #require(ids.count == 3)
+
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["retry", "answer", "retry"])
+        #expect(model.messages.map(\.id) == ids)
+    }
+
+    @Test @MainActor
     func `reading position is recorded before older rows are published`() async {
         let (_, model) = self.fixture(
             newest: [historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")],
@@ -305,6 +558,69 @@ struct ChatViewModelOlderHistoryTests {
     private final class PublishGate {
         var open = false
         var checks = 0
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a scroll releases only the ready page with the cache as fallback`(offline: Bool) async throws {
+        let response = offline ? nil : historyPage([historyRow("edited", id: "m1", seq: 1)])
+        try await self.checkCachedPage(response, prepended: true, texts: [offline ? "old" : "edited", "latest"])
+    }
+
+    @Test @MainActor
+    func `a reset with a cached page waits for the reader before replacing the window`() async throws {
+        let reset = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: "off", windowReset: true)
+        try await self.checkCachedPage(reset, prepended: false, texts: ["new window"])
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a finished page waits for the reader even without new rows`(repeatedCursor: Bool) async throws {
+        let response = historyPage([], olderCursor: repeatedCursor ? "page" : nil)
+        try await self.checkCachedPage(response, prepended: false, texts: ["latest"], revisions: 0)
+    }
+
+    @MainActor
+    private func checkCachedPage(
+        _ response: OpenClawChatHistoryPayload?,
+        prepended: Bool,
+        texts: [String],
+        revisions: UInt64 = 1) async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let cached = await OpenClawChatViewModel.decodeMessages([historyRow("old", id: "m1", seq: 1)])
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let (_, model) = self.fixture(
+            newest: [
+                historyPage([historyRow("latest", id: "m2", seq: 2)], olderCursor: "page"),
+                historyPage([historyRow("new window", id: "m3", seq: 3)]),
+            ],
+            older: response.map { ["page": $0] } ?? [:],
+            cache: cache)
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let gate = PublishGate()
+        model.olderHistoryCanPublish = { [weak model] in
+            #expect(model?.canLoadOlderHistory == true)
+            gate.checks += 1
+            gate.open = gate.checks > 1
+            return gate.open
+        }
+        var publications: [Bool] = []
+        model.olderHistoryWillPrepend = { publications.append(gate.open) }
+        model.olderHistoryWillFinishCachedPage = model.olderHistoryWillPrepend
+        let before = model.timelineRevision
+
+        #expect(await model.loadOlderHistory() == prepended)
+        #expect(gate.open)
+        #expect(publications == (prepended ? [true] : []))
+        #expect(model.timelineRevision == before + revisions)
+        #expect(model.canLoadOlderHistory == (response == nil))
+        #expect(Self.texts(model) == texts)
+        #expect(model.olderHistoryLoadFailed == (response == nil))
     }
 
     @Test @MainActor
@@ -394,6 +710,31 @@ struct ChatViewModelOlderHistoryTests {
         #expect(observed.texts.isEmpty)
         #expect(!Self.texts(model).contains("one"))
         #expect(model.historyOlderCursor == nil)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a complete replacement retires the old reader prefix`(hasMore: Bool) async {
+        let shared = historyRow("shared", id: "m2", seq: 2)
+        let expired = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: "off", windowReset: true)
+        let (_, reader) = self.fixture(
+            newest: [
+                historyPage([historyRow("old", id: "m1", seq: 1), shared], olderCursor: "page"),
+                historyPage([shared, historyRow("new", id: "m3", seq: 3)], olderCursor: hasMore ? "earlier" : nil),
+            ],
+            older: ["page": expired])
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        #expect(await !(reader.loadOlderHistory()))
+        #expect(Self.texts(reader) == ["shared", "new"])
+        #expect(reader.messages.first?.id == held.messages.last?.id)
+        let visible = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        let before = hasMore ? held.messages.prefix(1).map(\.id) : []
+        #expect(visible.map(\.id) == before + reader.messages.map(\.id))
     }
 
     @Test @MainActor
@@ -511,6 +852,92 @@ struct ChatViewModelOlderHistoryTests {
         #expect(Self.texts(model) == ["one", "two"])
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `discarding a chat preserves an accepted correction for offline history`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let cache = databases.store(gatewayID: "gateway")
+        let newest = historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")
+        let original = [historyRow("old", id: "m1", seq: 1), historyRow("deleted", id: "m2", seq: 2)]
+        await cache.storeHistoryPage(
+            OpenClawChatViewModel.decodeMessages(original),
+            sessionKey: "main",
+            agentID: "alpha",
+            cursor: "before-m3",
+            depth: 0)
+        let outbox = ScriptedOutbox(base: cache)
+        await outbox.setRecoveryAvailable(false)
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor != nil else { return newest }
+            return historyPage([AnyCodable([
+                "role": "assistant", "content": [["type": "text", "text": "corrected"]],
+                "idempotencyKey": "send-1", "__openclaw": ["id": "m1", "seq": 1],
+            ])])
+        })
+        let reader = OpenClawChatViewModel(
+            sessionKey: "main", transport: transport, activeAgentId: "alpha", transcriptCache: cache, outbox: outbox)
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        await outbox.holdNextLoad()
+        let load = Task { await reader.loadOlderHistory() }
+        await outbox.waitUntilSnapshotCaptured()
+        #expect(Self.texts(reader) == ["corrected", "latest"])
+        reader.detachTransport()
+        let other = OpenClawChatViewModel(
+            sessionKey: "main", transport: transport, activeAgentId: "beta", transcriptCache: cache)
+        other.inheritTranscriptPresentation(from: reader)
+        #expect(other.messages.isEmpty)
+        await outbox.releaseSnapshot()
+        #expect(await load.value)
+        await reader.pendingCacheWriteTask?.value
+        #expect(await cache.loadHistoryPage(sessionKey: "main", agentID: "beta", cursor: "before-m3") == nil)
+        other.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let offline = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor == nil else { throw URLError(.notConnectedToInternet) }
+            return newest
+        })
+        let returning = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: offline,
+            activeAgentId: "alpha",
+            transcriptCache: reopened.store(gatewayID: "gateway"))
+        defer { returning.detachTransport() }
+        try #require(await returning.refreshHistoryAfterRun().applied)
+        #expect(await returning.loadOlderHistory())
+        #expect(returning.olderHistoryLoadFailed)
+        #expect(Self.texts(returning) == ["corrected", "latest"])
+        await returning.pendingCacheWriteTask?.value
+    }
+
+    @Test @MainActor
+    func `discarding a chat cancels its older page request`() async throws {
+        let started = OlderHistoryGate()
+        let finish = OlderHistoryGate()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor != nil else {
+                return historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")
+            }
+            await started.open()
+            await finish.wait()
+            #expect(Task.isCancelled)
+            return historyPage([historyRow("one", id: "m1", seq: 1)])
+        })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        try #require(await model.refreshHistoryAfterRun().applied)
+        let read = Task { await model.loadOlderHistory() }
+        await started.wait()
+
+        model.detachTransport()
+        await finish.open()
+
+        #expect(await !(read.value))
+        #expect(Self.texts(model) == ["two"])
+    }
+
     @Test @MainActor
     func `session switch drops an in-flight older page and clears the boundary`() async {
         let gate = OlderHistoryGate()
@@ -534,6 +961,18 @@ struct ChatViewModelOlderHistoryTests {
         #expect(!Self.texts(model).contains("one"))
     }
 
+    @MainActor
+    private func loadAfterPreview(_ reader: OpenClawChatViewModel, reply: OlderHistoryGate) async throws -> Bool {
+        let load = Task { await reader.loadOlderHistory() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while reader.messages.count == 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(reader.messages.count == 2)
+        await reply.open()
+        return await load.value
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `discarding an invalid cached page waits for the reader`(reset: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -550,9 +989,11 @@ struct ChatViewModelOlderHistoryTests {
             thinkingLevel: "off",
             olderCursor: reset ? nil : "page",
             windowReset: reset)
+        let reply = OlderHistoryGate()
         let (_, reader) = self.fixture(
             newest: [historyPage([historyRow("latest", seq: 2)], olderCursor: "page")],
             older: ["page": invalid],
+            gate: reply,
             cache: cache)
         defer { reader.detachTransport() }
         #expect(await reader.refreshHistoryAfterRun().applied)
@@ -563,7 +1004,8 @@ struct ChatViewModelOlderHistoryTests {
             return gate.checks > 1
         }
 
-        #expect(await !(reader.loadOlderHistory()))
+        let loaded = try await self.loadAfterPreview(reader, reply: reply)
+        #expect(!loaded)
         #expect(gate.checks > 1)
         #expect(Self.texts(reader) == ["latest"])
         #expect(reader.canLoadOlderHistory == reset)
@@ -597,18 +1039,21 @@ struct ChatViewModelOlderHistoryTests {
         let cached = await OpenClawChatViewModel.decodeMessages([historyRow("expired", seq: 2)])
         await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "first", depth: 0)
         let latest = historyRow("latest", seq: 3)
+        let reply = OlderHistoryGate()
         let (log, reader) = self.fixture(
             newest: [historyPage([latest], olderCursor: "first")],
             older: [
                 "first": historyPage(overlap ? [latest] : [], olderCursor: "second"),
                 "second": historyPage([historyRow("earlier", seq: 1)], olderCursor: "more"),
             ],
+            gate: reply,
             cache: cache)
         defer { reader.detachTransport() }
         #expect(await reader.refreshHistoryAfterRun().applied)
         let held = try #require(reader.messages.first?.id)
 
-        #expect(await reader.loadOlderHistory())
+        let loaded = try await self.loadAfterPreview(reader, reply: reply)
+        #expect(loaded)
         #expect(await log.cursors == ["first", "second"])
         #expect(Self.texts(reader) == ["earlier", "latest"])
         #expect(reader.messages.last?.id == held)
