@@ -156,14 +156,19 @@ export function buildCleanupPlan(params: {
   stateDir: string;
   configPath: string;
   oauthDir: string;
+  env?: NodeJS.ProcessEnv;
 }) {
   const cfg = params.cfg;
   return {
     configInsideState: isPathInside(params.stateDir, params.configPath),
     oauthInsideState: isPathInside(params.stateDir, params.oauthDir),
     workspaceDirs: cfg
-      ? [...new Set(listAgentIds(cfg).map((agentId) => resolveAgentWorkspaceDir(cfg, agentId)))]
-      : [resolveDefaultAgentWorkspaceDir()],
+      ? [
+          ...new Set(
+            listAgentIds(cfg).map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, params.env)),
+          ),
+        ]
+      : [resolveDefaultAgentWorkspaceDir(params.env)],
   };
 }
 
@@ -601,17 +606,26 @@ async function assertSelectedCleanupEntryCurrent(
   }
 }
 
-async function assertSelectedCleanupEntriesCurrent(
+async function assertSelectedConfigEntriesCurrent(
   selected: Awaited<ReturnType<typeof resolveSelectedStateEntries>>,
 ): Promise<void> {
-  for (const entry of selected.removalEntries) {
-    await assertSelectedCleanupEntryCurrent(entry);
+  if (selected.config) {
+    await assertSelectedCleanupEntryCurrent(selected.config);
   }
   for (const input of selected.retainedConfigDependencies?.inputs.slice(1) ?? []) {
     const entry = input.entries.find((candidate) => candidate.requested === input.requested);
     if (entry?.stat) {
       await assertSelectedCleanupEntryCurrent(entry);
     }
+  }
+}
+
+async function assertSelectedCleanupEntriesCurrent(
+  selected: Awaited<ReturnType<typeof resolveSelectedStateEntries>>,
+): Promise<void> {
+  await assertSelectedConfigEntriesCurrent(selected);
+  if (selected.credentials) {
+    await assertSelectedCleanupEntryCurrent(selected.credentials);
   }
 }
 
@@ -624,11 +638,13 @@ async function removeSelectedStateEntries(
 ): Promise<void> {
   if (selected.retainedConfigDependencies) {
     if (!dryRun && selected.config) {
-      await assertSelectedCleanupEntriesCurrent(selected);
+      // The state walk may remove an OAuth lookup alias. Retained config must
+      // still resolve; credentials are checked by their physical effect below.
+      await assertSelectedConfigEntriesCurrent(selected);
       assertCurrent();
     }
     runtime.error(
-      terminalText`${dryRun ? "[dry-run] " : ""}Retained config ${shortenHomeInString(cleanup.configPath)} because it is needed to identify custom workspaces. Other safe cleanup continues. On retry, explicitly supply the same OPENCLAW_CONFIG_PATH; removed environment files may no longer select it. Move the custom workspaces outside the state directory and update the configuration, or intentionally select --workspace to remove them.`,
+      terminalText`${dryRun ? "[dry-run] " : ""}Retained config ${shortenHomeInString(cleanup.configPath)} because it is needed to identify custom workspaces. Other safe cleanup continues. On retry, explicitly supply the same OPENCLAW_CONFIG_PATH, OPENCLAW_STATE_DIR, OPENCLAW_WORKSPACE_DIR, and other path-resolution environment context; removed environment files may no longer supply them. Move the custom workspaces outside the state directory and update the configuration, or intentionally select --workspace to remove them.`,
     );
   } else if (selected.config) {
     if (dryRun) {

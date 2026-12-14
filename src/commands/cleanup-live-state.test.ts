@@ -12,6 +12,7 @@ import {
   WORKSPACE_DOCTOR_CLAIM_SUFFIX,
 } from "../agents/workspace-legacy-state.js";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
@@ -180,15 +181,19 @@ it.for(["missing", "legacy", "parse", "include", "valid-include"] as const)(
     const before = kind === "missing" ? undefined : await fs.readFile(state.configPath);
     const configApi = await import("../config/config.js");
     const expected = cleanupUtils.buildCleanupPlan({
-      cfg: await withoutFileLogging(() => configApi.readSourceConfigBestEffort()),
+      cfg: await withoutFileLogging(() =>
+        configApi
+          .createConfigIO({ env: cloneEnvWithPlatformSemantics(process.env) })
+          .readSourceConfigBestEffort(),
+      ),
       stateDir: state.stateDir,
       configPath: state.configPath,
       oauthDir: state.statePath("credentials"),
     });
-    const readSnapshot = configApi.readConfigFileSnapshot;
-    const read = vi.spyOn(configApi, "readConfigFileSnapshot").mockImplementation((options) => {
+    const createIO = configApi.createConfigIO;
+    const read = vi.spyOn(configApi, "createConfigIO").mockImplementation((options) => {
       expect(isFileLoggingSuppressed()).toBe(true);
-      return readSnapshot(options);
+      return createIO(options);
     });
     const observe = vi.spyOn(await import("../config/io.observe.js"), "observeConfigSnapshot");
     const activate = vi.spyOn(await import("../plugins/loader.js"), "loadOpenClawPlugins");
@@ -197,7 +202,11 @@ it.for(["missing", "legacy", "parse", "include", "valid-include"] as const)(
     const plan = await resolveCleanupPlanForDryRun(runtime);
 
     expect(plan.workspaceDirs).toEqual(expected.workspaceDirs);
-    expect(read).toHaveBeenCalledExactlyOnceWith({ observe: false, pluginValidation: "core-only" });
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      env: expect.any(Object),
+      observe: false,
+      pluginValidation: "core-only",
+    });
     expect(observe).not.toHaveBeenCalled();
     expect(activate).not.toHaveBeenCalled();
     if (kind === "missing") {
@@ -216,6 +225,77 @@ it.for(["missing", "legacy", "parse", "include", "valid-include"] as const)(
     }
   },
 );
+
+it.for(["workspace-env", "workspace-tilde"] as const)(
+  "previews invalid config with its captured %s path context without publishing it",
+  async (kind) => {
+    const state = await makeState({
+      OPENCLAW_STATE_DIR: undefined,
+      OPENCLAW_OAUTH_DIR: undefined,
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    const selectedState = path.join(state.home, "source-state");
+    const oauthDir = path.join(state.home, "source-credentials");
+    const workspace = path.join(state.home, "source-workspace");
+    const configBytes = JSON.stringify({
+      env: {
+        vars: {
+          OPENCLAW_STATE_DIR: selectedState,
+          OPENCLAW_OAUTH_DIR: oauthDir,
+          OPENCLAW_WORKSPACE_DIR: workspace,
+        },
+      },
+      agents: {
+        ownership: "explicit",
+        entries: { main: kind === "workspace-tilde" ? { workspace: "~/authored-preview" } : {} },
+        list: [{ id: "main" }],
+      },
+    });
+    await fs.writeFile(state.configPath, configBytes);
+    const keys = ["OPENCLAW_STATE_DIR", "OPENCLAW_OAUTH_DIR", "OPENCLAW_WORKSPACE_DIR"];
+    const before = keys.map((key) => process.env[key]);
+
+    const plan = await resolveCleanupPlanForDryRun(quietRuntime());
+
+    expect(plan.stateDir).toBe(selectedState);
+    expect(plan.configPath).toBe(state.configPath);
+    expect(plan.oauthDir).toBe(oauthDir);
+    expect(plan.workspaceDirs).toEqual([
+      kind === "workspace-tilde" ? path.join(state.home, "authored-preview") : workspace,
+    ]);
+    expect(keys.map((key) => process.env[key])).toEqual(before);
+    expect(await fs.readFile(state.configPath, "utf8")).toBe(configBytes);
+  },
+);
+
+it("previews a missing config with dotenv paths loaded once into the private environment", async () => {
+  const state = await makeState({
+    OPENCLAW_OAUTH_DIR: undefined,
+    OPENCLAW_WORKSPACE_DIR: undefined,
+    OPENCLAW_PROFILE: undefined,
+  });
+  const oauthDir = path.join(state.home, "dotenv-credentials");
+  const workspace = path.join(state.home, "dotenv-workspace");
+  const dotenv = path.join(state.stateDir, ".env");
+  const bytes = `OPENCLAW_OAUTH_DIR=${oauthDir}\nOPENCLAW_WORKSPACE_DIR=${workspace}\n`;
+  await fs.writeFile(dotenv, bytes);
+  await fs.unlink(state.configPath);
+  const keys = ["OPENCLAW_OAUTH_DIR", "OPENCLAW_WORKSPACE_DIR"];
+  const before = keys.map((key) => process.env[key]);
+  const load = vi.spyOn(await import("../infra/dotenv.js"), "loadDotEnv");
+
+  const plan = await resolveCleanupPlanForDryRun(quietRuntime());
+
+  expect(plan.stateDir).toBe(state.stateDir);
+  expect(plan.configPath).toBe(state.configPath);
+  expect(plan.oauthDir).toBe(oauthDir);
+  expect(plan.workspaceDirs).toEqual([workspace]);
+  expect(keys.map((key) => process.env[key])).toEqual(before);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(await fs.readFile(dotenv, "utf8")).toBe(bytes);
+  await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 function runCleanup(
   uninstall: boolean,

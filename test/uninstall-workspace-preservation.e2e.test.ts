@@ -83,6 +83,7 @@ it.for([
   "settings",
   "oauth",
   "include-oauth",
+  "include-oauth-alias",
   "config-alias",
   "config-alias-oauth",
   "workspace-alias",
@@ -115,12 +116,36 @@ it.for([
     const settings = path.dirname(fixture.config);
     let config = layout === "custom" ? path.join(custom, "openclaw.json") : fixture.config;
     let credentials: string | undefined;
+    let credentialsAlias: string | undefined;
     if (layout === "oauth" || layout === "include-oauth") {
       credentials = path.join(settings, "credentials");
       await fs.mkdir(credentials);
       config = path.join(credentials, "openclaw.json");
       await fs.writeFile(path.join(credentials, "retired-token"), "Remove selected credentials");
       fixture.env.OPENCLAW_OAUTH_DIR = credentials;
+    } else if (layout === "include-oauth-alias") {
+      const outside = path.join(fixture.home, "external-oauth");
+      credentials = path.join(outside, "credentials");
+      credentialsAlias = path.join(fixture.state, "oauth-link");
+      await fs.mkdir(credentials, { recursive: true });
+      try {
+        await fs.symlink(
+          outside,
+          credentialsAlias,
+          process.platform === "win32" ? "junction" : "dir",
+        );
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+        ) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+      await fs.writeFile(path.join(credentials, "retired-token"), "Remove selected credentials");
+      fixture.env.OPENCLAW_OAUTH_DIR = path.join(credentialsAlias, "credentials");
     } else if (layout === "config-alias" || layout === "config-alias-oauth") {
       const outside = path.join(fixture.home, "external-config");
       const link = path.join(settings, "config-link");
@@ -151,7 +176,7 @@ it.for([
       agents: { ownership: "explicit", entries: { main: { workspace: custom } } },
     };
     const includes: string[] = [];
-    if (layout === "include-oauth") {
+    if (layout === "include-oauth" || layout === "include-oauth-alias") {
       const included = path.join(path.dirname(config), "agents.json5");
       await fs.writeFile(included, JSON.stringify(configData));
       await fs.writeFile(config, JSON.stringify({ $include: "agents.json5" }));
@@ -169,6 +194,8 @@ it.for([
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout + result.stderr).toContain("Retained config");
       expect(result.stdout + result.stderr).toContain("the same OPENCLAW_CONFIG_PATH");
+      expect(result.stdout + result.stderr).toContain("OPENCLAW_STATE_DIR, OPENCLAW_WORKSPACE_DIR");
+      expect(result.stdout + result.stderr).toContain("other path-resolution environment context");
       expect(result.stdout + result.stderr).toContain("Move the custom workspaces outside");
     };
     for (let pass = 0; pass < 2; pass += 1) {
@@ -181,6 +208,10 @@ it.for([
       await expectMissing(selectedState);
       if (credentials) {
         await expectMissing(path.join(credentials, "retired-token"));
+      }
+      if (credentialsAlias) {
+        await expectMissing(credentialsAlias);
+        await expectMissing(credentials!);
       }
     }
     fixture.run("--workspace");

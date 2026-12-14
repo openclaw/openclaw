@@ -1,5 +1,7 @@
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
+  createConfigIO,
   readConfigFileSnapshot,
   resolveConfigPath,
   resolveOAuthDir,
@@ -7,24 +9,39 @@ import {
 } from "../config/config.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadDotEnv } from "../infra/dotenv.js";
 import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { buildCleanupPlan } from "./cleanup-utils.js";
 
-function buildCleanupPlanForConfig(cfg: OpenClawConfig, configInputPaths?: readonly string[]) {
-  const stateDir = resolveStateDir();
-  const configPath = resolveConfigPath();
-  const oauthDir = resolveOAuthDir();
-  const plan = buildCleanupPlan({ cfg, stateDir, configPath, oauthDir });
+function buildCleanupPlanForConfig(
+  cfg: OpenClawConfig,
+  configInputPaths?: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  configPath = resolveConfigPath(env),
+) {
+  const stateDir = resolveStateDir(env);
+  const oauthDir = resolveOAuthDir(env, stateDir);
+  const plan = buildCleanupPlan({ cfg, stateDir, configPath, oauthDir, env });
   return { cfg, stateDir, configPath, oauthDir, configInputPaths, ...plan };
 }
 
 export async function resolveCleanupPlanForDryRun(runtime: RuntimeEnv) {
   return withoutFileLogging(async () => {
-    const snapshot = await readConfigFileSnapshot({
+    const readEnv = cloneEnvWithPlatformSemantics(process.env);
+    loadDotEnv({ env: readEnv });
+    let effectiveEnv = readEnv;
+    const snapshot = await createConfigIO({
+      env: readEnv,
       observe: false,
       pluginValidation: "core-only",
+    }).readConfigFileSnapshot({
+      // Invalid config restores its applied env. Keep the read's path context
+      // for preview without applying config or dotenv values to the process.
+      onSourceEnvApplied: () => {
+        effectiveEnv = cloneEnvWithPlatformSemantics(readEnv);
+      },
     });
     const readIssues = snapshot.issues.filter(
       (issue) =>
@@ -40,6 +57,8 @@ export async function resolveCleanupPlanForDryRun(runtime: RuntimeEnv) {
     return buildCleanupPlanForConfig(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
       snapshot.includedPaths,
+      effectiveEnv,
+      snapshot.path,
     );
   });
 }
