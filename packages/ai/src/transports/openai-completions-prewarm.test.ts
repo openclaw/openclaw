@@ -215,3 +215,41 @@ it.each([[{ effort: "medium" }], [{ max_tokens: 1024 }], [{ enabled: true }]])(
     expect(sent).toBe(false);
   },
 );
+
+// A one-token read cannot hold a forced tool call or a structured answer, on any route.
+it.each([
+  ["a required tool call", { tool_choice: "required" }, "a forced tool choice"],
+  [
+    "a named tool call",
+    { tool_choice: { type: "function", function: { name: "read" } } },
+    "a forced tool choice",
+  ],
+  ["a JSON schema answer", { response_format: { type: "json_schema" } }, "structured output"],
+  ["a JSON object answer", { response_format: { type: "json_object" } }, "structured output"],
+])("refuses a prewarm of %s before sending", async (_label, extra, reason) => {
+  let sent = false;
+  await withServer(
+    (_req, res) => {
+      sent = true;
+      res.writeHead(500).end();
+    },
+    async (baseUrl) => {
+      const model = makeCompletionsModel({
+        id: "kimi-k2.6",
+        provider: "moonshot",
+        baseUrl,
+      });
+      const { result } = await collectStream(
+        createOpenAICompletionsTransportStreamFn()(model, replyContext(), {
+          apiKey: "test-key",
+          cachePrewarm: true,
+          streaming: false,
+          onPayload: (payload) => ({ ...(payload as object), ...extra }),
+        } as SimpleStreamOptions),
+      );
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(`not available with ${reason}`);
+    },
+  );
+  expect(sent).toBe(false);
+});

@@ -41,7 +41,7 @@ import {
 import { withPreparedToolSchemaNormalization } from "../providers/tool-schema-normalization-cache.js";
 import { normalizeToolSchema } from "../providers/tool-schema-normalization.js";
 import { shortHash } from "../utils/hash.js";
-import { anthropicPrewarmRefusal } from "./anthropic-prewarm.js";
+import { promptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import { resolveMaxTokensParam } from "./model-max-tokens-params.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import {
@@ -210,14 +210,23 @@ function completionsInputHash(payload: CompletionsRequest): string {
 }
 
 /**
- * Anthropic derives a thinking budget from the output cap, and a changed thinking budget
- * invalidates message cache breakpoints. A one-token prewarm of a thinking request would
- * rewrite the history it meant to read, as the native transport's budget-thinking refusal notes.
+ * A one-token read must be free to answer with nothing: a forced tool call or structured answer
+ * cannot fit, so those requests are refused before sending, like the native Anthropic transport.
+ * Anthropic also derives a thinking budget from the output cap, and a changed thinking budget
+ * invalidates message cache breakpoints, so a one-token prewarm of a thinking request would
+ * rewrite the history it meant to read.
  */
 export function assertCompletionsPrewarmable(
   payload: Record<string, unknown>,
   compat: Pick<ResolvedOpenAICompletionsCompat, "cacheControlFormat">,
 ): void {
+  if (payload.tool_choice === "required" || isRecord(payload.tool_choice)) {
+    throw promptCachePrewarmRefusal("a forced tool choice");
+  }
+  const format = isRecord(payload.response_format) ? payload.response_format.type : undefined;
+  if (format === "json_schema" || format === "json_object") {
+    throw promptCachePrewarmRefusal("structured output");
+  }
   if (compat.cacheControlFormat !== "anthropic") {
     return;
   }
@@ -231,7 +240,7 @@ export function assertCompletionsPrewarmable(
     effortOn(payload.reasoning_effort) ||
     thinking?.type === "enabled"
   ) {
-    throw anthropicPrewarmRefusal("budget thinking");
+    throw promptCachePrewarmRefusal("budget thinking");
   }
 }
 

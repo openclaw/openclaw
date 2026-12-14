@@ -1,9 +1,9 @@
 import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/messages.js";
 
-const PREWARM_REFUSAL = "Anthropic cache prewarm is not available with";
+const PREWARM_REFUSAL = "Cache prewarm is not available with";
 
 /** A prewarm the request's own settings rule out, refused before anything is sent. */
-export function anthropicPrewarmRefusal(reason: string): Error {
+export function promptCachePrewarmRefusal(reason: string): Error {
   return new Error(`${PREWARM_REFUSAL} ${reason}.`);
 }
 
@@ -19,13 +19,13 @@ export function isPromptCachePrewarmRefusal(error: unknown): boolean {
 export function assertAnthropicPrewarmable(body: MessageCreateParamsStreaming): void {
   const toolChoice = body.tool_choice?.type;
   if (body.thinking?.type === "enabled") {
-    throw anthropicPrewarmRefusal("budget thinking");
+    throw promptCachePrewarmRefusal("budget thinking");
   }
   if (toolChoice === "any" || toolChoice === "tool") {
-    throw anthropicPrewarmRefusal("a forced tool choice");
+    throw promptCachePrewarmRefusal("a forced tool choice");
   }
   if (body.output_config?.format) {
-    throw anthropicPrewarmRefusal("structured output");
+    throw promptCachePrewarmRefusal("structured output");
   }
 }
 

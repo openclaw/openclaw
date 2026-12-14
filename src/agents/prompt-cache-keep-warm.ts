@@ -975,26 +975,32 @@ async function processCandidate(
   }
   const { notedSkips } = state;
   const noted = `${key}\0${entry.sessionId}`;
-  if (typeof plan === "string") {
-    if (!NOTED_SKIPS.has(plan)) {
-      log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
-    } else if (notedSkips.get(noted) !== plan) {
-      notedSkips.delete(noted);
-      notedSkips.set(noted, plan);
-      for (const oldest of notedSkips.keys()) {
-        if (notedSkips.size <= MAX_NOTED_SKIPS) {
-          break;
-        }
-        notedSkips.delete(oldest);
+  // Each noted skip logs once per session until its outcome changes.
+  const noteSkip = (reason: string) => {
+    if (notedSkips.get(noted) === reason) {
+      return;
+    }
+    notedSkips.delete(noted);
+    notedSkips.set(noted, reason);
+    for (const oldest of notedSkips.keys()) {
+      if (notedSkips.size <= MAX_NOTED_SKIPS) {
+        break;
       }
-      log.info("Prompt cache keep-warm skipped", {
-        sessionKeyHash: redactIdentifier(candidate.sessionKey),
-        reason: plan,
-      });
+      notedSkips.delete(oldest);
+    }
+    log.info("Prompt cache keep-warm skipped", {
+      sessionKeyHash: redactIdentifier(candidate.sessionKey),
+      reason,
+    });
+  };
+  if (typeof plan === "string") {
+    if (NOTED_SKIPS.has(plan)) {
+      noteSkip(plan);
+    } else {
+      log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
     }
     return undefined;
   }
-  notedSkips.delete(noted);
   const { series, touchAt, source } = plan;
   const now = Date.now();
   const leadMs = resolvePromptCacheKeepWarmLeadMs(series.ttlMs);
@@ -1127,10 +1133,7 @@ async function processCandidate(
     // Refused before sending (the request's own thinking or output settings): no provider was
     // contacted, so other sessions on the provider keep their prewarms.
     if (isPromptCachePrewarmRefusal(outcome.error)) {
-      log.info("Prompt cache keep-warm skipped", {
-        sessionKeyHash: redactIdentifier(candidate.sessionKey),
-        reason: "prewarm unsupported on this route",
-      });
+      noteSkip("prewarm unsupported on this route");
       return undefined;
     }
     if (!outcome.cancelled) {
@@ -1141,6 +1144,7 @@ async function processCandidate(
     }
     return undefined;
   }
+  notedSkips.delete(noted);
   const { usage } = outcome;
   const read = usage?.cacheRead ?? 0;
   const written = usage?.cacheWrite ?? 0;

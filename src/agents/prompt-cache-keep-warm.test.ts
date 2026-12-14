@@ -1166,11 +1166,7 @@ describe("keep-warm eligibility", () => {
 
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
   it.each([
-    [
-      "refused before sending",
-      "Anthropic cache prewarm is not available with budget thinking.",
-      false,
-    ],
+    ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
     ["failed at the provider", "429 rate limited", true],
   ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
     await withSessionState("keep-warm-refusal", async ({ scope, state: fixtureState }) => {
