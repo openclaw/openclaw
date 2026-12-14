@@ -124,6 +124,24 @@ function chatEvents(events: ReceivedNodeEvent[], runId: string) {
 }
 
 describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (getStarted) => {
+  test("refuses a connected same-device operator without session read scope", async () => {
+    const name = "node-chat-no-read-principal";
+    const identity = await pairNode(name);
+    await pairDeviceIdentity({
+      name,
+      role: "operator",
+      scopes: ["operator.pairing"],
+      clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      clientMode: GATEWAY_CLIENT_MODES.NODE,
+    });
+    const reader = await connectReader(getStarted().port, identity, ["operator.pairing"]);
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => reader.stopAndWait());
+    const node = await connectNode(getStarted().port, identity, () => {});
+    cleanup.defer(() => node.stopAndWait());
+    await expect(subscribe(node, "main")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
   test("requires a connected same-device reader and refuses it after operator revocation", async () => {
     const name = "node-chat-read-principal";
     const identity = await pairNode(name);
@@ -139,17 +157,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     cleanup.defer(() => node.stopAndWait());
     cleanup.defer(() => admin.stopAndWait());
     await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
-    await pairDeviceIdentity({
-      name,
-      role: "operator",
-      scopes: ["operator.pairing"],
-      clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
-      clientMode: GATEWAY_CLIENT_MODES.NODE,
-    });
-    const pairingOperator = await connectReader(getStarted().port, identity, ["operator.pairing"]);
-    cleanup.defer(() => pairingOperator.stopAndWait());
-    await expect(subscribe(node, "main")).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await pairingOperator.stopAndWait();
     await pairDeviceIdentity({
       name,
       role: "operator",
