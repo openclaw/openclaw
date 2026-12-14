@@ -342,17 +342,25 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
             assertion: identity.assertAutoApproveChangesCurrent,
           })
         : undefined;
+    // The caller context carries a tri-state consent (boolean), while the token
+    // contract accepts only an explicit `true`. Take the fact out of the spread so a
+    // false or absent value can never reach the token input, and re-add it below only
+    // for the chat handoff that actually carries human advance consent.
+    const { sessionFullAccessConsent: callerSessionFullAccessConsent, ...carriedIdentity } =
+      identity;
+    const chatSessionFullAccessConsent =
+      params.method === "openclaw.chat" && callerSessionFullAccessConsent === true
+        ? ({ sessionFullAccessConsent: true } as const)
+        : {};
     const prepared: AgentRuntimeIdentityTokenParams = {
-      ...identity,
+      ...carriedIdentity,
       operationalRunInstance: identity.operationalRunInstance,
       ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
       approvalAuthority,
       fullPermission: params.method === "openclaw.chat" && identity.fullPermission === true,
       // Only the chat handoff needs explicit consent; a general Full Access grant is
       // not advance consent for session-wide operations.
-      ...(params.method === "openclaw.chat" && identity.sessionFullAccessConsent === true
-        ? { sessionFullAccessConsent: true as const }
-        : {}),
+      ...chatSessionFullAccessConsent,
       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
       ...(automaticChangePolicyHandoff
         ? { automaticChangePolicyHandoffId: automaticChangePolicyHandoff.id }

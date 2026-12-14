@@ -195,13 +195,16 @@ export async function prepareDelegatedSystemAgentApproval(params: {
               delegatedAuthority: runtimeApprovalAuthority,
             }) === true);
   };
-  // A wire caller's signed runtime identity is a static claim, so it cannot carry a
-  // live abort signal; for it, cancellation is the same liveness check the run
-  // authority already goes through. In-process callers keep their own signals.
+  // Exact cancellation is a live tool Stop, which only an in-process caller can carry;
+  // a wire caller's signed runtime identity is a static claim. Session replacement is
+  // checked separately by assertApprovalCurrent.
   const isApprovalCancelled = (): boolean =>
-    callerIdentity !== undefined
-      ? callerIdentity.approvalSignals?.some((signal) => signal.aborted) === true
-      : !isAuthorityActive();
+    callerIdentity?.approvalSignals?.some((signal) => signal.aborted) === true;
+  // Admission still requires live run authority: a decision may only be taken while the
+  // source run owns it. The write boundary uses isApprovalCancelled alone, because a run
+  // that retires normally after the human decision must not undo the admitted apply
+  // (approved operation lifetime, #201998).
+  const isApprovalAdmissionOpen = (): boolean => isAuthorityActive() && !isApprovalCancelled();
   const assertApprovalCurrent = (cancelled = false) => {
     if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
       throw new Error(
@@ -248,7 +251,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       }
     };
     return await withProposalFailureCleanup(async (): ReturnType<DelegatedProposalResolver> => {
-      assertApprovalCurrent(isApprovalCancelled());
+      assertApprovalCurrent(!isApprovalAdmissionOpen());
       if (params.session.pendingApproval) {
         const pending = await reconcileSystemAgentApproval(
           params.session,

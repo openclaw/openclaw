@@ -490,6 +490,48 @@ describe("prepareDelegatedSystemAgentApproval", () => {
     expect(resolve.mock.calls.map(([decision]) => decision)).not.toContain("allow-once");
   });
 
+  it("keeps an approved wire write when the source run retires normally during the write", async () => {
+    let active = true;
+    let fence = "not reached";
+    const resolve = vi.fn(
+      async (
+        _decision: ExecApprovalDecision,
+        _hash: string,
+        assertCurrent: () => void,
+      ): Promise<{ text: string; action: string; applied: boolean }> => {
+        // The human decision was already admitted; the source run now ends normally
+        // while the engine prepares the write. Only an exact Stop may cancel it.
+        active = false;
+        assertCurrent();
+        fence = "allowed";
+        return { text: "Applied", action: "none", applied: true };
+      },
+    );
+    const proposal = { operation: { kind: "gateway-restart" as const }, hash: "f".repeat(64) };
+    const session = approvalSession(proposal, resolve);
+    const operationalRunInstance = createOperationalRunInstanceRef("wire-completed-run");
+    const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const resolution = await resolveTestProposal({
+      context: {
+        validateAgentRuntimeApprovalAuthority: () => active,
+      } as unknown as GatewayRequestContext,
+      sessions: new Map([["delegate-wire", session]]),
+      session,
+      sessionId: "delegate-wire",
+      delegation: { agentId: "main", sessionKey: "agent:main:main" },
+      proposal,
+      trustedAgentRuntime: wireIdentity({
+        operationalRunInstance,
+        delegatedAuthority: { kind: "local", ...authority },
+        fullPermission: true,
+        assertion: () => {},
+      }),
+    });
+    expect(fence).toBe("allowed");
+    expect(resolution.kind).toBe("completed");
+    expect(resolve.mock.calls[0]?.[0]).toBe("allow-once");
+  });
+
   it("falls back to a human decision when the wire policy assertion refuses automatic apply", async (testContext) => {
     const resolve = vi.fn().mockResolvedValue({ text: "Applied", action: "none", applied: true });
     const proposal = { operation: { kind: "gateway-restart" as const }, hash: "c".repeat(64) };
