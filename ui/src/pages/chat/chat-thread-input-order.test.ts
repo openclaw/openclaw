@@ -347,6 +347,11 @@ describe("transcript input order", () => {
       expect(rows()).toEqual(["Draft", "Draft so far", "Change"]);
       input.messages = [...input.messages, nativeMessage("user", "Next", 4, { seq: 2 })];
       expect(rows()).toEqual(["Draft", "Draft so far", "Change", "Next"]);
+      input.pendingInputs = [
+        ...input.pendingInputs,
+        { ...acceptedInput("Second", 4), steerNow: { status: "blocked", tools: [] } },
+      ];
+      expect(rows()).toEqual(["Draft", "Draft so far", "Change", "Second", "Next"]);
     },
   );
 
