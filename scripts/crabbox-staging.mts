@@ -1311,7 +1311,11 @@ export function createMirrorStaging(
       const previous = mirrorSlot(syncRoot, key);
       receipt = previous.receipt;
       root = previous.root;
-      if (previous.disposal || (receipt && (!idleMirror(receipt) || receipt.mirror?.disposing))) {
+      if (
+        previous.disposal ||
+        lstatSync(join(previous.root, "recovery.lock"), { throwIfNoEntry: false }) ||
+        (receipt && (!idleMirror(receipt) || receipt.mirror?.disposing))
+      ) {
         console.error(
           "[crabbox] source mirror has no completed idle handoff; using a fresh capsule",
         );
@@ -1937,6 +1941,26 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
   const lock = join(root, "recovery.lock");
   let confirmation: OperatorConfirmation | undefined;
   let originalDigest: string | undefined;
+  const acquireRecoveryLock = () => {
+    mkdirSync(lock, { mode: 0o700 });
+    locked = true;
+    lockedRoot = identity(root);
+    lockedDirectory = identity(lock);
+    writeFileSync(join(lock, "owner.json"), lockOwner, { mode: 0o600, flag: "wx" });
+  };
+  const releaseRecoveryLock = () => {
+    if (!locked || unsettled || !lockedRoot || !lockedDirectory) {
+      return;
+    }
+    assertIdentity(root, lockedRoot);
+    assertIdentity(lock, lockedDirectory);
+    if (readBounded(join(lock, "owner.json"), headerLimit).toString("utf8") !== lockOwner) {
+      throw new Error("staging recovery lock ownership changed");
+    }
+    rmSync(join(lock, "owner.json"));
+    rmdirSync(lock);
+    locked = false;
+  };
   const checkUsers = async (receipt: Receipt, heldMirror = false) => {
     const slot = receipt.mirror ? join(syncRoot, "mirrors", receipt.mirror.key) : undefined;
     const result = await verifyNoStagingUsers({
@@ -2013,7 +2037,11 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         allocation = undefined;
         if (victim) {
           if (before) {
+            if (lstatSync(root, { throwIfNoEntry: false })) {
+              acquireRecoveryLock();
+            }
             await checkUsers(before, true);
+            releaseRecoveryLock();
           }
           const removePayload = victim.preparePayloadRemoval();
           await yieldToSignals();
@@ -2070,6 +2098,9 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     if (before.mirror && mirrorSlot(syncRoot, before.mirror.key).root !== root) {
       throw new Error("Source mirror staging ownership changed before recovery.");
     }
+    if (!options.dryRun) {
+      acquireRecoveryLock();
+    }
     await checkUsers(before);
     if (receiptSignature(readReceipt(root)) !== originalSignature) {
       throw new Error("staging receipt changed during live-user inspection");
@@ -2100,13 +2131,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       } finally {
         allocation();
       }
-    }
-    if (!options.dryRun) {
-      mkdirSync(lock, { mode: 0o700 });
-      locked = true;
-      lockedRoot = identity(root);
-      lockedDirectory = identity(lock);
-      writeFileSync(join(lock, "owner.json"), lockOwner, { mode: 0o600, flag: "wx" });
     }
     let receipt = readReceipt(root);
     if (receiptSignature(receipt) !== originalSignature) {
@@ -2295,16 +2319,20 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     await checkClaims();
     await checkUsers(receipt, Boolean(releaseMirror));
     options.signal?.throwIfAborted();
-    validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
-    if (manifest.artifacts) {
-      verifyPreservedCrabboxArtifacts(
-        source,
-        manifest.artifacts,
-        receipt.state === "removing",
-        receiptDeadline(receipt),
-      );
-    }
-    const generations = recoveryMetadata(root, source, manifest.artifacts);
+    const validationReceipt = receipt;
+    const validateRemoval = () => {
+      validatePayload(root, validationReceipt, manifest, witness.witness, retainedOutputs);
+      if (manifest.artifacts) {
+        verifyPreservedCrabboxArtifacts(
+          source,
+          manifest.artifacts,
+          validationReceipt.state === "removing",
+          receiptDeadline(validationReceipt),
+        );
+      }
+      return recoveryMetadata(root, source, manifest.artifacts);
+    };
+    let generations = validateRemoval();
     if (options.dryRun) {
       witness.revalidate();
       assertCurrentReceipt();
@@ -2320,10 +2348,11 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       };
     }
     saveReceipt({ ...receipt, state: "removing", hold: undefined, witness: selectedWitness });
-    witness.revalidate();
     await yieldToSignals();
     await yieldToSignals();
     options.signal?.throwIfAborted();
+    generations = validateRemoval();
+    witness.revalidate();
     assertCurrentReceipt();
     rmSync(join(root, "payload"), { recursive: true, force: true });
     rmSync(join(root, manifestName));
@@ -2368,16 +2397,9 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       reason,
     };
   } finally {
-    if (locked && !unsettled && lockedRoot && lockedDirectory) {
-      try {
-        assertIdentity(root, lockedRoot);
-        assertIdentity(lock, lockedDirectory);
-        if (readBounded(join(lock, "owner.json"), headerLimit).toString("utf8") === lockOwner) {
-          rmSync(join(lock, "owner.json"));
-          rmdirSync(lock);
-        }
-      } catch {}
-    }
+    try {
+      releaseRecoveryLock();
+    } catch {}
     if (!unsettled) {
       releaseMirror?.();
     }

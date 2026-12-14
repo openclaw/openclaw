@@ -471,7 +471,9 @@ node scripts/crabbox-wrapper.mjs staging recover <id>
 These local commands use the existing Crabbox binary without installing it,
 starting a provider, changing claims, or stopping a lease. A supported POSIX interrupt
 cancels recovery checks and waits for their cleanup before releasing its own recovery
-lock. Let that shutdown finish before retrying. Abrupt recovery loss or unverified
+lock. Let that shutdown finish before retrying. The final synchronous validation
+and removal phase has no cancellation checkpoint; an interrupt received after that
+phase begins may arrive too late to retain the copy. Abrupt recovery loss or unverified
 child cleanup still leaves the lock protected; recovery does not reclaim old locks
 from PID absence. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
