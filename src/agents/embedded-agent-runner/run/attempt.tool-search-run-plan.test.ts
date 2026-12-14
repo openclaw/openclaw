@@ -466,7 +466,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         const list = await installPin(catalog, pin);
         const listed = list();
         if (mode === "verified-search-policy") {
-          expect(catalog.effectiveTools.some((tool) => tool.name === alias)).toBe(false);
+          expect(catalog.effectiveTools.some((item) => item.name === alias)).toBe(false);
         }
         const offline = offlineRebuild && tools.length === 0;
         if (offline) {
@@ -548,7 +548,7 @@ it("restores a direct tool when its legacy suffix is no longer needed", async ()
     tools,
     legacyRefusalAliases: readSessionToolReservations(pin, tools),
   });
-  expect(listed.map((tool) => tool.name)).toEqual([tools[0]!.name]);
+  expect(listed.map((item) => item.name)).toEqual([tools[0]!.name]);
   expect(listed[0]?.execute).toBe(tools[0]!.execute);
   const { agent } = captureAgent(listed, {
     streamFn: wrapStreamFnTrimToolCallNames(
@@ -557,7 +557,7 @@ it("restores a direct tool when its legacy suffix is no longer needed", async ()
         [makeCall(tools[0]!.name, "live")],
         [{ type: "text", text: "done" }],
       ]),
-      new Set(listed.map((tool) => tool.name)),
+      new Set(listed.map((item) => item.name)),
       { reservedToolNames: [reserved] },
     ),
   });
