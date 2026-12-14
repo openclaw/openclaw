@@ -456,7 +456,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           );
           const capture = () => snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, refsMode });
           const password = page.locator("input[type=password]");
-          await password.evaluate((input) => input.setAttribute("style", "pointer-events:none"));
+          await password.evaluate((input) => {
+            input.setAttribute("style", "pointer-events:none");
+            Object.defineProperty(input, "setAttribute", { value: null });
+          });
           const initial = await capture();
           expect(initial.snapshot).not.toContain("[redacted]");
           if (refsMode === "aria") {
@@ -464,7 +467,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           }
           await password.evaluate((input) => input.removeAttribute("style"));
           await password.fill("SECRET-PIN");
-          await password.evaluate((input) => input.setAttribute("type", "text"));
+          await password.evaluate((input) => {
+            Element.prototype.setAttribute.call(input, "type", "text");
+            Element.prototype.setAttribute.call(input, "role", "button");
+          });
           await page
             .locator("button")
             .evaluate((button) => button.setAttribute("aria-label", "Copy SECRET-PIN"));

@@ -183,7 +183,7 @@ export function findSnapshotFields<
   const fields: T[] = [];
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (VALUE_FIELD_ROLES.has(node.role?.trim().toLowerCase() ?? "")) {
+    if (node.value || VALUE_FIELD_ROLES.has(node.role?.trim().toLowerCase() ?? "")) {
       fields.push(node);
     }
     for (const child of node.children?.toReversed() ?? []) {
@@ -310,7 +310,11 @@ export async function collectSensitiveAXFields(
   };
   await Promise.all(
     nodes
-      .filter((node) => VALUE_FIELD_ROLES.has(axValue(node.role).toLowerCase()))
+      .filter(
+        (node) =>
+          (node.backendDOMNodeId && axValue(node.value)) ||
+          VALUE_FIELD_ROLES.has(axValue(node.role).toLowerCase()),
+      )
       .map(async (node) => {
         const field = node.backendDOMNodeId
           ? await describeFieldViaCdp(send, node.backendDOMNodeId, unmarkedPasswords)

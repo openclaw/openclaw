@@ -246,7 +246,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(JSON.stringify(await capture())).not.toContain(REDACTED_FIELD_VALUE);
         const password = page.locator("input[type=password]");
         await password.fill("SECRET-PIN");
-        await password.evaluate((input) => input.setAttribute("type", "text"));
+        await password.evaluate((input) => {
+          input.setAttribute("type", "text");
+          input.setAttribute("role", "button");
+        });
         await page
           .locator("button")
           .evaluate((button) => button.setAttribute("aria-label", "Copy SECRET-PIN"));

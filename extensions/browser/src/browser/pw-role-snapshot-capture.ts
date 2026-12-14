@@ -117,8 +117,15 @@ export async function snapshotRoleViaPlaywright(opts: {
               page.frames().map((frame) =>
                 frame.locator('input[type="password" i]:visible').evaluateAll((inputs, marker) => {
                   for (const input of inputs) {
-                    if (!input.closest('[aria-hidden="true"]') && !input.hasAttribute(marker)) {
-                      input.setAttribute(marker, "");
+                    try {
+                      if (
+                        !Element.prototype.closest.call(input, '[aria-hidden="true"]') &&
+                        !Element.prototype.hasAttribute.call(input, marker)
+                      ) {
+                        Element.prototype.setAttribute.call(input, marker, "");
+                      }
+                    } catch {
+                      // Continue with other controls if this one is no longer accessible.
                     }
                   }
                 }, SNAPSHOT_FIELD_POLICY.passwordMarker),

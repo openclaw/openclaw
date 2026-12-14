@@ -322,12 +322,17 @@ export async function redactAiSnapshotFieldValues(
   const lines = aiSnapshot.split("\n");
   const fields: Array<{
     ref: string | null;
+    fieldRole: boolean;
     nameToken?: string;
     values: Array<{ index: number; head: string }>;
   }> = [];
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
-    if (!parsed || !VALUE_FIELD_ROLES.has(parsed.role)) {
+    if (!parsed) {
+      continue;
+    }
+    const fieldRole = VALUE_FIELD_ROLES.has(parsed.role);
+    if (!fieldRole && (!parsed.ref || !parsed.tail.startsWith(":"))) {
       continue;
     }
     const { tail } = parsed;
@@ -349,15 +354,23 @@ export async function redactAiSnapshotFieldValues(
     }
     // Observe empty password inputs before autofill. Playwright can also
     // merge a single text child into an identical accessible name.
-    fields.push({ ref: parseAiSnapshotRef(parsed.ref), nameToken: parsed.nameToken, values });
+    // A revealed input can expose a value under an explicit non-field role.
+    if (fieldRole || values.length) {
+      fields.push({
+        ref: parseAiSnapshotRef(parsed.ref),
+        fieldRole,
+        nameToken: parsed.nameToken,
+        values,
+      });
+    }
   }
   if (fields.some(({ ref }) => !ref)) {
     await observeUnreferencedPasswords?.();
   }
   await Promise.all(
-    fields.map(async ({ ref, nameToken, values }) => {
+    fields.map(async ({ ref, fieldRole, nameToken, values }) => {
       const field = ref ? await describeRef(ref) : null;
-      if (field && !isSensitiveFieldDescriptor(field)) {
+      if (field ? !isSensitiveFieldDescriptor(field) : !fieldRole) {
         return;
       }
       sensitive.add(field?.value);
