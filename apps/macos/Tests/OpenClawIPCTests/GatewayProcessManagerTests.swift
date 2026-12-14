@@ -42,7 +42,6 @@ struct GatewayProcessManagerTests {
             profile: AppProfile(environment: [:]),
             listenerPID: 1402,
             managedServicePID: nil))
-        // Attaching to an unknown listener is allowed; claiming this Mac's apps is not.
         #expect(!GatewayProcessManager.serviceOwnsListener(listenerPID: 1402, managedServicePID: nil))
         #expect(!GatewayProcessManager.serviceOwnsListener(
             listenerPID: 1402, managedServicePID: 2380, parentPID: { _ in 1 }))

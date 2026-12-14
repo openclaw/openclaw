@@ -126,9 +126,7 @@ export type OfficialExternalPluginCatalogEntry = {
   kind?: string;
   featured?: boolean;
   featuredAt?: number;
-  /** Category slugs on a published plugin feed entry, in catalog order. */
   categories?: string[];
-  /** ClawHub download count, used only to order suggestions. */
   downloads?: number;
   install?: {
     candidates?: readonly OfficialExternalPluginCatalogInstallCandidate[];

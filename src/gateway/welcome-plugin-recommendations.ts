@@ -23,8 +23,6 @@ import {
 } from "../shared/clawhub-recommendations.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-// Apps a person connects for their own work. Channels, models, voice, developer tools and the
-// rest never get a welcome card, whatever is installed.
 const welcomeCategories = new Set([
   "documents-files",
   "productivity",
@@ -42,7 +40,6 @@ function nameWords(name: string): string[] {
   return words;
 }
 
-/** "Notion Calendar" matches Notion; "Google Chrome" does not match a plugin named Google. */
 function namesMatch(left: readonly string[], right: readonly string[]): boolean {
   const [short, long] = left.length <= right.length ? [left, right] : [right, left];
   return (
@@ -99,7 +96,6 @@ export async function buildWelcomePluginRecommendations(params: {
           entry.state !== "available" ||
           entry.publisher?.id !== "openclaw" ||
           entry.publisher.trust !== "official" ||
-          // A feed without categories cannot say what is a channel, so it offers no cards.
           !Array.isArray(entry.categories) ||
           !entry.categories.some((category) => welcomeCategories.has(category))
         ) {
@@ -128,7 +124,6 @@ export async function buildWelcomePluginRecommendations(params: {
             packageName,
             name: title,
             description: entry.description,
-            // Published counts are non-negative; an unknown count ranks below a measured zero.
             popularity: entry.downloads ?? -1,
           },
         ];

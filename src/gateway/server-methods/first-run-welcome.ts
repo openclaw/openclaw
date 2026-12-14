@@ -59,7 +59,6 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       return;
     }
     const authority = readGatewayRequestMutationAuthority(options);
-    // A name chosen during setup wins; only an unnamed default agent becomes Molty.
     const agentName = agent.name ?? agent.identity?.name ?? MOLTY_IDENTITY.name;
     if (!agent.name && !agent.identity?.name) {
       let named = false;
