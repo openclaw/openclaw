@@ -56,20 +56,6 @@ it("keeps completion receipts and hidden inputs out of the composer queue withou
   ).toMatchObject(expected);
 });
 
-it("explains why a message for a different model stays in the composer queue", () => {
-  const pending = input("follow-up", { role: "user", content: "What is still blocked?" });
-  pending.steerOutcome = { status: "queued", reason: "model_mismatch" };
-
-  expect(buildPendingInputQueueItems([pending])).toMatchObject([
-    {
-      pendingRunId: "follow-up",
-      serverQueued: true,
-      sendError:
-        "The active reply uses a different model. Your message stays queued as a follow-up.",
-    },
-  ]);
-});
-
 it("retains completion receipts for transcript presentation outside the composer queue", () => {
   const receipt = { ...input("completion", completion), queued: undefined };
 

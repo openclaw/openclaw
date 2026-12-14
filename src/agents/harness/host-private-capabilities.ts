@@ -19,7 +19,6 @@ import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
-import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
@@ -200,8 +199,6 @@ export type ReplyToolAuthorityContinuation = Readonly<{
   caller: Omit<ReplyToolAuthorityOverlay, "traceAuthorized" | "allowCollaborativeSteering">;
   config: OpenClawConfig;
   executionSelection: ReplyIncomingExecutionSelection;
-  selectedRoute: ReplyToolAuthorityRoute;
-  fallbackAvailability: ModelFallbackAvailability;
 }>;
 
 export type ReplyToolAuthorityCaller =

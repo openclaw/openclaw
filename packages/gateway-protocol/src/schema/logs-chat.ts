@@ -84,7 +84,6 @@ const ChatQueuedSteerResultSchema = closedObject({
     "delivery_unavailable",
     "unavailable",
     "incompatible",
-    "model_mismatch",
     "busy",
   ]),
 });

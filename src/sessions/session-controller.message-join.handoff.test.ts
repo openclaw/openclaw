@@ -242,8 +242,6 @@ it.each([
               caller,
               config,
               executionSelection: frozenSelection,
-              selectedRoute: route,
-              fallbackAvailability: { kind: "none_configured", source: "inherited" },
             },
           });
         try {

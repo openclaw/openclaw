@@ -171,7 +171,6 @@ function makeStarterParams(params?: { entry?: unknown; sessionKey?: string; stor
       cfg: {},
       clientRunId: "run-1",
       entry: params?.entry as never,
-      resolvedSessionModel: { provider: "openai", model: "test-model" },
       sessionKey,
       storePath: params?.storePath ?? "",
     },
@@ -269,7 +268,14 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             ? actualToolAuthority.prepareReplyToolAuthority(run)
             : actualToolAuthority.prepareReplyRunToolAuthority(run, entry),
         );
-        const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
+        const activeRoute = {
+          provider: run.run.provider,
+          model: modelMismatch ? "fallback-model" : run.run.model,
+        };
+        const fingerprint = await operation.bindToolAuthorityRouteAsync(activeRoute);
+        if (modelMismatch) {
+          operation.setAutomaticFallbackRoute(activeRoute);
+        }
         const requester = operation.requesterPrincipalKey;
         const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
           async (_text, options, assertCurrent) => {
@@ -287,7 +293,6 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage },
         });
         operation.setPhase("running");
-        params.session.resolvedSessionModel = { provider: run.run.provider, model: run.run.model };
         params.target = expectDefined(
           captureReplyMessageInjectionTarget(operation),
           "active target",
@@ -307,15 +312,24 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           beginActualReplyMessageInjectionTarget,
         );
         if (modelMismatch) {
-          params.session.resolvedSessionModel = { provider: "anthropic", model: "other-model" };
-          bindSessionControllerSource(params.sourceRef.input, run);
+          const queued = createQueueTestRun(
+            { prompt: "Steer the current reply" },
+            { provider: "anthropic", model: "other-model" },
+          );
+          bindSessionControllerSource(params.sourceRef.input, queued);
           createChatSendMessageInjectionStarter(params);
           const result = await expectDefined(
             params.sourceRef.input.steer,
             "retained starter",
           ).retry(params.target, () => {});
-          expect(queueMessage).not.toHaveBeenCalled();
-          expect(result).toEqual({ status: "rejected", reason: "model_mismatch" });
+          if (!result || !("outcome" in result)) {
+            throw new Error("Expected a queued steering attempt", { cause: result });
+          }
+          await expect(result.outcome).resolves.toMatchObject({ status: "accepted" });
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(queueMessage.mock.calls[0]?.[0]).toBe(queued.prompt);
+          expect(operation.toolAuthorityRoute).toEqual(activeRoute);
+          expect(queued.run).toMatchObject({ provider: "anthropic", model: "other-model" });
           return;
         }
         const attempt = expectDefined(
@@ -746,7 +760,6 @@ describe("createChatSendMessageInjectionStarter", () => {
       rawMessage,
       supportsTaskSuggestions: false,
     };
-    starter.session.resolvedSessionModel = { provider: "openai", model: "test-model" };
     starter.turn = {
       ctx: { Provider: "dashboard", Body: params?.body, media: params?.media },
       isInternalTextSlashCommandTurn: params?.isInternalTextSlashCommandTurn ?? false,

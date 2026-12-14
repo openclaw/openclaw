@@ -1,7 +1,4 @@
-import {
-  MessageInjectionPolicyMismatchError,
-  MessageInjectionTargetUnavailableError,
-} from "../../auto-reply/reply/message-injection-authority.js";
+import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/message-injection-authority.js";
 import {
   prepareReplyToolAuthority,
   type ReplyToolAuthorityNarrow,
@@ -418,35 +415,13 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
                 }
               };
               assertPreparedOwner();
-              const selectedBinding = captureReplyToolAuthorityCallerBinding(
+              return captureReplyToolAuthorityCallerBinding(
                 operation?.projectToolAuthorityFingerprintAsync ?? direct?.projectAsync,
                 caller,
                 expected,
                 route,
                 assertPreparedOwner,
               );
-              if (!selectedBinding) {
-                return undefined;
-              }
-              return {
-                ...selectedBinding,
-                prepare: async () => {
-                  if (!operation && caller && "kind" in caller) {
-                    const selected = direct?.requestedRoute;
-                    if (
-                      selected &&
-                      (selected.provider !== caller.selectedRoute.provider ||
-                        selected.model !== caller.selectedRoute.model)
-                    ) {
-                      throw new MessageInjectionPolicyMismatchError(
-                        "model-fallback-changed",
-                        "The selected model changed before steering",
-                      );
-                    }
-                  }
-                  return selectedBinding.prepare();
-                },
-              };
             },
           );
           const binding: ReturnType<EmbeddedRunToolAuthorityBinding> = {

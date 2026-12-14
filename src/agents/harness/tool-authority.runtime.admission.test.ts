@@ -413,8 +413,6 @@ describe("host-prepared embedded tool authority", () => {
         },
         config: attempt.config,
         executionSelection: observation.executionSelection,
-        selectedRoute: { provider: attempt.provider, model: attempt.modelId },
-        fallbackAvailability: { kind: "none_configured", source: "inherited" },
       };
       const capture = () =>
         captureReplyToolAuthorityCallerBinding(

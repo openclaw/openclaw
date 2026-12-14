@@ -275,14 +275,16 @@ only for `available`; blocked state should explain why the input must wait.
 
 For **Steer** on a queued followup, add `retryQueued: true` to the same request.
 The current reply, including a later turn, can accept the original submission
-with its attachments and its own question policy. This does not interrupt tools.
+with its attachments and its own question policy. A steered message uses the
+active reply’s model, including a fallback model, rather than the queued
+message’s model selection. This does not change the session’s model selection
+or interrupt tools.
 
 The result (`ChatSteerResultSchema`) has no tools list:
 
 - `accepted` acknowledges admission. Confirm consumption through the input receipt.
 - `queued` includes a reason: `no_active_run`, `target_ended`, `delivery_unavailable`,
-  `unavailable`, `incompatible` (settings or policy mismatch), `model_mismatch`
-  (model selection is incompatible with the active reply), or `busy` (another
+  `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another
   operation holds the input).
 - `settled` means the input is no longer available for retry.
 

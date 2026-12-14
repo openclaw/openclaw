@@ -208,8 +208,6 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           kind: "continuation",
           caller,
           config: cfg,
-          selectedRoute: { provider: incoming.run.provider, model: incoming.run.model },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
           executionSelection: captureReplyExecutionSelection({
             run: incoming.run,
             sessionEntry: entry,
