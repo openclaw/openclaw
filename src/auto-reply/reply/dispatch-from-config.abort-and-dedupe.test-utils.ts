@@ -1213,7 +1213,10 @@ describe("dispatchReplyFromConfig", () => {
             return undefined;
           },
         }),
-      ).resolves.toMatchObject({ queuedFinal: false });
+      ).resolves.toMatchObject({
+        queuedFinal: false,
+        ...(delivery === "none" ? {} : { observedReplyDelivery: true }),
+      });
       const replyResolver = vi.fn(async () => ({ text: "retried" }));
       await dispatchTwiceWithFreshDispatchers({ ctx, cfg: emptyConfig, replyResolver });
       expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);

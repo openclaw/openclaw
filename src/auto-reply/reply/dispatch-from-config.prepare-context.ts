@@ -431,14 +431,17 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             isError: true,
           })
         : false;
+    const observedReplyDelivery =
+      operation?.sourceReplyDelivered ||
+      state.getObservedReplyDelivery() ||
+      state.turnLedger.hasObservedDelivery();
     const canRetry = state.turnAdoptionState
       ? !state.turnAdoptionState.adopted
       : ctx.InboundEventKind === "user_request" &&
         !explicitCommandTurnCtx &&
         readReplySourceInput(params.replyOptions)?.sourceAdapter?.signal?.aborted &&
         !queuedFinal &&
-        !operation?.sourceReplyDelivered &&
-        !state.getObservedReplyDelivery() &&
+        !observedReplyDelivery &&
         state.turnLedger.canAttemptFallback();
     if (canRetry && !state.inboundDedupeReplayUnsafe) {
       releaseInboundDedupeIfClaimed();
@@ -451,7 +454,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
-      ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
+      ...(observedReplyDelivery ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
     if (agentRunOutcome) {
