@@ -88,7 +88,30 @@ suite.define(() => {
           await expect.poll(() => follow.isChecked()).toBe(true);
           await stream.hover();
           const tailRow = await readingPosition();
-          await page.mouse.wheel(0, -1200);
+          const wheel = await stream.evaluateHandle((element) => {
+            const state = { settled: false };
+            element.addEventListener(
+              "wheel",
+              () => {
+                const start = element.scrollTop;
+                const onScrollEnd = () => {
+                  if (element.scrollTop < start) {
+                    state.settled = true;
+                    element.removeEventListener("scrollend", onScrollEnd);
+                  }
+                };
+                element.addEventListener("scrollend", onScrollEnd);
+              },
+              { once: true },
+            );
+            return state;
+          });
+          try {
+            await page.mouse.wheel(0, -1200);
+            await expect.poll(() => wheel.evaluate((state) => state.settled)).toBe(true);
+          } finally {
+            await wheel.dispose();
+          }
           await expect.poll(() => follow.isChecked()).toBe(false);
           let previous: Awaited<ReturnType<typeof readingPosition>>;
           await expect
