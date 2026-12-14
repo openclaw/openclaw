@@ -1,4 +1,7 @@
-import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
+import {
+  formatDurationCompact,
+  formatDurationSeconds,
+} from "../infra/format-time/format-duration.ts";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
@@ -42,7 +45,7 @@ export function buildExecRunningResult(
     deadlineAtMs === undefined
       ? ""
       : `, times out in ${formatDurationCompact(Math.max(1_000, deadlineAtMs - Date.now()))}`;
-  const elapsed = formatDurationCompact(Math.max(1_000, Date.now() - startedAt));
+  const elapsed = formatDurationSeconds(Date.now() - startedAt);
   const warningText = warnings.join("\n");
   return textResult(
     `${warnings.length ? warningText + "\n\n" : ""}Command still running (session ${session.id}, pid ${session.pid ?? "n/a"}), ${elapsed} elapsed${deadline}. ${followUp}`,

@@ -610,43 +610,6 @@ describe("requester yield ownership", () => {
     expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
   });
 
-  it("keeps a yield in the turn until a job its run waits for exits", async () => {
-    const job = createProcessSessionFixture({ id: "build", backgrounded: true });
-    Object.assign(job, {
-      sessionKey: "agent:main:main",
-      scopeKey: "agent:main:main",
-      runWaitsForExit: true,
-    });
-    addSession(job);
-    const onYield = vi.fn();
-    const tool = createYieldToolForTurn({
-      requesterSessionKey: "agent:main:main",
-      processScopeKey: "agent:main:main",
-      claimYieldCompletion: () => true,
-      onYield,
-    });
-
-    const pending = tool.execute("yield-with-job", { waitFor: "message" });
-    const settled = vi.fn();
-    void pending.then(settled);
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 20);
-    });
-    expect(settled).not.toHaveBeenCalled();
-    expect(onYield).not.toHaveBeenCalled();
-    markExited(job, 0, null, "completed");
-    const result = await pending;
-    expect(result.details).toMatchObject({
-      status: "exec_exited",
-      results: [{ sessionId: job.id, status: "completed", exitCode: 0 }],
-    });
-    expect(onYield).not.toHaveBeenCalled();
-    acknowledgeInternalToolResult(result);
-
-    await expectYield(tool, "yielded");
-    expect(onYield).toHaveBeenCalledOnce();
-  });
-
   it.each([
     ["agent:main:subagent:watcher", undefined, undefined],
     ["agent:main:main", "agent:main:subagent:watcher", "worker-process-scope"],

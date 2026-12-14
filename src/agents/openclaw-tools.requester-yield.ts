@@ -11,7 +11,6 @@ import { listFinishedSessions, listRunningSessions } from "./bash-process-regist
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
-import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import type {
   SessionsYieldClaimResult,
   SessionsYieldIntent,
@@ -52,7 +51,6 @@ export function createRequesterAcknowledgmentGate(params: {
 
 type YieldCompletionClaim = (
   intent?: SessionsYieldIntent,
-  signal?: AbortSignal,
 ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
 
 export function createRequesterYieldCallback(params: {
@@ -203,17 +201,7 @@ export function createRequesterYieldCallback(params: {
     }
     return pendingChildren.length > 0 ? { pendingChildren } : false;
   };
-  return async (intent, signal) => {
-    const { awaitRunJobs } = await import("./bash-tools.process.js");
-    const exitedExecs = await awaitRunJobs(processScopeKey, {
-      signal,
-      watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
-      reader: { agentId: params.requesterAgentId, sessionKey: requesterSessionKey },
-    });
-    signal?.throwIfAborted();
-    if (exitedExecs.length > 0) {
-      return { exitedExecs };
-    }
+  return async (intent) => {
     const result = await claimCompletion(intent);
     if (
       requesterSessionKey &&

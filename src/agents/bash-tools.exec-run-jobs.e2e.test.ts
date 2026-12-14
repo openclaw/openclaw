@@ -77,7 +77,7 @@ it("holds a one-shot run for its running job, delivers the result once and ignor
   const job = runningSession(started.details);
   const notice = started.content.map((part) => (part.type === "text" ? part.text : "")).join("");
   expect(notice).toMatch(
-    /^Command still running \(session [^,]+, pid \d+\), \d+s elapsed(?:, times out in [^.]+)?\. If you finish before it exits, this run waits for it and gives you its result\. Also running here: [^,\s]+\.$/u,
+    /^Command still running \(session [^,]+, pid \d+\), [\d.]+s elapsed(?:, times out in [^.]+)?\. If you finish before it exits, this run waits for it and gives you its result\. Also running here: [^,\s]+\.$/u,
   );
 
   const [result, ...others] = await awaitRunJobs(scopeKey);

@@ -233,7 +233,7 @@ test.each([
       expect(deadlineAtMs).toBeLessThanOrEqual(Date.now() + 5_001);
       expect(started.content).toContainEqual({
         type: "text",
-        text: expect.stringMatching(/\), \d+s elapsed, times out in [1-5]s\. /),
+        text: expect.stringMatching(/\), [\d.]+s elapsed, times out in [1-5]s\. /),
       });
     }
     expect(started.details).toMatchObject({

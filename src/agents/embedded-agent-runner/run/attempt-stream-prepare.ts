@@ -124,6 +124,7 @@ function prepareStream(
               scopeKey: attempt.sessionKey?.trim() || attempt.sessionId,
               signal: input.runAbortController.signal,
               watchdogAttempt: input.diagnosticOwner.watchdogAttempt,
+              contextWindowTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
               send: (message) =>
                 activeSession.sendCustomMessage(message, { deliverAs: "followUp" }),
             }))

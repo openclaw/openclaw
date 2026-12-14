@@ -243,7 +243,6 @@ export async function awaitRunJobs(
   params: {
     signal?: AbortSignal;
     watchdogAttempt?: SessionControllerWatchdogAttempt;
-    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
   } = {},
 ): Promise<ReturnType<typeof collectFinishedProcess>[]> {
   const jobs = () =>
@@ -270,7 +269,7 @@ export async function awaitRunJobs(
     ? []
     : exited().map((session) => {
         delete session.runWaitsForExit;
-        return collectFinishedProcess(session, params.reader, {});
+        return collectFinishedProcess(session, undefined, {});
       });
 }
 
