@@ -72,7 +72,7 @@
    and issue reads are shared across passes; missing references are queried
    again. GitHub release bodies are always read live.
    Historical issue recovery:
-   unavailable historical issues may be recovered only with explicit
+   unavailable historical issues may be recovered from an immutable snapshot with explicit
    `--historical-issue-snapshot <path>` and
    `--historical-issue-snapshot-sha256 <sha256>` inputs. Supply the original,
    immutable canonical snapshot and its independently retained digest, never a
@@ -98,6 +98,16 @@
    `recoveredIssues` with historical identity, snapshot digest/range, ledger
    target, canonical PR/merge, and covered release commit. Their retained reporter
    credit stays bound to that PR, never presented as newly verified authorship.
+   Alternatively, repeat `--historical-issue-event <issue>:<pr>:<event-id>`
+   for in-range closing PRs when an archived snapshot cannot be admitted. This
+   option does not combine with historical snapshots. The IDs are selectors,
+   not proof: the verifier reads the authenticated same-repository closure event
+   and full issue timeline from GitHub, and checks the timeline closure, PR
+   cross-reference, and merge commit reference. The exact GraphQL miss, live
+   merged PR, and one active merge or exact cherry-pick with the closing
+   reference must agree. No cache or local evidence file substitutes for those
+   REST reads. The manifest retains the event and timeline URLs with the
+   reporter credit, canonical PR/merge, and covered release commit.
    Explicit `CI #`, `CI run #`, `Actions run #`, and `workflow run #` references
    in active source are classified separately only when issue/PR resolution
    fails and a live same-repository Actions lookup confirms the exact run ID.

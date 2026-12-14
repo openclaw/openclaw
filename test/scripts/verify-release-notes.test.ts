@@ -929,6 +929,148 @@ process.exitCode = errors.length ? 1 : 0;
   });
 
   it.each([
+    "valid",
+    "wrong-issue",
+    "wrong-merge",
+    "wrong-pr",
+    "ambiguous-close",
+    "wrong-origin",
+    "rest-error",
+  ])("audits GitHub event recovery through the release verifier: %s", (mode) => {
+    const { cwd, base } = seedRepository("release-issue-event-", "main");
+    const message = "fix: preserve delivery (#123)\n\nCloses #122.";
+    writeFileSync(join(cwd, "product.txt"), "original fix\n");
+    const merge = commitAll(cwd, message);
+    git(cwd, ["checkout", "-qb", "release", base]);
+    writeFileSync(join(cwd, "product.txt"), "adapted fix\n");
+    const target = commitAll(
+      cwd,
+      message +
+        "\n\n(cherry picked from commit " +
+        merge +
+        ")" +
+        (mode === "wrong-origin" ? "\nSource commit: " + base : ""),
+    );
+    splitChangelog({ rootDir: cwd });
+    const repository = "https://api.github.com/repos/openclaw/openclaw";
+    const mergedAt = "2026-01-01T00:00:00Z";
+    const created_at = "2026-01-01T00:00:02Z";
+    const actor = { login: "github-bot" };
+    const closure = { id: 38935547974, event: "closed", created_at, actor };
+    const event = {
+      ...closure,
+      url: repository + "/issues/events/38935547974",
+      issue: {
+        number: 122,
+        url: repository + "/issues/122",
+        repository_url: mode === "wrong-issue" ? repository + "-other" : repository,
+        title: "Lost delivery",
+        state: "closed",
+        user: { type: "User", login: "reporter" },
+      },
+    };
+    const timeline = [
+      [
+        {
+          event: "cross-referenced",
+          source: {
+            issue: {
+              number: mode === "wrong-pr" ? 124 : 123,
+              repository_url: repository,
+              pull_request: { url: repository + "/pulls/123", merged_at: mergedAt },
+            },
+          },
+        },
+      ],
+      [
+        closure,
+        {
+          event: "referenced",
+          actor,
+          created_at,
+          commit_id: mode === "wrong-merge" ? base : merge,
+          commit_url: repository + "/commits/" + merge,
+        },
+        ...(mode === "ambiguous-close" ? [{ event: "reopened" }] : []),
+      ],
+    ];
+    const pr = {
+      __typename: "PullRequest",
+      number: 123,
+      title: "fix: preserve delivery",
+      baseRefName: "main",
+      mergedAt,
+      mergeCommit: { oid: merge, message },
+      author: { __typename: "User", login: "writer" },
+      closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+    };
+    writeFileSync(
+      join(cwd, "gh"),
+      [
+        "#!" + process.execPath,
+        'const { appendFileSync } = process.getBuiltinModule("node:fs");',
+        'if (process.argv[3] === "repos/openclaw/openclaw/issues/events/38935547974") {',
+        '  appendFileSync("rest-calls", "event\\n");',
+        mode === "rest-error" ? 'console.error("HTTP 403"); process.exit(1);' : "",
+        "  console.log(" + JSON.stringify(JSON.stringify(event)) + "); process.exit(0);",
+        "}",
+        'if (process.argv[3] === "repos/openclaw/openclaw/issues/122/timeline") {',
+        '  appendFileSync("rest-calls", "timeline\\n");',
+        '  if (!process.argv.includes("--paginate") || !process.argv.includes("--slurp")) process.exit(2);',
+        "  console.log(" + JSON.stringify(JSON.stringify(timeline)) + "); process.exit(0);",
+        "}",
+        'const query = process.argv.find(arg => arg.startsWith("query=")) ?? "";',
+        "const data = {}, errors = [], pr = " + JSON.stringify(pr) + ";",
+        "for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: [pr], pageInfo: { hasNextPage: false } } } };",
+        "for (const [, alias] of query.matchAll(/(n\\d+): repository/g)) {",
+        '  data[alias] = { issueOrPullRequest: alias === "n123" ? pr : null };',
+        '  if (alias === "n122") errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"], message: "Missing issue" });',
+        "}",
+        "console.log(JSON.stringify({ data, errors })); process.exitCode = errors.length ? 1 : 0;",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const manifest = join(cwd, "manifest.json");
+    const result = runVerifier(cwd, {
+      base,
+      target,
+      mainRef: merge,
+      manifest,
+      extraArgs: ["--no-github-snapshot", "--historical-issue-event", "122:123:38935547974"],
+      env: { PATH: cwd + ":" + process.env.PATH },
+    });
+    if (mode !== "wrong-origin") {
+      const expected = ["wrong-issue", "rest-error"].includes(mode)
+        ? "event\n"
+        : "event\ntimeline\n";
+      expect(readFileSync(join(cwd, "rest-calls"), "utf8")).toBe(expected);
+    }
+    if (mode !== "valid") {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        mode === "rest-error" ? "HTTP 403" : "issue event provenance #122",
+      );
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(manifest, "utf8"))).toMatchObject({
+      recoveredIssues: [
+        {
+          number: 122,
+          historicalIdentity: { login: "reporter" },
+          githubEvent: { id: 38935547974 },
+          pullRequest: 123,
+          mergeCommit: merge,
+          coveredCommit: target,
+        },
+      ],
+      pullRequests: [{ number: 123, relatedReferences: [122], thanks: ["writer", "reporter"] }],
+    });
+    const record = readFileSync(join(cwd, "CHANGELOG/records/2026.7.1.md"), "utf8");
+    expect(record).toContain("**PR #123** Related #122. Thanks @writer and @reporter.");
+  });
+
+  it.each([
     "source",
     "late",
     "adaptation",

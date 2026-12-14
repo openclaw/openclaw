@@ -129,6 +129,8 @@ Options:
                         Immutable historical issue evidence (not a live cache).
   --historical-issue-snapshot-sha256 <digest>
                         Required SHA-256 of the historical evidence bytes.
+  --historical-issue-event <issue:pr:event-id>
+                        Verify a missing issue using live GitHub closure evidence; repeatable.
   --no-github-snapshot  Disable GitHub GraphQL snapshot reuse.
   --refresh-github-snapshot
                         Ignore an existing exact-range snapshot and rebuild it.
@@ -162,6 +164,7 @@ export function parseArgs(argv) {
     mainRef: undefined,
     historicalIssueSnapshotPath: undefined,
     historicalIssueSnapshotSha256: undefined,
+    historicalIssueEvents: [],
     releaseBranch: /** @type {string | undefined} */ (undefined),
     noGithubSnapshot: false,
     regularStableVersion: undefined,
@@ -190,6 +193,7 @@ export function parseArgs(argv) {
     ["--main-ref", "mainRef"],
     ["--historical-issue-snapshot", "historicalIssueSnapshotPath"],
     ["--historical-issue-snapshot-sha256", "historicalIssueSnapshotSha256"],
+    ["--historical-issue-event", "historicalIssueEvents"],
     ["--release-branch", "releaseBranch"],
     ["--manifest", "manifestPath"],
     ["--regular-stable-version", "regularStableVersion"],
@@ -260,7 +264,30 @@ export function parseArgs(argv) {
     fail("--shipped-ref values must be unique");
   }
   options.shippedRefs = options.shippedRefs.toSorted((a, b) => (a === b ? 0 : a < b ? -1 : 1));
+  if (options.historicalIssueSnapshotPath && options.historicalIssueEvents.length > 0) {
+    fail("--historical-issue-event cannot be combined with historical issue snapshots");
+  }
+  options.historicalIssueEvents = parseHistoricalIssueEvents(options.historicalIssueEvents);
   return options;
+}
+
+function parseHistoricalIssueEvents(values) {
+  const issues = new Set();
+  return values.map((value) => {
+    const match = /^([1-9]\d*):([1-9]\d*):([1-9]\d*)$/.exec(value);
+    const [number, pullRequest, eventId] = match?.slice(1).map(Number) ?? [];
+    if (
+      ![number, pullRequest, eventId].every(Number.isSafeInteger) ||
+      number > 2147483647 ||
+      pullRequest > 2147483647 ||
+      number === pullRequest ||
+      issues.has(number)
+    ) {
+      fail("invalid or duplicate --historical-issue-event: " + value);
+    }
+    issues.add(number);
+    return { number, pullRequest, eventId };
+  });
 }
 
 function run(command, args, options = {}) {
@@ -387,7 +414,7 @@ function fetchGithubApi(args) {
   try {
     return JSON.parse(run("gh", ["api", ...args]).replace(ansiEscapePattern, ""));
   } catch (error) {
-    if (typeof error.stdout === "string" && error.stdout.trim() !== "") {
+    if (args[0] === "graphql" && typeof error.stdout === "string" && error.stdout.trim() !== "") {
       const response = JSON.parse(error.stdout.replace(ansiEscapePattern, ""));
       // gh exits 1 for GraphQL NOT_FOUND as well as real command failures.
       // Only a structured GraphQL error response may reach call-specific admission.
@@ -2065,6 +2092,145 @@ function completeRelationship(node, name) {
     : undefined;
 }
 
+// Event IDs are selectors, not evidence. Require two live REST reads, an exact
+// GraphQL miss, and an active range commit bound to the canonical closing PR.
+export function recoverIssueFromGithubEvent({ request, nodes, notFound, source, fetchApi }) {
+  const { number, pullRequest, eventId } = request;
+  const insufficient = () => fail("insufficient GitHub issue event provenance #" + number);
+  const live = nodes.get(number);
+  if (live) {
+    if (live.__typename !== "Issue" || live.number !== number) {
+      return insufficient();
+    }
+    return undefined;
+  }
+  const pr = nodes.get(pullRequest);
+  const merge = pr?.mergeCommit?.oid;
+  const covered = source.activeCommits.filter((commit) => {
+    const origins = cherryPickOrigins(commit.body);
+    return (
+      !commit.isRevert &&
+      commit.pullRequests.includes(pullRequest) &&
+      commit.closingReferences.includes(number) &&
+      source.targetHistory.has(commit.hash) &&
+      (commit.hash === merge ||
+        (origins.length === 1 &&
+          origins[0] === merge &&
+          !/^Source (?:commit|PR):/im.test(commit.body) &&
+          pullRequestTitleFromCommitSubject(commit.subject, pullRequest) === pr?.title))
+    );
+  });
+  if (
+    !notFound.has(number) ||
+    pr?.__typename !== "PullRequest" ||
+    pr.number !== pullRequest ||
+    pr.baseRefName !== "main" ||
+    !/^[0-9a-f]{40}$/.test(merge ?? "") ||
+    !closingReferencesIn(pr.mergeCommit.message ?? "").includes(number) ||
+    !mergedByTarget(pr.mergedAt, source.targetTimestamp) ||
+    !completeRelationship(pr, "closingIssuesReferences") ||
+    !source.pullRequests.has(pullRequest) ||
+    covered.length !== 1 ||
+    [...nodes.values()].some(
+      (node) =>
+        node.__typename === "PullRequest" &&
+        node.number !== pullRequest &&
+        node.closingIssuesReferences?.nodes?.some((issue) => issue.number === number),
+    )
+  ) {
+    return insufficient();
+  }
+
+  const endpoint = "repos/" + repo;
+  const repositoryUrl = "https://api.github.com/" + endpoint;
+  const eventPath = "/issues/events/" + eventId;
+  const timelinePath = "/issues/" + number + "/timeline";
+  const event = fetchApi([endpoint + eventPath, "--hostname", "github.com"]);
+  const issue = event?.issue;
+  const login = issue?.user?.login;
+  if (
+    event?.id !== eventId ||
+    event.url !== repositoryUrl + eventPath ||
+    event.event !== "closed" ||
+    !event.actor?.login ||
+    !(Date.parse(pr.mergedAt) <= Date.parse(event.created_at)) ||
+    !mergedByTarget(event.created_at, source.targetTimestamp) ||
+    issue?.number !== number ||
+    issue.url !== repositoryUrl + "/issues/" + number ||
+    issue.repository_url !== repositoryUrl ||
+    issue.state !== "closed" ||
+    issue.pull_request != null ||
+    typeof issue.title !== "string" ||
+    !issue.title.trim() ||
+    issue.user?.type !== "User" ||
+    !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login ?? "") ||
+    !isEligibleHandle(login)
+  ) {
+    return insufficient();
+  }
+
+  const pages = fetchApi([
+    endpoint + timelinePath,
+    "--hostname",
+    "github.com",
+    "--paginate",
+    "--slurp",
+  ]);
+  if (!Array.isArray(pages) || !pages.every(Array.isArray)) {
+    return insufficient();
+  }
+  const timeline = pages.flat();
+  const closures = timeline.filter((entry) => ["closed", "reopened"].includes(entry?.event));
+  const sameClosure = (entry) =>
+    entry?.created_at === event.created_at && entry.actor?.login === event.actor.login;
+  if (
+    closures.length !== 1 ||
+    closures[0].event !== "closed" ||
+    closures[0].id !== eventId ||
+    !sameClosure(closures[0]) ||
+    !timeline.some(
+      (entry) =>
+        entry?.event === "referenced" &&
+        sameClosure(entry) &&
+        entry.commit_id === merge &&
+        entry.commit_url === repositoryUrl + "/commits/" + merge,
+    ) ||
+    !timeline.some((entry) => {
+      const linked = entry?.source?.issue;
+      return (
+        entry?.event === "cross-referenced" &&
+        linked?.number === pullRequest &&
+        linked.repository_url === repositoryUrl &&
+        linked.pull_request?.url === repositoryUrl + "/pulls/" + pullRequest &&
+        linked.pull_request.merged_at === pr.mergedAt
+      );
+    })
+  ) {
+    return insufficient();
+  }
+  const provenance = {
+    number,
+    historicalIdentity: { __typename: "User", login },
+    githubEvent: {
+      id: eventId,
+      url: repositoryUrl + eventPath,
+      timeline: repositoryUrl + timelinePath,
+    },
+    pullRequest,
+    mergeCommit: merge,
+    coveredCommit: covered[0].hash,
+  };
+  nodes.set(number, {
+    __typename: "Issue",
+    number,
+    title: issue.title,
+    recordedThanks: [login],
+    closedByPullRequestsReferences: { nodes: [{ number: pullRequest }] },
+    historicalProvenance: provenance,
+  });
+  return provenance;
+}
+
 export function recoverUnavailableIssues({
   numbers,
   nodes,
@@ -3505,9 +3671,30 @@ function main() {
       ),
     );
   }
+  const eventResponses = new Map();
+  const fetchEventApi = (args) => {
+    // REST evidence is fetched once per invocation and never read from the GraphQL snapshot.
+    const endpoint = args[0];
+    if (!eventResponses.has(endpoint)) {
+      eventResponses.set(endpoint, fetchGithubApi(args));
+    }
+    return eventResponses.get(endpoint);
+  };
   const resolveWithRecovery = (numbers) => {
     // Recovery adds historical nodes only to this lookup result, never the live cache.
     const resolution = githubNodes.lookup(numbers, true);
+    const eventRecoveries = options.historicalIssueEvents.flatMap((request) => {
+      if (!numbers.includes(request.number)) {
+        fail("historical issue event is not for a release reference #" + request.number);
+      }
+      const recovered = recoverIssueFromGithubEvent({
+        request,
+        ...resolution,
+        source,
+        fetchApi: fetchEventApi,
+      });
+      return recovered ? [recovered] : [];
+    });
     recoverUnavailablePullRequests({
       numbers,
       nodes: resolution.nodes,
@@ -3524,6 +3711,7 @@ function main() {
       recordBase: historicalRecordBase,
       source,
     });
+    source.recoveredIssues.push(...eventRecoveries);
     return resolution;
   };
   let { nodes } = resolveWithRecovery(references);
