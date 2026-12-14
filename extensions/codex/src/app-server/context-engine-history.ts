@@ -90,7 +90,7 @@ export async function prepareCodexContextEngineHistory(params: {
   switchHistory?: (
     messages: AgentMessage[],
     maxBytes?: number,
-  ) => { messages: AgentMessage[]; record?: ContextHandoffRecord } | undefined;
+  ) => { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined;
   /** Records the switch view the delivered history carries; undefined when it carries none. */
   recordSwitch?: (record: ContextHandoffRecord | undefined) => void;
   /** Rows recorded outside the reused native thread since its last covered turn. */
@@ -145,15 +145,19 @@ export async function prepareCodexContextEngineHistory(params: {
       prepareFileContext: includeAttachments ? projectionParams.prepareFileContext : undefined,
     });
   const projection = await renderProjection(projectionDecision.project);
-  const buildSeed = (seedMessages: AgentMessage[]) =>
+  const buildSeed = (
+    seedMessages: AgentMessage[],
+    options: { tokenBudget?: number; attachments?: boolean } = {},
+  ) =>
     buildCodexSelectedHistoryItems({
       messages: seedMessages,
-      tokenBudget: params.historyTokenBudget,
-      prepareFileContext: projectionParams.prepareFileContext,
+      tokenBudget: options.tokenBudget ?? params.historyTokenBudget,
+      prepareFileContext:
+        options.attachments === false ? undefined : projectionParams.prepareFileContext,
     });
   // A switch view is delivered only when the renderer fits it, restored media included, within
-  // 4 chars per remaining history token; otherwise the caller keeps its own bounded history.
-  const buildSwitchSeed = async (seedMessages: AgentMessage[]) => {
+  // the selector's allowance; otherwise the caller keeps its own bounded history.
+  const buildSwitchSeed = async (seedMessages: AgentMessage[], attachments = true) => {
     const view = params.switchHistory?.(
       seedMessages,
       params.historyTokenBudget === undefined ? undefined : params.historyTokenBudget * 4,
@@ -162,7 +166,10 @@ export async function prepareCodexContextEngineHistory(params: {
       return undefined;
     }
     try {
-      const items = await buildSeed(view.messages);
+      const items = await buildSeed(view.messages, {
+        tokenBudget: Math.ceil(view.maxBytes / 4),
+        attachments,
+      });
       params.recordSwitch?.(view.record);
       return items;
     } catch (error) {
@@ -193,8 +200,9 @@ export async function prepareCodexContextEngineHistory(params: {
           return items;
         }
       : await buildSeed(messages);
-  // A reused thread under the host seed gets the rows it missed, as a switch view when they
-  // do not fit whole; rows that cannot fit at all leave the thread as it was.
+  // A reused thread under the host seed gets the rows it missed: whole or as a switch view, with
+  // attachments when they fit and as text otherwise. Rows that fit in no form fail the turn
+  // before its coverage advances.
   params.recordSwitch?.(undefined);
   const missed =
     configured && prepareSeed && !params.hasContinuation
@@ -207,7 +215,9 @@ export async function prepareCodexContextEngineHistory(params: {
           return undefined;
         }
         throw error;
-      })))
+      })) ??
+      (await buildSwitchSeed(missed, false)) ??
+      (await buildSeed(missed, { attachments: false })))
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;

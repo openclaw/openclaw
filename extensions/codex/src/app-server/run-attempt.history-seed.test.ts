@@ -552,14 +552,34 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
 });
 
-it("seeds the host history when restored media keeps a switch view from fitting", async () => {
-  const { params, prepareBoundedSeed, transcript, previous } = hostSeedParams();
-  params.contextTokenBudget = 100_000;
+it("delivers missed turns as text when their restored media cannot fit", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
   params.hostCapabilities = {
     ...params.hostCapabilities,
     prepareContextMedia: async ({ message }) => ({
-      images: JSON.stringify(message.content).includes("LATEST_REQUEST")
-        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(2_100_000) }]
+      images: JSON.stringify(message).includes("SCREENSHOT_QUESTION")
+        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(8_000_000) }]
+        : [],
+    }),
+  };
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("SCREENSHOT_QUESTION", later));
+  await transcript.appendMessageAsync(previous("SCREENSHOT_ANSWER", later + 1));
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("SCREENSHOT_QUESTION");
+  expect(delivered).toContain("SCREENSHOT_ANSWER");
+});
+
+it("seeds the host history when restored media outgrows the switch allowance", async () => {
+  const { params, prepareBoundedSeed, transcript, previous } = hostSeedParams();
+  params.contextTokenBudget = 300_000;
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareContextMedia: async ({ message }) => ({
+      images: JSON.stringify(message).includes("LATEST_REQUEST")
+        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(150_000) }]
         : [],
     }),
   };
