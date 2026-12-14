@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { expect, it } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { readSessionTranscriptSourcePageFromProjection } from "./session-accessor.sqlite-history-source.js";
+import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
+import {
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
+
+const timestamp = "2026-01-01T00:00:00.000Z";
+const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
+
+function messageEvent(id: string, parentId: string | null, text: string) {
+  return {
+    type: "message",
+    id,
+    parentId,
+    timestamp,
+    message: { role: "user", content: text },
+  };
+}
+
+it("uses indexed identity lookups for messageIds and falls back when identities are incomplete", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "source-message-ids",
+      sessionKey: "agent:main:source-message-ids",
+      env: state.env,
+    };
+    const events: unknown[] = [header];
+    let parentId: string | null = null;
+    for (let index = 0; index < 80; index++) {
+      const id = `msg-${index}`;
+      events.push(messageEvent(id, parentId, `active message ${index}`));
+      parentId = id;
+    }
+    // Off-path branch sibling off msg-10, followed by active continuation off msg-79.
+    events.push(messageEvent("off-path-msg", "msg-10", "off-path branch message"));
+    events.push(messageEvent("msg-80", parentId, "active tip message"));
+
+    const resolved = resolveSqliteTranscriptScope(scope);
+    const options = toDatabaseOptions(resolved);
+    await importSqliteSessionRowsBatch({
+      agentId: resolved.agentId,
+      path: options.path,
+      env: state.env,
+      rows: [
+        {
+          sessionKey: scope.sessionKey,
+          entry: { sessionId: scope.sessionId, updatedAt: 1 },
+          events,
+        },
+      ],
+    });
+
+    const readPage = (messageIds: string[]) => {
+      const result = withOpenClawAgentDatabaseReadOnly((database) => {
+        const tracker = trackSqliteStatementExecutions(
+          database.db,
+          ["fallbackScan", "activeLookup"],
+          (sql) => {
+            if (sql.includes('not exists (select "identity"."seq"')) {
+              return "fallbackScan";
+            }
+            if (sql.includes('from "session_transcript_active_events" as "active"')) {
+              return "activeLookup";
+            }
+            return null;
+          },
+        );
+        try {
+          const page = readCurrentProjectionSnapshot(database, resolved, (projection) =>
+            readSessionTranscriptSourcePageFromProjection(projection, {
+              mode: "page",
+              includeOffPathMessages: true,
+              messageIds,
+            }),
+          );
+          return {
+            ids: page.events.map((entry) => (entry.event as { id?: string }).id),
+            counts: { ...tracker.counts },
+          };
+        } finally {
+          tracker.restore();
+        }
+      }, options);
+      assert(result.found);
+      return result.value;
+    };
+
+    const matched = readPage(["msg-42", "off-path-msg", "absent-id"]);
+    expect(matched.ids).toEqual(["msg-42", "off-path-msg"]);
+    expect(matched.counts.fallbackScan).toBe(0);
+    expect(matched.counts.activeLookup).toBe(1);
+
+    const missing = readPage(["absent-id"]);
+    expect(missing.ids).toEqual([]);
+    expect(missing.counts.fallbackScan).toBe(0);
+    expect(missing.counts.activeLookup).toBe(0);
+
+    // Removing one identity row forces the fallback path so unindexed events remain visible.
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
+      ).run(scope.sessionId, "msg-15");
+    }, options);
+
+    const withUnindexed = readPage(["msg-42"]);
+    expect(withUnindexed.ids).toEqual(["msg-15", "msg-42"]);
+    expect(withUnindexed.counts.fallbackScan).toBeGreaterThan(0);
+  });
+});
