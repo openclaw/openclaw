@@ -151,7 +151,6 @@ it.each([
               observedFile = collision.fileName;
               retainedFile = target.fileName;
             } else if (reference === "bare") {
-              // Exercise JS line terminators and a literal astral specifier at the real AST boundary.
               const multilineImport = bareImport.replace(/^import/u, "import\r\n\u2028\u2029");
               importer.code =
                 importer.code.slice(0, statement.start) +
@@ -162,7 +161,6 @@ it.each([
                 end: statement.start + multilineImport.length,
               };
             } else {
-              // A preceding plugin may add another syntax reference to an existing metadata edge.
               const exported = reference === "namespace" ? "* as emptyNamespace" : "*";
               const reexport = `export ${exported} from ${JSON.stringify(statement.source.value)};`;
               importer.code =
@@ -198,7 +196,6 @@ it.each([
         const kept = fileName === retainedFile;
         expect(chunks.some((chunk) => chunk.fileName === fileName)).toBe(kept);
         expect(fs.existsSync(path.join(root, "dist", fileName))).toBe(kept);
-        // Empty generated companions have no mapped source, even with hidden sourcemaps.
         expect(map).toBeNull();
         expect(mapFileName).toBeNull();
       }
@@ -353,7 +350,6 @@ it("removes an elided chunk's real sourcemap while preserving mapped entry posit
             });
           }
           expect(entries).toHaveLength(2);
-          // Model an earlier plugin eliding code; retire its genuine map with that chunk.
           shared.code = "export{};";
         },
       },

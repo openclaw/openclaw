@@ -15,8 +15,6 @@ let evidenceFixture: ReturnType<typeof candidatePublicationFixture> | undefined;
 let npmPlugins: PublishablePluginPackage[] = [];
 const resumeRun = vi.fn(async () => ({ runId: "41760000001" }));
 
-// Unrelated GitHub, artifact and identity owners are fixtures; the stubbed registry
-// fetch is the live boundary that decides whether core npm needs a resume.
 vi.mock("../../scripts/lib/release-publish-preflight-evidence.mts", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   createPublishPreflightGh: () => () => {
@@ -66,7 +64,6 @@ vi.mock("../../scripts/lib/release-publish-state.mts", () => ({
     corePackages: [],
     npmPlugins,
   }),
-  // FRV sealed this decision before publication, so it still reports "plan".
   observeReleaseNpmState: vi.fn(async () => ({ gates: [], bootstrapCandidates: [] })),
   observeReleaseGitHubState: () => ({ gates: [] }),
 }));
@@ -94,7 +91,6 @@ it("hands unverified bootstrap credentials to their owner in the rendered prefli
       publishTag: "beta",
     },
   ];
-  // A registry 404 reaches the real bootstrap decision and warning formatter.
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
   try {
     const report = await runReleasePublishPreflight({
@@ -165,7 +161,6 @@ describe("extended-stable publication preflight", () => {
     async (scenario) => {
       const publicationRoute = scenario === "prepared" ? "prepared" : undefined;
       vi.spyOn(console, "error").mockImplementation(() => {});
-      // Use a synthetic extended-stable version without a release-specific exemption.
       evidenceFixture = candidatePublicationFixture({
         candidateVersion: "2026.9.38",
         targetContextRef: "extended-stable/2026.9.33",

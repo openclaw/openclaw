@@ -1,4 +1,3 @@
-// Plugin Contract Test Plan tests cover plugin contract test plan script behavior.
 import { describe, expect, it } from "vitest";
 import { createPluginContractTestShards } from "../../scripts/lib/plugin-contract-test-plan.mts";
 import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";

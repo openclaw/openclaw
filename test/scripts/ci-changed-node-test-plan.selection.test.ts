@@ -57,7 +57,6 @@ it.each(["aggressive", "full"] as const)(
 it.each(["aggressive", "full"] as const)(
   "routes skill node:test and Python files through their Vitest owner in %s mode",
   (selectionMode) => {
-    // Skill scripts carry node:test and Python files that no Vitest config owns.
     const unownedSkillTest = ".agents/skills/example/scripts/driver.test.mjs";
     const skillRoot = ".agents/skills/telegram-e2e-userbot/scripts/driver.test";
     const skillTest = `${skillRoot}.mjs`,
@@ -166,7 +165,6 @@ it.each([30, 31])("keeps named test families without adjacent noise at %i tests"
 it.each(["aggressive", "full"] as const)(
   "keeps opt-in tests outside PR test roots out of %s selection",
   (selectionMode) => {
-    // The retention census imports this helper but has its own opt-in config.
     const helper = "ui/src/test-helpers/control-ui-e2e.ts";
     const optIn = "scripts/control-ui-retention/dependency-retention.test.ts";
     const consumer = "ui/src/test-helpers/control-ui-e2e.test.ts";

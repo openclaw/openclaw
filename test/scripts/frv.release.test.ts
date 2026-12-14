@@ -707,9 +707,7 @@ else process.stdout.write(JSON.stringify(value));
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    } catch {
-      // Usage rejection must happen before the first CLI read.
-    }
+    } catch {}
     return { ...result, calls };
   } finally {
     rmSync(directory, { recursive: true, force: true });

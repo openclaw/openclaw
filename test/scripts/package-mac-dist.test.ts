@@ -321,7 +321,6 @@ it.each([false, true])("cleans failed audit mounts (detach fails: %s)", (detachF
   const dmg = path.join(f.checkpoint, "app.dmg");
   const alias = f.file("recovery alias");
   symlinkSync(f.checkpoint, alias, "dir");
-  // The fake reports another spelling of the image path; cleanup matches real paths.
   writeFileSync(f.file("attach-eagain"), path.join(alias, "app.dmg"));
   if (detachFails) {
     writeFileSync(f.file("detach-fails"), "");
@@ -382,7 +381,6 @@ function distributionSeed(arch: string) {
   if (existing) {
     return existing;
   }
-  // Seeds outlive each borrower; publish only complete binary, bundle and UUID facts.
   const root = distributionSeedDirs.make("openclaw-dist-seed-");
   const source = path.join(root, "main.c");
   const binary = path.join(root, "OpenClaw");
@@ -606,7 +604,6 @@ it.runIf(process.platform === "darwin").each(["app", "dmg"] as const)(
   (artifact) => {
     let f: ReturnType<typeof makeDistributionFixture>;
     if (artifact === "app") {
-      // The first borrower leaves x86_64 cold; later borrowers own private copies.
       const first = makeDistributionFixture("native", "x86_64");
       const second = makeDistributionFixture("xcode");
       const product = "apps/macos/.build/arm64/release/OpenClaw";
@@ -623,7 +620,6 @@ it.runIf(process.platform === "darwin").each(["app", "dmg"] as const)(
       ];
       const expectedContents = snapshot(second);
       const expectedUUIDs = [...second.expectedUUIDs];
-      // Truncation preserves the inode, exposing hardlinks or a shared seed directory.
       writeFileSync(first.file(product), "damaged binary");
       writeFileSync(first.file(dwarf), "damaged DWARF");
       first.expectedUUIDs.push("borrower-local UUID");
@@ -672,8 +668,6 @@ fi
 `,
     );
     if (artifact === "dmg") {
-      // Exercise a real image mount on resume without asking the recovery test's
-      // build stub to author another image after the mount/detach cycle.
       const stage = f.file("dmg-source");
       mkdirSync(stage);
       f.tool("ditto", [app, path.join(stage, "OpenClaw.app")]);

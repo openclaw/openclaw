@@ -87,7 +87,6 @@ it("counts visible regional states and revisits while reporting changes hidden b
     sidebar: { distinctStates: 2, transitionCount: 2 },
     header: { distinctStates: 1, transitionCount: 0 },
   });
-  // The tiny sidebar change is below the viewport threshold, but remains a state.
   expect(report.timeline[1]).toMatchObject({ changedPixels: 4, comparedPixels: 10232 });
   const sheet = photon.PhotonImage.new_from_byteslice(
     await readFile(path.join(directory, report.contactSheets[0]!)),

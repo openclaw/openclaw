@@ -1,4 +1,3 @@
-// Channel Contract Test Plan tests cover channel contract test plan script behavior.
 import { describe, expect, it } from "vitest";
 import { createChannelContractTestShards } from "../../scripts/lib/channel-contract-test-plan.mts";
 import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";

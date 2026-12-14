@@ -190,7 +190,6 @@ it("probes healthy headers without waiting for a body", async () => {
   await withServer(
     server,
     async (port) => {
-      // Freeze the probe timer, but not the independent watchdog.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       expect(await probeWithinBudget(port)).toEqual({ errorKind: null, status: 200 });
       expect(method).toBe("HEAD");
@@ -313,7 +312,6 @@ it("fails successful benchmark summaries without measured restart resource evide
 
 it("finishes restart probes when ready arrives without an unavailable window", async () => {
   let ready = false;
-  // Supply a healthy observation without the real HTTP probe's load-sensitive deadline.
   const requestProbe = vi
     .spyOn(gatewayBenchProbes, "requestProbeStatus")
     .mockImplementation(async () => {

@@ -1,4 +1,3 @@
-// Prompt Snapshots tests cover prompt snapshots script behavior.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,8 +37,6 @@ function renderedPromptSection(content: string, heading: string, nextHeading: st
   return content.slice(start, end);
 }
 
-// Codex app-server Telegram turn: the bytes measured on main when set, plus 5%, rounded up to
-// 256 B. Growth within that margin passes; lower a ceiling when a change shrinks its surface.
 const CODEX_APP_SERVER_PROMPT_BUDGET_BYTES = 12_544;
 const CODEX_APP_SERVER_TOOLS_BUDGET_BYTES = 65_792;
 
@@ -65,7 +62,6 @@ describe("happy path prompt snapshots", () => {
     }
     setStateDirEnv(poisonedStateRoot);
 
-    // Optional media credentials must not widen or cold-load the pinned tool catalog.
     vi.stubEnv("OPENAI_API_KEY", "test-prompt-snapshot-openai");
     vi.stubEnv("ZAI_API_KEY", "test-prompt-snapshot-zai");
     pluginLoaderCallsBefore = getPluginModuleLoaderStats().calls;
@@ -151,7 +147,6 @@ describe("happy path prompt snapshots", () => {
       }
       return file.content;
     };
-    // Every model-bound layer is a fenced block after this heading; metadata fences are `json`.
     const snapshot = content(CODEX_PROMPT_SNAPSHOT_FILES["telegram-direct"]);
     const layersStart = snapshot.indexOf("## Reconstructed Model-Bound Prompt Layers");
     if (layersStart === -1) {
@@ -186,11 +181,6 @@ describe("happy path prompt snapshots", () => {
   });
 
   it("generates snapshots without jiti plugin-loader fallbacks", async () => {
-    // Perf contract for the check-prompt-snapshots CI lane: scenario channel
-    // plugins are preloaded through the ambient module graph. A jiti
-    // plugin-loader call here means a scenario channel (or another plugin
-    // surface) fell back to source re-transpilation, which re-evaluates the
-    // core graph and stalls the lane by minutes.
     expect(generated.length).toBeGreaterThan(0);
     const stats = getPluginModuleLoaderStats();
     expect(
@@ -252,7 +242,6 @@ describe("happy path prompt snapshots", () => {
     let previous = telegram.indexOf("### Developer: Codex Collaboration Mode Instructions");
     const userInput = telegram.indexOf("### User: Turn Input Text");
     const contextTexts: string[] = [];
-    // Canonical ASCII keys in Codex's BTreeMap order, independent of the renderer's sorter.
     const keyOrder = [
       "openclaw_active_computer",
       "openclaw_current_sender",

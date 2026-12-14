@@ -355,7 +355,6 @@ describe("pnpm version output owns its failure", () => {
         "PNPM_CONFIG_STORE_DIR=" + join(workspace, ".cache/openclaw-pnpm-store") + "\n",
       );
     }
-    // Actions versions caches by the literal path input as well as the key.
     expect(cachePaths[1]).toBe(cachePaths[0]);
     const cachePath = cachePaths[0]!;
     const publisher = parse(read(".github/workflows/vitest-cache-warm.yml"));

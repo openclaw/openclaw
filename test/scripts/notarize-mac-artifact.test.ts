@@ -56,7 +56,6 @@ const submissionId = accepted.id;
 
 function notarizationFixture(extension = "zip", settings: Record<string, unknown> = {}) {
   const root = tempDirs.make("openclaw-notary-resume-");
-  // Exercise PATH tools in the same ESM scope as workspace-local release gates.
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
   const artifact = path.join(root, `OpenClaw.${extension}`);
   const submission = path.join(root, "submission.json");
@@ -69,7 +68,6 @@ function notarizationFixture(extension = "zip", settings: Record<string, unknown
   fs.writeFileSync(control, JSON.stringify(settings));
   const clock = path.join(root, "clock");
   fs.writeFileSync(clock, "0");
-  // PATH already isolates external tools; virtual time avoids real retry sleeps.
   for (const [name, body] of Object.entries({
     date: `echo $((1800000000 + $(cat '${clock}')))`,
     sleep: `echo $(($(cat '${clock}') + $1)) > '${clock}'`,

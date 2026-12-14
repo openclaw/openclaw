@@ -34,7 +34,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const makeRoot = () => tempDirs.make("openclaw-sqlite-reliability-test-");
 const nodeExecutable = resolveTestNodeExecPath();
 const nodeArgs = resolveNodeCompilerArgs();
-// Windows repeats ACL checks and crash/restore copies throughout the full proof.
 const RELIABILITY_PROOF_TIMEOUT_MS = process.platform === "win32" ? 480_000 : 240_000;
 const RELIABILITY_SMOKE_TEST_TIMEOUT_MS = process.platform === "win32" ? 1_200_000 : 300_000;
 
@@ -179,8 +178,6 @@ if (isMainThread && !process.execArgv.includes("--no-concurrent-sparkplug")) {
     expect(firstReport.maintenanceProof.postCompact.state.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(firstReport.maintenanceProof.postCompact.state.batches).toBeGreaterThan(0);
     expect(firstReport.maintenanceProof.postCompact.state.rows).toBeGreaterThan(0);
-    // The subprocess verifies payloads, crash exits, recovery, and compaction
-    // before returning; keep report-specific expectations here, not a replay.
     const { repositoryInterruption: repository } = firstReport.maintenanceProof;
     for (const [proof, published, visible] of [
       [repository.beforePending, false, 1],
@@ -252,7 +249,6 @@ if (isMainThread && !process.execArgv.includes("--no-concurrent-sparkplug")) {
       },
     );
     const exitPromise = waitForChildExit(child);
-    // Readiness and exit are both owned by this child; the test signal owns the deadline.
     void exitPromise.catch(() => {});
     try {
       await withinTest(waitForChildReady(child), signal);

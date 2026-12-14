@@ -69,7 +69,6 @@ it("checks continuous workload receipts when a background fanout crosses the tim
   measuring = true;
   receive(1, "cron", "background");
   receive(1, "foreground", "answer");
-  // A message may be republished with updated contents; compare delivery multiplicity.
   for (const client of [0, 1]) {
     receive(client, "foreground", "answer");
     receipts.observe(client, "sessions.changed", {
@@ -79,11 +78,9 @@ it("checks continuous workload receipts when a background fanout crosses the tim
     });
     receive(client, "churn", "committed");
   }
-  // The publication can precede the RPC response that names the committed message.
   receipts.expectInjection("churn", "committed");
   expect(timedMessages).toEqual([2, 4]);
   expect(() => receipts.assertComplete()).not.toThrow();
-  // A successful checkpoint consumes receipts; a prior round cannot satisfy a later one.
   receipts.trackForeground(["foreground"]);
   expect(() => receipts.assertComplete()).toThrow("missing foreground session.message");
 });
@@ -92,7 +89,6 @@ it.each([false, true])(
   "checks early native child receipts selected after spawn acceptance (missing: %s)",
   (missing) => {
     const receipts = createTeamStressFanoutReceipts(2, []);
-    // Setup publishes before all subscribers connect; collection starts with the workload.
     receipts.observe(0, "sessions.changed", { sessionKey: "parent", reason: "created" });
     receipts.trackForeground(["parent"], false);
     for (const client of [0, 1]) {
@@ -107,7 +103,6 @@ it.each([false, true])(
       return;
     }
     expect(() => receipts.assertComplete()).not.toThrow();
-    // Retired children and an idle parent are not mandatory in the next workload.
     receipts.observe(0, "session.message", { sessionKey: "next-child", messageId: "next" });
     receipts.observe(1, "session.message", { sessionKey: "next-child", messageId: "next" });
     receipts.trackForeground(["next-child"], false);
@@ -135,7 +130,6 @@ it.each([false, true])(
     const receipts = createTeamStressFanoutReceipts(2, ["churn"]);
     receipts.expectInjection("churn", "committed");
     const pending = ['["churn","committed"]'];
-    // No recent subscriber event is needed for a successful RPC to leave publication pending.
     expect(receipts.pendingInjections()).toEqual(pending);
     const payload = { sessionKey: "churn", messageId: "committed" };
     receipts.observe(0, "session.message", payload);
@@ -624,7 +618,6 @@ it.each(["timing", "allocation", "retention"])(
     if (mode === "retention") {
       expect(summary.sampledAllocatedBytes).toBeNull();
       expect(summary.sampledSurvivorBytes).toBeGreaterThanOrEqual(0);
-      // No periodic profile materialization should perturb survivor measurements.
       expect(windows.every((window) => window.sampledSurvivorBytes === null)).toBe(true);
       const retained = JSON.parse(
         fs.readFileSync(path.join(output, "stress-retention.json"), "utf8"),

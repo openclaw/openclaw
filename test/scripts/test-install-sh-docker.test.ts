@@ -640,7 +640,6 @@ http.createServer((request, response) => {
   fs.writeFileSync(process.env.SERVER_READY, "ready\\n");
 });
 `,
-        // Join actual listener readiness instead of spending the runner's startup sleep.
         sleep: '#!/bin/bash\nIFS= read -r ready < "$SERVER_READY"\n[[ "$ready" == ready ]]\n',
         docker: `#!/usr/bin/env node
 import fs from "node:fs";
@@ -1135,7 +1134,6 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
   });
 
   it("ships a frozen-payload branch without local-build dependencies (static packaging contract)", () => {
-    // Dependency/branch wiring only, not proof of execution or filesystem mutation.
     const branch = extractScript(
       SCRIPT_PATH,
       /prepare_update_tarball\(\) \{[\s\S]*?if \[\[ -n "\$FROZEN_PAYLOAD_DIR" \]\]; then([\s\S]*?)elif/u,
@@ -1476,7 +1474,6 @@ if (args[0] === "--version") {
 }
 `,
       });
-      // Simulate native /proc and service files; execute the complete shell runner and CLI boundary.
       writeFileSync(
         preload,
         `const fs = require("node:fs");
@@ -1851,8 +1848,6 @@ describe("bun global install smoke", () => {
   ) => {
     const tempDir = tempDirs.make("openclaw-bun-global-force-kill-");
     const preloadPath = path.join(tempDir, "lifecycle.mjs");
-    // Drive both native-observed callback orders at the real CLI boundary.
-    // Only the child and clock are simulated; the helper owns all cleanup logic.
     writeFileSync(
       preloadPath,
       `import childProcess from "node:child_process";
@@ -2252,7 +2247,6 @@ setInterval(() => {}, 1000);`;
           fixtureReceipts.waitFor(readyPath, "ready"),
           fixtureReceipts.waitFor(descendantPidPath, "ready"),
         ]);
-        // Both fixtures commit their records before sending; exit may beat socket delivery.
         const settled = runnerExit.then(() => {
           if (
             !existsSync(readyPath) ||
@@ -2272,7 +2266,6 @@ setInterval(() => {}, 1000);`;
 
         expect(signalSent, output.stderr).toBe(true);
         expect(result, output.stderr).toEqual({ status: 143, signal: null });
-        // Status 143 is emitted only after the assertion runner observes its group gone.
         expect(isProcessAlive(descendantPid)).toBe(false);
       } finally {
         await cleanup();

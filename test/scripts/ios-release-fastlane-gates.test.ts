@@ -1,4 +1,3 @@
-// iOS Fastlane release gate tests keep TestFlight upload on one canonical path.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -407,7 +406,6 @@ rows = Tempfile.create(["openclaw-beta-plan", ".json"]) do |plan|
 end
 puts JSON.generate(rows)
 `;
-    // Node CI needs only Ruby; this opt-in also proves the pinned Fastlane runtime.
     const useBundle = process.env.OPENCLAW_TEST_FASTLANE_BUNDLE === "1";
     const rubyArgs = ["-e", source, fastfilePath];
     const result = spawnSync(

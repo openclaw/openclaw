@@ -31,7 +31,6 @@ it("keeps Markdown worker inputs independent of another lane's test inventory", 
   ];
   for (const file of inputs) {
     const original = new URL(`../../${file}`, import.meta.url);
-    // The old flag owner is copied too, so this exercises the pre-fix import chain.
     if (fs.existsSync(original)) {
       const destination = path.join(cwd, file);
       fs.mkdirSync(path.dirname(destination), { recursive: true });

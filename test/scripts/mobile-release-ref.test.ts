@@ -247,7 +247,6 @@ describe("mobile-release-ref", () => {
     commitReadme(fixture.root, "next");
     expect(() => recordMobileReleaseRef(androidOptions)).toThrow("already points at");
 
-    // CLI resolution must return the recorded build even after checkout HEAD advances.
     const stdout = cli(
       "resolve",
       ...flags({ platform: "ios", version: "2026.6.10", build: "8", root: fixture.root }),
@@ -314,7 +313,6 @@ describe("mobile-release-ref", () => {
     expect(cli("initialize-android", ...cliArgs)).toContain(`${marker} recorded ${fixture.sha}`);
     expect(initializeAndroidStoreRelease(options)).toEqual(initialized);
 
-    // Git accepted this push, but the caller lost the response. The owner must read it back.
     let pushes = 0;
     expect(
       recording(options, (args, forward) => {

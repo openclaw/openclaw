@@ -30,8 +30,6 @@ function runFirstHop(scenario: string, automatic: boolean) {
   const state = join(home, "state");
   mkdirSync(state);
   const prelude = join(home, "bash-env");
-  // BASH_ENV replaces expensive phase bodies, leaving the real runner's ordering,
-  // errexit, diagnostics and final summary in charge of the outcome.
   writeFileSync(
     prelude,
     `install_fixture_phases() {
@@ -166,7 +164,6 @@ describe.skipIf(process.platform === "win32")("survivor first-hop observation", 
 
 const workshopIndex = "idx_skill_workshop_collection_reviews_workspace_time";
 
-// Published 2026.9.4 proposal storage that the candidate Doctor retires.
 const publishedWorkshopSchema = `
   CREATE TABLE skill_workshop_collection_reviews (
     review_id TEXT PRIMARY KEY, owner_agent_id TEXT, backup_id TEXT, create_time INTEGER,
@@ -312,7 +309,6 @@ function recordProcess(
   }
 }
 
-// Simulate command outcomes to test evidence rejection; real repair belongs to the Docker proof.
 function simulateWorkshopRepair(filename: string) {
   const database = new DatabaseSync(filename);
   database.enableDefensive?.(false);
@@ -336,7 +332,6 @@ function dropRetiredTables(filename: string) {
   database.close();
 }
 
-/** Simulates the candidate Doctor: export pending/quarantined drafts, drop tables, remove files. */
 function simulateWorkshopRetirement(fixture: WorkshopFixture, seeded: LegacySeed) {
   const proposals = join(fixture.state, "skill-workshop", "proposals");
   const exportRoot = join(fixture.state, "agents/main/agent/workshop-skills/.drafts");

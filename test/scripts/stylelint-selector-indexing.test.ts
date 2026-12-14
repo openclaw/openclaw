@@ -6,7 +6,6 @@ import plugin from "../../config/stylelint-selector-indexing.mjs";
 
 const ruleName = "openclaw/no-unindexed-selector-list";
 const file = "ui/src/styles/selector-indexing-test.css";
-// The allowance identity is a documented exact normalized selector-context hash.
 const legacyId = createHash("sha256").update('[":is(.old-a,.old-b)"]').digest("hex");
 
 async function lint(

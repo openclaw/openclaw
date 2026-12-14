@@ -52,7 +52,6 @@ function finishFakeProcess(
   status: number | null,
   signal: NodeJS.Signals | null,
 ): void {
-  // Real child termination cannot reenter process.kill before its caller returns.
   queueMicrotask(() => {
     child.emit("exit", status, signal);
     child.emit("close", status, signal);
@@ -88,7 +87,6 @@ async function withFakeProcessSignals(
   try {
     await run(kills);
   } finally {
-    // Keep fake PIDs away from the OS until every grace callback has run, even on failure.
     restored = true;
     try {
       await waitForProcessTick(FAKE_KNIP_KILL_GRACE_MS);
@@ -99,7 +97,6 @@ async function withFakeProcessSignals(
   }
 }
 
-// Parent signal forwarding kills the group without joining foreign descendants.
 async function waitForDescendantExit(pid: number, signal: AbortSignal): Promise<void> {
   while (isProcessAlive(pid)) {
     await waitForProcessTick(5, undefined, { signal }).catch((cause: unknown) => {
@@ -266,7 +263,6 @@ it.skipIf(process.platform === "win32").for(["timeout", "parent SIGTERM"])(
         await expect(withinTest(releaseAndWait(), signal)).resolves.toMatchObject({
           errorCode: "ETIMEDOUT",
         });
-        // Timeout teardown must finish before runKnip resolves.
         expect(isProcessAlive(childPid)).toBe(false);
       } else {
         runner?.kill("SIGTERM");

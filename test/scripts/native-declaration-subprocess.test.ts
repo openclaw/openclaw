@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
 
-// Windows emission does not require a managed process-tree join.
 it.skipIf(process.platform === "win32")(
   "joins the native compiler before reporting a failed emission",
   async () => {
@@ -24,11 +23,8 @@ it.skipIf(process.platform === "win32")(
         files: ["src/index.ts"],
       }),
     );
-    // TS4094 is a declaration diagnostic, so emission fails after the compiler starts.
     write("src/index.ts", "export const Widget = class {\n  private secret = 1;\n};\n");
     const exited = path.join(root, "compiler-exited");
-    // Delay hook: the compiler process outlives its stdin-EOF shutdown by 500 ms,
-    // which a heavily loaded host can impose on the real compiler.
     write(
       "slow-compiler-exit.mjs",
       `import childProcess from "node:child_process";

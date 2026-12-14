@@ -435,7 +435,6 @@ const later = "./later.js";
       "leaf.ts": "export const answer: number = 42;",
       "later.ts": "export const answer: number = 9;",
     });
-    // The original early read must remain an error even after discovery normalization.
     expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual([2448, 2454]);
     expect(
       typeCheckSources({

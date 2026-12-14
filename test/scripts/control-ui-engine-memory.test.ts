@@ -3,8 +3,6 @@ import { summarizeWebKitHeap } from "../../scripts/lib/control-ui-engine-memory.
 
 describe("WebKit Inspector heap protocol", () => {
   it("counts self sizes and native DOM wrappers independently from object/internal flags", () => {
-    // WebKit Inspector v3: [id, size, class name index, flags]. A DOM wrapper
-    // does not need the object bit, and the synthetic root is not an allocation.
     const result = summarizeWebKitHeap({
       version: 3,
       type: "Inspector",

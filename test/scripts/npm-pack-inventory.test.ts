@@ -69,7 +69,6 @@ describe("npm pack inventory", () => {
     const npmRoot = join(nodeDir, "node_modules", "npm");
     mkdirSync(join(npmRoot, "bin"), { recursive: true });
     const execPath = join(nodeDir, process.platform === "win32" ? "node.exe" : "node");
-    // Preserve loader-relative libraries on POSIX without requiring Windows symlink privileges.
     if (process.platform === "win32") {
       copyFileSync(process.execPath, execPath);
     } else {
@@ -268,7 +267,6 @@ describe("npm pack inventory", () => {
       chmodSync(packageJsonPath, 0o444);
       const originalMode = statSync(packageJsonPath).mode;
       const failureBody = [
-        // Write before native termination so the fixture cannot discard its own stderr.
         stderr ? `fs.writeSync(2, ${JSON.stringify(stderr)});` : "",
         signal
           ? `process.kill(process.pid, ${JSON.stringify(signal)});`

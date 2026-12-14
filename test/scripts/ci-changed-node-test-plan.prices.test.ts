@@ -15,7 +15,6 @@ describe.each([
     { name: "hosted measurement", hosted: 170, seconds: 170 },
   ])("retains $name through changed-row bounding", ({ hosted, seconds }) => {
     const targets = cap === undefined ? [target] : [target, "src/config/io.load-async.test.ts"];
-    // The dedicated build owns the fixed boundary only for a build-affecting input.
     const changedPaths = cap === undefined ? [target] : [target, "src/config/paths.ts"];
     const timings = vi
       .spyOn(testTimings, "readToolingFileTimings")

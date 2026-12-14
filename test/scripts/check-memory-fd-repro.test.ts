@@ -64,7 +64,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
   const preloadPath = path.join(root, "runtime.mjs");
   const journalPath = path.join(root, "journal.json");
   const outputDir = path.join(root, "output");
-  // Synthetic unjoined Gateway lifetimes belong to this fixture, not the compiler generation.
   const owner = createVitestResourceOwner(root);
   fs.writeFileSync(path.join(root, "openclaw.mjs"), "export {};\n");
   fs.writeFileSync(
@@ -94,8 +93,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "}));",
       "const enterWait = (phase) => {",
       "  if (cancellation?.[1] !== phase) return;",
-      // The next turn follows the invoke/log boundary and reaches the wait
-      // without observing or replacing either timer implementation.
       "  setImmediate(() => {",
       "    wait = { phase, samples: samples.length, requestSettled };",
       "    if (cancellation[2] === 'sigterm') {",
@@ -161,8 +158,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "    }, 2_000).unref();",
       "  });",
       "};",
-      // Live groups have live leaders; terminal groups return ESRCH. These
-      // cases do not model the Linux exited-leader/live-group ps branch.
       "process.kill = (pid, signal) => {",
       "  if (pid !== ownedPid && pid !== -ownedPid && pid !== foreignPid && pid !== -foreignPid)",
       "    throw new Error('fixture refused unexpected signal target');",
@@ -172,8 +167,6 @@ function runGatewayOwnershipFixture(scenario: OwnershipScenario, expectedStatus 
       "  }",
       "  signals.push([pid, signal]);",
       "  if (Math.abs(pid) === ownedPid && scenario !== 'ignored-stop') finish(null, signal);",
-      // The managed-child owner tests prove escalation and late-output drainage;
-      // this CLI case owns the failure report and retained resource claim.
       "  if (scenario === 'ignored-stop' && signal === 'SIGTERM') {",
       "    mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });",
       "    setImmediate(async () => {",

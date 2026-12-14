@@ -471,7 +471,6 @@ it.each([
     mkdirSync(bin);
     const executable = path.join(bin, process.platform === "win32" ? `${runtime}.exe` : runtime);
     if (runtime === "bun" && process.platform !== "win32") {
-      // This fixture owns attestation metadata; real test execution still uses the outer runtime.
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       writeFileSync(
         executable,
@@ -628,8 +627,6 @@ await new Promise(()=>{});export default {};`,
       );
       const runnerClosed = childTermination(runner);
       try {
-        // The native config publishes both PIDs before the receipt. Its exit can
-        // overtake that separate socket, so durable records decide an early close.
         await withinTest(
           Promise.race([
             receipts.waitFor(childPidPath, "ready"),
@@ -649,8 +646,6 @@ await new Promise(()=>{});export default {};`,
         const result = await withinTest(runnerClosed, signal);
 
         expect(result).toEqual({ code: null, signal: "SIGTERM" });
-        // The config writes this synchronously before exiting, and the batch
-        // runner joins the native process before re-raising its signal.
         expect(readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
         await waitForProcessesExit(pids, signal);
       } finally {
@@ -919,8 +914,6 @@ it("reports single-plugin preparation rejection as infrastructure failure", () =
   expect(result.stderr).toContain("OPENCLAW_EXTENSION_BATCH_PARALLEL must be a positive integer");
   expect(result.status, result.stdout + result.stderr).toBe(2);
 });
-// Native Vitest owns these handles and its group join accepts terminal zombies.
-// Preserve the stronger absent-PID assertion until reaping, bounded only by cancellation.
 async function waitForProcessesExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(isProcessAlive)) {
     try {

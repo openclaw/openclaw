@@ -161,7 +161,6 @@ function createReleaseInputCapture() {
   ]);
   const { sha: toolingSha } = commitFixture(tooling);
   return (params: { candidateArtifactJson?: string; releasePackageSpec?: string }) => {
-    // Each real invocation owns fresh outputs while reusing only immutable tooling.
     writeFileSync(f.file("output"), "");
     const result = f.run(
       step,
@@ -417,7 +416,6 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   expect(preflight.run).toContain('if [[ "$RELEASE_REF" =~ ^[0-9a-fA-F]{40}$ ]]');
   before(checkout, preflight);
   before(preflight, setup, build);
-  // The pack skips prepack's build:package, so this build must run the package profile's checks.
   expect(build.run).toBe("pnpm build:package");
   expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });

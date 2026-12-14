@@ -1,4 +1,3 @@
-// Print Cli Backend Live Metadata tests cover print cli backend live metadata script behavior.
 import { describe, expect, it, vi } from "vitest";
 import {
   resolveCliBackendDockerPackages,

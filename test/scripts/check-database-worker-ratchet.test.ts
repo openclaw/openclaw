@@ -196,7 +196,6 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   git("commit", "-m", "changed base");
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
 
-  // Simulate an edit after module load without changing the running test's source files.
   const analyzerFile = path.resolve("scripts/lib/database-worker-compat.mts");
   const readFile = fs.readFileSync;
   vi.spyOn(fs, "readFileSync").mockImplementation((filePath, options) => {
@@ -240,7 +239,6 @@ it("isolates captured bytes and reports phases before the snapshot child exits",
       livePhases.push(phase);
     }
   });
-  // The transport must preserve every classifier field, not just the ratcheted count.
   expect(rows).toEqual(inventory(root, "", false, sources));
   expect(rows.map(({ file, tier, calls }) => ({ file, tier, calls: calls.length }))).toEqual([
     { file: "src/runtime.ts", tier: "T1", calls: 1 },

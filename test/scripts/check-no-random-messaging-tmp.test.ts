@@ -1,4 +1,3 @@
-// Check No Random Messaging Tmp tests cover check no random messaging tmp script behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";

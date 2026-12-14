@@ -1105,7 +1105,6 @@ it.each([
     nodeVersion: process.version,
     npmVersion: "11.6.2",
   };
-  // Candidate preparation belongs to the isolated owner, covered by ios-release-gateway.test.ts.
   const isolatedGateway = {
     cwd: process.cwd(),
     entrypoint: [path.join(process.cwd(), "scripts/lib/native-candidate-entrypoint.mjs")],
@@ -2449,7 +2448,6 @@ it.each([
       scenario === "test-unjoined" ||
       scenario === "status-unjoined-gateway-exit"
     ) {
-      // This is the outer owner's cleanup call after the trial loop has stopped.
       await expect(native.cleanup()).rejects.toMatchObject({
         diagnostic: { operation: "cleanup", code: "cleanup-unconfirmed" },
       });

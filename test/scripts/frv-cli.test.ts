@@ -16,7 +16,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("frv CLI", () => {
-  // This fixture executes a POSIX shebang shim; Windows does not support that executable format.
   it.skipIf(process.platform === "win32").each(["success", "failure"])(
     "reports target %s but exits 1 when an untouched job remains red",
     (conclusion) => {

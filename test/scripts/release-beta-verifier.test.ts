@@ -362,7 +362,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
 
   function runCli(fixture: ReturnType<typeof workflowFixture>, extra: string[] = [], preload = "") {
     const timers = join(fixture.rootDir, "timers.mjs");
-    // Keep the production retry budget; only the isolated fixture's clock advances.
     writeFileSync(
       timers,
       `let now = Date.now(); Date.now = () => now; const delay = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...args) => { now += ms; return delay(fn, 0, ...args); };\n${preload}`,
@@ -516,7 +515,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-      // One hour of 10s retries under the default npm readback budget.
       expect(commands).toHaveLength(360);
       expect(commands.every((args) => args[0] === "npm" && args[1] === "view")).toBe(true);
     },
@@ -606,7 +604,6 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
         fixture.npm.tags[`@openclaw/${extensionId}`] = { beta: version };
       }
       writeFileSync(join(fixture.binDir, "npm.json"), JSON.stringify(fixture.npm));
-      // The collector's order is alphabetical: first, last, middle.
       if (surface === "npm") {
         writeFileSync(
           join(fixture.binDir, "npm-failures.json"),
@@ -959,7 +956,6 @@ syncBuiltinESMExports();`,
       "openclaw/openclaw",
       "44",
     );
-    // The existing v1 reader validates the shape before rejecting this unbound fixture.
     expect(parsePublicationDiagnostic(diagnostic, run)).toBeNull();
   });
 

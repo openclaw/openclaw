@@ -661,8 +661,6 @@ describe("runtime postbuild static assets", () => {
         const loaded = await load(rootDir, `dist/${chunk.path}`);
         for (const { exported, origin } of chunk.exports) {
           expect(await loaded[exported](), `${release.version}: ${chunk.path}:${exported}`).toBe(
-            // Both immutable 9.36/9.37 updaters denied leased-handoff authority; the
-            // recorded immutable export is inline, not a named runtime export.
             origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
               origin.symbol === "isImmutableManagedServiceUpdateHandoffProcess" &&
               chunk.path === "update-managed-service-handoff-current-E5XsvJxw.mjs" &&
@@ -867,7 +865,6 @@ describe("previous release update compatibility", () => {
       alias = alias.replace('select("createConfigIO")', 'select("readConfigFileSnapshot")');
     } else if (variant === "historical changed target") {
       alias = alias.replace('"./io.runtime-abcdefgh.mjs"', '"./"');
-      // Verify the alias owner independently of ModuleGraph's target-name guard.
       expect(
         isUpdateConfigRuntimeAlias(
           alias,

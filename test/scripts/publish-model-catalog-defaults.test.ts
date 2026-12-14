@@ -45,7 +45,6 @@ afterEach(() => {
 
 function fixture(compat: unknown = { defaultThinkingLevel: "low", supportsTools: true }) {
   const rootDir = roots.make("catalog-profile-defaults-");
-  // Directory names are packaging details, not the manifest owner's identity.
   const manifestPath = path.join(rootDir, "extensions/renamed-directory/openclaw.plugin.json");
   const manifest = {
     id: "fixture-owner",

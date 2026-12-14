@@ -47,7 +47,6 @@ it("fingerprints dependency install inputs and rejects unaudited lifecycle scrip
   for (const lock of [
     lockWith("\n        version: link:other"),
     lockWith(" {specifier: file:other, version: file:other}"),
-    // Shapes outside the dependency-free reader retain conservative coverage.
     "importers: {'.': {}}\n",
     "importers:\n  '.': {}\n",
   ] as const) {
@@ -117,7 +116,6 @@ it("preserves sparse-index install inputs without materializing them", () => {
   expect(fingerprint()).not.toBe(staged);
   remove("packages/worker/package.json");
   expect(fingerprint()).toBe(staged);
-  // Cone mode retains root files; omit them explicitly.
   for (const file of [".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs", "pnpm-lock.yaml"]) {
     git(["update-index", "--skip-worktree", file]);
     remove(file);
