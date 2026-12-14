@@ -3100,7 +3100,7 @@ publish_executable_wrapper() {
 }
 
 install_openclaw_from_git() {
-    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher=""
+    local repo_dir="$1" wrapper_node="" ref_bin="" service_node="" launcher=""
     local repo_url="https://github.com/openclaw/openclaw.git"
 
     mkdir -p "$(dirname "$repo_dir")"
@@ -3127,11 +3127,10 @@ install_openclaw_from_git() {
 
 
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
-    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node wrapper_entry; then
+    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node; then
         capture_gateway_status_before_install "$HOME/.local/bin/openclaw" "$repo_dir"
-        if [[ -s "$gateway_status_before" ]]; then
-            gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")" || return 1
-        elif [[ "$wrapper_entry" == */git-install/openclaw-launcher.mjs || -f "$repo_dir/.git/openclaw-launcher" || -f "$repo_dir/.openclaw-launcher" ]]; then
+        if [[ ! -s "$gateway_status_before" ]] ||
+           ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Run openclaw gateway status --deep before reinstalling."
             return 1
         fi
@@ -3761,7 +3760,7 @@ is_installer_git_wrapper() {
     esac
     if [[ -n "${2:-}" ]]; then
         # shellcheck disable=SC2162
-        IFS=" " read _ "$2" "$3" _ <<< "$third"
+        IFS=" " read _ "$2" _ <<< "$third"
     fi
 }
 
@@ -4051,7 +4050,10 @@ function runtime() {
   if (method !== "git" || !service?.loaded || state !== "stopped" || !release.test(root)) return "unknown";
   return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
 }
-try { console.log(runtime()); } catch { console.log("unknown"); }
+try { console.log(runtime()); } catch {
+  if (process.argv[3] === "git") process.exit(1);
+  console.log("unknown");
+}
 ' "${2:-}" "${3:-}"
 }
 

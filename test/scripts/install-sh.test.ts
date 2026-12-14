@@ -3360,7 +3360,6 @@ JS
       OS=macos
       (
         checkout_git_openclaw_ref() { echo "Unexpected checkout $2"; exit 92; }
-        (bounded_probe_output() { return 124; }; install_openclaw_from_git "$repo") && exit 1
         npm() { return 1; }
         (OPENCLAW_VERSION=latest install_openclaw_from_git "$repo") && exit 1
         exit 0
@@ -3372,6 +3371,12 @@ JS
       [[ "$rejected" != 0 && ! -d "$repo/dist" && "$(git -C "$repo" rev-parse HEAD)" != "$OPENCLAW_VERSION" ]] || { echo "Rejected update replaced the CLI"; exit 1; }
       install_openclaw_from_git "$repo"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
+      echo /dist >> "$repo/.git/info/exclude"
+      (
+        bounded_probe_output() { return 124; }
+        checkout_git_openclaw_ref() { echo "Unexpected checkout after status timeout"; exit 92; }
+        gateway_before_install="" install_openclaw_from_git "$repo"
+      ) && exit 1
       serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
       git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
