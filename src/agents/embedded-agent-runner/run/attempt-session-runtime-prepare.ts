@@ -493,7 +493,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   );
   if (
     usesSystemPromptSeries &&
-    !forkPin &&
+    (!forkPin ||
+      attempt.sessionForkRequest?.cachePrewarm ||
+      attempt.sessionForkRequest?.cachedReply) &&
     (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
     activeSession.messages.some(
       (message) =>
@@ -502,10 +504,12 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     )
   ) {
     const series = promptSeriesInput();
-    const { restart } = resolveSessionSystemPromptSeries({
-      ...series,
-      state: { ...sessionPromptState },
-    });
+    const restart =
+      !forkPin &&
+      resolveSessionSystemPromptSeries({
+        ...series,
+        state: { ...sessionPromptState },
+      }).restart;
     activeSession.agent.state.messages = retireUserRowPromptUpdates(
       activeSession.messages,
       series.entries,

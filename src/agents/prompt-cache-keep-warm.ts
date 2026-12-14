@@ -67,6 +67,7 @@ import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-hist
 import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
+import { retireUserRowPromptUpdates } from "./embedded-agent-runner/session-prompt-update.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
@@ -433,7 +434,9 @@ async function readPlan(
     filterHeartbeatTranscriptArtifacts(
       (
         await projectGenericReplayHistory({
-          messages: [...messages],
+          messages: retireUserRowPromptUpdates([...messages], branch, false, {
+            beforeHistoryLimit: true,
+          }),
           provider: route.provider,
           modelApi: replayModel.api,
           policy: replayPolicy,

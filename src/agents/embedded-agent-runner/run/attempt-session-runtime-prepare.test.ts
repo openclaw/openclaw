@@ -35,6 +35,7 @@ import {
   clearNativeGitHubTokenCache,
   refreshNativeGitHubConfiguration,
 } from "../../github-read-identity.js";
+import { selectSwitchView, withContextHandoff } from "../../harness/context-handoff.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -44,6 +45,7 @@ import {
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
   createToolSearchTools,
@@ -121,6 +123,7 @@ vi.mock("./attempt-transcript-helpers.js", () => ({
 
 import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import { persistSessionSystemPrompt } from "../session-prompt-state.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../session-prompt-update.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import {
   buildRuntimeContextCustomMessage,
@@ -899,6 +902,83 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         data: { prefix: "## Policy\nB", renderedPrefix: "## Policy\nB" },
       });
       expect(buildSessionContext(entries).messages).toEqual([]);
+    },
+  );
+
+  it.each(["cachePrewarm", "cachedReply"] as const)(
+    "keeps the source history and current series for a pinned %s request",
+    async (kind) => {
+      const row = (text: string, timestamp: number) =>
+        expectDefined(
+          prepareModelPromptProjection(
+            { role: "user", content: text, timestamp },
+            `${text}\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n${"x".repeat(70_000)}`,
+          ),
+          "projected user",
+        );
+      const old = row("Original goal", 1);
+      const current = row("Recent request", 4);
+      const answer = withContextHandoff(
+        makeAssistantMessageFixture({
+          provider: "next",
+          model: "model",
+          timestamp: 5,
+          content: [{ type: "text", text: "Done" }],
+        }),
+        { previousModel: "previous/model", omitted: 1 },
+      );
+      const history: AgentMessage[] = [
+        old,
+        makeAssistantMessageFixture({
+          provider: "previous",
+          model: "model",
+          timestamp: 2,
+          content: [{ type: "text", text: "a".repeat(70_000) }],
+        }),
+        current,
+        answer,
+      ];
+      const fixture = createHistoryFixture(history);
+      fixture.entries.push({
+        type: "custom",
+        customType: "openclaw.system-prompt",
+        id: "switch",
+        parentId: null,
+        data: { restart: true },
+        timestamp: new Date(3).toISOString(),
+      });
+      fixture.input.attempt.sessionForkRequest = {
+        ownOutputLimit: true,
+        [kind]: true,
+        pin: { prefix: "Pinned", tools: [] },
+      };
+      const ping = await fixture.prepare();
+      const messages = ping.agentSession.activeSession.messages;
+      expect(projectRecordedModelPrompt(messages[0]!)).toMatchObject({ content: "Original goal" });
+      expect(messages[2]).toEqual(current);
+      if (kind === "cachePrewarm") {
+        const view = selectSwitchView({
+          messages,
+          pendingStart: messages.length,
+          route: "next/model",
+          maxBytes: 64_000,
+          now: 5,
+          cacheLifetimeMs: () => undefined,
+          pointer: () => ({ sessionKey: "test", historyTool: false }),
+          entryId: () => undefined,
+        });
+        expect(view?.messages.map((message) => projectRecordedModelPrompt(message))).toEqual([
+          expect.objectContaining({ role: "user" }),
+          expect.objectContaining({ content: "Original goal" }),
+          projectRecordedModelPrompt(current),
+          answer,
+        ]);
+      }
+      expect(await ping.prepareSystemPromptUpdate!("ignored")).toMatchObject({
+        restart: false,
+        systemPrompt: "Pinned",
+      });
+      expect(fixture.entries).toHaveLength(1);
     },
   );
 

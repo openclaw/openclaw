@@ -16,7 +16,7 @@ export function retireUserRowPromptUpdates(
   messages: AgentMessage[],
   entries: readonly SessionEntry[],
   restart: boolean,
-  options?: { beforeHistoryLimit?: boolean; retired: WeakSet<object> },
+  options?: { beforeHistoryLimit?: boolean; retired?: WeakSet<object> },
 ): AgentMessage[] {
   const rebuild = restart
     ? Infinity
@@ -39,7 +39,7 @@ export function retireUserRowPromptUpdates(
       return [message];
     }
     const recorded = message["__openclaw"]?.modelPromptProjection;
-    if (isRecord(recorded) && options?.retired.has(recorded)) {
+    if (isRecord(recorded) && options?.retired?.has(recorded)) {
       return [message];
     }
     let projection: string | undefined;
@@ -65,7 +65,7 @@ export function retireUserRowPromptUpdates(
     const next = rest === shown ? undefined : prepareModelPromptProjection(retired, rest);
     const replacement = next?.["__openclaw"]?.modelPromptProjection;
     if (isRecord(replacement)) {
-      options?.retired.add(replacement);
+      options?.retired?.add(replacement);
     }
     return [next ?? retired];
   });
