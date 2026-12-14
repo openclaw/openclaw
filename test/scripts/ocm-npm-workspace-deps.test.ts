@@ -171,6 +171,10 @@ it("restores a prepared legacy source fixture through its changelog owner", () =
   ).toBe(false);
 });
 
+it("keeps normal npm commands unchanged", () => {
+  expect(resolveWorkspaceInstallPlan(["pack", "--silent"], ["/repo/packages/ai"])).toBeNull();
+});
+
 it("rejects package archives with an unconfigured workspace dependency", () => {
   const packageJson = { dependencies: { "@openclaw/normalization-core": "workspace:*" } };
 
