@@ -224,7 +224,7 @@ export function resolveModelRefsFromEntries(params: {
 function resolveKnownAgentId(cfg: OpenClawConfig, rawAgentId: string): string {
   const normalized = normalizeAgentIdStrict(rawAgentId);
   if (!normalized.ok || !listAgentIds(cfg).includes(normalized.value)) {
-    throw new Error(
+    throwExpectedCliError(
       `Unknown agent id "${rawAgentId}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );
   }

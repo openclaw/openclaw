@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { loadValidConfigSnapshotOrThrow, resolveModelsTargetAgent } from "./shared.js";
 
@@ -93,7 +94,13 @@ describe("models/shared", () => {
 
     for (const invalidAgent of ["客服", "---", "🚀"] as const) {
       expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "mutation" })).toThrow(
+        ExpectedCliError,
+      );
+      expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "mutation" })).toThrow(
         `Unknown agent id "${invalidAgent}".`,
+      );
+      expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "read" })).toThrow(
+        ExpectedCliError,
       );
       expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "read" })).toThrow(
         `Unknown agent id "${invalidAgent}".`,
