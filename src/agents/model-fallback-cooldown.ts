@@ -228,6 +228,7 @@ function resolveCooldownDecision(params: {
       store: params.authStore,
       profileIds: params.profileIds,
       now: params.now,
+      forModel: params.candidate.model,
     }) ?? "unknown";
   let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
   if (shouldProbe && params.hasFallbackCandidates) {
