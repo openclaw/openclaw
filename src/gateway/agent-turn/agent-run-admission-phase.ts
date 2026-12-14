@@ -55,7 +55,10 @@ import {
   readGatewayDedupeEntry,
   setGatewayDedupeEntries,
 } from "./agent-dedupe.js";
-import { canPrepareAgentSessionWorktree } from "./agent-handler-helpers.js";
+import {
+  adoptLeasedRuntimeGeneration,
+  canPrepareAgentSessionWorktree,
+} from "./agent-handler-helpers.js";
 import { resolveAgentRunAdmissionModel } from "./agent-run-admission-model.js";
 import {
   createAgentRunAdmissionRevalidator,
@@ -487,7 +490,9 @@ export async function prepareAgentRunDispatch(
           },
           {
             catalogMode: "static",
-            pluginGeneration: replyDispatchRuntime.pluginGeneration,
+            // Worktree sessions acquire after workspace preparation, which can outlive this
+            // generation. Nothing has executed yet, so a superseded selection re-admits.
+            selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,
             abortSignal: activeRunAbort.controller.signal,
           },
         ),
@@ -505,10 +510,10 @@ export async function prepareAgentRunDispatch(
       if (runtimeAdmission !== true) {
         return runtimeAdmission;
       }
-      replyDispatchRuntime = Object.freeze({
-        ...replyDispatchRuntime,
-        pluginGeneration: preparedModelRuntimeLease.pluginGeneration,
-      });
+      replyDispatchRuntime = adoptLeasedRuntimeGeneration(
+        replyDispatchRuntime,
+        preparedModelRuntimeLease,
+      );
     }
   } catch (err) {
     const failedAdmission = revalidateAdmission();

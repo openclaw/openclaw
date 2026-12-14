@@ -215,12 +215,27 @@ type ExecutionEnvironmentParams = Pick<
   | "scheduledToolPolicy"
 >;
 
+/**
+ * `consented`: the turn may use the runtime's own permissions (remembered or per-chat
+ * consent). `canOfferConsent`: a live owner turn that would be consented if the owner
+ * remembered consent for this runtime; preflight may ask once. It grants nothing.
+ */
+export type AgentHarnessNativePermissions = Readonly<{
+  consented: boolean;
+  canOfferConsent: boolean;
+}>;
+
+const NO_NATIVE_PERMISSIONS: AgentHarnessNativePermissions = Object.freeze({
+  consented: false,
+  canOfferConsent: false,
+});
+
 export async function assertAgentHarnessExecutionEnvironment(
   harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
-): Promise<boolean> {
+): Promise<AgentHarnessNativePermissions> {
   if (harness.executionEnvironment !== "host-only") {
-    return false;
+    return NO_NATIVE_PERMISSIONS;
   }
   const agentId = resolveSessionAgentId({
     config: params.config,
@@ -304,13 +319,12 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     | undefined,
   nativeSource: boolean,
   runtime: ReturnType<typeof resolveSandboxRuntimeStatus>,
-): boolean {
+): AgentHarnessNativePermissions {
   const remembered = hasRememberedNativeRuntimeConsent(params.config, agentId, harness.id);
   const ownerTurn = params.senderIsOwner ?? params.scheduledToolPolicy !== undefined;
   const modes = entry && withOwnerNativeConsentModes(entry, ownerTurn, runtime.sandboxed);
-  const nativeRuntimeConsent =
+  const consentable =
     entry?.sessionId === params.sessionId &&
-    (entry.agentRuntimeOverride === harness.id || remembered) &&
     modes?.permissionMode === "full" &&
     (params.permissionMode ?? modes.permissionMode) === "full" &&
     !params.sandbox?.enabled &&
@@ -319,7 +333,9 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     (params.toolsAllow === undefined ||
       (params.toolsAllow.length > 0 && !toolPolicyRestrictsTools({ allow: params.toolsAllow }))) &&
     !params.scheduledToolPolicy?.execTarget?.ask &&
-    !params.swarmCollector
+    !params.swarmCollector;
+  const nativeRuntimeConsent =
+    entry && consentable && (entry.agentRuntimeOverride === harness.id || remembered)
       ? remembered
         ? harness.id
         : entry.nativeRuntimeConsent
@@ -354,7 +370,15 @@ function assertPreparedAgentHarnessExecutionEnvironment(
       userMessage: restriction.message,
     });
   }
-  return nativeRuntimeConsent === harness.id;
+  const consented = nativeRuntimeConsent === harness.id;
+  return {
+    consented,
+    canOfferConsent:
+      !consented &&
+      consentable &&
+      params.senderIsOwner === true &&
+      params.scheduledToolPolicy === undefined,
+  };
 }
 
 const PLUGIN_HARNESS_SENDER_DENY_ALL_PROMPT =

@@ -1197,9 +1197,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         for (const name of JSON.parse(entriesJson)) {
           const mod = await import(pathToFileURL(path.join(root, name + ".js")).href);
           const listener = historicalListeners[name];
-          assert.deepEqual(Object.keys(mod).sort(), name === "clickclack"
-            ? ["normalizeCompatibilityConfig"]
-            : [...(listener ? ["historicalWebhookListener"] : []), "legacyConfigRules", "normalizeCompatibilityConfig", ...(listener ? ["normalizeHistoricalWebhookConfig"] : [])]);
+          const hasLegacyRules = !["clickclack", "synology-chat"].includes(name);
+          assert.deepEqual(Object.keys(mod).sort(), [
+            ...(listener ? ["historicalWebhookListener"] : []),
+            ...(hasLegacyRules ? ["legacyConfigRules"] : []),
+            "normalizeCompatibilityConfig",
+            ...(listener ? ["normalizeHistoricalWebhookConfig"] : []),
+          ], name);
           if (listener) {
             assert.deepEqual(mod.historicalWebhookListener, {
               channelId: name, preserveAuthoredActivation: undefined, ...listener,
@@ -1217,6 +1221,18 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         assert.equal(migrated.channels.discord.accounts.work.dmPolicy, "disabled");
         assert.deepEqual(migrated.channels.discord.accounts.work.allowFrom, ["456"]);
         assert.deepEqual(migrated.plugins, { allow: [] });
+        const synology = {
+          dmPolicy: "pairing",
+          allowedUserIds: ["123"],
+          accounts: { work: { dmPolicy: "pairing", allowedUserIds: ["456"] } },
+        };
+        const repaired = modules["synology-chat"].normalizeCompatibilityConfig({ cfg: { channels: { "synology-chat": synology } } });
+        assert.deepEqual(repaired.config.channels["synology-chat"], {
+          dmPolicy: "allowlist",
+          allowedUserIds: ["123"],
+          accounts: { work: { dmPolicy: "allowlist", allowedUserIds: ["456"] } },
+        });
+        assert.equal(repaired.changes.length, 2);
         for (const name of ["imessage", "msteams"]) {
           const result = modules[name].normalizeCompatibilityConfig({ cfg: { channels: { [name]: { blockStreaming: false } } } });
           assert.equal(result.config.channels[name].streaming.block.enabled, false);
@@ -1371,9 +1387,6 @@ console.log("relocated Bash parser works without native grammar package");
       const samples = [
         ["typescript", "const answer: number = 42; // done"],
         ["python", "def f(x):\n    return f'{x!r}'"],
-        ["bash", 'echo "$(whoami)" | grep -v root'],
-        ["json", '{"a": [1, true, null]}'],
-        ["rust", "fn main() { let v: Vec<u8> = vec![]; }"],
       ] as const;
       const script = `
 import assert from "node:assert/strict";

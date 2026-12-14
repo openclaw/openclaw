@@ -99,7 +99,7 @@ actor IOSSourceResourceLoader {
         agentID: String?,
         ifCurrentRoute route: GatewayNodeSessionRoute) async -> OpenClawChatMediaData?
     {
-        try? await self.inboundImage(
+        try? await self.inboundMedia(
             source,
             original: original,
             compactThumbnail: compactThumbnail,
@@ -109,8 +109,9 @@ actor IOSSourceResourceLoader {
             ifCurrentRoute: route)
     }
 
-    func inboundImage(
+    func inboundMedia(
         _ source: String,
+        kind: OpenClawChatMediaKind = .image,
         original: Bool,
         compactThumbnail: Bool,
         sessionKey: String,
@@ -131,6 +132,7 @@ actor IOSSourceResourceLoader {
                 : OpenClawChatInboundMedia.maximumThumbnailBytes,
             connection: connection,
             route: route,
+            accept: kind.acceptHeader,
             ifNoneMatch: ifNoneMatch)
         guard let http = response as? HTTPURLResponse else { return nil }
         if !original, http.statusCode == 404 {
@@ -146,8 +148,8 @@ actor IOSSourceResourceLoader {
         }
         guard http.statusCode == 200
         else { throw IOSMediaArtifactLoader.LoadError.requestFailed(statusCode: http.statusCode) }
-        guard let mimeType = response.mimeType?.lowercased(), mimeType.hasPrefix("image/"),
-              !data.isEmpty else { return nil }
+        guard let mimeType = response.mimeType?.lowercased(), kind.acceptsMIMEType(mimeType),
+              kind == .file || !data.isEmpty else { return nil }
         return OpenClawChatMediaData(data: data, mimeType: mimeType, etag: http.value(forHTTPHeaderField: "ETag"))
     }
 
@@ -342,6 +344,7 @@ actor IOSSourceResourceLoader {
         connection: IOSMediaArtifactLoader.Connection,
         route: GatewayNodeSessionRoute,
         method: String = "GET",
+        accept: String = "application/json, image/*",
         ifNoneMatch: String? = nil) async throws -> (Data, URLResponse)
     {
         guard let authorization = await gateway.httpResourceAuthorization(ifCurrentRoute: route),
@@ -351,7 +354,7 @@ actor IOSSourceResourceLoader {
         request.httpMethod = method
         request.timeoutInterval = 15
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
-        request.setValue("application/json, image/*", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         let ingress = connection.config.ingressAuthorization
         let headers: [String: String] = if let ingress {
             try await ingress.headers(url)
