@@ -8,6 +8,7 @@ import { resolveQaStagedBundledPluginsRoot } from "./bundled-plugin-staging.js";
 import * as gatewaySetup from "./gateway-child-setup.js";
 import { createQaGatewayChild } from "./gateway-child.js";
 import { isQaPosixProcessGroupAlive, signalQaPosixProcessGroup } from "./posix-process-group.js";
+import { runQaCli } from "./qa-cli-process.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
 const boundary = vi.hoisted(() => ({ create: vi.fn() }));
@@ -127,6 +128,10 @@ if (command === "descendant") {
   if (process.env.QA_PRIVATE_STATE === "1") {
     fs.chmodSync(process.env.OPENCLAW_STATE_DIR, 0);
   }
+  process.exit(0);
+}
+if (command === "companion-fixture") {
+  console.log(JSON.stringify({ args, cwd: process.cwd(), stateDir: process.env.OPENCLAW_STATE_DIR }));
   process.exit(0);
 }
 if (command === "gateway") {
@@ -660,7 +665,20 @@ http.createServer((request, response) => {`,
           }),
         }),
       );
-      expect(gateway.cliCommand).toBeUndefined();
+      expect(gateway.cliCommand).toEqual({
+        executablePath: params.command.executablePath,
+        argsPrefix: [...params.command.argsPrefix],
+        cwd: gateway.tempRoot,
+      });
+      await expect(
+        runQaCli({ gateway, repoRoot: params.repoRoot }, ["companion-fixture", "--json"], {
+          json: true,
+        }),
+      ).resolves.toEqual({
+        args: ["--json"],
+        cwd: gateway.tempRoot,
+        stateDir: path.join(gateway.tempRoot, "state"),
+      });
       pids();
       const denied = denyRemoval(gateway.tempRoot, "isolated state belongs to another UID");
       try {
