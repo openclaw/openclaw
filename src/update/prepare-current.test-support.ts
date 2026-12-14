@@ -2,8 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import * as writes from "../infra/update-run-write.async.js";
 import {
   createUpdateRunAsync,
   finishUpdateRunAsync,
@@ -32,6 +34,15 @@ export function registerAlreadyCurrentUpdateTests() {
       'Retained linked plugin "irc" at extensions/irc; update this plugin at its source.';
 
     it.each([
+      {
+        name: "a refused handoff after publishing plugin changes",
+        result: pluginResult({ changed: true, reloadTargets: [] }),
+        changed: true,
+        refused: true,
+        exitCode: 0,
+        detail: undefined,
+        settles: false,
+      },
       {
         name: "a partial publication despite another plugin refusal",
         result: pluginResult({
@@ -211,6 +222,14 @@ export function registerAlreadyCurrentUpdateTests() {
           trigger: "cli",
           before: { version: "2026.11.21" },
         });
+        if ("refused" in expected) {
+          const record = writes.recordUpdateRunStepAsync;
+          vi.spyOn(writes, "recordUpdateRunStepAsync").mockImplementation((id, step, options) =>
+            step.step === "plugins" && step.status === "pending"
+              ? Promise.reject(Object.assign(new Error("busy"), { code: "overloaded" }))
+              : record(id, step, options),
+          );
+        }
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
@@ -220,6 +239,16 @@ export function registerAlreadyCurrentUpdateTests() {
           node,
           acceptCapabilities: expected.changed,
         });
+        if ("refused" in expected) {
+          expect(outcome).toMatchObject({
+            status: "failed",
+            message: expect.stringMatching(/plugin files changed.*openclaw gateway restart/i),
+          });
+          const failed = await getUpdateRunAsync(run.runId);
+          expect(failed && renderUpdateRunSummary(failed)).toContain("openclaw gateway restart");
+          expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toHaveLength(1);
+          return;
+        }
         expect(outcome).toMatchObject({ status: "current", pluginsChanged: expected.changed });
         expect(
           JSON.parse(await fs.readFile(path.join(checkout, "plugins-argv.json"), "utf8")),

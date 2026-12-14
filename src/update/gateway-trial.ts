@@ -5,7 +5,11 @@ import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
+import {
+  pendingPluginActivation,
+  UPDATE_OWED_STEP_HISTORY,
+} from "../infra/update-run-owed-step.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunStep } from "../infra/update-run-record.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
@@ -131,25 +135,28 @@ export function schedulePluginMaintenance(): void {
           }),
         };
       }
-      const { lastRun } = await getUpdateRunStatusAsync();
+      const runs = await listUpdateRunsAsync(
+        { limit: UPDATE_OWED_STEP_HISTORY },
+        {},
+        { current: true },
+      );
+      const [lastRun] = runs;
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
-      // A reload confirms only its own targets. Check startup for the remaining
-      // repairs, including older pending handoffs without target IDs.
-      const repaired = pluginStep?.pluginActivationIds;
+      const pending = pendingPluginActivation(runs);
+      const repaired = [...(pending ?? []), ...(pluginStep?.pluginActivationIds ?? [])];
       if (
         settlePluginConvergence &&
-        (pluginIds.length === 0 || pluginStep?.status === "pending" || repaired?.length) &&
+        (pluginIds.length === 0 || pending !== undefined || repaired.length > 0) &&
         getActivePluginRegistry()?.plugins.some(
           (plugin) =>
             plugin.activated &&
             plugin.status === "error" &&
-            (!repaired?.length || repaired.includes(plugin.id)) &&
+            (!repaired.length || repaired.includes(plugin.id)) &&
             !pluginIds.includes(plugin.id),
         )
       ) {
         settlePluginConvergence = false;
       }
-      // A compatible downgrade may finish plugin maintenance before the release boots.
       const preparedBeforeBoot =
         lastRun?.status === "succeeded" &&
         lastRun.finishedAtMs !== null &&

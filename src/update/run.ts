@@ -145,6 +145,7 @@ export async function prepareUpdate(params: {
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
+  let publishedPluginChanges = false;
   let supersededTrial: Trial | undefined;
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
@@ -165,8 +166,7 @@ export async function prepareUpdate(params: {
       timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
     });
-    // Repairs can replace serving code even when a removed install leaves no reload target.
-    // A no-op disk pass cannot prove the serving Gateway loaded an earlier repair.
+    publishedPluginChanges = plugins?.changed === true;
     const pending = pendingPluginActivation(
       await listUpdateRunsAsync(
         { limit: UPDATE_OWED_STEP_HISTORY, excludeRunIds: [params.runId] },
@@ -174,8 +174,7 @@ export async function prepareUpdate(params: {
         { current: true },
       ),
     );
-    // Publication and convergence are independent: another plugin may have been refused.
-    const pluginsChanged = plugins?.changed === true || (converged && pending !== undefined);
+    const pluginsChanged = publishedPluginChanges || (converged && pending !== undefined);
     await recordStep(
       pluginsChanged
         ? {
@@ -762,7 +761,9 @@ export async function prepareUpdate(params: {
     }
     return await fail(
       "update-failed",
-      "The update failed before anything changed. The current version is still running.",
+      publishedPluginChanges
+        ? "Plugin files changed, but the update could not record activation. Run `openclaw gateway restart` to load the changes, then check `openclaw update status`."
+        : "The update failed before anything changed. The current version is still running.",
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }

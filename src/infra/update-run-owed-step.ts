@@ -87,8 +87,6 @@ export function selectUpdateOwedSteps(runs: readonly UpdateRunRecord[]): UpdateO
   });
 }
 
-// Newest first: a verified settlement supersedes older handoffs, but an
-// intervening attempt that did not activate plugins cannot cancel one.
 export function pendingPluginActivation(runs: readonly UpdateRunRecord[]): string[] | undefined {
   let pending: Set<string> | undefined;
   for (const run of runs) {
@@ -104,7 +102,6 @@ export function pendingPluginActivation(runs: readonly UpdateRunRecord[]): strin
       break;
     }
     const plugins = run.steps.find((step) => step.step === "plugins");
-    // A successful core switch can still leave the old plugin generation serving.
     if (
       run.after.version &&
       ((run.reason === "already-current" && plugins?.status === "pending") ||

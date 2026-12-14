@@ -374,6 +374,7 @@ it.each([
   { outcome: "registration failed", loaded: false },
   { outcome: "unrelated failure", loaded: true },
   { outcome: "different reload", reloadId: "other", loaded: false },
+  { outcome: "older repair", reloadId: "other", loaded: false },
   { outcome: "covered reload", reloadId: "example", loaded: true },
 ])(
   "settles a pending plugin repair only after confirmed activation ($outcome)",
@@ -407,6 +408,13 @@ it.each([
       reason: "already-current",
       after: { version: VERSION },
     });
+    if (outcome === "older repair") {
+      const core = await writes.createUpdateRunAsync({ trigger: "api" });
+      await writes.finishUpdateRunAsync(core.runId, {
+        status: "succeeded",
+        after: { version: VERSION },
+      });
+    }
     if (reloadId) {
       vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(async () => ({
         operationId: "reload",
@@ -430,7 +438,7 @@ it.each([
     });
     await bootReady();
     await Promise.all(backgroundWork);
-    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }))).toEqual(
       loaded ? [] : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
     );
     const retry = await getUpdateRunAsync(run.runId);
