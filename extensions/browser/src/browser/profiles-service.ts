@@ -30,6 +30,7 @@ import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { isValidProfileName } from "./profiles.js";
 import type { BrowserRouteContext } from "./server-context.js";
 import { beginProfileTransition, getOrCreateProfileRuntime } from "./server-context.lifecycle.js";
+import { clearStickyTargets } from "./server-context.sticky.js";
 import {
   recordSystemProfileImport,
   readSystemProfileImportState,
@@ -236,6 +237,9 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
         }
       } finally {
         if (!runtime || state.profiles.get(name) === runtime) {
+          if (runtime) {
+            clearStickyTargets(runtime);
+          }
           state.profiles.delete(name);
         }
       }

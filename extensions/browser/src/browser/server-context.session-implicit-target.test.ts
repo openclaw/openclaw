@@ -1158,4 +1158,25 @@ describe("session-scoped implicit browser target selection (#206535)", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("does not allocate a fallback tab when an eligible page is listed without a debugger wsUrl", async () => {
+    const unlistedWsTab: BrowserTab = {
+      targetId: "TAB_NO_WS",
+      title: "Existing Page",
+      url: "https://example.com/",
+      type: "page",
+    };
+    const harness = createSelectionHarness([unlistedWsTab]);
+    const trackImplicitOpenedTab = vi.fn(async () => {});
+
+    await expect(
+      withBrowserRequestScope({ sessionKey: SESSION_A, trackImplicitOpenedTab }, () =>
+        harness.ops.ensureTabAvailable(undefined),
+      ),
+    ).rejects.toThrow(/tab not found/i);
+
+    expect(harness.openTab).not.toHaveBeenCalled();
+    expect(trackImplicitOpenedTab).not.toHaveBeenCalled();
+    expect(harness.runtime.lastTargetIdBySession).toBeUndefined();
+  });
 });

@@ -386,7 +386,9 @@ export function createProfileSelectionOps({
         targetId === undefined &&
         sessionKey &&
         !effectiveStickyTargetId &&
-        sawSuccessfulList
+        sawSuccessfulList &&
+        eligibleSessionTabs(unfilteredTabs).length === 0 &&
+        eligibleSessionTabs(lastNonEmptyTabs).length === 0
       ) {
         chosen = await openImplicitTab(unfilteredTabs);
       }

@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setStickyTargetId } from "./server-context.sticky.js";
+import type { ProfileRuntimeState } from "./server-context.types.js";
+import { hasSessionStickyTargetsForSessions } from "./session-tab-process-state.js";
 
 const beginProfileTransitionMock = vi.hoisted(() => vi.fn());
 
@@ -55,5 +58,27 @@ describe("stopKnownBrowserProfiles", () => {
     ).rejects.toThrow("profile stop failed");
 
     expect(onWarn).toHaveBeenCalledWith("openclaw browser stop failed: Error: profile stop failed");
+  });
+
+  it("unregisters drained profile session sticky maps on browser runtime shutdown", async () => {
+    beginProfileTransitionMock.mockResolvedValueOnce({ stopped: true });
+    const sessionKey = "agent:main:shutdown-sticky-leak";
+    const runtime = {
+      profile: { name: "openclaw" },
+      running: null,
+      lastTargetId: null,
+    } as ProfileRuntimeState;
+    setStickyTargetId(runtime, "TAB_1", sessionKey);
+    expect(hasSessionStickyTargetsForSessions(new Set([sessionKey]))).toBe(true);
+
+    const state = { profiles: new Map([[runtime.profile.name, runtime]]) };
+    await stopKnownBrowserProfiles({
+      current: state as never,
+      closeSharedAdapters: true,
+      onWarn: vi.fn(),
+    });
+
+    expect(hasSessionStickyTargetsForSessions(new Set([sessionKey]))).toBe(false);
+    expect(runtime.lastTargetIdBySession?.size).toBe(0);
   });
 });
