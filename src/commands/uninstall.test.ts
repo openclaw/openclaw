@@ -103,9 +103,9 @@ describe("uninstallCommand", () => {
     expect(removeWorkspaceDirs).not.toHaveBeenCalled();
   });
 
-  it("continues app cleanup when the state owner reports retired cleanup failure", async () => {
+  it("continues app cleanup when the state owner reports incomplete cleanup", async () => {
     using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    removeStateAndLinkedPaths.mockRejectedValueOnce(new Error("retired state failed"));
+    removeStateAndLinkedPaths.mockResolvedValueOnce(false);
 
     await expectFailure({ state: true, app: true });
 
@@ -115,7 +115,6 @@ describe("uninstallCommand", () => {
       runtime,
       expect.any(Object),
     );
-    expect(cleanupCommandErrorMessages(runtime).join("\n")).toContain("retired state");
   });
 
   it("fails when workspace cleanup returns failures", async () => {

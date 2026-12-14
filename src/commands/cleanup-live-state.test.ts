@@ -375,6 +375,7 @@ describe.each(["missing", "valid-main-only", "dangling-link"] as const)(
       const files = ["main", "support"].flatMap((agentId) =>
         ["AGENTS.md", "MEMORY.md"].map((name) => state.statePath(`workspace-${agentId}`, name)),
       );
+      files.push(state.statePath("workspace", "MEMORY.md"));
       for (const file of files) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(
@@ -688,25 +689,25 @@ it.each([true, false])(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "preserves an unconfigured looping workspace link during state-only cleanup",
-  async () => {
+it.skipIf(process.platform === "win32").each(["workspace-support", "workspace-support/child"])(
+  "preserves an unconfigured looping workspace link through %s during state-only cleanup",
+  async (target) => {
     const state = await makeState({
       OPENCLAW_WORKSPACE_DIR: undefined,
       OPENCLAW_PROFILE: undefined,
     });
     await state.writeConfig({ agents: { ownership: "explicit", entries: { main: {} } } });
     const link = state.statePath("workspace-support");
-    await fs.symlink("workspace-support", link, "dir");
+    await fs.symlink(target, link, "dir");
     const runtime = quietRuntime();
     const uninstall = (dryRun = false) =>
       uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, dryRun });
 
     await expect(uninstall(true)).resolves.toBeUndefined();
-    await expect(fs.readlink(link)).resolves.toBe("workspace-support");
+    await expect(fs.readlink(link)).resolves.toBe(target);
     await expect(uninstall()).resolves.toBeUndefined();
     await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.readlink(link)).resolves.toBe("workspace-support");
+    await expect(fs.readlink(link)).resolves.toBe(target);
     expect(runtime.error).not.toHaveBeenCalled();
   },
 );

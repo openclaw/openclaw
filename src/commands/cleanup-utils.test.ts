@@ -450,6 +450,135 @@ describe("cleanup path removals", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "refuses an unproven owned path after an external redirect traverses back into state",
+    async () => {
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const external = path.join(tmpRoot, "external", "project");
+      const privatePath = path.join(stateDir, "private");
+      const intermediate = path.join(stateDir, "projects-current");
+      const workspace = path.join(stateDir, "workspace-support");
+      await fs.mkdir(external, { recursive: true });
+      await fs.mkdir(privatePath);
+      await fs.symlink(external, intermediate);
+      await fs.symlink("projects-current/../../state/private", workspace);
+      const lstat = fs.lstat;
+      vi.spyOn(fs, "lstat").mockImplementation((target, options) => {
+        if (String(target) === privatePath) {
+          return Promise.reject(
+            Object.assign(new Error("unreadable retained path"), { code: "EACCES" }),
+          );
+        }
+        return lstat(target, options);
+      });
+
+      await expect(remove({}, { preserveDefaultWorkspaces: true })).rejects.toThrow(
+        /Cannot verify preserved workspace path/,
+      );
+      await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+      await expect(fs.readlink(intermediate)).resolves.toBe(external);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retains an uninspectable external tail after a resolved raw parent traversal",
+    async () => {
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const external = path.join(tmpRoot, "external");
+      const nested = path.join(external, "nested");
+      const privatePath = path.join(external, "private");
+      await fs.mkdir(nested, { recursive: true });
+      await fs.mkdir(privatePath);
+      await fs.writeFile(path.join(privatePath, "MEMORY.md"), "External notes");
+      const pivot = path.join(stateDir, "pivot");
+      const workspace = path.join(stateDir, "workspace-support");
+      await fs.symlink(nested, pivot);
+      await fs.symlink("pivot/../private", workspace);
+      const lstat = fs.lstat;
+      vi.spyOn(fs, "lstat").mockImplementation((target, options) => {
+        if (String(target) === privatePath) {
+          return Promise.reject(
+            Object.assign(new Error("unreadable external tail"), { code: "EACCES" }),
+          );
+        }
+        return lstat(target, options);
+      });
+
+      await expect(remove({}, { preserveDefaultWorkspaces: true })).resolves.toBe(true);
+      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.readlink(workspace)).resolves.toBe("pivot/../private");
+      await expect(fs.readlink(pivot)).resolves.toBe(nested);
+      await expect(fs.readFile(path.join(privatePath, "MEMORY.md"), "utf8")).resolves.toBe(
+        "External notes",
+      );
+    },
+  );
+
+  it("stops selected cleanup when authority expires after legacy cleanup", async () => {
+    const { stateDir, configPath, remove } = await cleanupFixture();
+    const workspace = path.join(stateDir, "workspace-main");
+    const retained = path.join(workspace, "MEMORY.md");
+    const stateFile = path.join(stateDir, "retain-on-loss.txt");
+    await fs.mkdir(workspace);
+    await fs.writeFile(retained, "Workspace notes");
+    await fs.writeFile(stateFile, "State before authority loss");
+    let revoked = false;
+    const acquire = gatewayLocks.acquireGatewayLock;
+    vi.spyOn(gatewayLocks, "acquireGatewayLock").mockImplementation(async (options) => {
+      const held = await acquire(options);
+      if (!held) {
+        throw new Error("test cleanup ownership was not acquired");
+      }
+      return {
+        ...held,
+        assertCurrent() {
+          if (revoked) {
+            throw new Error("cleanup authority expired");
+          }
+          held.assertCurrent();
+        },
+      };
+    });
+    const legacy = await import("../agents/workspace-legacy-state.js");
+    const cleanup = legacy.removeLegacyWorkspaceStateForReset;
+    vi.spyOn(legacy, "removeLegacyWorkspaceStateForReset").mockImplementation(async (...args) => {
+      const result = await cleanup(...args);
+      revoked = true;
+      return { ...result, warnings: [...result.warnings, "injected metadata refusal"] };
+    });
+
+    await expect(
+      remove({}, { preservePaths: [workspace], preserveDefaultWorkspaces: true }),
+    ).rejects.toThrow(/authority expired/);
+    await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+    await expect(fs.readFile(stateFile, "utf8")).resolves.toBe("State before authority loss");
+    await expect(fs.readFile(retained, "utf8")).resolves.toBe("Workspace notes");
+  });
+
+  it.skipIf(process.platform === "win32").each(["inside", "outside"])(
+    "refuses removing a credentials link %s state needed to reach a workspace",
+    async (location) => {
+      const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
+      const target = path.join(tmpRoot, "projects");
+      const alias = path.join(location === "inside" ? stateDir : tmpRoot, "credentials-link");
+      const workspace = path.join(alias, "support");
+      await fs.mkdir(path.join(target, "support"), { recursive: true });
+      await fs.writeFile(path.join(target, "support", "MEMORY.md"), "Reachable notes");
+      await fs.symlink(target, alias);
+
+      await expect(
+        remove(
+          { oauthDir: alias, oauthInsideState: location === "inside" },
+          { preservePaths: [workspace], preserveDefaultWorkspaces: true },
+        ),
+      ).rejects.toThrow(/workspace needs that link/);
+      await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+      await expect(fs.readFile(path.join(workspace, "MEMORY.md"), "utf8")).resolves.toBe(
+        "Reachable notes",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "cleans a state directory reached through a symbolic-link alias",
     async () => {
       const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture(true);
@@ -771,7 +900,7 @@ describe("cleanup path removals", () => {
     },
   );
 
-  it("refuses full configured cleanup through a symlinked attestation directory", async (context) => {
+  it("reports redirected legacy metadata while completing safe state cleanup", async (context) => {
     const { tmpRoot, stateDir, configPath, remove } = await cleanupFixture();
     const target = path.join(tmpRoot, "external-workspace");
     const link = path.join(stateDir, "workspace-attestations");
@@ -794,8 +923,8 @@ describe("cleanup path removals", () => {
 
     await expect(
       remove({}, { preservePaths: [link], preserveDefaultWorkspaces: true }),
-    ).rejects.toThrow(/Retired workspace state cleanup incomplete/);
-    await expect(fs.readFile(configPath, "utf8")).resolves.toBe("{}");
+    ).resolves.toBe(false);
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readlink(link)).resolves.toBe(linkValue);
     await expect(fs.readFile(notes, "utf8")).resolves.toBe("External workspace notes");
   });

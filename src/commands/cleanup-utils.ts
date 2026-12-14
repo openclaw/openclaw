@@ -11,7 +11,6 @@ import {
   prepareLegacyWorkspaceStateReset,
   removeLegacyWorkspaceStateForReset,
 } from "../agents/workspace-legacy-state.js";
-import { resolveCanonicalWorkspacePathAsync } from "../agents/workspace-state-identity.js";
 import {
   deleteWorkspaceState,
   prepareWorkspaceStateDeletion,
@@ -26,7 +25,6 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import {
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
@@ -38,6 +36,7 @@ import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-pr
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
+import { collectCleanupPathDependencies } from "./cleanup-path-dependencies.js";
 import { removeAgentSessionStores } from "./cleanup-session-stores.js";
 
 type RemovalResult = {
@@ -250,7 +249,7 @@ async function removePathPreserving(
   target: string,
   preservePaths: readonly string[],
   runtime: RuntimeEnv,
-  opts?: RemovalOptions,
+  opts?: RemovalOptions & { preserveEntries?: readonly string[] },
 ): Promise<RemovalResult> {
   if (!target?.trim()) {
     return { ok: false };
@@ -265,8 +264,12 @@ async function removePathPreserving(
   if (preservePaths.some((preservePath) => isPathInside(preservePath, resolved))) {
     return { ok: true };
   }
-  const nestedPreservedPaths = preservePaths.filter((preservePath) =>
-    isPathInside(resolved, preservePath),
+  const preserveEntries = opts?.preserveEntries ?? [];
+  const keepEntry = preserveEntries.some(
+    (entry) => isPathInside(entry, resolved) && isPathInside(resolved, entry),
+  );
+  const nestedPreservedPaths = [...new Set([...preservePaths, ...preserveEntries])].filter(
+    (preservePath) => isPathInside(resolved, preservePath),
   );
   if (opts?.dryRun) {
     const suffix = nestedPreservedPaths.length
@@ -276,19 +279,23 @@ async function removePathPreserving(
     return { ok: true };
   }
   try {
-    if (nestedPreservedPaths.length > 0 && (await fs.lstat(resolved)).isDirectory()) {
+    if (
+      (keepEntry || nestedPreservedPaths.length > 0) &&
+      (await fs.lstat(resolved)).isDirectory()
+    ) {
       for (const entry of await fs.readdir(resolved)) {
         const result = await removePathPreserving(
           path.join(resolved, entry),
           preservePaths,
           runtime,
+          { preserveEntries },
         );
         if (!result.ok) {
           return result;
         }
       }
       runtime.log(`Removed contents of ${displayLabel}`);
-    } else {
+    } else if (!keepEntry) {
       const existed = await pathExists(resolved);
       await fs.rm(resolved, { recursive: true, force: true });
       runtime.log(existed ? `Removed ${displayLabel}` : `Not found: ${displayLabel}`);
@@ -404,13 +411,28 @@ async function resolveSelectedStateEntries(
   cleanup: CleanupResolvedPaths,
   stateDir: string,
   workspaceEntries: readonly string[],
+  dependencyEntries: readonly string[],
   lockPaths: readonly string[],
-): Promise<{ config?: string; credentials?: string; preservedCredentials: string[] }> {
+): Promise<{
+  config?: string;
+  credentials?: string;
+  preservedCredentials: string[];
+  preservedCredentialEntries: string[];
+}> {
   const config = await resolveLinkedCleanupPath(cleanup.configPath, lockPaths);
   if (config) {
     const stat = await fs.lstat(config);
     if (!stat.isFile() && !stat.isSymbolicLink()) {
       throw new Error("Cannot remove the selected config because it is not a file or symlink.");
+    }
+    if (
+      [...dependencyEntries, ...workspaceEntries].some(
+        (entry) => isPathInside(entry, config) && isPathInside(config, entry),
+      )
+    ) {
+      throw new Error(
+        "Cannot remove the selected config because a preserved workspace needs that path. Select a separate config file and retry.",
+      );
     }
   }
   const candidate = await resolveLinkedCleanupPath(
@@ -421,13 +443,28 @@ async function resolveSelectedStateEntries(
   const credentials =
     candidate &&
     (!isPathInside(stateDir, candidate) ||
-      workspaceEntries.some((entry) => isPathInside(entry, candidate)))
+      workspaceEntries.some((entry) => isPathInside(entry, candidate)) ||
+      dependencyEntries.some(
+        (entry) => isPathInside(entry, candidate) && isPathInside(candidate, entry),
+      ))
       ? candidate
       : undefined;
   if (credentials) {
     assertCleanupEntryOutsideLocks(credentials, cleanup.oauthDir, lockPaths);
     if (isUnsafeRemovalTarget(credentials)) {
-      throw new Error("Cannot remove credentials because the selected path is unsafe.");
+      throw new Error(
+        `Cannot remove credentials at ${shortenHomeInString(cleanup.oauthDir)} because the selected path is unsafe. Select the actual credentials directory and retry.`,
+      );
+    }
+    if (
+      dependencyEntries.some(
+        (entry) => isPathInside(entry, credentials) && isPathInside(credentials, entry),
+      ) &&
+      (await fs.lstat(credentials)).isSymbolicLink()
+    ) {
+      throw new Error(
+        "Cannot remove credentials because a preserved workspace needs that link. Select a separate credentials directory and retry.",
+      );
     }
   }
   if (
@@ -445,6 +482,9 @@ async function resolveSelectedStateEntries(
     credentials,
     preservedCredentials: credentials
       ? workspaceEntries.filter((entry) => isPathInside(credentials, entry))
+      : [],
+    preservedCredentialEntries: credentials
+      ? dependencyEntries.filter((entry) => isPathInside(credentials, entry))
       : [],
   };
 }
@@ -479,7 +519,7 @@ async function removeSelectedStateEntries(
       selected.credentials,
       selected.preservedCredentials,
       runtime,
-      { dryRun, label: cleanup.oauthDir },
+      { dryRun, label: cleanup.oauthDir, preserveEntries: selected.preservedCredentialEntries },
     );
     if (!result.ok) {
       throw new Error("Failed to remove the selected credentials directory.");
@@ -493,7 +533,7 @@ async function resolveStateCleanupWorkspaces(
   requestedStateDir: string,
   preserveDefaultWorkspaces: boolean,
   dryRun: boolean,
-): Promise<{ workspaceTargets: { path: string; stateDirOnly: boolean }[]; entries: string[] }> {
+) {
   const workspaceTargets = new Map<string, boolean>(
     targets.map((target) => [path.resolve(target), false]),
   );
@@ -514,8 +554,9 @@ async function resolveStateCleanupWorkspaces(
       // Preserve workspace links themselves without inspecting their targets.
       if (
         (!child.isDirectory() && !child.isSymbolicLink()) ||
-        !child.name.startsWith("workspace-") ||
-        !isValidAgentId(child.name.slice("workspace-".length))
+        (child.name !== "workspace" &&
+          (!child.name.startsWith("workspace-") ||
+            !isValidAgentId(child.name.slice("workspace-".length))))
       ) {
         continue;
       }
@@ -536,28 +577,64 @@ async function resolveStateCleanupWorkspaces(
   }
   const paths = [...workspaceTargets.keys()];
   const present = dryRun ? paths : await existingPaths(paths);
-  const entries = await Promise.all(
-    present.map(async (target) => {
-      const parent = await realpathViaExistingPrefix(path.dirname(target));
-      if (!parent) {
-        throw new Error(
-          `Cannot verify preserved path ${shortenHomeInString(target)}. Fix the path or its parent folder and retry.`,
-        );
-      }
-      return [
-        path.join(parent, path.basename(target)),
-        await resolveCanonicalWorkspacePathAsync(target),
-      ];
-    }),
-  );
+  const dependencies = await collectCleanupPathDependencies(present);
+  const subtrees = dependencies.inputs.flatMap((input) => {
+    const entry = input.entries.find((candidate) => candidate.requested === input.requested);
+    return [
+      ...(entry ? [entry.entry] : []),
+      ...(input.resolution.kind === "resolved" ? [input.resolution.path] : []),
+    ];
+  });
   return {
     // Discovered names own claims only in a real state namespace. Preserve
     // their entries even when that namespace is absent or redirected.
     workspaceTargets: [...workspaceTargets]
       .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
       .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
-    entries: [...new Set(entries.flat())],
+    subtrees: [...new Set(subtrees)],
+    entries: [
+      ...new Set(dependencies.entries.filter((entry) => entry.stat).map((entry) => entry.entry)),
+    ],
+    dependencies,
   };
+}
+
+function assertWorkspaceDependencies(
+  workspaces: Awaited<ReturnType<typeof resolveStateCleanupWorkspaces>>,
+  removalRoots: readonly string[],
+) {
+  const disjoint = (candidate: string) =>
+    removalRoots.every((root) => !isPathInside(root, candidate) && !isPathInside(candidate, root));
+  for (const input of workspaces.dependencies.inputs) {
+    const terminalLink = input.entries.some(
+      (entry) => entry.requested === input.requested && entry.stat?.isSymbolicLink(),
+    );
+    for (const unresolved of input.unresolved) {
+      const parent = unresolved.lastResolvedParent;
+      const hasParentTraversal = [unresolved.frontier.prefix, unresolved.rawSuffix].some((value) =>
+        value.split(path.sep === "\\" ? /[\\/]/ : "/").includes(".."),
+      );
+      if (
+        !hasParentTraversal &&
+        terminalLink &&
+        unresolved.via?.cycle &&
+        unresolved.frontier.reason === "link-loop"
+      ) {
+        continue;
+      }
+      if (
+        !hasParentTraversal &&
+        unresolved.frontier.reason !== "parent-after-missing" &&
+        disjoint(unresolved.frontier.prefix) &&
+        (!parent || removalRoots.every((root) => !isPathInside(root, parent)))
+      ) {
+        continue;
+      }
+      throw new Error(
+        `Cannot verify preserved workspace path ${shortenHomeInString(unresolved.requested)}. Restore access or repair its links, then retry.`,
+      );
+    }
+  }
 }
 
 export async function removeStateAndLinkedPaths(
@@ -577,11 +654,22 @@ export async function removeStateAndLinkedPaths(
       preserveDefaultWorkspaces,
       true,
     );
-    const preservePaths = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
-    const selected = await resolveSelectedStateEntries(cleanup, stateDir, workspaces.entries, []);
-    if (preserveDefaultWorkspaces) {
-      await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true);
-    }
+    const preservePaths = workspaces.subtrees.filter((entry) => isPathInside(stateDir, entry));
+    const preserveEntries = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
+    const selected = await resolveSelectedStateEntries(
+      cleanup,
+      stateDir,
+      workspaces.subtrees,
+      workspaces.entries,
+      [],
+    );
+    assertWorkspaceDependencies(workspaces, [
+      stateDir,
+      ...(selected.credentials ? [selected.credentials] : []),
+    ]);
+    const legacyFailures = preserveDefaultWorkspaces
+      ? await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true)
+      : [];
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
@@ -594,13 +682,13 @@ export async function removeStateAndLinkedPaths(
       }
     }
     const stateRemoval = await removePathPreserving(
-      preservePaths.length > 0 ? stateDir : cleanup.stateDir,
+      preservePaths.length > 0 || preserveEntries.length > 0 ? stateDir : cleanup.stateDir,
       preservePaths,
       runtime,
-      { dryRun: true, label: cleanup.stateDir },
+      { dryRun: true, label: cleanup.stateDir, preserveEntries },
     );
     await removeSelectedStateEntries(selected, cleanup, runtime, true, () => {});
-    return stateRemoval.ok;
+    return stateRemoval.ok && legacyFailures.length === 0;
   }
   if (isUnsafeRemovalTarget(requestedStateDir)) {
     runtime.error(`Refusing to remove unsafe path: ${shortenHomeInString(cleanup.stateDir)}`);
@@ -659,13 +747,19 @@ export async function removeStateAndLinkedPaths(
       preserveDefaultWorkspaces,
       false,
     );
-    const preservePaths = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
+    const preservePaths = workspaces.subtrees.filter((entry) => isPathInside(stateDir, entry));
+    const preserveEntries = workspaces.entries.filter((entry) => isPathInside(stateDir, entry));
     const selected = await resolveSelectedStateEntries(
       cleanup,
       stateDir,
+      workspaces.subtrees,
       workspaces.entries,
       lockPaths,
     );
+    assertWorkspaceDependencies(workspaces, [
+      stateDir,
+      ...(selected.credentials ? [selected.credentials] : []),
+    ]);
     const overlappingPreservePath = preservePaths.find((target) =>
       lockDirs.some((lockDir) => isPathInside(lockDir, target) || isPathInside(target, lockDir)),
     );
@@ -674,15 +768,17 @@ export async function removeStateAndLinkedPaths(
         `Cannot remove OpenClaw state while preserving ${shortenHomeInString(overlappingPreservePath)} because it overlaps the active state lock. Move the workspace outside the lock directory and retry.`,
       );
     }
+    let legacyFailures: string[] = [];
     if (preserveDefaultWorkspaces) {
       // The same discovered identities own preservation and legacy cleanup;
       // using only the vanished config roster would leave blocking claims.
-      await lock.run(() =>
+      legacyFailures = await lock.run(() =>
         removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, false, () =>
           admission.assertCurrent(),
         ),
       );
     }
+    admission.assertCurrent();
     if (opts?.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
@@ -705,7 +801,7 @@ export async function removeStateAndLinkedPaths(
       stateDir,
       [...preservePaths, ...lockPaths],
       runtime,
-      { label: cleanup.stateDir },
+      { label: cleanup.stateDir, preserveEntries },
     );
     if (!stateRemoval.ok) {
       throw new Error("Failed to remove non-preserved OpenClaw state while ownership was held.");
@@ -713,7 +809,8 @@ export async function removeStateAndLinkedPaths(
 
     removalAdmission.assertCurrent();
     await removeSelectedStateEntries(selected, cleanup, runtime, false, lock.assertCurrent);
-    if (preservePaths.length === 0) {
+    const preservesState = preservePaths.length > 0 || preserveEntries.length > 0;
+    if (!preservesState) {
       removalAdmission.assertCurrent();
       await removeStateDirectoryAlias(requestedStateDir, stateDir, lock.assertCurrent);
     }
@@ -727,12 +824,11 @@ export async function removeStateAndLinkedPaths(
       ),
     );
     const newStateOperationStarted =
-      remainingLockPaths.some(Boolean) ||
-      (preservePaths.length === 0 && (await pathExists(stateDir)));
+      remainingLockPaths.some(Boolean) || (!preservesState && (await pathExists(stateDir)));
     if (newStateOperationStarted) {
       throw stateCleanupInterrupted();
     }
-    return true;
+    return legacyFailures.length === 0;
   } finally {
     try {
       releaseRemovalAdmission();
@@ -844,8 +940,8 @@ async function removePreservedWorkspaceState(
   runtime: RuntimeEnv,
   dryRun: boolean,
   assertCurrent?: () => void,
-): Promise<void> {
-  const failures = await removeWorkspaceEntries(
+): Promise<string[]> {
+  return removeWorkspaceEntries(
     workspaceTargets.map(({ path: workspacePath }) => workspacePath),
     runtime,
     { dryRun, preserveWorkspace: true },
@@ -859,9 +955,6 @@ async function removePreservedWorkspaceState(
       assertCurrent,
     },
   );
-  if (failures.length > 0) {
-    throw new Error(`Retired workspace state cleanup incomplete: ${failures.join(", ")}`);
-  }
 }
 
 export async function removeAgentSessions(

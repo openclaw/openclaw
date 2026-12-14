@@ -16,7 +16,12 @@ async function createFixture() {
   const neighbor = path.join(path.dirname(config), "MEMORY.md");
   const main = path.join(state, "workspace-main");
   const support = path.join(state, "workspace-support");
-  const files = [neighbor, path.join(main, "AGENTS.md"), path.join(support, "MEMORY.md")];
+  const files = [
+    neighbor,
+    path.join(main, "AGENTS.md"),
+    path.join(support, "MEMORY.md"),
+    path.join(state, "workspace", "MEMORY.md"),
+  ];
   for (const file of files) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, `Retain ${path.basename(file)}`);
@@ -47,7 +52,7 @@ async function createFixture() {
     XDG_RUNTIME_DIR: path.join(home, "xdg-runtime"),
   };
   await fs.mkdir(env.XDG_RUNTIME_DIR!, { mode: 0o700 });
-  const run = (...extra: string[]) => {
+  const execute = (...extra: string[]) => {
     const result = runBuiltCli(
       home,
       ["uninstall", "--state", "--yes", "--non-interactive", ...extra],
@@ -55,10 +60,14 @@ async function createFixture() {
       { inheritEnvironment: false },
     );
     expect(result.error, result.stderr).toBeUndefined();
+    return result;
+  };
+  const run = (...extra: string[]) => {
+    const result = execute(...extra);
     expect(result.status, result.stderr).toBe(0);
     return result;
   };
-  return { home, state, config, neighbor, main, support, files, writeConfig, run };
+  return { home, state, config, neighbor, main, support, files, writeConfig, run, execute };
 }
 
 async function contents(files: string[]) {
@@ -238,5 +247,94 @@ it.skipIf(process.platform === "win32")(
     fixture.run("--workspace");
     await expectMissing(fixture.support);
     await expectMissing(mainFile);
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["intermediate", "raw-parent", "raw-link-parent"] as const)(
+  "built uninstall retains %s workspace dependencies without retaining unrelated state",
+  async (kind) => {
+    const fixture = await createFixture();
+    await fs.rm(fixture.support, { recursive: true });
+    await fixture.writeConfig(false);
+    const dependency = path.join(
+      fixture.state,
+      kind === "intermediate" ? "projects-current" : "pivot",
+    );
+    const external = path.join(fixture.home, "external");
+    const actual =
+      kind === "raw-parent"
+        ? path.join(fixture.state, "actual")
+        : path.join(external, kind === "intermediate" ? "support" : "actual");
+    await fs.mkdir(actual, { recursive: true });
+    const notes = path.join(actual, "MEMORY.md");
+    await fs.writeFile(notes, "Reachable workspace notes");
+    if (kind === "raw-parent") {
+      await fs.mkdir(dependency);
+      await fs.writeFile(path.join(dependency, "discard.txt"), "unrelated pivot contents");
+    } else {
+      const target = kind === "intermediate" ? external : path.join(external, "nested");
+      await fs.mkdir(target, { recursive: true });
+      await fs.symlink(target, dependency);
+    }
+    await fs.symlink(
+      kind === "intermediate" ? "projects-current/support" : "pivot/../actual",
+      fixture.support,
+    );
+    const discard = path.join(fixture.state, "discard.txt");
+    await fs.writeFile(discard, "unrelated state");
+
+    const preview = fixture.run("--dry-run");
+    expect(preview.stdout).toContain(path.basename(dependency));
+    await expect(fs.readFile(discard, "utf8")).resolves.toBe("unrelated state");
+    fixture.run();
+    await expectMissing(fixture.config);
+    await expectMissing(discard);
+    await expect(fs.readFile(path.join(fixture.support, "MEMORY.md"), "utf8")).resolves.toBe(
+      "Reachable workspace notes",
+    );
+    if (kind === "raw-parent") {
+      await expect(fs.readdir(dependency)).resolves.toEqual([]);
+    }
+    fixture.run();
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Reachable workspace notes");
+    fixture.run("--workspace");
+    await expectMissing(fixture.support);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "built uninstall reports historical metadata refusal after completing safe selected cleanup",
+  async () => {
+    const fixture = await createFixture();
+    const before = await contents(fixture.files);
+    const foreign = path.join(fixture.home, "foreign-attestations");
+    const historical = path.join(fixture.home, ".clawdbot", "workspace-attestations");
+    await fs.mkdir(foreign);
+    await fs.mkdir(path.dirname(historical), { recursive: true });
+    await fs.symlink(foreign, historical);
+    const claim = path.join(
+      foreign,
+      `${createHash("sha256").update(fixture.support).digest("hex")}.attested.doctor-importing`,
+    );
+    await fs.writeFile(claim, "Foreign historical claim");
+    const stateFile = path.join(fixture.state, "discard.txt");
+    const credentials = path.join(fixture.state, "credentials", "oauth.json");
+    await fs.mkdir(path.dirname(credentials));
+    await fs.writeFile(credentials, "Selected credentials");
+    await fs.writeFile(stateFile, "Selected state");
+
+    const preview = fixture.execute("--dry-run");
+    expect(preview.status).toBe(1);
+    await expect(fs.readFile(stateFile, "utf8")).resolves.toBe("Selected state");
+    const result = fixture.execute();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/legacy|retired/i);
+    await expectMissing(fixture.config);
+    await expectMissing(stateFile);
+    await expectMissing(credentials);
+    expect(await contents(fixture.files)).toEqual(before);
+    await expect(fs.readFile(claim, "utf8")).resolves.toBe("Foreign historical claim");
   },
 );
