@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,6 +6,11 @@ import {
   sha256,
   verifyDiscoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+  readRequestText,
+} from "../../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadGatewaySigner } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
@@ -45,6 +49,32 @@ async function invitedClaw() {
   return { claw, service, invite, log };
 }
 
+async function inviteIssuer(claw: LinkedClaw, status: () => number) {
+  const first = createDeferredCore<{ body: string; signature: string | null; path: string }>();
+  const requests: string[] = [];
+  const issuer = createServer((request, response) => {
+    void readRequestText(request)
+      .then((body) => {
+        requests.push(body);
+        first.resolve({
+          body,
+          signature: request.headers["openclaw-signature"]?.toString() ?? null,
+          path: request.url ?? "",
+        });
+        response.writeHead(status()).end();
+      })
+      .catch((error: unknown) => {
+        first.reject(error);
+        response.destroy();
+      });
+  });
+  const { service, log } = serviceFor(claw.authority, {
+    enabled: true,
+    issuerUrl: (await listenLoopback(issuer)) + "/api/auth",
+  });
+  return { service, log, issuer, requests, first };
+}
+
 describe("Gateway invites (spec section 6.3)", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -61,37 +91,8 @@ describe("Gateway invites (spec section 6.3)", () => {
 
   it("waits for durable issuer acknowledgment of saved and newly committed invitations", async () => {
     const { claw, invite: saved } = await invitedClaw();
-    const first = createDeferredCore<{ body: string; signature: string | null; path: string }>();
-    const requests: string[] = [];
     let responseStatus = 202;
-    const issuer = createServer((request, response) => {
-      void (async () => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          chunks.push(Buffer.from(chunk));
-        }
-        const body = Buffer.concat(chunks).toString("utf8");
-        requests.push(body);
-        first.resolve({
-          body,
-          signature: request.headers["openclaw-signature"]?.toString() ?? null,
-          path: request.url ?? "",
-        });
-        response.writeHead(responseStatus).end();
-      })().catch((error: unknown) => {
-        first.reject(error);
-        response.destroy();
-      });
-    });
-    await new Promise<void>((resolve) => {
-      issuer.listen(0, "127.0.0.1", resolve);
-    });
-    const address = issuer.address();
-    assert(address && typeof address !== "string");
-    const { service } = serviceFor(claw.authority, {
-      enabled: true,
-      issuerUrl: "http://127.0.0.1:" + address.port + "/api/auth",
-    });
+    const { service, issuer, requests, first } = await inviteIssuer(claw, () => responseStatus);
     try {
       await service.linkStatus();
       const backfill = await first.promise;
@@ -145,9 +146,44 @@ describe("Gateway invites (spec section 6.3)", () => {
       });
     } finally {
       await service.stop();
-      await new Promise<void>((resolve, reject) => {
-        issuer.close((error) => (error ? reject(error) : resolve()));
-      });
+      await closeHttpServer(issuer);
+    }
+  });
+
+  it.each(["open", "pending"])("withdraws an idle %s invitation at link expiry", async (status) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "bob@example.com", expiresIn: 2 });
+    let responseStatus = 204;
+    const { service, log, issuer, requests } = await inviteIssuer(claw, () => responseStatus);
+    try {
+      expect(
+        await service.registerInvite("local_operator", {
+          cap: invite.cap,
+          proofKey: invite.proofKey,
+        }),
+      ).toMatchObject({ ok: true });
+      const saved = requests.length;
+      expect(Object.keys(JSON.parse(requests.at(-1)!).recipients)).toEqual([
+        invite.inviteId + "." + invite.cap.body.secret_hash,
+      ]);
+      if (status === "pending") {
+        expect((await redeem(claw, invite)).result).toMatchObject({ ok: true, status });
+        responseStatus = 503;
+      }
+      await vi.advanceTimersByTimeAsync(invite.cap.body.expires_at * 1000 - Date.now());
+      await vi.waitFor(() => expect(JSON.parse(requests.at(-1)!).recipients).toEqual({}));
+      if (status === "pending") {
+        await vi.waitFor(() => expect(log.warn).toHaveBeenCalled());
+        responseStatus = 204;
+        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.waitFor(() => expect(requests).toHaveLength(saved + 2));
+        expect(JSON.parse(requests.at(-1)!).recipients).toEqual({});
+        expect((await service.linkStatus()).invites?.[0]?.status).toBe("pending");
+      }
+    } finally {
+      await service.stop();
+      await closeHttpServer(issuer);
     }
   });
 

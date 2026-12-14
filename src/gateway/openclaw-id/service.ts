@@ -122,10 +122,14 @@ export function createOpenClawIdService(params: {
     notifyListeners(peopleListeners, undefined);
     ownerAttention.observe();
   };
+  const authorityPeopleChanged = () => {
+    peopleChanged();
+    void inviteRecipients.sync();
+  };
   const peopleExpiry = createPeopleExpiry({
     next: () => authority?.nextPeopleExpiry(),
     enabled,
-    changed: peopleChanged,
+    changed: authorityPeopleChanged,
   });
   let queue: Promise<void> = Promise.resolve();
   const ownerExpiry = createOwnerExpiryTimer({
@@ -171,9 +175,8 @@ export function createOpenClawIdService(params: {
     const firstObserver = !stopAuthorityChanges;
     if (firstObserver) {
       stopAuthorityChanges = current.onPeopleChanged(() => {
-        peopleChanged();
+        authorityPeopleChanged();
         peopleExpiry.arm();
-        void inviteRecipients.sync();
       });
     }
     const observing = stopAuthorityChanges;

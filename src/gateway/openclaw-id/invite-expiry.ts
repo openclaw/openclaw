@@ -48,15 +48,15 @@ function nextInviteExpiry(
   const deadlines = [
     ...Object.values(state?.invites ?? {}),
     ...Object.values(state?.node_invites ?? {}),
-  ].flatMap((invite) => {
-    const deadline =
-      invite.status === "pending" && invite.pending
-        ? invite.pending.requested_at + PENDING_REDEMPTION_TTL_SECONDS
-        : invite.status === "open"
-          ? invite.cap.expires_at
-          : undefined;
-    return deadline !== undefined && deadline > now ? [deadline] : [];
-  });
+  ]
+    .flatMap(({ status, pending, cap }) => {
+      if (status === "pending" && pending) {
+        const decideBy = pending.requested_at + PENDING_REDEMPTION_TTL_SECONDS;
+        return "audience" in cap ? [cap.expires_at, decideBy] : [decideBy];
+      }
+      return status === "open" ? [cap.expires_at] : [];
+    })
+    .filter((deadline) => deadline > now);
   return deadlines.length > 0 ? Math.min(...deadlines) : undefined;
 }
 
