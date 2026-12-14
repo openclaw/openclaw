@@ -8,7 +8,8 @@ import {
   resolveNpmInstallSpecsForUpdateChannel,
 } from "./install-channel-specs.js";
 
-vi.mock("../infra/install-source-utils.js", () => ({
+vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
   loadNpmPackageVersions: vi.fn(),
   resolveNpmSpecMetadata: vi.fn(),
 }));
