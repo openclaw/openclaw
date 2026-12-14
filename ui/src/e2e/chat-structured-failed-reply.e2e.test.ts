@@ -46,7 +46,11 @@ suite.define(() => {
     ["temporarySignIn", 1280],
     ["card", 1280],
     ["card", 320],
-  ] as const)("shows the %s failure after partial output at %ipx", async (kind, width) => {
+    ["cardRefresh", 1280],
+    ["cardRefresh", 320],
+  ] as const)("shows the %s failure after partial output at %ipx", async (scenario, width) => {
+    const holdAuthRefresh = scenario === "cardRefresh";
+    const kind = holdAuthRefresh ? "card" : scenario;
     await suite.withPage(
       { locale: "en-US", colorScheme: "dark", viewport: { width, height: 900 } },
       async ({ page }) => {
@@ -205,14 +209,31 @@ suite.define(() => {
         }
         if (!before && kind === "card") {
           const action = row.getByRole("button", { name: "Open Models", exact: true });
+          const writer = { agentId: "writer" };
+          if (holdAuthRefresh) {
+            await gateway.waitForRequest("models.authStatus", { match: writer });
+            const after = (await gateway.getRequests("models.authStatus", writer)).length;
+            await gateway.deferNext("models.authStatus", writer);
+            await gateway.emitGatewayEvent("chat.metadata.changed", {
+              ...writer,
+              authChanged: true,
+            });
+            await gateway.waitForRequest("models.authStatus", { match: writer, after });
+          }
           await action.focus();
           await action.press(width === 1280 ? "Enter" : "Space");
+          if (holdAuthRefresh) {
+            await gateway.resolveDeferred("models.authStatus", undefined, { match: writer });
+          }
           await page.getByText("Accounts for Writer", { exact: false }).first().waitFor();
           const provider = page.locator('[id="providers.openai"]');
-          await provider.and(page.locator("[data-settings-arrival]")).waitFor();
-          expect(await provider.evaluate((element) => element === document.activeElement)).toBe(
-            true,
-          );
+          await provider.waitFor();
+          const focused = provider.and(page.locator("[data-settings-arrival]"));
+          if (holdAuthRefresh && proofDir) {
+            await focused.waitFor({ timeout: 1500 }).catch(() => {});
+          } else {
+            await focused.waitFor();
+          }
           const reads = await gateway.getRequests("models.authStatus");
           expect(reads.at(-1)?.params).toMatchObject({ agentId: "writer" });
           if (proofDir) {
@@ -225,10 +246,20 @@ suite.define(() => {
               },
             );
             await writeFile(
-              path.join(proofDir, (stage ?? "after") + "-destination-" + width + ".png"),
+              path.join(
+                proofDir,
+                (stage ?? "after") +
+                  (holdAuthRefresh ? "-refresh" : "") +
+                  "-destination-" +
+                  width +
+                  ".png",
+              ),
               frame.png,
             );
           }
+          expect(await provider.evaluate((element) => element === document.activeElement)).toBe(
+            true,
+          );
           for (const method of [
             "models.authLogin",
             "models.authSetApiKey",

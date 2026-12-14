@@ -257,7 +257,8 @@ suite.define(() => {
         );
         expect(await stored.textContent()).not.toContain("openclaw configure");
         expect(await page.locator("[data-run-failure]").count()).toBe(1);
-        const models = stored.getByRole("link", { name: "Open Models", exact: true });
+        const models = stored.getByRole("button", { name: "Open Models", exact: true });
+        expect(await stored.locator("a[href]").count()).toBe(0);
         expect(writes).toEqual(["chat.send"]);
         await models.click();
         await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));

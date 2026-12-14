@@ -106,7 +106,8 @@ suite.define(() => {
         }
         const card = page.locator("[data-run-failure]");
         await card.waitFor();
-        const openModels = card.getByRole("link", { name: "Open Models", exact: true });
+        const openModels = card.getByRole("button", { name: "Open Models", exact: true });
+        expect(await card.locator("a[href]").count()).toBe(0);
         if (canRead) {
           await openModels.waitFor({ timeout: 3_000 });
         }

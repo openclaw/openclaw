@@ -33,9 +33,9 @@ export function readModelProviderSettingsAction(
         capability.provider === providerRow.provider &&
         capability.loginOptions?.some((option) => option.kind !== "secret"),
     );
-  // ProviderRow owns this anchor; the verified row is sufficient without loading the Settings catalog.
+  const awaitingProvider = authStatus == null && /^[a-z0-9_-]+$/u.test(cardId);
   const settingId: ControlUiSettingId = `providers.${cardId}`;
-  const hash = canFocusSignIn ? "#" + encodeURIComponent(settingId) : undefined;
+  const hash = canFocusSignIn || awaitingProvider ? "#" + encodeURIComponent(settingId) : undefined;
   // The existing query opens a verified configured provider, not its credential editor.
   const search =
     !hash && providerRow && providerRow.status !== "missing"

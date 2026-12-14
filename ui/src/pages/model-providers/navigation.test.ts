@@ -54,6 +54,21 @@ it("navigates from cold read-only chat to the existing credential row without st
   expect(resolveAction()).toBeUndefined();
 });
 
+it("leaves a provider target for Models to resolve while Chat refreshes its snapshot", () => {
+  const { context, request, settingsAgentSelection } = createHarness("main");
+  readModelProviderSettingsAction(context, "writer", "fixture", null)?.();
+  expect(settingsAgentSelection.set).toHaveBeenCalledExactlyOnceWith("writer");
+  expect(context.navigate).toHaveBeenCalledExactlyOnceWith("model-providers", {
+    hash: "#providers.fixture",
+  });
+  readModelProviderSettingsAction(context, "writer", "fixture", {
+    ts: 1,
+    providers: [],
+  })?.();
+  expect(context.navigate).toHaveBeenLastCalledWith("model-providers", undefined);
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("focuses a verified configured provider without launching its connection wizard", () => {
   const { context, request, settingsAgentSelection } = createHarness("main");
   const action = readModelProviderSettingsAction(context, "writer", "fixture", {
