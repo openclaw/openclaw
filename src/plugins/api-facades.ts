@@ -24,6 +24,7 @@ const identitySensitiveRegistrations = new Set([
   "registerRepositoryIntegration",
   "registerHttpRoute",
   "registerImageGenerationProvider",
+  "registerLiveVisualProvider",
   "registerMediaUnderstandingProvider",
   "registerMigrationProvider",
   "registerMusicGenerationProvider",

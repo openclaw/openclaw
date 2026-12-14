@@ -43,6 +43,7 @@ export const pluginApiDefaultHandlers = {
   registerRealtimeVoiceProvider: () => {},
   registerMediaUnderstandingProvider: () => {},
   registerTranscriptSourceProvider: () => {},
+  registerLiveVisualProvider: () => {},
   registerImageGenerationProvider: () => {},
   registerVideoGenerationProvider: () => {},
   registerMusicGenerationProvider: () => {},

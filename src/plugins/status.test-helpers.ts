@@ -27,6 +27,7 @@ export function createPluginRecord(
     realtimeVoiceProviderIds: [],
     mediaUnderstandingProviderIds: [],
     transcriptSourceProviderIds: [],
+    liveVisualProviderIds: [],
     imageGenerationProviderIds: [],
     videoGenerationProviderIds: [],
     musicGenerationProviderIds: [],

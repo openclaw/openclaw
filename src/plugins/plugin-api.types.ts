@@ -61,6 +61,7 @@ import type {
   PluginToolMetadataRegistration,
   PluginTrustedToolPolicyRegistration,
 } from "./host-hooks.js";
+import type { LiveVisualProvider } from "./live-visual-provider.types.js";
 import type { PluginLogger } from "./logger-types.js";
 import type {
   MigrationProviderPlugin,
@@ -294,6 +295,7 @@ export type OpenClawPluginApi = {
   ) => void;
   registerMediaUnderstandingProvider: (provider: MediaUnderstandingProviderPlugin) => void;
   registerTranscriptSourceProvider: (provider: TranscriptSourceProvider) => void;
+  registerLiveVisualProvider: (provider: LiveVisualProvider) => void;
   registerImageGenerationProvider: (provider: ImageGenerationProviderPlugin) => void;
   registerVideoGenerationProvider: (provider: VideoGenerationProviderPlugin) => void;
   registerMusicGenerationProvider: (provider: MusicGenerationProviderPlugin) => void;
