@@ -300,6 +300,9 @@
     --manifest /tmp/openclaw-release-<YYYY.M.PATCH>.json \
     --write-ledger
   ```
+  If the manifest audit used historical event recovery, pass the same
+  `--historical-issue-event <issue>:<pr>:<event-id>` selectors again on this
+  final `--write-ledger` invocation. Recovery is scoped to each invocation.
 - the command fails when any `#NNN` reference in release history or the
   rendered release section cannot resolve, when reverted work is presented
   as shipped, when a source PR is absent from the contribution record, when
@@ -330,6 +333,9 @@
     --release-tag v<YYYY.M.PATCH> \
     --check-github
   ```
+  If the manifest audit used historical event recovery, pass the same
+  `--historical-issue-event <issue>:<pr>:<event-id>` selectors separately on
+  this post-publication `--check-github` invocation.
 - verify each beta page with its exact beta version, captured base and target;
   verify stable and extended-stable with their own source section and range.
   Extended-stable verification also requires

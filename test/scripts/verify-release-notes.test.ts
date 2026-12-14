@@ -941,7 +941,7 @@ process.exitCode = errors.length ? 1 : 0;
     "ambiguous-close",
     "wrong-origin",
     "rest-error",
-  ])("audits GitHub event recovery through the release verifier: %s", (mode) => {
+  ] as const)("audits GitHub event recovery through the release verifier: %s", (mode) => {
     const { cwd, base } = seedRepository("release-issue-event-", "main");
     const message = "fix: preserve delivery (#123)\n\nCloses #122.";
     writeFileSync(join(cwd, "product.txt"), "original fix\n");
