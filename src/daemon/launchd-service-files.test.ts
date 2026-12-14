@@ -131,6 +131,16 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);
+  it("limits each plist conversion to the remaining service budget", async () => {
+    const remaining = vi.fn().mockReturnValueOnce(100).mockReturnValue(35);
+    await decodeLaunchdPlistMetadata(Buffer.from(buildPlist()), 5000, remaining);
+    const timeouts = vi.mocked(exec.runExec).mock.calls.map((call) => {
+      const options = call[2];
+      return typeof options === "object" ? options.timeoutMs : options;
+    });
+    expect(timeouts).toEqual([100, 35]);
+  });
+
   it.each([undefined, "/runtime/bun", "/runtime/node", null])(
     "observes Program=%s without rewriting saved argv",
     async (Program) => {

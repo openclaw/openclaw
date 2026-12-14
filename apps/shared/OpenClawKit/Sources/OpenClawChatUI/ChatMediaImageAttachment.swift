@@ -36,7 +36,7 @@ enum ChatMediaImageDecoder {
         return self.decode(source, maxPixelSize: maxPixelSize).map(self.platformImage)
     }
 
-    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
+    static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
