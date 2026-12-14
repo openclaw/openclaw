@@ -743,6 +743,32 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           message: "Check remaining work.",
         });
         expect(uncertain.details).toMatchObject({ post: "confirmed", session: "unknown" });
+        const calls = sessionsSend.mock.calls.length;
+        const acknowledged = {
+          channel,
+          messageId: "",
+          target: { kind: "room", id: "reviewroom", acknowledgedWithoutId: true },
+        } as const;
+        for (const receipt of [
+          { ...acknowledged, target: { kind: "room", id: "reviewroom" } },
+          { ...acknowledged, roomId: "wrongroom" },
+          { ...acknowledged, target: { ...acknowledged.target, id: "wrongroom" } },
+          { ...acknowledged, messageId: "unknown" },
+          { ...acknowledged, outcome: "not_sent" },
+        ]) {
+          post.mockResolvedValueOnce(receipt);
+          const refused = await tool.execute("no-proof", { ...args, run: true });
+          expect(refused.details).toMatchObject({ session: "not_started" });
+        }
+        expect(sessionsSend).toHaveBeenCalledTimes(calls);
+        post.mockResolvedValueOnce(acknowledged);
+        const created = await tool.execute("created-without-id", { ...args, run: true });
+        expect(created.details).toMatchObject({ post: "confirmed", session: "accepted" });
+        expect(sessionsSend).toHaveBeenCalledTimes(calls + 1);
+        expect(sessionsSend.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+          "created-without-id:run",
+          expect.objectContaining({ message: args.message, sessionKey }),
+        ]);
       },
     );
   });

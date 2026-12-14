@@ -212,6 +212,38 @@ it("keeps a blocked network preflight distinct from a dispatched Talk request", 
   );
 });
 
+it.each([
+  { code: 201, status: "ok", statuscode: 201, data: null, exact: true, accepted: true },
+  { code: 201, status: "ok", statuscode: 201, data: null, exact: false, accepted: false },
+  { code: 200, status: "ok", statuscode: 200, data: null, exact: true, accepted: false },
+  { code: 201, status: "failure", statuscode: 201, data: null, exact: true, accepted: false },
+  { code: 201, status: "ok", statuscode: 403, data: null, exact: true, accepted: false },
+  { code: 201, status: "ok", statuscode: 201, data: undefined, exact: true, accepted: false },
+  { code: 201, status: "ok", statuscode: 201, data: {}, exact: true, accepted: false },
+])("accepts only a direct ID-less OCS creation for an exact post: %j", async (scenario) => {
+  const { code, status, statuscode, data, exact, accepted } = scenario;
+  await withServer(
+    (request, response) => {
+      request.resume();
+      response.writeHead(code, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ocs: { meta: { status, statuscode }, data } }));
+    },
+    async (baseUrl) => {
+      const result = await send("message", baseUrl, exact);
+      if (accepted) {
+        expect(result).toMatchObject({
+          target: { kind: "room", id: "abc123", acknowledgedWithoutId: true },
+          messageId: "",
+          receipt: { parts: [], platformMessageIds: [] },
+        });
+      } else {
+        expect(result).not.toHaveProperty("target");
+        expect(result).toMatchObject({ messageId: "unknown" });
+      }
+    },
+  );
+});
+
 it.each([301, 302, 303, 307, 308])(
   "does not forward an exact-room post on HTTP %i",
   async (status) => {

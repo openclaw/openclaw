@@ -187,12 +187,13 @@ export async function sendMessageNextcloudTalk(
 
     let messageId = "unknown";
     let acceptedInRoom = false;
+    let acknowledgedWithoutId = false;
     let timestamp: number | undefined;
     try {
       const data = await readProviderJsonResponse<{
         ocs?: {
-          meta?: { status?: string };
-          data?: {
+          meta?: { status?: string; statuscode?: number };
+          data?: null | {
             token?: string;
             roomToken?: string;
             conversationId?: string;
@@ -202,12 +203,24 @@ export async function sendMessageNextcloudTalk(
         };
       }>(response, "Nextcloud Talk send");
       const posted = data.ocs?.data;
-      if (typeof posted?.id === "string" || typeof posted?.id === "number") {
+      const meta = data.ocs?.meta;
+      const directRoom = confirmedEndpoint && /^[a-zA-Z0-9_-]+$/u.test(roomToken);
+      if (
+        opts.requireExactTarget &&
+        directRoom &&
+        response.status === 201 &&
+        meta?.status === "ok" &&
+        meta.statuscode === 201 &&
+        posted === null
+      ) {
+        messageId = "";
+        acknowledgedWithoutId = true;
+      } else if (typeof posted?.id === "string" || typeof posted?.id === "number") {
         messageId = String(posted.id);
         acceptedInRoom =
-          confirmedEndpoint &&
-          /^[a-zA-Z0-9_-]+$/u.test(roomToken) &&
-          (data.ocs?.meta?.status === undefined || data.ocs.meta.status === "ok") &&
+          directRoom &&
+          (meta?.status === undefined || meta.status === "ok") &&
+          (meta?.statuscode === undefined || meta.statuscode === response.status) &&
           [posted.token, posted.roomToken, posted.conversationId].every(
             (value) => value === undefined || value === roomToken,
           );
@@ -227,6 +240,9 @@ export async function sendMessageNextcloudTalk(
     return {
       messageId,
       roomToken,
+      ...(acknowledgedWithoutId
+        ? { target: { kind: "room", id: roomToken, acknowledgedWithoutId: true } }
+        : {}),
       receipt: createMessageReceiptFromOutboundResults({
         results:
           receiptMessageId && receiptMessageId !== "unknown"

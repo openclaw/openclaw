@@ -1024,14 +1024,20 @@ function* createMessageToolSteps(
               (fact?.partialDelivery ||
                 result.sendResult?.sentBeforeError ||
                 (!outcome.ok && outcome.sentBeforeError));
+            const message = result.deliveredText;
+            const sent = result.sendResult?.result;
             const confirmed =
               !result.dryRun &&
-              id &&
-              id.toLowerCase() !== "unknown" &&
-              fact?.status === "settled" &&
               !partial &&
-              outcome.ok;
-            const message = result.deliveredText;
+              outcome.ok &&
+              ((id && id.toLowerCase() !== "unknown" && fact?.status === "settled") ||
+                (!id &&
+                  message &&
+                  result.handledBy === "core" &&
+                  result.sendResult?.deliveryStatus === "sent" &&
+                  sent?.messageId === "" &&
+                  "target" in sent &&
+                  sent.target?.acknowledgedWithoutId === true));
             if (
               message &&
               confirmed &&

@@ -88,7 +88,14 @@ export async function deliverOutboundPayloadsCore(
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
-    if (resolveReceiptSourceId(delivery) !== undefined) {
+    if (
+      resolveReceiptSourceId(delivery) !== undefined ||
+      (params.validateSingleTextPost &&
+        delivery.outcome !== "not_sent" &&
+        delivery.messageId === "" &&
+        delivery.target?.acknowledgedWithoutId === true &&
+        delivery.target.id.trim())
+    ) {
       return true;
     }
     payloadEvidence.suppressionReason =

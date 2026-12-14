@@ -47,6 +47,7 @@ export type MessageReceiptSourceResult = {
   target?: {
     kind: "chat" | "channel" | "room" | "conversation";
     id: string;
+    acknowledgedWithoutId?: true;
   };
   chatId?: string;
   channelId?: string;

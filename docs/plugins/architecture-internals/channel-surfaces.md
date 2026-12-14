@@ -80,7 +80,11 @@ A plugin can also return `singleLiteralText: true` from `describeMessageTool`
 for an account that posts the core planner's single plain-text unit verbatim,
 without splitting or rewriting it inside the transport. For these posts the
 text adapter receives `requireExactTarget: true`. Do not follow redirects or
-forward the request to another recipient. Omit the opt-in if the adapter cannot
+forward the request to another recipient. If the service explicitly confirms
+creation at that exact destination but issues no message ID, the adapter can
+return an empty message ID, no platform IDs, and `target.acknowledgedWithoutId: true`
+on the reported target. A missing response, ambiguous success or placeholder ID
+is not confirmation. Omit the opt-in if the adapter cannot
 guarantee both the final body and target. This is not permission to start a
 session. Only `send` with `run=true` requires it; ordinary sends keep their
 existing rendering and queue behavior.

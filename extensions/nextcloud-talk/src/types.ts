@@ -1,4 +1,7 @@
-import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
+import type {
+  MessageReceipt,
+  MessageReceiptSourceResult,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { z } from "zod";
 import type { OpenClawConfig } from "../runtime-api.js";
 import type {
@@ -35,6 +38,7 @@ export type CoreConfig = {
 
 export type NextcloudTalkSendResult = {
   messageId: string;
+  target?: MessageReceiptSourceResult["target"];
   roomToken: string;
   receipt: MessageReceipt;
   timestamp?: number;
