@@ -101,14 +101,20 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 ## Default model and catalog
 
-The default model is `requesty/claude-sonnet-5-5`.
+The default model is `requesty/requesty-free`, a free, text-only managed policy, so a new
+Requesty account can send its first message before adding credit. Switch to a paid model
+when you need image input or a stronger model:
+
+```bash
+openclaw models set requesty/claude-sonnet-5-5
+```
 
 Once a key is configured, OpenClaw queries `GET https://router.requesty.ai/v1/models/managed`
 with that key and publishes the managed policies your key can route to, with Requesty's live
 prices, context window, output limit, vision, and reasoning flags. Managed policies are
-addressed by bare name (`claude-sonnet-5-5`, `gpt-6-luna`, `gemini-3.8-flash`), and
-Requesty picks the hosting provider. When discovery is unavailable, the static catalog
-keeps those three defaults addressable.
+addressed by bare name (`requesty-free`, `claude-sonnet-5-5`, `gpt-6-luna`,
+`gemini-3.8-flash`), and Requesty picks the hosting provider. When discovery is
+unavailable, the static catalog keeps those four defaults addressable.
 
 Run `/models requesty` or `openclaw models list --provider requesty` to see the list for your
 key.
@@ -120,7 +126,7 @@ key.
   env: { vars: { REQUESTY_API_KEY: "<your-requesty-api-key>" } }, // pragma: allowlist secret
   agents: {
     defaults: {
-      model: { primary: "requesty/claude-sonnet-5-5" },
+      model: { primary: "requesty/requesty-free" },
     },
   },
 }

@@ -138,7 +138,7 @@ it("signs in on an ephemeral loopback port and saves a key for the only group", 
         },
       },
     ],
-    defaultModel: "requesty/claude-sonnet-5-5",
+    defaultModel: "requesty/requesty-free",
   });
   expect(release).toHaveBeenCalledTimes(3);
 });
@@ -212,7 +212,7 @@ it("keeps waiting after a refused consent and finishes once access is allowed", 
     await returnToLoopback(url, `error=access_denied&state=${url.searchParams.get("state")}`);
     await returnToLoopback(url);
   });
-  await expect(login(ctx)).resolves.toMatchObject({ defaultModel: "requesty/claude-sonnet-5-5" });
+  await expect(login(ctx)).resolves.toMatchObject({ defaultModel: "requesty/requesty-free" });
   expect(progress.update).toHaveBeenCalledWith(expect.any(String), "consent_denied");
 });
 
