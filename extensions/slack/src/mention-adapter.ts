@@ -2,7 +2,6 @@ import type { ChannelMentionAdapter } from "openclaw/plugin-sdk/channel-contract
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeSlackStableEntry } from "./monitor/ingress-identity.js";
 
-/** The retained ID/name form is for model input; these ranges only describe display. */
 function readSlackDisplayMentions(text: string) {
   return Array.from(text.matchAll(/<@([UW][A-Z0-9]+)>(?: \(([^\r\n)]{1,256})\))?/gu)).flatMap(
     (match) => {

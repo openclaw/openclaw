@@ -58,7 +58,6 @@ it("marks an active-pane rejection without allocating or consuming the capture",
 
 it("counts in-flight reads against the send's frame budget", () => {
   const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
-  // 12 bytes over the envelope slack leaves a 9-byte decoded budget; the capture decodes to 5.
   const state = {
     chatAttachments: [],
     hello: {

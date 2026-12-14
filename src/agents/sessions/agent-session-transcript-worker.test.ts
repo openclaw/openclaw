@@ -148,7 +148,6 @@ it("commits streamed and custom messages off the host thread and adopts the comm
       expect(guard.getPendingIds()).toEqual(["read-1"]);
       await assertWorkerCommit(makeTextToolResult("read-1", "read", payload, false, 2));
       expect(guard.getPendingIds()).toEqual([]);
-      // The wire needs canonical JSON and one parsed message, plus a small control envelope.
       expect(commandBytes).toHaveLength(2);
       expect(Math.max(...commandBytes)).toBeLessThan(2 * Buffer.byteLength(payload) + 4096);
 
@@ -412,7 +411,6 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
         event.type === "message_start" &&
         getSteeringMessageIdentity(event.message) === "steer-1"
       ) {
-        // Let the real receipt rewrite finish before the next user append reads its watermark.
         await attempts[0]?.outcome;
       }
     });

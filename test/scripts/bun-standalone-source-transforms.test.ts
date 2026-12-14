@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import vm from "node:vm";
+import { buildSync } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneSourceParser } from "../../scripts/lib/bun-standalone-source-parser.mjs";
 import {
@@ -9,6 +10,7 @@ import {
   createStandaloneSourceTransforms,
 } from "../../scripts/lib/bun-standalone-source-transforms.mjs";
 import { createFsSafeWindowsHelperAssetPlugin } from "../../scripts/lib/fs-safe-windows-helper-asset.mts";
+import { createManagedHandoffBuildConfigs } from "../../scripts/lib/managed-handoff-build-config.mts";
 import { createPluginInventoryModuleRefsPlugin } from "../../scripts/lib/plugin-inventory-module-refs.mts";
 import { createPublicSessionCardAssetsPlugin } from "../../scripts/lib/public-session-card-assets.mts";
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
@@ -84,6 +86,89 @@ function shadow(process: { env: { NODE_ENV: string } }): boolean {
       (await adapter.transform({ filename: "unrelated.ts", contents: unrelated, config: {} }))
         .contents,
     ).toBe(unrelated);
+  });
+
+  // esbuild and Bun share this rule: imports after an exit load, imports in a dead branch do not.
+  const dynamicImports = (contents: string) =>
+    Object.values(
+      buildSync({
+        stdin: { contents, loader: "ts" },
+        bundle: true,
+        external: ["*"],
+        format: "esm",
+        metafile: true,
+        write: false,
+      }).metafile.inputs,
+    ).flatMap((input) =>
+      input.imports.filter(({ kind }) => kind === "dynamic-import").map((entry) => entry.path),
+    );
+
+  it("drops imports the sealed recovery build never loads", async () => {
+    const { sourceRoot, runtimeRoot } = fixture();
+    const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });
+    const filename = path.resolve("src/infra/update-run-mutation.async.ts");
+    const source = fs.readFileSync(filename, "utf8");
+    const serviceInspection = "../cli/daemon-cli/service-start-maintenance.js";
+    expect(dynamicImports(source)).toContain(serviceInspection);
+    for (const config of createManagedHandoffBuildConfigs()) {
+      const { contents } = await adapter.transform({ filename, contents: source, config });
+      expect(dynamicImports(contents)).not.toContain(serviceInspection);
+    }
+  });
+
+  it.each([
+    ["true", []],
+    ["false", ["./lazy.js"]],
+  ])("keeps control flow after an exit guarded by a %s constant", async (value, imports) => {
+    const { sourceRoot, runtimeRoot, write } = fixture();
+    const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });
+    write("lazy.ts", "export const lazy = 2;");
+    const source = `declare const SEALED: boolean;
+export async function choose(): Promise<number> {
+  if (typeof SEALED === "boolean" && SEALED) {
+    return 1;
+  }
+  const { lazy } = await import("./lazy.js");
+  return lazy;
+}
+export function hoisted(): number {
+  if (SEALED) {
+    return late();
+  }
+  function late(): number { return 3; }
+  return late();
+}
+export function typed(): number {
+  const value: Late = 4;
+  if (SEALED) {
+    return value;
+  }
+  type Late = number;
+  return value;
+}
+export function unbraced(): number {
+  if (SEALED) return 5
+  return 5
+}
+`;
+    const { contents } = await adapter.transform({
+      filename: path.join(sourceRoot, "main.ts"),
+      contents: source,
+      config: { define: { SEALED: value } },
+    });
+    expect(dynamicImports(contents)).toEqual(imports);
+    expect(typeCheckSources({ [write("main.ts", contents)]: contents })).toEqual([]);
+    const { choose, hoisted, typed, unbraced } = vm.runInNewContext(
+      stripTypeScriptTypes(contents.replaceAll("export ", "").replace("import(", "load(")) +
+        "\n({ choose, hoisted, typed, unbraced });",
+      { load: async () => ({ lazy: 2 }) },
+    );
+    expect([await choose(), hoisted(), typed(), unbraced()]).toEqual([
+      value === "true" ? 1 : 2,
+      3,
+      4,
+      5,
+    ]);
   });
 
   it("replaces config values only at unshadowed value references, retaining TypeScript and strings", async () => {

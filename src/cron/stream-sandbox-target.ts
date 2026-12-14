@@ -4,7 +4,6 @@ import {
   type QueuedOperatorRecoverySource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 
-/** Creator-owned logical target; physical process custody belongs to the sandbox registry. */
 export type CronStreamSandboxTarget = {
   version: 1;
   backendId: "docker";
@@ -37,7 +36,6 @@ const TARGET_FIELDS = new Set([
   "workspaceSource",
   "configLabel",
   "operatorSource",
-  // Legacy targets retain their location, but profile attribution cannot authorize recovery.
   "operator",
 ]);
 
@@ -45,7 +43,6 @@ function isTargetString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && !value.includes("\0");
 }
 
-/** Invalid or incomplete authority is never normalized into an unrestricted target. */
 export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxTarget | undefined {
   if (
     !isRecord(value) ||

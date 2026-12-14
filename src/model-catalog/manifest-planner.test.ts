@@ -218,7 +218,6 @@ describe("manifest model catalog planner", () => {
     );
   });
 
-  // OpenRouter's org slug must resolve to the direct provider.
   it("normalizes Moonshot aliases and scopes requested merge keys through refreshes", () => {
     const model = { id: "kimi-k2.6" };
     const alias = {

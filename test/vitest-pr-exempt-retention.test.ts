@@ -36,7 +36,6 @@ function createPrExemptCensus() {
   const configs = [
     ...new Set([...extensions.map((group) => group.config), uiConfig, browserConfig, e2eConfig]),
   ];
-  // Use an independent Node config graph, without the parent Vitest file filter.
   const discovered: Record<string, Array<{ name: string; files: string[] }>> = JSON.parse(
     execFileSync(
       process.execPath,

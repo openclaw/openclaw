@@ -16,11 +16,6 @@ import { listWhatsAppAccountIds, resolveDefaultWhatsAppAccountId } from "./accou
 import { isWhatsAppBaileysAuthFileName } from "./creds-files.js";
 import { normalizeCompatibilityConfig as normalizeAckReactionConfig } from "./doctor.js";
 
-// WhatsApp's nested streaming schema is delivery-only ({chunkMode, block});
-// it has no preview mode, so only the delivery flat aliases are legal legacy
-// input. WhatsApp resolution layers accounts.default shared config between the
-// channel root and named accounts, so the shared migration materializes that
-// inheritance when it creates a named-account streaming object.
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "whatsapp",
   streaming: { defaultMode: "partial", deliveryOnly: true },
@@ -30,7 +25,6 @@ const streamingAliasMigration = defineChannelAliasMigration({
 const hasAckReaction = (value: unknown): boolean =>
   Boolean(asObjectRecord(asObjectRecord(value)?.ackReaction));
 
-// The old generic seeder moved only these shared WhatsApp policy fields.
 const legacyDefaultPolicyKeys = new Set(["dmPolicy", "allowFrom", "groupPolicy", "groupAllowFrom"]);
 
 function hasPossibleLeftoverDefault(cfg: OpenClawConfig): boolean {
@@ -62,8 +56,6 @@ function hasPossibleLeftoverDefault(cfg: OpenClawConfig): boolean {
     return false;
   }
   const oauthDir = resolveOAuthDir();
-  // Credentials may use the implicit directory, including a legacy root or
-  // backup. Unreadable state is not evidence that an account is unlinked.
   for (const dir of [oauthDir, path.join(oauthDir, "whatsapp", "default")]) {
     try {
       if (fs.readdirSync(dir).some(isWhatsAppBaileysAuthFileName)) {

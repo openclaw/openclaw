@@ -23,7 +23,6 @@ export function createProviderAuthConfigPatch(base: OpenClawConfig, next: OpenCl
   );
 }
 
-/** Replay completed provider setup against current authored settings, without replaying login. */
 export async function writeProviderAuthConfig(params: {
   config: OpenClawConfig;
   configSnapshot: ConfigFileSnapshot;
@@ -33,7 +32,6 @@ export async function writeProviderAuthConfig(params: {
   beforeCommit?: () => void;
   writeOptions?: ConfigWriteOptions;
 }): Promise<OpenClawConfig> {
-  // This is an RFC delta, not a whole auth result: never seed it with source rows.
   const configPatch = normalizeProviderAuthRows(params.configPatch);
   const loginConfig = applyProviderAuthConfigPatchWithNormalization(params.config, {});
   const sourceConfig = applyProviderAuthConfigPatchWithNormalization(

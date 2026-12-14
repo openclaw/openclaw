@@ -86,7 +86,6 @@ it("coalesces diagnostic heartbeats after sleep", async () => {
   expect(heartbeats()).toHaveLength(2);
 });
 
-// Mirrors the private per-field budget in diagnostic-content.ts.
 const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
 
 it("bounds captured content and preserves ingesting-agent attribution on dispatch", () => {
@@ -261,7 +260,6 @@ it("keeps pressure sampling silent while reconciling diagnostic options", async 
   await clock.advanceBy(30_000);
   expect(latest.emitMemorySample).toHaveBeenCalledTimes(2);
   expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("heartbeat delayed"));
-  // Explicit heartbeat config is also authoritative; recovery config is a separate lookup.
   startGatewayDiagnosticHeartbeat(scheduler, { diagnostics: { enabled: false } }, latest);
   await clock.advanceBy(30_000);
   expect(critical).toHaveBeenCalledTimes(7);

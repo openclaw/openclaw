@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Website hints load with the widget; its shared kind label stays eager.
 const enBoardWebsite = {
   board: {
     widget: {

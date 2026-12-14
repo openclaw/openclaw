@@ -52,8 +52,6 @@ type ProviderRequest = {
 type CronEvent = { action: string; jobId: string; status?: string };
 type RunsOutcome = { id?: string; ok?: boolean; payload?: unknown; threw?: string };
 
-// Seams observe or pause the production read; scheduling, admission, the
-// scheduler's caller scope, and tool execution stay real. Only model HTTP is synthetic.
 const seams = vi.hoisted(() => ({
   cronNow: vi.fn(Date.now),
   hold: undefined as { held: () => void; release: Promise<void> } | undefined,
@@ -61,7 +59,6 @@ const seams = vi.hoisted(() => ({
   readAuthority: undefined as AgentRunDelegatedAuthority | undefined,
   onRunsOutcome: undefined as ((outcome: RunsOutcome) => void) | undefined,
 }));
-// Advance job due dates without freezing the Gateway's startup timers.
 vi.mock("../../../../src/cron/service/state.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../../src/cron/service/state.js")>();
   return {
@@ -70,7 +67,6 @@ vi.mock("../../../../src/cron/service/state.js", async (importOriginal) => {
       actual.createCronServiceState({ ...deps, nowMs: seams.cronNow }),
   };
 });
-// Pause after history hydration, before the handler's disclosure-time recheck.
 vi.mock("../../../../src/cron/store/read-only.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../../src/cron/store/read-only.js")>();
   return {
@@ -89,7 +85,6 @@ vi.mock("../../../../src/cron/store/read-only.js", async (importOriginal) => {
     },
   };
 });
-// Record what the production cron.runs handler actually disclosed.
 vi.mock("../../../../src/gateway/server-methods/cron-runs.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../../src/gateway/server-methods/cron-runs.js")>();
@@ -165,7 +160,6 @@ function writeToolCall(
   ]);
 }
 
-/** A scheduled run's prompt (`[cron:<id> <name>] <message>`), never a tool result. */
 function isScheduledRun(body: ProviderRequest): boolean {
   return body.input.some(
     (item) =>
@@ -241,7 +235,6 @@ it(
       action: "add",
       job: {
         name,
-        // Default target: the creating chat runs it and receives its notices.
         schedule: { kind: "at", at: new Date(seams.cronNow() + delayMs).toISOString() },
         payload: { kind: "agentTurn", message: marker },
         delivery: { mode: "none" },
@@ -295,8 +288,6 @@ it(
                 reply("Read boundary proof");
                 return;
               }
-              // The scheduled run itself fails, as in production, so the scheduler
-              // asks the owning conversation to handle the failed one-shot.
               if (isScheduledRun(body)) {
                 response.writeHead(400, { "content-type": "application/json" });
                 response.end(
@@ -321,7 +312,6 @@ it(
                 return;
               }
               switch (step++) {
-                // A scoped, non-admin requester creates two conversation-owned automations.
                 case 0:
                   call("automations", "add_owned", {
                     ...proofJob("Owned proof", "RUN-MARKER-A", 60_000),
@@ -339,7 +329,6 @@ it(
                   jobs.closing = JSON.parse(outputs.get("add_closing")!) as CronJob;
                   reply("Scheduled.");
                   break;
-                // The same requester creates an automation in another conversation.
                 case 3:
                   call(
                     "automations",
@@ -351,7 +340,6 @@ it(
                   jobs.foreign = JSON.parse(outputs.get("add_foreign")!) as CronJob;
                   reply("Scheduled.");
                   break;
-                // The scheduler's real repair turn for the failed owned automation.
                 case 5:
                   expect(JSON.stringify(body.input)).toContain(
                     `A one-time automation (id ${owned()})`,
@@ -359,7 +347,6 @@ it(
                   call("automations", "get_owned", { action: "get", jobId: owned() });
                   break;
                 case 6:
-                  // Fail fast on the owner gate instead of waiting on later reads.
                   expect(outputs.get("get_owned")).not.toContain(
                     "needs the Gateway owner's authority",
                   );
@@ -407,7 +394,6 @@ it(
                   throw new Error(
                     "Removed automation made another provider request from its retired notice",
                   );
-                // The second notice stops after its history read has been admitted.
                 case 18: {
                   expect(JSON.stringify(body.input)).toContain(
                     `A one-time automation (id ${jobs.closing!.id})`,
@@ -416,8 +402,6 @@ it(
                   call("automations", "runs_closed", { action: "runs", jobId: jobs.closing!.id });
                   break;
                 }
-                // The stopped repair turn may come back as a late request or as the
-                // interrupted-run resume; neither may carry the held read's result.
                 case 19:
                   lateNoticeRequest = body.input.find(
                     (item) =>
@@ -479,8 +463,6 @@ it(
         const runtime = getRuntimeConfigSnapshot();
         assert(runtime);
         withFastReplyConfig(runtime);
-        // Administrator notices intentionally retain owner authority. Exercise the
-        // read-only contract with a real non-admin source, not an admin fixture.
         const scopedClient = await connectGatewayClient({
           url: "ws://127.0.0.1:" + live.port,
           token,
@@ -513,23 +495,18 @@ it(
           return await observe(finishedFor(job.id));
         };
         expect(await runDue(jobs.owned)).toMatchObject({ status: "error" });
-        // The operator removes the automation while the notice turn's awaited history read is in flight.
         await observe(removalHeld.promise);
         const removed = createDeferred<RunsOutcome>();
         seams.onRunsOutcome = (outcome) => removed.resolve(outcome);
         await live.client.request("cron.remove", { id: jobs.owned.id });
         releaseHold();
         const removedOutcome = await observe(removed.promise);
-        // Removal cancels the original notice without changing its admitted grant.
-        // Wait for that notice to settle before allowing the next provider request.
         await observe(noticeReceipt(jobs.owned).settled);
         expect(step).toBe(17);
         expect(outputs.has("runs_removed")).toBe(false);
-        // Only the next notice may consume the next scripted continuation.
         step = 18;
 
         expect(await runDue(jobs.closing)).toMatchObject({ status: "error" });
-        // The notice run closes while its awaited history read is in flight.
         await observe(closingNoticeHeld.promise);
         const closed = createDeferred<RunsOutcome>();
         seams.onRunsOutcome = (outcome) => closed.resolve(outcome);
@@ -549,7 +526,6 @@ it(
             runIds: expect.arrayContaining([authority.operationalRunInstance.runId]),
           },
         );
-        // Stop can acknowledge early; release the admitted read only after this notice retires.
         await observe(retired.promise);
         await observe(noticeReceipt(jobs.closing).settled);
         releaseHold();
@@ -560,7 +536,6 @@ it(
           token,
           scopes: ["operator.write"],
         });
-        // Admission refuses scheduler provenance asserted by a non-admin client.
         await expect(
           nonOwner.request("agent", {
             message: "Automation history check.",
@@ -571,7 +546,6 @@ it(
           }),
         ).rejects.toThrow("system provenance fields require admin scope");
 
-        // Owned reads disclose the owned automation and its failed run.
         expect(JSON.parse(outputs.get("get_owned")!)).toMatchObject({
           id: jobs.owned.id,
           name: "Owned proof",
@@ -583,7 +557,6 @@ it(
         expect(ownedRuns.entries).toEqual([
           expect.objectContaining({ jobId: jobs.owned.id, status: "error" }),
         ]);
-        // Another chat's automation is indistinguishable from a missing one.
         for (const id of ["get_foreign", "runs_foreign"]) {
           expect(outputs.get(id)).toContain(`not found: ${jobs.foreign.id}`);
           expect(outputs.get(id)).not.toContain("Foreign proof");
@@ -597,12 +570,10 @@ it(
         expect(inventory.jobs.map((job) => job.id).toSorted()).toEqual(
           [jobs.owned.id, jobs.closing.id].toSorted(),
         );
-        // Every write and every other owner-only tool keeps the owner gate.
         for (const id of ["update", "remove", "add", "run", "status"]) {
           expect(outputs.get(id)).toContain("I did not run other automations actions.");
         }
         expect(outputs.get("gateway")).toContain("I did not run gateway.");
-        // The admitted read survives removal, but the deleted job's history stays undisclosed.
         expect(removedOutcome).toMatchObject({
           id: jobs.owned.id,
           ok: false,
@@ -611,7 +582,6 @@ it(
             details: { code: "CRON_JOB_NOT_FOUND", jobId: jobs.owned.id },
           },
         });
-        // Ending the run doesn't revoke an admitted read or let the stopped notice consume it.
         expect(closedOutcome).toMatchObject({
           id: jobs.closing.id,
           ok: true,

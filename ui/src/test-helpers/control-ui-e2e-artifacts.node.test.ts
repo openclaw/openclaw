@@ -12,7 +12,6 @@ const tempDirs: string[] = [];
 const artifactNames = ["state.png", "proof.webm", "report.json"];
 const readArtifacts = (directory: string) =>
   artifactNames.map((name) => readFileSync(path.join(directory, name), "utf8"));
-// Vite rewrites asset-style new URL expressions under the ordinary UI test runner.
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
 const moduleUrl = pathToFileURL(path.join(sourceDir, "control-ui-e2e-artifacts.ts")).href;
 
@@ -76,7 +75,6 @@ it.each([
   vi.stubEnv("OPENCLAW_UI_E2E_ARTIFACT_DIR", rawRoot);
   vi.stubEnv("OPENCLAW_CAPTURE_UI_PROOF", "0");
   const directory = createControlUiE2eArtifactDir("allocator-regression", parent);
-  // Track only the exclusive child, never the repository evidence parent.
   if (!parent && !configured) {
     tempDirs.push(directory);
   }

@@ -87,7 +87,6 @@ function report(source: Drift["source"], targetResolution: Drift["targetResoluti
   });
 }
 
-// Detection, correction cohorts, and registry compatibility belong to plugin-version-drift.test.ts.
 it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (source) => {
   expect(report(source, { ...target, status: "resolved", version: gatewayVersion })).toEqual([
     expect.objectContaining({

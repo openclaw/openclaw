@@ -15,7 +15,6 @@ registerEnglishCatalog(registerModelFavoritesEnglish);
 type FavoriteSnapshot = { keys: readonly string[]; raw: unknown; ready: boolean; error?: string };
 const empty: FavoriteSnapshot = { keys: [], raw: null, ready: false };
 
-/** Favorites live in users.prefs; the picker presents its scoped read and write outcome. */
 export function createChatModelFavoritesScope(sessionKey: () => string) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
@@ -80,8 +79,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
         if (raw !== null && (!Array.isArray(raw) || !raw.every((key) => typeof key === "string"))) {
           return { ...empty, error: unavailable };
         }
-        // Older preferences included the runtime. Preserve raw for compare-and-set;
-        // reading only projects membership and never migrates storage on its own.
         const keys = [
           ...new Set(
             (raw ?? []).map((entry: string) => {
@@ -90,9 +87,7 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
                 if (Array.isArray(parsed) && typeof parsed[0] === "string") {
                   return parsed[0];
                 }
-              } catch {
-                // Plain model refs are already the canonical identity.
-              }
+              } catch {}
               return entry;
             }),
           ),
@@ -166,7 +161,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
       }
       const payload = asOptionalRecord(event.payload);
       const target = scope();
-      // Delivery is already scoped to the authenticated profile and its aliases.
       if (target && Array.isArray(payload?.keys) && payload.keys.includes(target.key)) {
         invalidateUserPreferences(target.client);
         void refresh(snapshot);
@@ -196,7 +190,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
         if (from < 0 || to < 0 || from === to) {
           return keys;
         }
-        // Move in the full preference so refs absent from the catalog are retained.
         const index = to - Number(from < to) + Number(side === "after");
         if (index === from) {
           return keys;
@@ -217,7 +210,6 @@ export function createChatModelFavorites(owner: ReturnType<typeof createChatMode
   };
 }
 
-/** Presentation order and the remembered tab are fixed until dismissal; membership and save outcomes stay live. */
 export function createChatModelFavoritesOpening(
   favorites: ReturnType<typeof createChatModelFavorites>,
   readScope: ReturnType<typeof createChatModelFavoritesScope>["scope"],

@@ -27,7 +27,6 @@ export function sandboxPostureFindings(
         : entries.filter((entry) => scopedSandboxAgentMatches(entry, agentId, entries));
     const sandboxPolicy = target.policy;
     const requirementBase = target.requirementBase;
-    // Keep mode before backend: finding order is part of the policy attestation.
     const targetFindings: HealthFinding[] = (
       [
         {
@@ -87,7 +86,6 @@ export function sandboxPostureFindings(
         ),
     );
 
-    // Rule order is part of the policy attestation.
     const rules = [
       {
         path: ["containers", "denyHostNetwork"],

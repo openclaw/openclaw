@@ -35,7 +35,6 @@ const workerUrl = new NodeURL("../../../../public/pdf-preview-worker.js", import
 const workerProgram = fs.readFileSync(workerUrl, "utf8");
 
 function stubObjectUrls() {
-  // jsdom has no Worker. Keep its URL API separate: reverting to app-created PDF URLs must fail.
   const createObjectURL = vi.fn(() => `blob:${location.origin}/pdf-preview`);
   const revokeObjectURL = vi.fn();
   class TestWorker extends EventTarget {
@@ -193,7 +192,6 @@ it.each(["oversized", "read failure", "grant failure"] as const)(
     expect(panel.querySelector("iframe")).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(failure === "read failure" ? 1 : 0);
     expect(download).toHaveBeenCalledTimes(failure === "oversized" ? 0 : 1);
-    // Explicit download reauthorizes instead of reusing the failed/expired preview grant.
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const button = panel.querySelector<HTMLButtonElement>("[role=alert] button");
     expect(button).not.toBeNull();

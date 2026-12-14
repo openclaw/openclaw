@@ -1,8 +1,3 @@
-/**
- * Provider API-key rotation wrapper.
- * Runs provider calls across configured keys on rate-limit failures and keeps
- * same-key transient retries separate from key rotation.
- */
 import { toErrorObject as toLintErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { sleepWithAbort } from "../infra/backoff.js";
@@ -19,8 +14,8 @@ import { collectProviderApiKeys, isApiKeyRateLimitError } from "./live-auth-keys
 type ApiKeyRetryParams = {
   apiKey: string;
   error: unknown;
-  attempt: number; // One-based execution count for the current key.
-  apiKeyIndex: number; // Zero-based position of the current key.
+  attempt: number;
+  apiKeyIndex: number;
 };
 
 type ExecuteWithApiKeyRotationOptions<T> = {
@@ -32,7 +27,6 @@ type ExecuteWithApiKeyRotationOptions<T> = {
   transientRetry?: TransientProviderRetryConfig;
 };
 
-/** Collect primary and live-discovered provider keys in stable de-duped order. */
 export function collectProviderApiKeysForExecution(params: {
   provider: string;
   primaryApiKey?: string;
@@ -68,8 +62,6 @@ export async function executeWithApiKeyRotation<T>(
         const rotateKey = params.shouldRetry?.(retry) ?? isApiKeyRateLimitError(message);
 
         if (rotateKey) {
-          // A rotation signal consumes the current key and moves to the next key
-          // without running same-key transient retry logic.
           if (apiKeyIndex + 1 >= keys.length) {
             break;
           }
@@ -93,8 +85,6 @@ export async function executeWithApiKeyRotation<T>(
         }
 
         const delayMs = resolveTransientProviderDelayMs(transientRetry, attempt);
-        // Same-key transient retries are bounded by provider policy and keep the
-        // current key stable so auth rotation only handles key-specific failures.
         const sleep = transientRetry.sleep ?? sleepWithAbort;
         await sleep(delayMs, transientRetry.signal);
       }

@@ -179,7 +179,6 @@ describe("createBrowserGatewaySocket", () => {
         expect(
           ["open", "message", "close", "error"].flatMap((type) => getEventListeners(socket, type)),
         ).toEqual([]);
-        // A terminal callback may synchronously ask to close the abandoned adapter again.
         socketAdapter.close(4000, "again");
       });
 

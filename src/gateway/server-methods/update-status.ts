@@ -172,9 +172,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
                 stages.map(({ name, durationMs }) => [name, durationMs]),
               ),
             });
-          } catch {
-            // Diagnostics must not replace the response or the original error.
-          }
+          } catch {}
         }
       }
     }
@@ -213,7 +211,6 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateUpdateRunsGetParams, "update.runs.get", respond)) {
       return;
     }
-    // The report is redacted here, where the egress redactor knows the host's private paths.
     const respondRun = (run: PublicUpdateRunRecord | null) =>
       respond(true, {
         run,
@@ -231,8 +228,6 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       respondRun(await manager.status(params.runId));
       return;
     }
-    // Lazy handler preparation can outlast an in-process restart. Reacquire
-    // root ownership before reconciliation if the new runtime reopened admission.
     const admission = tryBeginGatewayRootWorkAdmission("ws:update.runs.get");
     if (!admission) {
       if (
@@ -245,8 +240,6 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      // Only committed drain is one-way: a reversible signal could roll back
-      // while this unrooted read awaits the database worker.
       const run = await getUpdateRunAsync(params.runId);
       respondRun(run ? toPublicUpdateRun(run) : null);
       return;

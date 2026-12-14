@@ -1,4 +1,3 @@
-// Verifies the TUI run lifecycle maps onto Program Status Protocol (OSC 7501) states.
 import { describe, expect, it } from "vitest";
 import { createTuiProgramStatusReporter, type TuiRunOutcome } from "./tui-activity-status.js";
 

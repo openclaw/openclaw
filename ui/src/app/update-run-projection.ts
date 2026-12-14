@@ -27,11 +27,9 @@ import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.
 registerUpdateActionsEnglish();
 
 export function updateRunStepOwner(step: string): string {
-  // Diagnostic suffixes identify ledger receipts, not additional installation work.
   return step.replace(/^(?:diagnostic|warning):(.+?)(?::\d+)?$/u, "$1");
 }
 
-/** Whole seconds read better than "1.23s" for update steps: "48s", "2m 10s". */
 export function formatUpdateRunDuration(ms: number): string {
   return ms < 1000
     ? "<1s"
@@ -44,7 +42,6 @@ function isServingUpdateTarget(
 ) {
   const { reason, before, after, target, verification } = run;
   const rollback = verification.rollbackOutcome?.status;
-  // Rollback can rewrite `after` with the restored package, even at the same version.
   if (
     (reason !== "post-update-failed" &&
       reason !== "version-mismatch" &&
@@ -79,14 +76,11 @@ export function projectUpdateRun(
   serving?: UpdateRunServingIdentity,
 ) {
   const terminal = run.status !== "running";
-  // Delivery and machine lint receipts stay in saved diagnostics, not user-facing output.
   const visibleSteps = run.steps.filter(
     ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
   );
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
-  // The release launcher commits the trial on the new Gateway's ready, which also ends the
-  // restart: that check is its verification, so it has no separate verifying phase.
   const releaseRun = isReleaseUpdateRun(run);
   const historical = connected ? projectUpdateRunHistory(run, serving) : null;
   const targetNote =
@@ -135,7 +129,6 @@ export function projectUpdateRun(
       } else if (phase === run.phase) {
         status = "in_progress";
       } else if (terminal || index < currentIndex) {
-        // A phase absent from the durable timeline was not performed, even on success.
         status = "skipped";
       }
     }
@@ -148,13 +141,11 @@ export function projectUpdateRun(
       },
     ];
   });
-  // Supplemental receipts share the ledger but do not represent installation steps.
   const steps = visibleSteps.filter(
     (step) =>
       !step.step.startsWith("diagnostic:") &&
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );
-  // An active operation owns the panel even before it has emitted diagnostic text.
   const detailStep =
     steps.findLast((step) => step.status === "in_progress") ??
     visibleSteps.findLast((step) => step.status === "in_progress" && step.detail) ??
@@ -244,6 +235,8 @@ export function projectUpdateRun(
       detail: stepDetails.get(updateRunStepOwner(step)),
     })),
     detailStep: detailStep?.step,
+    detailRunning:
+      detailStep?.status === "in_progress" ? { startedAtMs: detailStep.startedAtMs } : undefined,
     details,
     historicalVerificationLabel: historical ? t("updates.run.recordedVerification") : undefined,
     oracles: managedByOcm ? [] : oracles.filter((oracle) => !terminal || oracle.observed),

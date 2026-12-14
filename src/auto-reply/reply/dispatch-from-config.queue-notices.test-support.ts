@@ -287,7 +287,6 @@ export function registerQueuedFollowupNoticeCases(): void {
         phase === "still queued" || stuck ? [] : [["queue-cap-old"]],
       );
       expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
-      // Later eviction must not erase the initial acceptance or emit the never-queued fallback.
       expect(result.deferredToActiveRun).toBe("followup");
       expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     } finally {

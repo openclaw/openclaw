@@ -38,7 +38,6 @@ export async function androidReleaseSourceEvidence(command: Command, repo: strin
   return { clean: false, diffSha256: hash.digest("hex") };
 }
 
-/** Inspect the actual installed APKs, independently of Gradle's source configuration. */
 export async function inspectAndroidReleaseApks(options: {
   command: Command;
   tool: (name: string) => string;
@@ -160,7 +159,6 @@ export function requireAndroidReleaseTransportEvidence(
   }
 }
 
-/** Utility requests may quote chat markers. Count only primary-model real user turns. */
 export function androidReleaseProviderEvidence(log: string) {
   const received = log
     .trim()

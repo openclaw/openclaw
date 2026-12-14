@@ -28,7 +28,6 @@ type SessionFileStatStatus = SessionsFilesStatResult["files"][number]["status"];
 type SessionFileStatReference = SessionsFilesStatParams["files"][number];
 type LoadedSessionFileRoot = Parameters<Parameters<typeof withSessionFileRoot>[2]>[0];
 
-/** Mirrors prepareSessionFileWorkspace: only a carried-over prior workspace makes a message's root differ. */
 function mayResolveHistoricalWorkspace(entry: LoadedSessionFileRoot["entry"]) {
   return Boolean(
     entry?.sessionId &&
@@ -37,10 +36,6 @@ function mayResolveHistoricalWorkspace(entry: LoadedSessionFileRoot["entry"]) {
   );
 }
 
-/**
- * Answers whether `sessions.files.get` would open each reference, using the same session root,
- * sandbox mapping, and host-read authority, but stopping at a metadata stat.
- */
 export async function handleSessionFilesStat(
   options: GatewayRequestHandlerOptions & { params: SessionsFilesStatParams },
 ): Promise<void> {
@@ -63,7 +58,6 @@ export async function handleSessionFilesStat(
   });
   const statuses = params.files.map((): SessionFileStatStatus => "unknown");
 
-  /** Stats one workspace's references; returns message-scoped references it must not answer. */
   const statWorkspace = (messageEntryId: string | undefined, indices: number[]) =>
     withSessionFileRoot(
       {
@@ -99,8 +93,6 @@ export async function handleSessionFilesStat(
         let repository: Awaited<ReturnType<typeof loadSessionFiles>>["repository"];
         try {
           assertCurrent();
-          // Touched files change candidate resolution when the session cwd is not the root, or
-          // when re-resolving a workspace path would reinterpret "@", "~" or "file:" syntax.
           const syntaxSensitive = (path: string) => /[@~]|file:/u.test(path);
           const touchedFiles =
             Boolean(
@@ -119,7 +111,6 @@ export async function handleSessionFilesStat(
           repository = loaded.repository;
           assertCurrent();
           const statPath = async (path: string): Promise<SessionFileStatStatus> => {
-            // Repository and remote workspace files live elsewhere; only a full read can answer.
             if (repository || (source.root && getAgentWorkspaceAccess(source.root))) {
               return "unknown";
             }
@@ -168,12 +159,9 @@ export async function handleSessionFilesStat(
             }
             statuses[index] = status;
           }
-          // Mirrors the Control UI's bare-name reader fallback: one complete, unique match opens.
           const bareMisses = [...answered]
             .filter(([path, status]) => status === "missing" && /^[^\\/]+$/u.test(path))
             .map(([path]) => path);
-          // The reader searches the current workspace even for a historical message, so a
-          // historical miss cannot be answered from either root alone.
           if (source.fileWorkspace?.historical) {
             for (const index of indices) {
               if (statuses[index] === "missing" && bareMisses.includes(params.files[index]!.path)) {
@@ -181,8 +169,6 @@ export async function handleSessionFilesStat(
               }
             }
           } else if (loaded.root && bareMisses.length > 0) {
-            // The same Files searches the reader runs, over one walk; a complete search with
-            // exactly one same-name file is the match the reader would open.
             const searches = bareMisses.flatMap((name) => {
               const search = normalizeOptionalString(name);
               return search ? [{ name, search }] : [];
@@ -207,12 +193,10 @@ export async function handleSessionFilesStat(
             const opened = new Set<string>();
             const undecided = new Set<string>();
             for (const [name, match] of found) {
-              // Without the touched files, such a match could resolve differently than the reader.
               if (!touchedFiles && syntaxSensitive(match)) {
                 undecided.add(name);
                 continue;
               }
-              // The reader then opens the match by its full path, under the same admission.
               const { file } = await getSessionWorkspaceFile({
                 ...loaded,
                 path: resolvePath(loaded.root, match),
@@ -255,7 +239,6 @@ export async function handleSessionFilesStat(
       return;
     }
     for (const [messageEntryId, indices] of deferred) {
-      // A message that left the conversation is refused like a read; its links stay "unknown".
       await statWorkspace(messageEntryId, indices).catch((error: unknown) => {
         if (!(error instanceof SessionMutationAuthorizationChangedError)) {
           throw error;

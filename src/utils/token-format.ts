@@ -1,6 +1,5 @@
 import { formatCompactTokenCount } from "@openclaw/normalization-core";
 
-/** Formats a token count for compact human-facing status text. */
 export function formatTokenCount(value?: number): string {
   if (value === undefined || !Number.isFinite(value)) {
     return "0";

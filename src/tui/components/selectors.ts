@@ -9,10 +9,6 @@ export function createSearchableSelectList(items: SearchableSelectItem[], maxVis
   return new SearchableSelectList(items, maxVisible, searchableSelectListTheme);
 }
 
-/**
- * Lists the current model and recommended models first; other models of a
- * provider that recommends any wait behind an "All models" row.
- */
 export function modelSelectItems(
   models: readonly TuiModelChoice[],
   currentRef?: string,

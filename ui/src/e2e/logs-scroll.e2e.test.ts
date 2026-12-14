@@ -131,7 +131,6 @@ suite.define(() => {
           })
           .toBe(true);
         expect(await page.locator(".log-row").count()).toBeLessThan(100);
-        // Scrolling back to the end resumes following.
         await expect.poll(() => autoFollow.isChecked()).toBe(true);
         expect(errors).toEqual([]);
       } finally {
