@@ -115,7 +115,6 @@ it(
         expect((await fs.stat(path.join(restored.path, "input.local"))).mode & 0o777).toBe(0o640);
       }
 
-      // Observe the managed selection, not plain-folder adoption. A fresh id is not recovery.
       let refused = false;
       try {
         await client.request("sessions.create", {
