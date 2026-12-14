@@ -3,7 +3,7 @@ import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
+import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
@@ -798,6 +798,8 @@ describe("session tool surface", () => {
     ["policy-a", "policy-b", "gateway"],
     ["policy-b", "policy-b", "gateway"],
     ["policy-b", "policy-b", "calendar_sync"],
+    ["policy-a", "policy-a", "calendar_with_node"],
+    ["policy-b", "policy-b", "calendar_with_node"],
   ])(
     "restores an absent ordinary tool from %s to %s (%s)",
     async (offlinePolicy, toolPolicy, name) => {
@@ -809,9 +811,21 @@ describe("session tool surface", () => {
         toolPolicy: "policy-a",
         tools: definitions([tool(name, "Legacy description")]),
       });
-      const offline = surface([], entries, routeKey, offlinePolicy);
-      if (offlinePolicy === "policy-a") {
-        expect((await offline[0]!.execute("absent", {})).details).toMatchObject({ gated: true });
+      const inventory: AnyAgentTool[] = [];
+      if (name === "calendar_with_node") {
+        const node = tool(name);
+        bindAgentToolNodeInvocation(node, { nodeId: "paired", command: "calendar.sync" });
+        inventory.push(node);
+      }
+      const scope = { state: fixture.state, entries, routeKey, toolPolicy: offlinePolicy };
+      const offline = prepareSessionToolSurface({
+        ...scope,
+        tools: inventory,
+        legacyRefusalAliases: readSessionToolReservations(scope, inventory),
+      });
+      if (offlinePolicy === "policy-a" || inventory.length) {
+        const absent = offline.find((item) => item.name === name);
+        expect((await absent!.execute("absent", {})).details).toMatchObject({ gated: true });
       } else {
         expect(offline).toEqual([]);
       }

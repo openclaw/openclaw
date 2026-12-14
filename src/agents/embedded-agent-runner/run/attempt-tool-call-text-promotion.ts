@@ -23,14 +23,22 @@ const STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS = new Set<unknown>(["stop
 
 function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
+  context: Parameters<StreamFn>[1],
   allowedToolNames: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
   guard?: { reservedToolNames?: readonly string[] },
 ): AssistantStream {
-  const resolveToolName = (name: string) =>
-    guard?.reservedToolNames?.includes(name.trim()) && !allowedToolNames.has(name.trim())
-      ? null
-      : resolveToolCallName(name, allowedToolNames, undefined, true);
+  const resolveToolName = (name: string) => {
+    const requested = name.trim();
+    if (
+      !allowedToolNames.has(requested) &&
+      (guard?.reservedToolNames?.includes(requested) ||
+        context.tools?.some((tool) => tool.name === requested))
+    ) {
+      return null;
+    }
+    return resolveToolCallName(requested, allowedToolNames, undefined, true);
+  };
   const matcher: PlainTextToolCallNameMatcher = {
     hasExactName: (name) => Boolean(resolveToolName(name)),
     hasNamePrefix: (prefix) => couldNormalizeToolNamePrefixToAllowedTool(prefix, allowedToolNames),
@@ -156,6 +164,6 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
   }
   return (model, context, streamOptions) =>
     mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) =>
-      wrapStreamPromoteStandaloneTextToolCalls(stream, allowedToolNames, onResult, guard),
+      wrapStreamPromoteStandaloneTextToolCalls(stream, context, allowedToolNames, onResult, guard),
     );
 }

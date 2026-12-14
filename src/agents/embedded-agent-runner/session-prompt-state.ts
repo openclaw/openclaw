@@ -364,10 +364,14 @@ function sessionBindings(params: ToolBindingScope) {
     : savedToolBindings(params, true);
 }
 
+function isReservedBinding(name: string, identity: string | undefined): boolean {
+  return identity !== undefined || isUnverifiedMcpName(name);
+}
+
 export function readReservedMcpNames(params: ToolBindingScope): string[] {
   const names: string[] = [];
   for (const [name, identity] of sessionBindings(params) ?? []) {
-    if (identity !== undefined || isUnverifiedMcpName(name)) {
+    if (isReservedBinding(name, identity)) {
       names.push(name);
     }
   }
@@ -559,7 +563,10 @@ export function prepareSessionToolSurface(
     const rebuilding = fresh || legacy;
     const unavailable = (
       name: string,
-      mcpIdentity: string | null = unavailableIdentity,
+      mcpIdentity: string | null = bindings?.has(name) &&
+      !isReservedBinding(name, bindings.get(name))
+        ? null
+        : unavailableIdentity,
     ): ToolDefinition => ({
       name,
       description: "This saved tool name is no longer available. Choose a current tool.",
@@ -592,11 +599,7 @@ export function prepareSessionToolSurface(
         if (definition.mcpIdentity !== undefined) {
           return definition;
         }
-        if (
-          isLegacyNodeTool(definition) ||
-          isUnverifiedMcpName(definition.name) ||
-          params.legacyRefusalAliases?.has(definition.name)
-        ) {
+        if (isLegacyNodeTool(definition) || isUnverifiedMcpName(definition.name)) {
           return unavailable(definition.name);
         }
         const current = built.get(definition.name);
