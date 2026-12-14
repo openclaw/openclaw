@@ -4478,6 +4478,7 @@ describe("ci workflow guards", () => {
     ["src/commands/cleanup-path-dependencies.ts", true],
     ["src/commands/cleanup-path-dependencies.test.ts", true],
     ["src/commands/cleanup-live-state.test.ts", true],
+    ["src/commands/cleanup-plan.ts", true],
     ["src/commands/cleanup-workspace-plan.ts", true],
     ["src/commands/cleanup-utils.ts", true],
     ["src/commands/uninstall.ts", true],

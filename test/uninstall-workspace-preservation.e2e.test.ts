@@ -78,6 +78,130 @@ async function expectMissing(file: string) {
   await expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
 }
 
+it.for([
+  "custom",
+  "settings",
+  "oauth",
+  "config-alias",
+  "config-alias-oauth",
+  "workspace-alias",
+] as const)(
+  "built uninstall retains the config needed for custom retries: %s",
+  async (layout, context) => {
+    const fixture = await createFixture();
+    const custom = path.join(fixture.state, "projects", "team");
+    await fs.mkdir(path.dirname(custom), { recursive: true });
+    if (layout === "workspace-alias") {
+      try {
+        await fs.symlink(fixture.main, custom, process.platform === "win32" ? "junction" : "dir");
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+        ) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+    } else {
+      await fs.mkdir(custom);
+    }
+    const note = path.join(custom, "MEMORY.md");
+    await fs.writeFile(note, "Custom workspace bytes survive repeated state cleanup");
+    const selectedState = path.join(fixture.state, "retired-state.bin");
+    await fs.writeFile(selectedState, "Remove ordinary selected state");
+    const settings = path.dirname(fixture.config);
+    let config = layout === "custom" ? path.join(custom, "openclaw.json") : fixture.config;
+    let credentials: string | undefined;
+    if (layout === "oauth") {
+      credentials = path.join(settings, "credentials");
+      await fs.mkdir(credentials);
+      config = path.join(credentials, "openclaw.json");
+      await fs.writeFile(path.join(credentials, "retired-token"), "Remove selected credentials");
+      fixture.env.OPENCLAW_OAUTH_DIR = credentials;
+    } else if (layout === "config-alias" || layout === "config-alias-oauth") {
+      const outside = path.join(fixture.home, "external-config");
+      const link = path.join(settings, "config-link");
+      await fs.mkdir(outside);
+      try {
+        await fs.symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+        ) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+      config = path.join(link, "openclaw.json");
+      if (layout === "config-alias-oauth") {
+        credentials = outside;
+        fixture.env.OPENCLAW_OAUTH_DIR = credentials;
+        await fs.writeFile(path.join(credentials, "retired-token"), "Remove selected credentials");
+      }
+    }
+    if (config !== fixture.config) {
+      await fs.unlink(fixture.config);
+    }
+    await fs.writeFile(
+      config,
+      JSON.stringify({
+        agents: { ownership: "explicit", entries: { main: { workspace: custom } } },
+      }),
+    );
+    fixture.env.OPENCLAW_CONFIG_PATH = config;
+    const files = [...fixture.files, note];
+    const before = await contents(files);
+    const configBytes = await fs.readFile(config);
+    const configPhysical = await fs.realpath(config);
+    const expectPartial = (...args: string[]) => {
+      const result = fixture.execute(...args);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout + result.stderr).toContain("Retained config");
+      expect(result.stdout + result.stderr).toContain("Move the custom workspaces outside");
+    };
+    for (let pass = 0; pass < 2; pass += 1) {
+      expectPartial("--dry-run");
+      expect(await contents(files)).toEqual(before);
+      expect(await fs.readFile(config)).toEqual(configBytes);
+      expectPartial();
+      expect(await contents(files)).toEqual(before);
+      expect(await fs.readFile(config)).toEqual(configBytes);
+      await expectMissing(selectedState);
+      if (credentials) {
+        await expectMissing(path.join(credentials, "retired-token"));
+      }
+    }
+    fixture.run("--workspace");
+    for (const file of files) {
+      await expectMissing(file);
+    }
+    await expectMissing(config);
+    await expectMissing(configPhysical);
+  },
+);
+
+it("built uninstall still removes a directly external config for a custom workspace", async () => {
+  const fixture = await createFixture();
+  const workspace = path.join(fixture.state, "projects", "team");
+  await fs.mkdir(workspace, { recursive: true });
+  const note = path.join(workspace, "MEMORY.md");
+  await fs.writeFile(note, "Keep custom workspace in this selected cleanup");
+  const config = path.join(fixture.home, "external-config.json");
+  await fs.writeFile(
+    config,
+    JSON.stringify({ agents: { ownership: "explicit", entries: { main: { workspace } } } }),
+  );
+  await fs.unlink(fixture.config);
+  fixture.env.OPENCLAW_CONFIG_PATH = config;
+  fixture.run();
+  await expectMissing(config);
+  expect(await fs.readFile(note, "utf8")).toBe("Keep custom workspace in this selected cleanup");
+});
+
 it.for(["missing", "reduced", "dangling"] as const)(
   "built uninstall preserves workspaces through %s-config retry",
   async (kind, context) => {

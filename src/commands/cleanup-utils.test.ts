@@ -165,6 +165,42 @@ function createRuntimeMock() {
   };
 }
 
+it.for([
+  { workspaceName: "projects/team", nestedConfig: true, complete: false },
+  { workspaceName: "workspace-main", nestedConfig: true, complete: true },
+  { workspaceName: "projects/team", nestedConfig: false, complete: true },
+])("limits config retention to protected custom-workspace identity: %j", async (testCase) => {
+  const fixture = await cleanupFixture();
+  const workspace = path.join(fixture.stateDir, testCase.workspaceName);
+  const settings = path.join(fixture.stateDir, "workspace-settings");
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.mkdir(settings);
+  const configPath = testCase.nestedConfig
+    ? path.join(settings, "openclaw.json")
+    : fixture.configPath;
+  if (configPath !== fixture.configPath) {
+    await fs.unlink(fixture.configPath);
+  }
+  const config = JSON.stringify({ agents: { defaults: { workspace } } });
+  await fs.writeFile(configPath, config);
+  const note = path.join(workspace, "MEMORY.md");
+  await fs.writeFile(note, "Retain user workspace bytes");
+  const removed = path.join(fixture.stateDir, "retired-state.bin");
+  await fs.writeFile(removed, "Remove selected state");
+
+  await expect(
+    fixture.remove({ configPath }, { preservePaths: [workspace], preserveDefaultWorkspaces: true }),
+  ).resolves.toBe(testCase.complete);
+  expect(await fs.readFile(note, "utf8")).toBe("Retain user workspace bytes");
+  await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+  if (testCase.complete) {
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  } else {
+    expect(await fs.readFile(configPath, "utf8")).toBe(config);
+    expect(fixture.runtime.error).toHaveBeenCalledWith(expect.stringContaining("Retained config"));
+  }
+});
+
 describe("moveToTrash", () => {
   it("retains the target when ownership expires during asynchronous preparation", async () => {
     const targetPath = path.join(tempDirs.make("openclaw-trash-expired-"), "target");

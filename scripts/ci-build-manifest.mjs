@@ -420,7 +420,7 @@ const runMacosCleanup =
   hasMacosNodePartitions &&
   hasPackageScript("test:macos:ci:3") &&
   changedPaths?.some((file) =>
-    /^src\/commands\/(?:cleanup-(?:path-dependencies|live-state|workspace-plan|utils)|uninstall|reset)(?:\.test)?\.ts$/u.test(
+    /^src\/commands\/(?:cleanup-(?:path-dependencies|live-state|(?:workspace-)?plan|utils)|uninstall|reset)(?:\.test)?\.ts$/u.test(
       file,
     ),
   );

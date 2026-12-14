@@ -460,8 +460,10 @@ async function resolveSelectedStateEntries(
   workspaceEntries: readonly string[],
   dependencyEntries: readonly string[],
   lockPaths: readonly string[],
+  requiresConfigForRetry: boolean,
 ): Promise<{
   config?: CleanupPathEntry;
+  retainedConfigDependencies?: Awaited<ReturnType<typeof collectCleanupPathDependencies>>;
   credentials?: CleanupPathEntry;
   configCoveredByState: boolean;
   preservedCredentials: string[];
@@ -479,6 +481,36 @@ async function resolveSelectedStateEntries(
       throw new Error(
         "Cannot remove the selected config because a preserved workspace needs that path. Select a separate config file and retry.",
       );
+    }
+  }
+  let retainedConfigDependencies:
+    | Awaited<ReturnType<typeof collectCleanupPathDependencies>>
+    | undefined;
+  if (config && cleanup.configInsideState && requiresConfigForRetry) {
+    const dependencies = await collectCleanupPathDependencies([cleanup.configPath]);
+    const protectedLookup = dependencies.entries.some(
+      (entry) =>
+        entry.requested !== cleanup.configPath &&
+        isPathInside(entry.requested, cleanup.configPath) &&
+        workspaceEntries.some((workspace) => isCleanupEntryInside(workspace, entry.entry)),
+    );
+    if (protectedLookup) {
+      // The base kept this lookup inside a workspace. Keep its config and
+      // reachable aliases when it is the only record protecting custom paths.
+      if (
+        dependencies.entries.some(
+          (entry) =>
+            entry.stat &&
+            isCleanupEntryInside(stateDir, entry.entry) &&
+            !dependencyEntries.includes(entry.entry) &&
+            !workspaceEntries.some((workspace) => isCleanupEntryInside(workspace, entry.entry)),
+        )
+      ) {
+        throw new Error(
+          "Cannot preserve the configuration needed to identify custom workspaces because its lookup depends on removable state. Move the custom workspaces outside the state directory, update the configuration, and retry.",
+        );
+      }
+      retainedConfigDependencies = dependencies;
     }
   }
   const candidateEntry = await resolveLinkedCleanupEntry(
@@ -521,6 +553,7 @@ async function resolveSelectedStateEntries(
   }
   return {
     config: configEntry,
+    retainedConfigDependencies,
     credentials: credentials ? candidateEntry : undefined,
     configCoveredByState: Boolean(
       config &&
@@ -531,7 +564,12 @@ async function resolveSelectedStateEntries(
       ? workspaceEntries.filter((entry) => isCleanupEntryInside(credentials, entry))
       : [],
     preservedCredentialEntries: credentials
-      ? dependencyEntries.filter((entry) => isCleanupEntryInside(credentials, entry))
+      ? [
+          ...dependencyEntries,
+          ...(retainedConfigDependencies?.entries
+            .filter((entry) => entry.stat)
+            .map((entry) => entry.entry) ?? []),
+        ].filter((entry) => isCleanupEntryInside(credentials, entry))
       : [],
     removalEntries: [
       ...(configEntry ? [configEntry] : []),
@@ -575,7 +613,15 @@ async function removeSelectedStateEntries(
   dryRun: boolean,
   assertCurrent: () => void,
 ): Promise<void> {
-  if (selected.config) {
+  if (selected.retainedConfigDependencies) {
+    if (!dryRun && selected.config) {
+      await assertSelectedCleanupEntryCurrent(selected.config);
+      assertCurrent();
+    }
+    runtime.error(
+      terminalText`${dryRun ? "[dry-run] " : ""}Retained config ${shortenHomeInString(cleanup.configPath)} because it is needed to identify custom workspaces on retry. Other safe cleanup continues. Move the custom workspaces outside the state directory and update the configuration, or intentionally select --workspace to remove them.`,
+    );
+  } else if (selected.config) {
     if (dryRun) {
       runtime.log(`[dry-run] remove ${shortenHomeInString(cleanup.configPath)}`);
     } else if (selected.configCoveredByState) {
@@ -630,9 +676,11 @@ async function resolveStateCleanupWorkspaces(
   preserveDefaultWorkspaces: boolean,
   dryRun: boolean,
 ) {
+  const configuredTargets = new Set(targets.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
-    targets.map((target) => [path.resolve(target), false]),
+    [...configuredTargets].map((target) => [target, false]),
   );
+  const discoveredTargets = new Set<string>();
   let hasLegacyStateDirectory = false;
   // Default workspaces outlive config and roster cleanup. The reserved legacy
   // directory is not a workspace when it contains only attestation markers.
@@ -672,6 +720,7 @@ async function resolveStateCleanupWorkspaces(
         continue;
       }
       for (const discovered of [dir, path.join(requestedStateDir, child.name)]) {
+        discoveredTargets.add(discovered);
         if (!workspaceTargets.has(discovered)) {
           workspaceTargets.set(discovered, true);
         }
@@ -681,12 +730,51 @@ async function resolveStateCleanupWorkspaces(
   const paths = [...workspaceTargets.keys()];
   const present = dryRun ? paths : await existingPaths(paths);
   const dependencies = await collectCleanupPathDependencies(present);
-  const subtrees = dependencies.inputs.flatMap((input) => {
+  const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
     const entry = input.entries.find((candidate) => candidate.requested === input.requested);
     return [
       ...(entry ? [entry.entry] : []),
       ...(input.resolution.kind === "resolved" ? [input.resolution.path] : []),
     ];
+  };
+  const subtrees = dependencies.inputs.flatMap(inputSubtrees);
+  // Configured defaults are also rediscoverable. Track the actual scan separately
+  // from claim-cleanup ownership so a roster entry cannot hide that fact.
+  const discoveredInputs = dependencies.inputs.filter((input) =>
+    discoveredTargets.has(input.requested),
+  );
+  const discoveredSubtrees = discoveredInputs.flatMap(inputSubtrees);
+  const discoveredEntries = new Set(
+    discoveredInputs.flatMap((input) =>
+      input.entries.filter((entry) => entry.stat).map((entry) => entry.entry),
+    ),
+  );
+  const coveredSubtree = (entry: string) =>
+    discoveredSubtrees.some((subtree) => isCleanupEntryInside(subtree, entry));
+  const requiresConfigForRetry = dependencies.inputs.some((input) => {
+    if (!configuredTargets.has(input.requested)) {
+      return false;
+    }
+    const root = input.entries.find((entry) => entry.requested === input.requested);
+    if (!root?.stat && !input.links.some((link) => link.requested === input.requested)) {
+      return false;
+    }
+    const workspaceSubtrees = [
+      ...(root?.stat?.isDirectory() ? [root.entry] : []),
+      ...(input.resolution.kind === "resolved" ? [input.resolution.path] : []),
+    ];
+    return (
+      workspaceSubtrees.some(
+        (entry) => isCleanupEntryInside(stateDir, entry) && !coveredSubtree(entry),
+      ) ||
+      input.entries.some(
+        (entry) =>
+          entry.stat &&
+          isCleanupEntryInside(stateDir, entry.entry) &&
+          !coveredSubtree(entry.entry) &&
+          !discoveredEntries.has(entry.entry),
+      )
+    );
   });
   return {
     // Discovered names own claims only in a real state namespace. Preserve
@@ -695,12 +783,10 @@ async function resolveStateCleanupWorkspaces(
       .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
       .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
     subtrees: [...new Set(subtrees)],
+    requiresConfigForRetry,
     entries: [
       ...new Set(dependencies.entries.filter((entry) => entry.stat).map((entry) => entry.entry)),
     ],
-    unlistedLinks: dependencies.inputs.flatMap((input) =>
-      input.links.filter((link): link is CleanupUnlistedLink => link.kind === "unlisted"),
-    ),
     dependencies,
   };
 }
@@ -712,18 +798,27 @@ function stateCleanupRemovalFootprints(
 ) {
   return [
     { target: stateEntry, preservePaths },
-    ...selected.removalEntries.map((target) => ({
-      target,
-      preservePaths: target === selected.credentials ? selected.preservedCredentials : [],
-    })),
+    ...selected.removalEntries
+      .map((target) => ({
+        target,
+        preservePaths: target === selected.credentials ? selected.preservedCredentials : [],
+      }))
+      .filter(({ target }) => target !== selected.config || !selected.retainedConfigDependencies),
   ];
 }
 
 async function assertWorkspaceDependencies(
   workspaces: Awaited<ReturnType<typeof resolveStateCleanupWorkspaces>>,
   removals: ReturnType<typeof stateCleanupRemovalFootprints>,
+  selected: Awaited<ReturnType<typeof resolveSelectedStateEntries>>,
 ) {
-  for (const link of workspaces.unlistedLinks) {
+  const inputs = [
+    ...workspaces.dependencies.inputs,
+    ...(selected.retainedConfigDependencies?.inputs ?? []),
+  ];
+  for (const link of inputs.flatMap((input) =>
+    input.links.filter((link): link is CleanupUnlistedLink => link.kind === "unlisted"),
+  )) {
     await assertCleanupUnlistedLinkCurrent(link);
     if (
       removals.some(
@@ -742,7 +837,7 @@ async function assertWorkspaceDependencies(
   const removalRoots = removals.map(({ target }) => target.entry);
   const disjoint = (candidate: string) =>
     removalRoots.every((root) => !isPathInside(root, candidate) && !isPathInside(candidate, root));
-  for (const input of workspaces.dependencies.inputs) {
+  for (const input of inputs) {
     const terminalLink = input.links.some((link) => link.requested === input.requested);
     for (const unresolved of input.unresolved) {
       const parent = unresolved.lastResolvedParent;
@@ -802,11 +897,13 @@ export async function removeStateAndLinkedPaths(
       workspaces.subtrees,
       workspaces.entries,
       [],
+      workspaces.requiresConfigForRetry,
     );
     await assertSelectedCleanupEntriesCurrent(selected);
     await assertWorkspaceDependencies(
       workspaces,
       stateCleanupRemovalFootprints(stateEntry, preservePaths, selected),
+      selected,
     );
     const legacyFailures = preserveDefaultWorkspaces
       ? await removePreservedWorkspaceState(workspaces.workspaceTargets, stateDir, runtime, true)
@@ -829,7 +926,7 @@ export async function removeStateAndLinkedPaths(
       { dryRun: true, label: cleanup.stateDir, preserveEntries },
     );
     await removeSelectedStateEntries(selected, cleanup, runtime, true, () => {});
-    return stateRemoval.ok && legacyFailures.length === 0;
+    return stateRemoval.ok && legacyFailures.length === 0 && !selected.retainedConfigDependencies;
   }
   if (isUnsafeRemovalTarget(requestedStateDir)) {
     runtime.error(`Refusing to remove unsafe path: ${shortenHomeInString(cleanup.stateDir)}`);
@@ -901,10 +998,11 @@ export async function removeStateAndLinkedPaths(
       workspaces.subtrees,
       workspaces.entries,
       lockPaths,
+      workspaces.requiresConfigForRetry,
     );
     const removals = stateCleanupRemovalFootprints(stateEntry, preservePaths, selected);
     await assertSelectedCleanupEntriesCurrent(selected);
-    await assertWorkspaceDependencies(workspaces, removals);
+    await assertWorkspaceDependencies(workspaces, removals, selected);
     const overlappingPreservePath = preservePaths.find((target) =>
       lockDirs.some(
         (lockDir) => isCleanupEntryInside(lockDir, target) || isCleanupEntryInside(target, lockDir),
@@ -945,7 +1043,7 @@ export async function removeStateAndLinkedPaths(
     }
     await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     await assertSelectedCleanupEntriesCurrent(selected);
-    await assertWorkspaceDependencies(workspaces, removals);
+    await assertWorkspaceDependencies(workspaces, removals, selected);
     admission.assertCurrent();
     const stateRemoval = await removePathPreserving(
       stateDir,
@@ -957,7 +1055,7 @@ export async function removeStateAndLinkedPaths(
       throw new Error("Failed to remove non-preserved OpenClaw state while ownership was held.");
     }
 
-    await assertWorkspaceDependencies(workspaces, removals);
+    await assertWorkspaceDependencies(workspaces, removals, selected);
     removalAdmission.assertCurrent();
     await removeSelectedStateEntries(selected, cleanup, runtime, false, lock.assertCurrent);
     const preservesState = preservePaths.length > 0 || preserveEntries.length > 0;
@@ -983,7 +1081,7 @@ export async function removeStateAndLinkedPaths(
     if (newStateOperationStarted) {
       throw stateCleanupInterrupted();
     }
-    return legacyFailures.length === 0;
+    return legacyFailures.length === 0 && !selected.retainedConfigDependencies;
   } finally {
     try {
       releaseRemovalAdmission();
