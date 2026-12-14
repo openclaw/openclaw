@@ -79,9 +79,13 @@ function sourceCommitCredit(
     }
     // Only a terminal trailer block after the subject is Git credit.
     const paragraphs =
-      typeof message === "string" ? message.trimEnd().split(/\r?\n[ \t]*\r?\n/u) : [];
+      typeof message === "string" ? message.trimEnd().split(/\r?\n(?:[ \t]*\r?\n)+/u) : [];
     const block = paragraphs.length > 1 ? (paragraphs.at(-1)?.split(/\r?\n/u) ?? []) : [];
-    if (block.every((line) => TRAILER_LINE.test(line))) {
+    // Git folds indented continuation lines into the preceding trailer.
+    if (
+      TRAILER_LINE.test(block[0] ?? "") &&
+      block.every((line) => TRAILER_LINE.test(line) || /^[ \t]/u.test(line))
+    ) {
       for (const line of block) {
         const match = COAUTHOR_TRAILER.exec(line.trimEnd());
         if (match?.[1] && match[2] && human(match[2])) {

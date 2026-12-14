@@ -622,7 +622,14 @@ describe("session PR actions through the agent tool and registered Gateway metho
           "Co-authored-by: Project <42+project@example.org>",
         ].join("\n"),
       },
-      { type: "User", id: 11, name: "Bob", email: "bob@example.test", message: "fix: follow-up" },
+      {
+        type: "User",
+        id: 11,
+        name: "Bob",
+        email: "bob@example.test",
+        message:
+          "fix: follow-up\n\n\nCo-authored-by: Carol <carol@example.test>\nSigned-off-by: Bob\n  continued",
+      },
       {
         type: "Bot",
         id: 12,
@@ -645,6 +652,7 @@ describe("session PR actions through the agent tool and registered Gateway metho
         "Co-authored-by: dev <129+dev@users.noreply.github.com>",
         "Co-authored-by: Project <42+project@example.org>",
         "Co-authored-by: Bob <bob@example.test>",
+        "Co-authored-by: Carol <carol@example.test>",
       ].join("\n"),
     );
   });
