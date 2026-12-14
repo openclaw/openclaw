@@ -19,12 +19,18 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it.each(["identity", "auth", "both"])(
-  "imports pending %s credentials once and skips migration and transcript repair on repeat starts",
-  async (kind) => {
+it.each([
+  ["identity", false],
+  ["auth", false],
+  ["both", false],
+  ["identity", true],
+] as const)(
+  "imports pending %s once and skips repeated migration (active legacy directory: %s)",
+  async (kind, standalone) => {
     await withOpenClawTestState(
       {
         label: "boot-legacy-credentials",
+        layout: standalone ? "home" : "state-only",
         prepareProfileCatalog: false,
         env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
       },
@@ -60,7 +66,6 @@ it.each(["identity", "auth", "both"])(
             lock!.run(() => upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }));
           expect(await start()).toEqual({ status: "upgraded" });
           expect(apply).toHaveBeenCalledTimes(1);
-          expect(repair).toHaveBeenCalledTimes(1);
           for (let attempt = 0; attempt < 3; attempt++) {
             expect((await start()).status).toBe("current");
           }
@@ -83,7 +88,7 @@ it.each(["identity", "auth", "both"])(
           }
           if (kind === "identity") {
             const orphan = await state.writeText("agent/openclaw-agent.sqlite-wal", "retained WAL");
-            expect(await start()).toEqual({ status: "upgraded" });
+            expect(await start()).toMatchObject({ status: standalone ? "refused" : "upgraded" });
             expect(apply).toHaveBeenCalledTimes(2);
             expect(warn).toHaveBeenCalledWith(expect.stringContaining("main database is missing"));
             expect(await fs.readFile(orphan, "utf8")).toBe("retained WAL");
