@@ -11,6 +11,19 @@ struct ChatDocumentAttachment: View {
         case inline(String)
     }
 
+    enum Detail: Equatable {
+        case metadata, downloading, retry, unavailable
+
+        init(phase: Phase, offline: Bool) {
+            switch phase {
+            case .unavailable: self = .unavailable
+            case .downloading: self = .downloading
+            case .failed where !offline: self = .retry
+            default: self = .metadata
+            }
+        }
+    }
+
     enum Phase: Equatable {
         case ready, downloading, failed, unavailable
 
@@ -40,10 +53,6 @@ struct ChatDocumentAttachment: View {
     @State private var preview: ChatDownloadedFile?
     @State private var downloadedSize: Int?
 
-    private var unavailable: Bool {
-        self.source == nil || self.phase == .unavailable
-    }
-
     private var offline: Bool {
         if case .remote = self.source { return !self.resolverReady }
         return false
@@ -58,15 +67,14 @@ struct ChatDocumentAttachment: View {
                     OpenClawChatPickerAttachmentMetadata.glyph(mimeType: self.mimeType, fileName: self.name)
                 }
             } detail: {
-                if self.unavailable {
+                switch Detail(phase: self.phase, offline: self.offline) {
+                case .unavailable:
                     Text("Unavailable")
-                } else if self.offline {
-                    Text("Offline")
-                } else if self.phase == .downloading {
+                case .downloading:
                     Text("Downloading…")
-                } else if self.phase == .failed {
+                case .retry:
                     Text("Couldn’t download · **Try again**")
-                } else {
+                case .metadata:
                     Text(verbatim: Self.metadata(
                         name: self.name,
                         mimeType: self.mimeType,
@@ -79,8 +87,8 @@ struct ChatDocumentAttachment: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(self.unavailable || self.offline || self.phase == .downloading)
-        .opacity(self.unavailable ? 0.6 : 1)
+        .disabled(self.source == nil || self.offline || self.phase == .downloading || self.phase == .unavailable)
+        .opacity(self.phase == .unavailable ? 0.6 : 1)
         .accessibilityIdentifier("chat-file-download")
         .quickLookPreview(Binding(get: { self.preview?.url }, set: { if $0 == nil { self.preview = nil } }))
         .onChange(of: self.offline) { _, offline in

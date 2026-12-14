@@ -21,4 +21,12 @@ final class ChatDocumentAttachmentTests: XCTestCase {
             details: ["type": .init("artifact_not_found")])
         XCTAssertEqual(ChatDocumentAttachment.Phase(error: removed), .unavailable)
     }
+
+    @MainActor func testOfflineCardKeepsRecordedTypeAndSize() {
+        typealias Detail = ChatDocumentAttachment.Detail
+        XCTAssertEqual(Detail(phase: .ready, offline: true), .metadata)
+        XCTAssertEqual(Detail(phase: .failed, offline: true), .metadata)
+        XCTAssertEqual(Detail(phase: .failed, offline: false), .retry)
+        XCTAssertEqual(Detail(phase: .unavailable, offline: true), .unavailable)
+    }
 }

@@ -6781,7 +6781,6 @@
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.3dcb38c6f7bf4de6","source":"Setup code"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatDocumentAttachment.swift","kind":"ui-call","surface":"apple","id":"native.apple.8a5ce7c13a477fac","source":"Couldn’t download · **Try again**"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatDocumentAttachment.swift","kind":"ui-call","surface":"apple","id":"native.apple.a0e6bbec2c8208d2","source":"Downloading…"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatDocumentAttachment.swift","kind":"ui-call","surface":"apple","id":"native.apple.90d58ffd4ac7be41","source":"Offline"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatDocumentAttachment.swift","kind":"ui-call","surface":"apple","id":"native.apple.11910b82859672bc","source":"Unavailable"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatDocumentAttachment.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e98e683dfdf51331","source":"File"},
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.ca083ddec4619905","source":"Approval needed"},
