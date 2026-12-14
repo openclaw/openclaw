@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveMissingOperatorScope } from "../../shared/operator-scope-compat.js";
 import {
   noteActiveCronJobMessageSourceAuthorityMutation,
   noteActiveCronJobNonTimingEdit,
@@ -45,6 +46,16 @@ function watcherGrantSnapshot({ snapshot }: WatcherSource) {
   return { ...snapshot, authPolicy };
 }
 
+function watcherGrantGeneration({ snapshot }: WatcherSource) {
+  const policy = snapshot.authPolicy;
+  return policy?.browserOrigin
+    ? policy.grantGeneration.replace(
+        /^\{"browserOriginAllowed":true,/u,
+        '{"browserOriginAllowed":undefined,',
+      )
+    : policy?.grantGeneration;
+}
+
 function isIndependentOperator(source: WatcherSource) {
   const { snapshot } = source;
   return (
@@ -61,9 +72,9 @@ type WatcherMatch = "same" | "retry-only" | "replacement";
 function resolveWatcherSourceMatch(
   previous: CronStoredJob,
   saved: CronStoredJob,
-  change: { cadenceEdit: boolean; deliveryOnly: boolean; enableOnly: boolean },
+  change: { cadenceEdit: boolean; deliveryOnly: boolean; metadataOnly: boolean },
 ): WatcherMatch {
-  const { cadenceEdit, deliveryOnly, enableOnly } = change;
+  const { cadenceEdit, deliveryOnly, metadataOnly } = change;
   const before = previous.operatorSource;
   const after = saved.operatorSource;
   if (isDeepStrictEqual(before?.source, after?.source)) {
@@ -78,7 +89,7 @@ function resolveWatcherSourceMatch(
   }
   const intervalEdit = cadenceEdit && previous.schedule.kind === "every";
   if (!before) {
-    const canAttach = intervalEdit || (after.directGatewayCapture && (cadenceEdit || enableOnly));
+    const canAttach = intervalEdit || (after.directGatewayCapture && (cadenceEdit || metadataOnly));
     return canAttach && isIndependentOperator(after.source) ? "same" : "replacement";
   }
   if (before.source.kind !== "gateway" || before.source.agentId !== after.source.agentId) {
@@ -96,12 +107,13 @@ function resolveWatcherSourceMatch(
   if (directRefresh && deliveryOnly && sameGrant && before.source.snapshot.grant) {
     return "retry-only";
   }
-  if (intervalEdit) {
-    const oldSnapshot = before.source.snapshot;
-    const newSnapshot = after.source.snapshot;
+  if (cadenceEdit) {
+    const oldScopes = before.source.snapshot.scopes;
+    const newScopes = after.source.snapshot.scopes;
     if (
-      oldSnapshot.authPolicy?.grantGeneration !== newSnapshot.authPolicy?.grantGeneration ||
-      !isDeepStrictEqual(new Set(oldSnapshot.scopes), new Set(newSnapshot.scopes))
+      watcherGrantGeneration(before.source) !== watcherGrantGeneration(after.source) ||
+      resolveMissingOperatorScope(oldScopes, newScopes) !== null ||
+      resolveMissingOperatorScope(newScopes, oldScopes) !== null
     ) {
       return "replacement";
     }
@@ -187,6 +199,7 @@ export async function persistUpdatedJob(params: {
         ...saved,
         name: saved.payload.kind === "command" ? previousJob.name : saved.name,
         delivery: previousJob.delivery,
+        failureAlert: previousJob.failureAlert,
         schedule: previous,
       }) !== resolveCronJobRunRevision(previousJob)
     ) {
@@ -195,12 +208,11 @@ export async function persistUpdatedJob(params: {
     return resolveWatcherSourceMatch(previousJob, saved, {
       cadenceEdit,
       deliveryOnly: !scheduleChanged && deliveryChanged,
-      enableOnly:
+      metadataOnly:
         !otherEditor &&
         !scheduleChanged &&
         !deliveryChanged &&
         previousJob.enabled &&
-        edit.enabled === true &&
         edit.state === undefined &&
         previousJob.state.runningScheduleChangeId === undefined,
     });

@@ -666,6 +666,7 @@ describe("cron trigger evaluation", () => {
   );
 
   const firstDevice = { deviceId: "first", key: "a".repeat(64) };
+  const secondDevice = { deviceId: "second", key: "b".repeat(64) };
   const directSource = {
     ...gatewaySource,
     snapshot: operatorRecoverySnapshotFixture("owner", "current", {
@@ -688,8 +689,7 @@ describe("cron trigger evaluation", () => {
     );
     const snapshot = direct
       ? operatorRecoverySnapshotFixture("owner", label === "new generation" ? "new" : "current", {
-          device:
-            label === "new device" ? { deviceId: "second", key: "b".repeat(64) } : firstDevice,
+          device: label === "new device" ? secondDevice : firstDevice,
           scopes: [label === "reduced scopes" ? "operator.write" : "operator.admin"],
         })
       : operatorSource.snapshot;
@@ -705,11 +705,14 @@ describe("cron trigger evaluation", () => {
     expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
   });
 
-  it("disarms a command watcher after a name-only edit", async () => {
-    const pending = await pendingWatcher({ payload: { kind: "command", argv: ["check"] } });
-    await pending.h.cron.update(pending.jobId, { name: "Renamed" });
-    expect((await expectWatcherCompletion(pending, false)).name).toBe("Renamed");
-  });
+  it.each([{ name: "Renamed" }, { failureAlert: false }] as const)(
+    "disarms a command watcher after editing %j",
+    async (edit) => {
+      const pending = await pendingWatcher({ payload: { kind: "command", argv: ["check"] } });
+      await pending.h.cron.update(pending.jobId, edit);
+      expect(await expectWatcherCompletion(pending, false)).toMatchObject(edit);
+    },
+  );
 
   it("keeps the new prompt armed after an interval and name change", async () => {
     const pending = await pendingWatcher({
@@ -800,6 +803,8 @@ describe("cron trigger evaluation", () => {
   it.each([
     { client: "cli", profile: "owner", schedule: editedCron, armed: false },
     { client: "browser", profile: "owner", schedule: editedCron, armed: false },
+    { client: "reduced scopes", profile: "owner", schedule: editedCron, armed: true },
+    { client: "new generation", profile: "owner", schedule: editedCron, armed: true },
     { client: "retained", profile: "other", schedule: editedCron, armed: true },
     { client: "retained", profile: "other", schedule: undefined, armed: true },
     { client: "cli", profile: "other", schedule: editedCron, armed: true },
@@ -807,7 +812,13 @@ describe("cron trigger evaluation", () => {
     { client: "inherited to direct", profile: "owner", schedule: editedCron, armed: true },
     { client: "participant", profile: "owner", schedule: editedCron, armed: true },
   ])("saves across clients %j", async ({ client, profile, schedule, armed }) => {
-    const direct = client === "cli" || client === "browser" || client === "inherited to direct";
+    const direct = [
+      "cli",
+      "browser",
+      "inherited to direct",
+      "reduced scopes",
+      "new generation",
+    ].includes(client);
     const snapshot =
       client === "participant"
         ? createParticipationTestAuthority({
@@ -815,8 +826,10 @@ describe("cron trigger evaluation", () => {
             profileId: "owner",
             sessionKey: "agent:main:invited",
           }).recoverySnapshot!
-        : operatorRecoverySnapshotFixture("owner", "first", {
-            sourceIngress: client === "browser" ? "control-ui" : "internal",
+        : operatorRecoverySnapshotFixture("owner", "current", {
+            sourceIngress: client === "cli" ? "internal" : "control-ui",
+            device: firstDevice,
+            scopes: ["operator.admin"],
           });
     const operatorSource = { ...gatewaySource, snapshot };
     const pending = await pendingWatcher(
@@ -836,7 +849,15 @@ describe("cron trigger evaluation", () => {
             ...operatorSource,
             sourceRunId: "save",
             snapshot: direct
-              ? operatorRecoverySnapshotFixture(profile, "browser", { sourceIngress: "control-ui" })
+              ? operatorRecoverySnapshotFixture(
+                  profile,
+                  client === "new generation" ? "new" : "current",
+                  {
+                    sourceIngress: "control-ui",
+                    device: client === "browser" ? secondDevice : firstDevice,
+                    scopes: [client === "reduced scopes" ? "operator.write" : "operator.admin"],
+                  },
+                )
               : snapshot,
           },
     });
