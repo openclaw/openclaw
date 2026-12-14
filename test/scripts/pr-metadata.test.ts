@@ -377,7 +377,6 @@ if (endpoint === "user") {
       cwd: process.cwd(),
       env: {
         ...process.env,
-        // This unsupervised child owns neither the parent's snapshot nor its FD3.
         OPENCLAW_PR_GITHUB_SNAPSHOT_ROOT: undefined,
         OPENCLAW_PR_LOCK_NOTIFY_FD: undefined,
         FAKE_GH_FIXTURE: JSON.stringify(fixture),
