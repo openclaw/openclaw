@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
 import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import {
-  closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
   observeChannelIngressQueueWrite,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
@@ -14,8 +16,9 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type Mock } from "vitest";
 import { mattermostPostEvent } from "./monitor-websocket.test-support.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
@@ -61,7 +64,28 @@ export function registerMattermostIngressDebounceTests(harness: {
   startTransport: (config: OpenClawConfig, abort: AbortController, ready: () => void) => Transport;
 }) {
   const { testConfig, mockState } = harness;
-  const dirs = useAutoCleanupTempDirTracker(afterEach);
+  const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      // Disposed collectors can leave asynchronous database resources behind.
+      const closed = await Promise.allSettled(
+        [...dirs.dirs].map((directory) =>
+          sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+            path.join(directory, "state", "openclaw.sqlite"),
+          ),
+        ),
+      );
+      const errors = closed.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Mattermost debounce fixture database cleanup failed.");
+      }
+      cleanup();
+    }),
+  );
   const contexts = () => mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx);
   function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false, fullClock = false) {
     vi.useFakeTimers({
@@ -73,6 +97,7 @@ export function registerMattermostIngressDebounceTests(harness: {
         ...(fullClock ? ["Date" as const, "performance" as const] : []),
       ],
     });
+    const stateDir = dirs.make("openclaw-mm-batch-", process.env.RUNNER_TEMP);
     const queue = createChannelIngressQueueForTests<{
       version: 1;
       receivedAt: number;
@@ -80,7 +105,7 @@ export function registerMattermostIngressDebounceTests(harness: {
     }>({
       channelId: "mattermost",
       accountId: "default",
-      stateDir: dirs.make("openclaw-mm-batch-", process.env.RUNNER_TEMP),
+      stateDir,
     });
     mockState.ingressQueue = queue;
     const config: OpenClawConfig = {
@@ -169,29 +194,46 @@ export function registerMattermostIngressDebounceTests(harness: {
     const bodies = () => contexts().map((ctx) => ctx.BodyForAgent);
     const drain = () => join(Promise.all(collectors.map(({ collector }) => collector.drain())));
     const close = async () => {
+      const errors: unknown[] = [];
       for (const provider of providers) {
-        provider.abort.abort();
-        provider.close();
+        try {
+          provider.abort.abort();
+        } catch (error) {
+          errors.push(error);
+        }
+        try {
+          provider.close();
+        } catch (error) {
+          errors.push(error);
+        }
       }
       try {
         for (const { keys, collector } of collectors) {
           for (const key of keys) {
-            collector.cancelKey(key);
+            try {
+              collector.cancelKey(key);
+            } catch (error) {
+              errors.push(error);
+            }
           }
         }
         const stopped = await Promise.allSettled([
-          ...providers.map((p) => p.monitor),
-          ...collectors.map(({ collector }) => collector.drain()),
+          ...providers.map(async (p) => await p.monitor),
+          ...collectors.map(async ({ collector }) => await collector.drain()),
         ]);
-        const failure = stopped.find((result) => result.status === "rejected");
-        if (failure?.status === "rejected") {
-          throw failure.reason;
-        }
+        errors.push(
+          ...stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+        );
       } finally {
         mockState.ingressQueue = undefined;
-        closeOpenClawStateDatabaseForTest();
         signal.removeEventListener("abort", onAbort);
         vi.useRealTimers();
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Mattermost debounce fixture shutdown failed.");
       }
     };
     const flush = async (id: string) => {
@@ -216,6 +258,7 @@ export function registerMattermostIngressDebounceTests(harness: {
     const f = {
       config,
       queue,
+      stateDir,
       start,
       post,
       edit,
@@ -626,5 +669,99 @@ export function registerMattermostIngressDebounceTests(harness: {
     await f.drain();
     expect(f.bodies()).toEqual(["first\nsecond"]);
     await f.expectQueue();
+  });
+
+  describe("Mattermost debounce fixture cleanup", () => {
+    type Observation = {
+      root: string;
+      databasePath: string;
+      databaseCreated: boolean;
+      monitorStopped: boolean;
+      deliberateFailure: boolean;
+      closedDatabasePaths: string[];
+      removalsAfterClose: boolean[];
+    };
+    const observations: Observation[] = [];
+    const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
+    const remove = fsSync.rmSync;
+
+    beforeAll(() => {
+      vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
+        async (...args) => {
+          const result = await closeDatabase(...args);
+          observations
+            .find((entry) => entry.databasePath === args[0])
+            ?.closedDatabasePaths.push(args[0]);
+          return result;
+        },
+      );
+      vi.spyOn(fsSync, "rmSync").mockImplementation((...args) => {
+        const entry = observations.find(({ root }) => root === args[0]);
+        const closed = entry ? entry.closedDatabasePaths.includes(entry.databasePath) : false;
+        const result = remove(...args);
+        entry?.removalsAfterClose.push(closed);
+        return result;
+      });
+    });
+
+    async function receiveBeforeCleanup(signal: AbortSignal, fail: boolean) {
+      await using f = fixture(signal, 0);
+      const observation: Observation = {
+        root: f.stateDir,
+        databasePath: path.join(f.stateDir, "state", "openclaw.sqlite"),
+        databaseCreated: false,
+        monitorStopped: false,
+        deliberateFailure: false,
+        closedDatabasePaths: [],
+        removalsAfterClose: [],
+      };
+      observations.push(observation);
+      mockState.dispatchInboundMessage.mockImplementation(async (params) => {
+        await params.replyOptions.turnAdoptionLifecycle.onAdopted();
+      });
+      const provider = await f.start();
+      void provider.monitor
+        .then(() => {
+          observation.monitorStopped = true;
+        })
+        .catch(() => {});
+      await f.post(provider, { id: "owned-cleanup", message: "cleanup" });
+      await f.drain();
+      await f.expectQueue();
+      observation.databaseCreated = (await fs.stat(observation.databasePath)).isFile();
+      if (fail) {
+        observation.deliberateFailure = true;
+        throw new Error("deliberate debounce fixture test failure");
+      }
+    }
+
+    it("closes its database before removing a successful fixture", ({ signal }) =>
+      receiveBeforeCleanup(signal, false));
+    it.fails("closes its database before removing a failed fixture", ({ signal }) =>
+      receiveBeforeCleanup(signal, true));
+
+    afterAll(async () => {
+      try {
+        expect(observations).toHaveLength(2);
+        expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
+        expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([
+          false,
+          true,
+        ]);
+        for (const entry of observations) {
+          expect(entry.databaseCreated).toBe(true);
+          expect(entry.monitorStopped).toBe(true);
+          expect(entry.removalsAfterClose).toEqual([true]);
+          expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
+          await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      } finally {
+        vi.restoreAllMocks();
+        for (const entry of observations) {
+          await closeDatabase(entry.databasePath);
+          remove(entry.root, { recursive: true, force: true });
+        }
+      }
+    });
   });
 }
