@@ -2774,11 +2774,9 @@ async function main() {
       if (source) {
         aggregatePreview = preview(!args.dryRun) ?? null;
       }
-      // Preserve the workflow's ordinary reuse route unless the existing
-      // read-only preview gave a definitive miss, not a transport failure.
       if (
         source &&
-        /^Evidence reuse preview: start fresh — (?:no prior successful validation runs|no prior validation run covers [a-f0-9]{40})$/u.test(
+        !/^Evidence reuse preview: reuse run [1-9][0-9]* \(exact-target-full-validation-v1\), pending authenticated admission$/u.test(
           aggregatePreview ?? "",
         )
       ) {

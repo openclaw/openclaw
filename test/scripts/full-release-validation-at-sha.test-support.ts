@@ -98,7 +98,7 @@ export function createDispatchFixture(
     witnessMissingReads?: number;
     witnessDuplicate?: boolean;
     ghRoute?: "path";
-    aggregatePreview?: string;
+    aggregatePreview?: string | null;
     tokenPresent?: boolean;
     artifactMetadata?: Record<string, unknown>;
     exactArtifactMetadata?: Record<string, unknown>;
@@ -749,11 +749,14 @@ if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))
     writeFileSync(ghPath, readFileSync(selectedGhPath));
   }
 
-  if (options.aggregatePreview) {
+  if (options.aggregatePreview !== undefined) {
     writeFileSync(
       join(binDir, "bash"),
       `#!/bin/bash
 if [[ "$1" == */find-reusable-release-validation.sh && "$2" == --preview ]]; then
+  if [[ -z "$MOCK_AGGREGATE_PREVIEW" ]]; then
+    exit 1
+  fi
   echo "$MOCK_AGGREGATE_PREVIEW"
   exit 0
 fi

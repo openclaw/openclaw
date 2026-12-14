@@ -31,18 +31,29 @@ function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
 
 describe("candidate-owned full release dispatch entry point", () => {
   it.each([
-    { dryRun: false, aggregate: false },
-    { dryRun: true, aggregate: false },
-    { dryRun: false, aggregate: true },
-  ])("selects the intended route ($dryRun, aggregate: $aggregate)", ({ dryRun, aggregate }) => {
+    { dryRun: false, preview: "miss" },
+    { dryRun: true, preview: "miss" },
+    { dryRun: true, preview: "unavailable" },
+    { dryRun: true, preview: "inventory unavailable" },
+    { dryRun: true, preview: "changelog-only" },
+    { dryRun: false, preview: "exact" },
+  ] as const)("selects release reuse ($dryRun, $preview)", ({ dryRun, preview }) => {
+    const aggregatePreview = {
+      miss: undefined,
+      unavailable: null,
+      "inventory unavailable":
+        "Evidence reuse preview: start fresh — could not list prior successful validation runs",
+      "changelog-only":
+        "Evidence reuse preview: reuse run 123 (changelog-only-release-v1), pending authenticated admission",
+      exact:
+        "Evidence reuse preview: reuse run 123 (exact-target-full-validation-v1), pending authenticated admission",
+    }[preview];
     const publicationSelection = publicationSelectionFixture();
     const priorQ = "b".repeat(40);
     const f = createDispatchFixture({
       candidateOwned: true,
       ghRoute: "path",
-      aggregatePreview: aggregate
-        ? "Evidence reuse preview: reuse run 123 (exact-target-full-validation-v1), pending authenticated admission"
-        : undefined,
+      aggregatePreview,
       publicationParents: (targetSha) =>
         [59, 58, 57, 56, 52].map((id) => ({
           id,
@@ -91,7 +102,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
     ]);
     expect(result.status, result.stderr).toBe(0);
-    if (aggregate) {
+    if (preview === "exact") {
       expect(result.stdout).not.toContain("Pinned publication artifacts");
       expect(dispatches(f)).toEqual([P, Q]);
       const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
@@ -102,8 +113,11 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(result.stderr).not.toContain("Pinned recovery unavailable");
     if (dryRun) {
       expect(result.stdout).toContain("publication artifacts were automatically selected");
-      expect(f.calls().some((args) => args.includes("status=success"))).toBe(true);
+      if (aggregatePreview === undefined) {
+        expect(f.calls().some((args) => args.includes("status=success"))).toBe(true);
+      }
       expect(dispatches(f)).toEqual([]);
+      expect(f.refs()).toEqual([]);
       return;
     }
     expect(dispatches(f)).toEqual([P, Q]);
