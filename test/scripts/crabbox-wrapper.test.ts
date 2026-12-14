@@ -826,6 +826,7 @@ type WrapperCleanupProof =
       kind: "escaped";
       outcome?: "interrupted" | "late" | "signalExit" | "ownerExit" | "failed" | "checkoutMissing";
       sameGroup?: boolean;
+      denyGroup?: boolean;
       receiptFailure?: boolean;
       restoreCheckout?: boolean;
     }
@@ -921,7 +922,8 @@ async function runWrapperCleanupProof(
   const receiptFailure = proof.kind === "escaped" && proof.receiptFailure;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const drainInterrupt = proof.kind === "drainInterrupt";
-  const denyGroup = proof.kind === "drainInterrupt" && proof.denyGroup;
+  const denyGroup =
+    (proof.kind === "drainInterrupt" || proof.kind === "escaped") && proof.denyGroup;
   const cooperative = drainInterrupt || (proof.kind === "signal" && proof.cooperative);
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
   const preparationCleanupFailure = proof.kind === "preparation" && proof.cleanupFails;
@@ -7153,6 +7155,12 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
       ? [
           { kind: "escaped" as const, outcome: "late" as const },
           { kind: "escaped" as const, outcome: "late" as const, sameGroup: true },
+          {
+            kind: "escaped" as const,
+            outcome: "late" as const,
+            sameGroup: true,
+            denyGroup: true,
+          },
           { kind: "escaped" as const, outcome: "checkoutMissing" as const, sameGroup: true },
           {
             kind: "escaped" as const,
