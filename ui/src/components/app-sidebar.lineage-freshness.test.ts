@@ -27,7 +27,6 @@ import {
 } from "./app-sidebar-freshness.test-support.ts";
 import { setSessionsStatusFilter } from "./session-organizer-menu.runtime.ts";
 import "./app-sidebar.tsx";
-// Load the lazy Show more module up front so paging loops see its buttons.
 import "./app-sidebar-session-pagination.tsx";
 
 const mainAgents: AgentsListResult = makeBootRoster();
@@ -130,36 +129,116 @@ it.each([
   },
 );
 
-it("recovers a rejected ancestor from a child page without another describe", async () => {
-  const root = mainRow("agent:main:root", "root-session", 1);
-  const parent = mainRow("agent:main:parent", "parent-session", 1, { spawnedBy: root.key });
+it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
+  "retries a %s lineage read when the Gateway marks it retryable",
+  async (code) => {
+    vi.useFakeTimers();
+    const key = "agent:main:unavailable";
+    const describe = vi.fn(() => {
+      throw new GatewayRequestError({ code, retryable: true });
+    });
+    const mounted = await mountRoster(
+      lineageRequest(() => sessionsResult([], 1), describe),
+      mainAgents,
+    );
+    const { sidebar, data } = mounted;
+    try {
+      selectChat(sidebar, key);
+      await data.loadActiveSessionLineage(key);
+      expect(describe).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4_999);
+      await data.loadActiveSessionLineage(key);
+      expect(describe).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await data.loadActiveSessionLineage(key);
+      expect(describe).toHaveBeenCalledTimes(2);
+    } finally {
+      disposeRoster(mounted);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["before", "after"] as const)(
+  "recovers from a child page published %s the ancestor rejection",
+  async (arrival) => {
+    const root = mainRow("agent:main:root", "root-session", 1);
+    const parent = mainRow("agent:main:parent", "parent-session", 1, { spawnedBy: root.key });
+    const child = mainRow("agent:main:child", "child-session", 1, { spawnedBy: parent.key });
+    const pendingParent = deferred<{ session: GatewaySessionRow }>();
+    const rejection = new GatewayRequestError({ code: "FORBIDDEN", message: "Session read denied" });
+    const describe = vi.fn((params: Params) => {
+      if (params.key === parent.key) {
+        if (arrival === "before") {
+          return pendingParent.promise;
+        }
+        throw rejection;
+      }
+      return describeRow(params, [root, child]);
+    });
+    const mounted = await mountRoster(
+      lineageRequest(
+        (params) => sessionsResult(params.spawnedBy === root.key ? [parent] : [root, child], 1),
+        describe,
+      ),
+      mainAgents,
+    );
+    const { sidebar, data } = mounted;
+    const parentReads = () => describe.mock.calls.filter(([params]) => params.key === parent.key);
+    try {
+      selectChat(sidebar, child.key);
+      const loading = data.loadActiveSessionLineage(child.key);
+      if (arrival === "after") {
+        await loading;
+        expect(data.activeSessionLineageRoot?.key).toBe(child.key);
+      }
+      await waitForFast(() => expect(parentReads()).toHaveLength(1));
+
+      await data.loadChildSessions(root.key);
+      expect(data.childSessionRowsByParent[root.key]?.map((row) => row.key)).toContain(parent.key);
+      if (arrival === "before") {
+        pendingParent.reject(rejection);
+        await loading;
+      }
+      await data.loadActiveSessionLineage(child.key);
+      expect(data.activeSessionLineageRoot?.key).toBe(root.key);
+      expect(parentReads()).toHaveLength(1);
+    } finally {
+      disposeRoster(mounted);
+      pendingParent.resolve({ session: parent });
+    }
+  },
+);
+
+it("reopens a rejected walk when an admitted ancestor changes parent", async () => {
+  const rejected = "agent:main:unavailable";
+  const root = mainRow("agent:main:replacement", "replacement-session", 1);
+  let parent = mainRow("agent:main:parent", "parent-session", 1, { spawnedBy: rejected });
   const child = mainRow("agent:main:child", "child-session", 1, { spawnedBy: parent.key });
   const describe = vi.fn((params: Params) => {
-    if (params.key === parent.key) {
+    if (params.key === rejected) {
       throw new GatewayRequestError({ code: "FORBIDDEN", message: "Session read denied" });
     }
-    return describeRow(params, [root, child]);
+    return describeRow(params, [root, parent, child]);
   });
   const mounted = await mountRoster(
-    lineageRequest(
-      (params) => sessionsResult(params.spawnedBy === root.key ? [parent] : [root, child], 1),
-      describe,
-    ),
+    lineageRequest(() => sessionsResult([root, parent, child], parent.updatedAt ?? 1), describe),
     mainAgents,
   );
-  const { sidebar, data } = mounted;
-  const parentReads = () => describe.mock.calls.filter(([params]) => params.key === parent.key);
+  const { sidebar, sessions, data } = mounted;
   try {
     selectChat(sidebar, child.key);
     await data.loadActiveSessionLineage(child.key);
-    expect(parentReads()).toHaveLength(1);
-    expect(data.activeSessionLineageRoot?.key).toBe(child.key);
+    expect(data.activeSessionLineageRoot?.key).toBe(parent.key);
 
-    await data.loadChildSessions(root.key);
-    expect(data.childSessionRowsByParent[root.key]?.map((row) => row.key)).toContain(parent.key);
+    parent = { ...parent, updatedAt: 2, spawnedBy: root.key };
+    await sessions.refresh({ agentId: "main", force: true });
     await data.loadActiveSessionLineage(child.key);
     expect(data.activeSessionLineageRoot?.key).toBe(root.key);
-    expect(parentReads()).toHaveLength(1);
+    const ancestorReads = describe.mock.calls
+      .map(([params]) => params.key)
+      .filter((key) => key === rejected || key === root.key);
+    expect(ancestorReads).toEqual([rejected]);
   } finally {
     disposeRoster(mounted);
   }
@@ -654,7 +733,6 @@ it("resolves the routed child's former global ancestor over a foreign cached row
     await waitForFast(() => expect(sessions.state.result?.sessions).toHaveLength(workRows.length));
     expect(sessions.state.agentId).toBe("work");
 
-    // Startup recovery can publish an unscoped primary snapshot while Work stays selected.
     await sessions.refresh({ force: true, backgroundHydrate: true });
     expect(sessions.state.agentId).toBeNull();
     expect(sessions.state.result?.sessions.find((row) => row.key === "global")?.agentId).toBe(
@@ -666,7 +744,6 @@ it("resolves the routed child's former global ancestor over a foreign cached row
     selectChat(sidebar, child.key);
     await data.loadActiveSessionLineage(child.key);
     await sidebar.updateComplete;
-    // Reveal the loaded section without fetching the next Gateway page.
     for (let page = 0; page < 20; page += 1) {
       const showMore = sidebar.querySelector<HTMLButtonElement>(
         '.sidebar-session-pagination__button[aria-label="Show more"]',

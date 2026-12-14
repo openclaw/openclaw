@@ -6,7 +6,6 @@ import type {
   MediaUnderstandingOutput,
 } from "./types.js";
 
-/** Formats a compact operator-facing summary of a media-understanding decision. */
 export function formatDecisionSummary(decision: MediaUnderstandingDecision): string {
   const { attachments } = decision;
   const total = attachments.length;
@@ -36,7 +35,6 @@ export function formatDecisionSummary(decision: MediaUnderstandingDecision): str
   return `${decision.capability}: ${decision.outcome}${countLabel}${viaLabel}${reasonLabel}`;
 }
 
-/** Returns the first non-empty attempt reason, optionally filtered by outcome. */
 export function findDecisionReason(
   decision: MediaUnderstandingDecision,
   outcome?: MediaUnderstandingModelDecision["outcome"],
@@ -62,7 +60,6 @@ function findDecisionReasonMatch(
   return undefined;
 }
 
-/** Trims provider/runtime error prefixes into a stable human-readable reason. */
 export function normalizeDecisionReason(reason?: string): string | undefined {
   const trimmed = reason?.trim();
   if (!trimmed) {
@@ -72,7 +69,6 @@ export function normalizeDecisionReason(reason?: string): string | undefined {
   return normalized || undefined;
 }
 
-/** Produces the short reason token used in status and decision summary output. */
 export function summarizeDecisionReason(reason?: string): string | undefined {
   const normalized = normalizeDecisionReason(reason);
   if (!normalized) {
@@ -90,7 +86,6 @@ const sectionByKind = {
   { title: string; label: "Transcript" | "Description" }
 >;
 
-/** Formats media-understanding outputs into the chat body sent back to the model. */
 export function formatMediaUnderstandingBody(params: {
   body?: string;
   outputs: MediaUnderstandingOutput[];
@@ -125,7 +120,6 @@ export function formatMediaUnderstandingBody(params: {
   return sections.join("\n\n").trim();
 }
 
-/** Formats one or more audio transcript outputs for legacy transcript-only callers. */
 export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): string {
   return outputs
     .map((output, index) =>
@@ -136,7 +130,6 @@ export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): str
 
 const MAX_SKIPPED_FILE_MARKERS = 5;
 
-// Reason-neutral because the shared overflow can mix file and media outcomes.
 function renderSkippedFileOverflowSummary(count: number): string {
   return `[${count} more attachment${count === 1 ? "" : "s"} skipped]`;
 }

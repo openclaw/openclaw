@@ -12,10 +12,6 @@ export function providerIconFingerprint(icon: NonNullable<ModelProviderConfig["i
   return createHash("sha256").update(JSON.stringify(icon)).digest("hex").slice(0, 16);
 }
 
-/**
- * Each provider plugin's declared label by provider id. Catalog rows carry it as `providerName`;
- * `resolveProviderPresentation`'s configured name replaces it.
- */
 export function readDeclaredProviderNames(
   pluginRegistry: Pick<PluginRegistry, "providers"> | undefined,
 ): Map<string, string> {
@@ -29,7 +25,6 @@ export function readDeclaredProviderNames(
   return names;
 }
 
-/** Gateway projection only: presentation never enters inference identities or model references. */
 export function resolveProviderPresentation(
   cfg: OpenClawConfig,
   providerId: string,
@@ -38,7 +33,6 @@ export function resolveProviderPresentation(
   const icon = provider?.icon;
   const name = resolveProviderDisplayName(providerId, { config: cfg });
   return {
-    // An operator-defined provider without a name has only its id; clients label it.
     ...(provider?.name || name !== providerId ? { providerName: name } : {}),
     ...(icon
       ? {

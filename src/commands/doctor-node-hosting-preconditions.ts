@@ -1,5 +1,3 @@
-// Doctor node-hosting preconditions expose config combinations that leave browser auth healthy
-// while machine authentication or onboarding remains unavailable.
 import os from "node:os";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
 import { listAgentIds } from "../agents/agent-scope-config.js";
@@ -36,7 +34,6 @@ function hasConfiguredNodeHosting(cfg: OpenClawConfig): boolean {
     cfg.tools?.exec,
     ...Object.values(cfg.agents?.entries ?? {}).map((agent) => agent.tools?.exec),
   ];
-  // Bundled plugin availability and default/deny-only node policies are not hosting intent.
   return Boolean(
     cfg.plugins?.entries?.["device-pair"]?.enabled === true ||
     resolveConfiguredPairingPublicUrl(cfg) ||
@@ -67,7 +64,6 @@ function lacksDeviceCapableRuntimeRoute(cfg: OpenClawConfig): boolean {
   return listAgentIds(cfg).every((agentId) => {
     const model = resolveDefaultModelForAgent({ cfg, agentId });
     if (!model) {
-      // No configured model runs nothing on a plugin harness.
       return false;
     }
     const runtime = resolveEffectiveAgentRuntime({
@@ -80,12 +76,10 @@ function lacksDeviceCapableRuntimeRoute(cfg: OpenClawConfig): boolean {
       return false;
     }
     const harness = registry?.agentHarnesses.find((entry) => entry.harness.id === runtime)?.harness;
-    // Config-only doctor must not activate plugins or mistake unknown runtime capability for denial.
     return harness !== undefined && harness.cloudPlacement?.devicePlacement === undefined;
   });
 }
 
-/** Collects config-only warnings for node authentication, onboarding, and worker ingress. */
 export async function collectNodeHostingPreconditionFindings(
   cfg: OpenClawConfig,
 ): Promise<readonly HealthFinding[]> {
@@ -132,7 +126,6 @@ export async function collectNodeHostingPreconditionFindings(
     });
   }
   const bind = cfg.gateway?.bind ?? "loopback";
-  // This config-only check reports missing ingress, not live Tailscale availability.
   if (
     (bind === "loopback" || bind === "auto") &&
     (

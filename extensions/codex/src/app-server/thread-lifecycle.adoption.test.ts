@@ -532,7 +532,6 @@ describe("Codex app-server adopted thread lifecycle", () => {
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
-        // The active turn is only observed: no subscription change, interrupt or new input.
         expect(methods()).toEqual(["config/read", "configRequirements/read", "thread/read"]);
         expect(testCodexAppServerBindingStore.read(identity)).toEqual(before);
         if (outcome === "completed") {
@@ -551,7 +550,6 @@ describe("Codex app-server adopted thread lifecycle", () => {
           expect(sentReads()).toBe(2);
         } else {
           if (outcome === "cancelled") {
-            // A Gateway shutdown aborts the run; the wait ends without another poll.
             controller.abort(new Error("Gateway shutting down"));
           } else {
             revoked = true;

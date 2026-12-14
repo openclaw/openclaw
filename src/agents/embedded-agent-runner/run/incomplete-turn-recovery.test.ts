@@ -102,7 +102,6 @@ describe("incomplete-turn recovery policy", () => {
         currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
       });
       const state = turnState(attempt);
-      // Outward silence does not prove delivery or authorize replaying pending work.
       expect(isSilent(attempt, terminalReplyExpectation)).toBe(true);
       expect(retryInstructions(state)[1]).toBeNull();
       expect(payloadText(attempt)).toBeNull();

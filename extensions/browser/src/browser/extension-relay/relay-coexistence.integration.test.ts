@@ -136,7 +136,6 @@ it("retains the fixture port across startup, restart, and joined daemon cleanup"
       const acquired = await claimContender(port);
       competingStarts.push(acquired);
       if (acquired) {
-        // An unclaimed startup lets a second owner bind before the real daemon.
         const listening = once(contender, "listening", { signal: test.signal });
         contender.listen({ port, host: "127.0.0.1", signal: test.signal });
         await listening;
@@ -199,7 +198,6 @@ it("retains the fixture port across startup, restart, and joined daemon cleanup"
       throw new Error("Relay fixture never selected a port");
     }
     expect(competingStarts).toEqual([false, false]);
-    // The physical listener has closed, but the fixture still owns its final join.
     expect(await claimContender(fixturePort)).toBe(false);
     releaseFinalCleanup.resolve();
     expect(await fixture).toBeUndefined();
@@ -242,7 +240,6 @@ it("uses a daemon-owned relay without replacing its listener or closing its exte
         result: { product: "Chrome/test" },
       });
       expect(extension.readyState).toBe(WebSocket.OPEN);
-      // A second daemon must still see the original listener, not a free port.
       const contender = await runExtensionRelayDaemon({ port });
       await expect(contender.done).resolves.toBe("port-in-use");
     } finally {
@@ -283,7 +280,6 @@ it("keeps remote captures on the exact grant across renderer attachment, then re
       sendTabs(false);
       await expect.poll(() => reference.resolve()).toBeUndefined();
       sendTabs(true);
-      // Even an identical native ID is a new TabState after revoke/regrant.
       await expect(reference.openTransport()).rejects.toThrow();
       transport.send({ id: 1, method: "Target.getTargets" });
       await expect.poll(() => closed).toBe(true);
@@ -347,7 +343,6 @@ it.each(["port", "name"] as const)(
         setRuntimeConfigSnapshot(config, config);
         const current = createBrowserControlContext().forProfile(replacementName);
         expect(current.profile.cdpPort).toBe(replacementPort);
-        // Status is passive; explicit use must refuse the superseded profile.
         await expect(oldProfile.ensureBrowserAvailable()).rejects.toThrow();
         await expect
           .poll(() => getBrowserControlState()?.extensionRelays?.get("chrome") !== oldRelay)

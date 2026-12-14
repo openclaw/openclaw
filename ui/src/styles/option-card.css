@@ -61,8 +61,6 @@
   box-shadow: var(--focus-ring);
 }
 
-/* Hover must not swap the accent tint for the neutral one; the mismatched
-   layers read as the card overlapping itself. */
 .option-card__choice--recommended,
 .option-card__choice--selected,
 .option-card__choice--recommended:hover:not(:disabled),

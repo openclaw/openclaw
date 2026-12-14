@@ -1,5 +1,3 @@
-// Sandbox workspace tests cover bootstrap file seeding into isolated workspaces
-// without following unsafe host links.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

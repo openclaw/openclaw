@@ -66,8 +66,6 @@ export function formatStartupFailureCompletion(
   error: unknown,
   startupReason?: GatewayBootLifecycleCompletion["startupReason"],
 ): GatewayBootLifecycleCompletion {
-  // Only the exact pre-channel prerequisite error qualifies. Cleanup failures wrap it and
-  // remain genuine unclean boots; matching error messages never bypass the breaker.
   const reason =
     startupReason ?? (error instanceof TailscaleBackendStoppedError ? error.code : undefined);
   return {

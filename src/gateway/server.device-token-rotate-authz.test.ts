@@ -216,7 +216,6 @@ describe("gateway device.token.rotate/revoke ownership guard (IDOR)", () => {
       });
       sendRequest(ws, "pipelined", "device.pair.list", {});
       expect(await closed).toBe(4001);
-      // Check only public response metadata: failures must never print bearer material.
       expect(frames.map(({ id, ok }) => ({ id, ok }))).toEqual([{ id: "mutation", ok: true }]);
       const after = await getPairedDevice(device.deviceId);
       if (method === "device.pair.remove") {

@@ -28,8 +28,6 @@ export function resolveVideoGenerationSupportedDurations(params: {
   return normalized.length > 0 ? normalized : undefined;
 }
 
-// Normalize requested duration for providers with explicit allowed values. Ties
-// choose the longer duration to avoid shortening user intent unexpectedly.
 export function normalizeVideoGenerationDuration(params: {
   provider?: VideoGenerationProvider;
   model?: string;
@@ -53,7 +51,6 @@ export function normalizeVideoGenerationDuration(params: {
   return selectSupportedVideoDuration(rounded, supported);
 }
 
-/** Select from a nonempty duration list, preferring the longer value on ties. */
 export function selectSupportedVideoDuration(
   durationSeconds: number,
   supported: readonly number[],

@@ -7,7 +7,6 @@ import { CommandLane } from "./lanes.js";
 const BACKGROUND_WORK_GROUP = "background-work";
 const BACKGROUND_WORK_MAX_CONCURRENT = 3;
 
-/** Lazily register one background owner's serial lane, including after queue-state resets. */
 export function getBackgroundOwnerLane(owner: string): string {
   const lane = `${CommandLane.Background}:${owner}`;
   if (getLaneGroup(lane)) {
@@ -45,8 +44,6 @@ export function getBackgroundWorkSnapshot(): CommandLaneSnapshot {
     generation: 0,
     blockedBy: null,
   };
-  // Rich lane snapshots each scan the whole group for capacity. Read existing
-  // member state directly so diagnostics stay linear without recreating lanes.
   for (const lane of group?.members ?? []) {
     const state = lanes.get(lane);
     if (!state) {

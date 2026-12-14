@@ -582,7 +582,6 @@ test.each([false, true])(
       id,
     );
     expect(f.hook).not.toHaveBeenCalled();
-    // The owner path still resolves a live credential inside the plugin's scope.
     if (active) {
       expect(providerRuntime.resolveProviderSyntheticAuthWithPlugin(f.lookup)?.apiKey).toBe(
         pluginAuth.apiKey,

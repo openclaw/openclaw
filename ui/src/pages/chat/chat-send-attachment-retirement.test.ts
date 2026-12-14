@@ -17,7 +17,7 @@ import {
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
@@ -35,19 +35,6 @@ type DeliveredTurnRetirement = Awaited<
   ReturnType<typeof chatSendSupport.retireDeliveredQueuedUserTurn>
 >;
 const requireRecord = createRequireRecord("object", "expected-label");
-
-function idleChatHistory(sessionKey: string) {
-  return {
-    messages: [],
-    sessionInfo: {
-      key: sessionKey,
-      kind: "direct",
-      updatedAt: null,
-      hasActiveRun: false,
-      status: "done",
-    },
-  };
-}
 
 beforeEach(() => {
   installOutboxBrowserStorage();
@@ -348,7 +335,6 @@ describe("chat attachment terminal retirement", () => {
       expect(handlePageGatewayEvent(inactive as ChatPageHost, event)).toBeUndefined();
       expect(handlePageGatewayEvent(visible as ChatPageHost, event)).toBeUndefined();
       expect(retirementOwner).toHaveBeenCalledTimes(2);
-      // Dispatch registers its finish callback before this test observes owner completion.
       for (const result of retirementOwner.mock.results) {
         if (result.type !== "return") {
           throw new Error("Expected the real retirement owner to return normally");
@@ -356,7 +342,6 @@ describe("chat attachment terminal retirement", () => {
         pendingRetirements.push(Promise.resolve(result.value));
       }
       if (handoff === "live") {
-        // Both panes pin display bytes; the durable payload still awaits consumption.
         expect(retirementOwner).toHaveNthReturnedWith(1, "retained");
         expect(retirementOwner).toHaveNthReturnedWith(2, "retained");
         expect(read).not.toHaveBeenCalled();
@@ -393,8 +378,6 @@ describe("chat attachment terminal retirement", () => {
         visible.chatStream = "newer run is still streaming";
       }
       if (consumesDuringHydration) {
-        // The canonical input receipt can retire local retry bytes while
-        // the earlier terminal is still waiting for its Blob handoff.
         for (const result of await Promise.all(completedReads)) {
           expect(result.status).toBe("ready");
         }

@@ -498,7 +498,6 @@ describe("server-owned pending input display", () => {
       expect(host.chatToolMessages).toEqual([tool]);
       const displayed = getChatPendingInputs(host)?.page;
       expect(displayed).toEqual(acceptedPage);
-      // Empty later snapshots and a fresh pane must not turn retained image bytes back into input.
       reduceChatSessionProjection(
         host,
         { type: "snapshotLoaded", messages: history },
@@ -510,7 +509,6 @@ describe("server-owned pending input display", () => {
         false,
       );
       expect(remounted.chatMessages).toEqual([]);
-      // Retirement does not hide distinct or uncorrelated server-owned inputs.
       const otherInputs = ["other-accepted-source", undefined].map((runId) => ({
         id: `other-${runId ?? "uncorrelated"}`,
         acceptedAt: input.acceptedAt,

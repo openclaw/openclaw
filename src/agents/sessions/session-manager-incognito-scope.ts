@@ -6,7 +6,6 @@ import type {
   SessionActorLifetime,
   SessionActorStorage,
 } from "../../config/sessions/session-actor-contract.js";
-import type { MemorySessionActorOwner } from "../../config/sessions/session-actor-memory-owner-contract.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { readMemorySessionActorOwner } from "../../config/sessions/session-actor-memory-registry.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
@@ -16,9 +15,9 @@ import {
   runWithSessionActorStorage,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionActorStorageAuthority } from "../../config/sessions/session-actor-storage-contract.js";
-import { sessionModelContextMemoryOwner } from "../../config/sessions/session-model-context-view.js";
 import {
   sameSessionTranscriptTargetBinding,
+  sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
 } from "../../config/sessions/transcript-target-binding.js";
 import {
@@ -37,7 +36,7 @@ export type SessionManagerMemoryBinding = Readonly<{
   authority: SessionActorStorageAuthority;
   database: Readonly<OpenClawAgentDatabaseOptions & { agentId: string; path: string }>;
   target: SessionTranscriptRuntimeTarget;
-  getMemoryOwner(): MemorySessionActorOwner["identity"] | undefined;
+  getMemoryIncarnation(): string | undefined;
   acquire(create: boolean, lifetime?: SessionActorLifetime): Promise<SessionActor | undefined>;
 }>;
 
@@ -54,7 +53,6 @@ const activeMemoryBindings = new AsyncLocalStorage<
   ReadonlyMap<object, ActiveSessionManagerMemoryBinding>
 >();
 
-/** Accepted nested writes borrow the phase handle while the outer operation drains. */
 export function withSessionManagerMemoryBinding<T>(
   manager: object,
   binding: ActiveSessionManagerMemoryBinding,
@@ -99,7 +97,7 @@ function selectedActor(target: SessionTranscriptRuntimeTarget) {
 }
 
 function retainAcquisition(
-  binding: Omit<SessionManagerMemoryBinding, "acquire" | "getMemoryOwner">,
+  binding: Omit<SessionManagerMemoryBinding, "acquire" | "getMemoryIncarnation">,
   selected: { actor: SessionActor },
 ): SessionManagerMemoryBinding {
   const storage = selected.actor.storage!;
@@ -107,9 +105,7 @@ function retainAcquisition(
   const assertCurrent = () => binding.authority.assertCurrent();
   return {
     ...binding,
-    getMemoryOwner: () => (database.kind === "memory" ? database : undefined),
-    // Storage retains the owner factory, not a live manager handle. A new caller lifetime
-    // lets this manager survive release of the caller that originally opened it.
+    getMemoryIncarnation: () => (database.kind === "memory" ? database.incarnation : undefined),
     acquire: (_create, lifetime) =>
       storage.acquire(
         sessionKey,
@@ -168,7 +164,7 @@ export function captureSessionManagerIncognitoBinding(
     authority,
     target,
     database: { agentId, path, env: target.env },
-    getMemoryOwner: () => owner?.identity,
+    getMemoryIncarnation: () => owner?.identity.incarnation,
     async acquire(create, acquiredLifetime = lifetime) {
       owner ??= memorySessionActorOwners.read({ agentId, path });
       if (owner) {
@@ -197,20 +193,26 @@ export function observeSessionManagerMemoryTarget(
   target: SessionTranscriptTargetBinding,
 ): void {
   const binding = activeMemoryBindings.getStore()?.get(manager) ?? managerBindings.get(manager);
-  const owner = binding?.getMemoryOwner();
+  const owner = binding?.getMemoryIncarnation();
   if (owner) {
     Object.defineProperty(target, sessionModelContextMemoryOwner, { value: owner });
   }
 }
 
-/** Managers retain owner acquisition, never an unreleased actor handle. */
 export function installSessionManagerIncognitoBinding(
   manager: object,
   binding: SessionManagerMemoryBinding | undefined,
 ): void {
   if (binding) {
-    const { kind, authority, database, target, acquire, getMemoryOwner } = binding;
-    managerBindings.set(manager, { kind, authority, database, target, acquire, getMemoryOwner });
+    const { kind, authority, database, target, acquire, getMemoryIncarnation } = binding;
+    managerBindings.set(manager, {
+      kind,
+      authority,
+      database,
+      target,
+      acquire,
+      getMemoryIncarnation,
+    });
   } else {
     managerBindings.delete(manager);
   }
@@ -241,7 +243,6 @@ export async function withSessionManagerMemoryActor<T>(
   }
 }
 
-/** Refuse synchronous incognito persistence before local mutation or SQLite access. */
 export function prepareSessionManagerSync(
   method: string,
   target: SessionTranscriptRuntimeTarget | undefined,

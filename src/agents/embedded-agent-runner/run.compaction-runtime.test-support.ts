@@ -27,8 +27,6 @@ type FixtureOptions = {
 };
 export type RecoveryFixture = Awaited<ReturnType<typeof createRecoveryFixture>>;
 
-// The engine is synthetic; admission, writer claims, safety timeout, recovery,
-// hooks, session state, transcript writes, and reopen reads are composed for real.
 async function createRecoveryFixture(state: OpenClawTestState, options: FixtureOptions) {
   const { workspaceDir } = state;
   const { appendTranscriptMessage, loadTranscriptEvents, loadSessionEntry, replaceSessionEntry } =
@@ -229,7 +227,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         forgetActiveSessionForShutdown(accepted.sessionId);
       }
     };
-    // The worker accepts only the exact fence fields carried by an admitted run target.
     const fencedTarget = {
       ...target,
       expectedLifecycleRevision: writerFence?.expectedLifecycleRevision,
@@ -342,7 +339,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
     };
     const snapshot = async () => {
       await drain();
-      // Reopen independently: a cached manager can hide a durable append or leaf change.
       await closeOpenClawAgentDatabaseByPathAsync(target.storePath, target.agentId);
       const manager = memoryManager ?? (await SessionManager.openAsync(target, workspaceDir));
       const events = memoryManager
@@ -389,7 +385,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
             admittedRunContext: replacementContext,
           });
           expect(replacementFence?.expectedWriterRunId).toBe(replacementRunId);
-          // No registered runner handle exists here: only the durable writer changes.
           assertActive();
         }
       }

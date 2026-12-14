@@ -3,16 +3,9 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import {
-  createGatewayRequestMock,
-  createTestGatewayClient,
-} from "../../test-helpers/gateway-client.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionChangedEvent,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionChangedEvent, sessionsResult } from "./session-capability.test-support.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const cleanup: Array<() => void> = [];
 beforeEach(() => vi.useFakeTimers());
@@ -63,14 +56,12 @@ function pageResult(rows: GatewaySessionRow[], params: Record<string, unknown>, 
 function harness(
   read: (params: Record<string, unknown>) => SessionsListResult | Promise<SessionsListResult>,
 ) {
-  const request = createGatewayRequestMock((method, params) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return read(asOptionalRecord(params) ?? {});
-  });
-  const { gateway, emitEvent } = createGatewayHarness(createTestGatewayClient(request));
-  const sessions = createTestSessionCapability(gateway);
+  const { sessions, request, emitEvent } = sessionRpcHarness(
+    {
+      "sessions.list": (params) => read(asOptionalRecord(params) ?? {}),
+    },
+    createTestGatewayClient,
+  );
   cleanup.push(sessions.dispose);
   return {
     sessions,

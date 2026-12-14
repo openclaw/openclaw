@@ -5,7 +5,6 @@ import { resolveChatSendCallerContext } from "../server-methods/gateway-client-i
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 
-/** Prepare input and assistant media while dispatch retains the run's authority. */
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
   params: Pick<
@@ -27,7 +26,6 @@ export function dispatchAgentRunWithMedia(
     ? resolveChatSendCallerContext(params.client)
     : undefined;
   const runContext = ingressOpts.runContext;
-  // Preserve the dispatch object's execution-identity binding.
   dispatch.loadMedia = async () => {
     const cfg = dispatch.commandRuntimeContext?.config ?? params.cfg;
     if (params.prepared.imageUnderstandingModel) {

@@ -313,8 +313,6 @@ it.runIf(process.platform !== "win32")(
 
 it("guards file URLs before registered legacy bridge reads", async () => {
   await withUnsafeMountedSandboxHarness(async ({ sandboxRoot, agentRoot, sandbox }) => {
-    // Older external bridges omit descriptors but may expose additional roots.
-    // Workspace admission must inspect the same decoded URL as the reader.
     const { pathMappings, ...legacyBridge } = sandbox.fsBridge!;
     expect(pathMappings).toBeDefined();
     sandbox.fsBridge = legacyBridge;

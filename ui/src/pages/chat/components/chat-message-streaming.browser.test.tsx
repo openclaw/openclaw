@@ -356,7 +356,6 @@ describe("streaming Markdown DOM", () => {
       vi.useFakeTimers();
       try {
         draw(initial);
-        // Native refs deliver mutations before the queued enhancement scan.
         await new Promise<void>(queueMicrotask);
         const wrapper = container.querySelector<HTMLElement>(".code-block-wrapper")!;
         const copy = wrapper.querySelector<HTMLButtonElement>(".code-block-copy")!;
@@ -642,7 +641,6 @@ describe("streaming Markdown DOM", () => {
       );
     drawDiagram("First", "Growing");
     const block = container.querySelector(".markdown-mermaid")!;
-    // mountMermaidBlocks hands all children to the diagram renderer.
     const diagram = document.createElement("span");
     diagram.textContent = "Enhanced diagram";
     block.replaceChildren(diagram);
@@ -789,7 +787,7 @@ describe("streaming Markdown promotion", () => {
   );
 
   it.each(["message", "correction", "options", "citation", "reference"])(
-    "resets canonical content on %s changes",
+    "updates canonical content on %s changes",
     (change) => {
       const source =
         change === "citation"
@@ -801,7 +799,11 @@ describe("streaming Markdown promotion", () => {
         change === "citation" || change === "reference" ? "p" : ".code-block-wrapper";
       draw(source);
       const previous = container.querySelector(selector);
-      container.querySelector<HTMLButtonElement>(".code-block-wrap")?.click();
+      const wrap = container.querySelector<HTMLButtonElement>(".code-block-wrap");
+      wrap?.click();
+      if (change === "options") {
+        expect(wrap?.getAttribute("aria-pressed")).toBe("true");
+      }
       const next =
         change === "correction"
           ? source.replace("value", "corrected")
@@ -814,11 +816,15 @@ describe("streaming Markdown promotion", () => {
         key: change === "message" ? "different-reply" : undefined,
         options: change === "options" ? { codeBlockInteraction: "static" } : undefined,
       });
-      expect(container.querySelector(selector)).not.toBe(previous);
       if (change === "options") {
         expect(container.querySelector(".code-block-wrap")).toBeNull();
-        expect(container.querySelector(".code-block-copy")).not.toBeNull();
-      } else if (change === "citation") {
+        const copy = container.querySelector<HTMLButtonElement>(".code-block-copy");
+        expect(copy && readMarkdownCodeBlockCopyText(copy)).toBe("const value = 1;");
+        expect(container.querySelector("pre code")?.textContent).toBe("const value = 1;\n");
+        return;
+      }
+      expect(container.querySelector(selector)).not.toBe(previous);
+      if (change === "citation") {
         expect(container.textContent?.trim()).toBe("Before");
         expect(container.textContent).not.toContain("source");
       } else if (change === "reference") {

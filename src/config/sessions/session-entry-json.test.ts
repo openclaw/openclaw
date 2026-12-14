@@ -129,6 +129,12 @@ describe("canonical session numeric metadata", () => {
       mainRestartRecovery: { cycleId: "upgrade", revision: 1, executionIdentity: "retired" },
       restartRecoveryOperatorSource: { snapshot: { obsolete: true } },
       pendingExecNotifications: { obsolete: {} },
+      pendingDeliveryNotice: {
+        createdAt: 1,
+        context: { channel: "telegram", to: "chat-1" },
+        intentId: "legacy-intent",
+        state: "owed",
+      },
     });
     expect(entry).toEqual({
       sessionId: "session",

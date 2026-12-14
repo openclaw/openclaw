@@ -13,7 +13,6 @@ import {
   matchesPersistedClientRunId,
   samePersistedSessionRun,
 } from "../config/sessions/terminal-status.js";
-import type { SessionCatalogProvider } from "../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import {
@@ -50,7 +49,6 @@ export function firstReferenced(
 type Contribution = { key: string; storePath: string; actor: SessionSharingIdentity };
 const isSentinel = (key: string) => key === "global" || key === "unknown";
 
-/** Retain only creator facts, not superseded rows or their materialized graphs. */
 export function createSessionRowCreatorIndex() {
   const inOwner = AsyncLocalStorage.snapshot();
   const byCreator = new Map<string, Map<string, Contribution>>();
@@ -75,7 +73,6 @@ export function createSessionRowCreatorIndex() {
       ) {
         return;
       }
-      // Even a creatorless sentinel can hide a later store's creator.
       if (isSentinel((next ?? previous)!.key)) {
         invalidate();
       }
@@ -128,7 +125,6 @@ export function createSessionRowCreatorIndex() {
             sentinels.add(identity(winner));
           }
         }
-        // Match combined-store precedence, then SQLite's binary session-key order.
         const later = (candidate: Contribution, previous: Contribution | undefined) =>
           !previous ||
           selectedPaths.get(candidate.storePath)! > selectedPaths.get(previous.storePath)! ||
@@ -193,7 +189,6 @@ export function createSessionRowCreatorIndex() {
   };
 }
 
-/** Capability policy consumes only the receipt-updated metadata projection. */
 export function createSessionRowCapabilityReader(owner: {
   state: () => { disposed: boolean; topologyDirty: boolean };
   lookup: (query: Lookup) => Row | undefined;
@@ -227,66 +222,10 @@ export function createSessionRowCapabilityReader(owner: {
         candidates.find((candidate) => candidate.sharingEntry?.sessionId === sessionId) ??
         candidates.find((candidate) => candidate.sharingEntry?.sessionId.trim() === sessionId);
     }
-    // Known absence is authoritative. A row awaiting metadata preparation is not absent.
     return row && (!row.storedEntry || row.sharingEntry !== row.storedEntry)
       ? undefined
       : { entry: row?.storedEntry };
   };
-}
-
-type CatalogScope = NonNullable<SessionCatalogProvider["sessionEntryScope"]>;
-const noCatalogIndexes = new Set<string>();
-
-function catalogIndexes(entry: Row["entry"]) {
-  if (!entry?.pluginOwnerId && !entry?.cliSessionBindings && !entry?.pluginExtensions) {
-    return noCatalogIndexes;
-  }
-  return new Set([
-    ...(entry.pluginOwnerId ? [`catalog-owner:${entry.pluginOwnerId}`] : []),
-    ...Object.keys(entry.cliSessionBindings ?? {}).map((key) => `catalog-cli:${key}`),
-    ...Object.entries(entry.pluginExtensions ?? {}).flatMap(([pluginId, fields]) =>
-      Object.keys(fields ?? {}).map((field) => `catalog-field:${pluginId}:${field}`),
-    ),
-  ]);
-}
-
-export function readSessionCatalogCandidateKeys(
-  rows: ReadonlyMap<string, Row>,
-  byKey: ReadonlyMap<string, ReadonlySet<string>>,
-  scopes: readonly CatalogScope[],
-) {
-  const ids = new Set<string>();
-  const add = (index: string) => {
-    for (const id of byKey.get(index) ?? []) {
-      ids.add(id);
-    }
-  };
-  for (const { pluginOwnerId, pluginFields, cliBackend } of scopes) {
-    if (pluginOwnerId) {
-      add(`catalog-owner:${pluginOwnerId}`);
-    }
-    if (cliBackend) {
-      add(`catalog-cli:${cliBackend}`);
-    }
-    if (pluginFields) {
-      for (const field of pluginFields.fields) {
-        add(`catalog-field:${pluginFields.pluginId}:${field}`);
-      }
-    }
-  }
-  const candidates = Array.from(ids, (id) => rows.get(id)!).toSorted(
-    (left, right) => left.catalogOrder! - right.catalogOrder!,
-  );
-  const keysByAgent = new Map<string, Set<string>>();
-  for (const { agentId, key } of candidates) {
-    const keys = keysByAgent.get(agentId);
-    if (keys) {
-      keys.add(key);
-    } else {
-      keysByAgent.set(agentId, new Set([key]));
-    }
-  }
-  return keysByAgent;
 }
 
 export function indexSessionRow(
@@ -300,7 +239,6 @@ export function indexSessionRow(
   deleting = false,
   previous?: Row,
 ) {
-  // Replacement keeps the same physical identity; unchanged memberships keep their position.
   if (previous === row) {
     return;
   }
@@ -323,7 +261,6 @@ export function indexSessionRow(
     } else if (!values) {
       map.set(key, (singleton ??= new Set([id])));
     } else if (values.size === 1) {
-      // Singleton buckets share storage across aliases; only collisions need a mutable set.
       if (!values.has(id)) {
         map.set(key, new Set([...values, id]));
       }
@@ -345,7 +282,6 @@ export function indexSessionRow(
     updateIndex(byAgent, row.agentId);
     updateIndex(byKey, `key:${row.key}`);
     updateIndex(byKey, logicalSessionRowIdentity(row.agentId, row.key));
-    // Only raw sentinel parents resolve by physical store; ordinary parents resolve logically.
     if (row.key === "global" || row.key === "unknown") {
       updateIndex(byKey, physical(row.storeTarget.storePath, row.key));
     }
@@ -355,26 +291,9 @@ export function indexSessionRow(
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
-  const before = deleting ? row.entry : previous?.entry;
-  const after = deleting ? undefined : row.entry;
-  if (before !== after) {
-    const oldKeys = catalogIndexes(before);
-    const newKeys = catalogIndexes(after);
-    for (const key of oldKeys) {
-      if (!newKeys.has(key)) {
-        updateIndex(byKey, key, true);
-      }
-    }
-    for (const key of newKeys) {
-      if (!oldKeys.has(key)) {
-        updateIndex(byKey, key);
-      }
-    }
-  }
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {
-      // Eight characters is the shortest URL id; the resolver filters longer prefixes and ties.
       updateIndex(byKey, `url-id:${uuid.toLowerCase().replaceAll("-", "").slice(0, 8)}`);
     }
     const slug = (candidate: Row | undefined) => {
@@ -398,7 +317,6 @@ export function indexSessionRow(
   }
 }
 
-/** A bare run ID can recover only an uncontested single-session startup snapshot. */
 export function createRestoredCompletionIndex(isReady: () => boolean) {
   type Completion = Pick<NonNullable<Row["storedEntry"]>, "sessionId" | "startedAt" | "endedAt"> & {
     agentId: string;
@@ -410,7 +328,6 @@ export function createRestoredCompletionIndex(isReady: () => boolean) {
   let candidate: Completion | undefined;
   return {
     restore(rows: Iterable<Row>) {
-      // Another session's latest row can already have overwritten a reuse of this ID.
       for (const row of rows) {
         const entry = row.storedEntry;
         if (
@@ -464,7 +381,6 @@ export function createRestoredCompletionIndex(isReady: () => boolean) {
     if (page.newestContiguousEventCount !== page.totalMessages) {
       return undefined;
     }
-    // Only the initiating user input identifies the exact wire ID of a normalized row.
     let inputKey: string | undefined;
     for (const { event } of page.events) {
       const message = asOptionalRecord(asOptionalRecord(event)?.message);

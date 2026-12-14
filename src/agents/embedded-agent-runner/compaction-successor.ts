@@ -43,7 +43,6 @@ import { captureSessionPlacementCompactionSuccessorAssertion } from "../session-
 import { resolveLegacyCompactionSessionKey } from "./legacy-compaction-session-key.js";
 import { log } from "./logger.js";
 
-/** Resolve a context engine's successor without letting it cross the active store binding. */
 export async function resolveContextEngineCompactionSuccessor(params: {
   config?: OpenClawConfig;
   currentSessionFile: string;
@@ -55,8 +54,6 @@ export async function resolveContextEngineCompactionSuccessor(params: {
   const target = result?.sessionTarget;
   const successorId = target?.sessionId ?? result?.sessionId;
   const successorFile = result?.sessionFile;
-  // Shipped pre-sessionTarget engines report rotation via the deprecated
-  // sessionFile field; honor it when no typed target is present.
   if (target) {
     if (result?.sessionId && target.sessionId && target.sessionId !== result.sessionId) {
       throw new Error("Context-engine successor identity is inconsistent");
@@ -192,7 +189,6 @@ export function requireCompactionWriterEntry(
   return entry;
 }
 
-/** Accepts a declared successor under the predecessor's exact host-owned claim. */
 export async function acceptCompactionSuccessor(params: {
   result: CompactResult;
   currentTarget: SessionTranscriptRuntimeTarget;
@@ -252,8 +248,6 @@ export async function acceptCompactionSuccessor(params: {
         skipMaintenance: true,
         ...sessionEntryCommitGuardOptions(assertCommitAllowed),
         onCommitted: (entry) => {
-          // Capture the actual commit before identity observers can abort the caller.
-          // This sink records facts only; no authority checks or lifecycle hooks.
           committed = {
             ...successor,
             entry,
@@ -272,7 +266,6 @@ export async function acceptCompactionSuccessor(params: {
           try {
             params.onCommitted?.(committed);
           } finally {
-            // Every committed successor must reach its authority owner, even if another sink fails.
             if (committed.admissionTransition) {
               params.assertActive.onSessionCompactionCommitted?.(
                 committed.admissionTransition,

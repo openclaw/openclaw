@@ -208,7 +208,6 @@ describe("Signal durable ingress", () => {
         statusSink,
         onEvent: async (event) => {
           await ingress.receive(event);
-          // Even a frame that ingress ignores must not advance the reconnect cursor before its terminator.
           completed.push(event.id);
           if (event.id === "3") {
             abort.abort();
@@ -269,7 +268,6 @@ describe("Signal durable ingress", () => {
     await monitor.waitForIdle();
     expect(seen).toEqual([signalEvent(), approval]);
     expect(await queue.listPending()).toHaveLength(0);
-    // Identity-mismatched rows are rejected rather than retargeted during reconciliation.
     expect(await queue.listFailed?.()).toHaveLength(1);
   });
 

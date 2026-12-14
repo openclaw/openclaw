@@ -1,6 +1,5 @@
 import { isKnownTransportErrorCode } from "../shared/assistant-error-format.js";
 
-/** `objectPath` is false once an array is on the path: only object cause chains keep known codes. */
 export function shouldRedactStructuredAuthorizationCode(
   normalizedKey: string,
   path: readonly string[],
@@ -12,7 +11,6 @@ export function shouldRedactStructuredAuthorizationCode(
   }
   const transportCode = objectPath ? value : undefined;
   const normalizedPath = path.map((part) => part.toLowerCase());
-  // A tool call's multi-word `code` argument is source, such as a Code Mode script.
   if (normalizedPath.at(-2) === "arguments" && value !== undefined && /\s/u.test(value)) {
     return false;
   }

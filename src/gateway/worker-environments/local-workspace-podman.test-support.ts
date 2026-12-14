@@ -33,7 +33,6 @@ function revocableAuthority(message: string) {
   };
 }
 
-/** Production required-Podman lifecycle proof, including revocation and selected cwd. */
 export async function proveRequiredPodmanWorkspace(
   root: string,
   owner: LocalWorkspaceOwner,
@@ -170,8 +169,6 @@ export async function proveRequiredPodmanWorkspace(
     }
     const writeGuest = (filePath: string, data: string) =>
       sandbox.fsBridge!.writeFile({ filePath, data });
-    // Reconciliation may lose its owner after pausing. Only a fresh live owner
-    // can release the retained exact runtime generation.
     const { withLocalWorkspaceProjection } = await import("./local-workspace-projection.js");
     const { bindPodmanSandboxEngine } = await import("../../agents/sandbox/docker.js");
     const runtimeEntry = (await readRegistry()).entries.find(
@@ -240,7 +237,6 @@ export async function proveRequiredPodmanWorkspace(
     expect(resumed?.workspaceDir).toBe(sandbox.workspaceDir);
     await expectGuestText(resumed!, "source.txt", "real sandbox edit\n");
     await expectText(worktree.repoRoot, "source.txt", "original\n");
-    // A selected subdirectory changes execution cwd, not the projection/mount owner.
     const selected = path.join(worktree.path, "packages", "app");
     await fs.mkdir(selected, { recursive: true });
     await fs.writeFile(path.join(selected, "selected.txt"), "selected source\n");
@@ -276,7 +272,6 @@ export async function proveRequiredPodmanWorkspace(
     expect(selectedResult.code).toBe(0);
     expect(selectedResult.stdout).toContain("/packages/app\nselected source");
 
-    // Termination custody survives revocation, but cannot admit another writer.
     const childAuthority = revocableAuthority("child owner revoked");
     const childSandbox = await resolveSandbox(childAuthority);
     const backend = childSandbox!.backend!;
@@ -351,8 +346,6 @@ export async function proveRequiredPodmanWorkspace(
         ),
       );
     }
-    // The source-only fixture deliberately installed an unsafe host helper.
-    // Publication must reject it, then succeed only after the fixture owner removes it.
     await expectRejected(
       captureGitHubPublicationWorkspaceSnapshot({ cwd: worktree.path }),
       "unsupported Git transport",

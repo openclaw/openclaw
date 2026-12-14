@@ -127,7 +127,6 @@ it("selects canonical participant involvement without reading display fields", (
   expect(keys("bob", false)).toEqual([]);
   expect(keys("bob", true)).toEqual([key]);
   expect(label).not.toHaveBeenCalled();
-  // Profile merges and entry replacement must retire the old membership.
   context.userProfileIdentityById.set("alias", {
     kind: "resolved",
     profileId: "bob",
@@ -289,7 +288,6 @@ it("maintains list order across metadata changes and archived-row rematerializat
         hasMore: true,
         sessions: [{ key: second }],
       });
-      // Archive membership is presence, including a zero timestamp.
       writeMain(third, { updatedAt: 4, lastInteractionAt: 3, archivedAt: 0 });
       expect(await search("agent:main:third", true)).toEqual([third]);
       expect(await search("agent:main:third", false)).toEqual([]);
@@ -321,7 +319,6 @@ it("maintains list order across metadata changes and archived-row rematerializat
       expect((await list())[0]?.key).toBe(first);
       expect((await list("activity"))[0]?.key).toBe(second);
       expect((await list("lastInteractionAt"))[0]?.key).toBe(first);
-      // A retained pin becomes effective only when the child is a sidebar root.
       for (const sidebarRoot of [false, true, false]) {
         writeMain(first, {
           updatedAt: 2,
@@ -393,7 +390,6 @@ it("refreshes agent owner facets when the sidebar roster changes", async () => {
           limit: 200,
           archived: "all",
         });
-      // Read the cold ACP row before a scoped read can populate its owner projection.
       expect((await list(false)).owners?.map(({ id }) => id)).toEqual(["owner"]);
       expect((await list()).owners?.map(({ id }) => id)).toEqual(["owner"]);
       const searchOwned = async (search: string, ownerId: string) =>
@@ -515,7 +511,6 @@ it("filters active sentinels only after selecting their physical store winner", 
         now: Date.now(),
         metadataPrepared: true,
       });
-      // An active fallback cannot displace its inactive winner; other agents remain visible.
       expect(filterAndSortSessionEntries(filters).map(([, entry]) => entry.sessionId)).toEqual([
         "ops-global",
         "unknown-shadow",
@@ -557,6 +552,7 @@ it("rejects duplicate ordinary keys introduced after store admission before filt
       expect((await listRows(projection, opts)).sessions).toHaveLength(2);
       const duplicate = { agentId: "main", storePath: secondary, sessionKey: key };
       replaceSessionEntrySync(duplicate, { sessionId: "duplicate", updatedAt: Date.now() + 1 });
+      expect(projection.exactSharingTarget(cfg, { agentId: "main", key })).toBeUndefined();
       await expect(listRows(projection, { ...opts, limit: 1, offset: 1 })).rejects.toThrow(
         "duplicate rows resolve to canonical session key",
       );

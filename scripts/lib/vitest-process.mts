@@ -29,13 +29,11 @@ import {
   findVitestResourceOwner,
 } from "./vitest-resource-ownership.mts";
 
-/** Own temporary files until the Vitest child, its group, and its pipes have joined. */
 export function spawnOwnedVitestProcess(spec: {
   command: string;
   args: string[];
   options: SpawnOptions;
   runtime?: "node" | "bun";
-  // Preparatory tools share lifetime ownership, but are not Vitest home consumers.
   homeMode?: TestHomeSelection | "tooling";
 }) {
   const env = spec.options.env ?? process.env;
@@ -57,30 +55,21 @@ export function spawnOwnedVitestProcess(spec: {
   };
   let child;
   try {
-    // Native realpath expands Windows short names before children create filesystem watchers.
     const containingRoot = fs.realpathSync.native(env.TMPDIR || env.TMP || env.TEMP || tmpdir());
-    // An intermediate runner can die before publishing its own cleanup result.
-    // Its containing owner must already hold the obligation before allocation.
     const containingOwner = findVitestResourceOwner(containingRoot);
     if (containingOwner) {
       parent = { root: containingOwner.root, release: containingOwner.claim() };
     }
-    // Reserve 45 bytes for socket suffixes (Chromium's SingletonSocket), plus
-    // the NUL in macOS's 104-byte sun_path. os.tmpdir() also inherits TMPDIR.
     const allocationRoot =
       process.platform !== "win32" &&
       Buffer.byteLength(path.join(containingRoot, "oc-vt-XXXXXX")) > 58
         ? fs.realpathSync.native("/tmp")
         : containingRoot;
     tempRoot = tempDirs.make("oc-vt-", allocationRoot);
-    // Stop ancestor package scopes without forcing CommonJS: fixtures may use
-    // either extensionless CommonJS or Node's syntax-detected JavaScript modules.
     fs.writeFileSync(path.join(tempRoot, "package.json"), "{}\n");
     owner = createVitestResourceOwner(tempRoot);
     const childEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot };
     if (mode !== "tooling") {
-      // Source subprocesses share this owned cache until the invocation joins.
-      // Fixtures with descriptor-heavy source Workers can opt out locally.
       delete childEnv.TSX_DISABLE_CACHE;
     }
     if (mode !== "tooling" && !(policy.live && policy.allowRealHome)) {
@@ -89,14 +78,11 @@ export function spawnOwnedVitestProcess(spec: {
       const callerHome = env.HOME ?? env.USERPROFILE ?? homedir();
       childEnv.COREPACK_HOME = resolveTestCorepackHome(env, callerHome);
       childEnv.PLAYWRIGHT_BROWSERS_PATH = resolveTestBrowserCache(env, callerHome);
-      // Bun's content-addressed compiler cache must survive test HOME cleanup.
       childEnv.BUN_RUNTIME_TRANSPILER_CACHE_PATH ??= path.join(
         resolveRepoRoot(import.meta.url),
         ".cache",
         "bun-transpiler",
       );
-      // Set the actual process environment before config imports and Worker creation.
-      // Worker-local process.env and restored os.homedir mocks cannot retarget libuv.
       if (!policy.hermetic) {
         const sourceHome =
           policy.live || policy.loadProfileEnv ? readTestHomeSource(env) : undefined;
@@ -112,8 +98,6 @@ export function spawnOwnedVitestProcess(spec: {
     }
     const options = { ...spec.options, detached, env: childEnv };
     if (spec.runtime === "bun") {
-      // Ask the selected binary, not the repo pin: local overrides can run a
-      // different revision. A failed diagnostic must not block the test launch.
       const revision = spawnSync(spec.command, ["--revision"], {
         cwd: options.cwd,
         env: options.env,
@@ -139,17 +123,13 @@ export function spawnOwnedVitestProcess(spec: {
       if (verifiedGroup) {
         dispose();
       } else {
-        // Keep the containing claim too: leader exit cannot certify descendants.
         console.error(
           `[vitest] retained temporary namespace ${tempRoot}; descendant completion is unverified on this non-group launch. Stop the remaining writers before removing this exact directory.`,
         );
       }
       return { ...result, groupJoined: verifiedGroup };
     } catch (error) {
-      // A failed parent receipt can follow successful child disposal. Report
-      // the still-owned ancestor, not a child directory already removed.
       const retainedRoot = tempRoot && tempDirs.dirs.has(tempRoot) ? tempRoot : parent?.root;
-      // No PID means spawn failed; otherwise unverified writers still own the files.
       if (!child.pid) {
         dispose();
       } else if (retainedRoot) {
@@ -169,12 +149,9 @@ export function spawnOwnedVitestProcess(spec: {
 
 export async function exitVitestBySignal(signal: NodeJS.Signals): Promise<void> {
   process.kill(process.pid, signal);
-  // Dependency signal handlers may finish cleanup and re-raise asynchronously.
-  // A numeric return must not win that race.
   await waitForever();
 }
 
-/** Only public invocations report; internal children propagate their settled outcome. */
 export async function runVitestCli(
   tool: string | undefined,
   run: (exitBySignal: typeof exitVitestBySignal) => Promise<void>,

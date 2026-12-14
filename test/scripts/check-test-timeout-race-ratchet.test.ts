@@ -85,7 +85,6 @@ it.each([0, 1, 32, 33])("bounds native snapshot preparation for %i candidate fil
               return Reflect.apply(target, receiver, args);
             },
           });
-          // The SDK getter caches its callable on the instance; count subsequent calls too.
           Object.defineProperty(this, name, { configurable: true, value: counted });
           return counted;
         },

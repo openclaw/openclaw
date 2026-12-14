@@ -1,8 +1,3 @@
-/**
- * Real-process companion to git-buffer-capture-measure.ts. Run the same script
- * on each head, with an optional synthetic Git fixture, one process per sample.
- * node --import ./scripts/tsx.mjs scripts/perf/git-buffer-command-measure.ts [gitDir]
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { loadavg } from "node:os";
@@ -76,8 +71,6 @@ try {
       const { user, system } = process.threadCpuUsage(cpu);
       verify(last);
 
-      // Keep stack inspection out of the timing sample. Positive concat lengths
-      // count bytes copied into the new contiguous Buffer, excluding pipe reads.
       const capture = { calls: 0, bytes: 0, chunks: 0, clippedBytes: 0, concatNs: 0 };
       const { concat: concatDescriptor, allocUnsafeSlow: allocateDescriptor } =
         Object.getOwnPropertyDescriptors(Buffer);

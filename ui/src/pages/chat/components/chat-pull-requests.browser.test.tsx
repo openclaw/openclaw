@@ -399,7 +399,6 @@ it.each([
     ).toBe(true);
     expect(group.querySelectorAll(".chat-pr")).toHaveLength(2);
     expect(group.querySelectorAll(".chat-pr")[1]?.getAttribute("data-state")).toBe(state);
-    // PR totals stay descriptive; the Environment diff opens this session’s changes.
     expect(row.querySelector("button.chat-pr__diff")).toBeNull();
     const changes = container.querySelector<HTMLButtonElement>(
       ".chat-environment__branch button.chat-pr__diff",
@@ -543,7 +542,6 @@ it("keeps verified task PR facts visible without checkout CI actions and removes
       (article) => article.querySelector(`a.chat-pr__link[href="${url}"]`) !== null,
     )!;
 
-  // 1. Verified task PR keeps its metadata and external Checks link without checkout CI panels.
   const draftRow = rowFor(verifiedTask.url);
   await page
     .elementLocator(draftRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
@@ -565,7 +563,6 @@ it("keeps verified task PR facts visible without checkout CI actions and removes
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => draftMenu.matches(":popover-open")).toBe(false);
 
-  // 2. Verified task PR without checks keeps facts and omits the Checks group.
   const mergedRow = rowFor(mergedTask.url);
   await page
     .elementLocator(mergedRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
@@ -579,7 +576,6 @@ it("keeps verified task PR facts visible without checkout CI actions and removes
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => mergedMenu.matches(":popover-open")).toBe(false);
 
-  // 3. Metadata-absent PR drops the orphan top border/gap and uses compact menu geometry.
   const absentRow = rowFor(unverifiedTask.url);
   await page
     .elementLocator(absentRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)

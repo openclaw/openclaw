@@ -50,7 +50,6 @@ export default {
       }
       const state = getState();
       state.yieldEntered = true;
-      // Admit the continuation before the paused turn can publish its requester notice.
       await new Promise((resolve) => {
         state.releaseYield = resolve;
       });
@@ -60,9 +59,6 @@ export default {
       if (!event.content.toLowerCase().includes(TRIGGER)) {
         return undefined;
       }
-      // The kickoff reports its session key so the follow-up can target the same
-      // paused session. Adoption is keyed on that session; a fresh key would
-      // register an unrelated run instead of continuing this one.
       const childSessionKey = `agent:qa:subagent:qa-self-yield-${randomUUID()}`;
       getState().childSessionKey = childSessionKey;
       let result;
@@ -71,13 +67,9 @@ export default {
           sessionKey: childSessionKey,
           message: "Subagent self yield qa worker: pause until the remote job reports back.",
           deliver: false,
-          // Binds the requester to the operator turn that triggered this hook, so
-          // the announce this scenario waits for has a real audience to reach.
           completionDelivery: "current-requester",
         });
         getState().kickoffRunId = result.runId;
-        // The kickoff reply carries no child result: the follow-up's answer must
-        // reach this requester through the registry's completion announcement.
         return { handled: true, text: QA_SPAWNED_REPLY };
       } catch (error) {
         return {
@@ -107,9 +99,6 @@ export default {
           return true;
         }
         try {
-          // Default delivery on purpose: a follow-up that named its own requester
-          // would opt into its own audience and run as a sibling, which is the
-          // path this proof must not take.
           const deadline = Date.now() + 15_000;
           while (!state.yieldEntered && Date.now() < deadline) {
             await new Promise((resolve) => {

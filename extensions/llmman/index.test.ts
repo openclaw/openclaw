@@ -102,7 +102,6 @@ async function stub(models: string[]) {
 }
 
 beforeEach(async () => {
-  // Local discovery returns early under test; these cases exercise the real probe.
   vi.stubEnv("VITEST", "");
   vi.stubEnv("NODE_ENV", "development");
   const { clearLiveCatalogCacheForTests } =
@@ -122,7 +121,6 @@ afterEach(async () => {
 });
 
 it("declares an app-guided API-key choice and local pricing", () => {
-  // A declared non-secret marker would make a saved llmman-local profile read as unavailable.
   expect(manifest.nonSecretAuthMarkers).toBeUndefined();
   expect(manifest).toMatchObject({
     id: "llmman",

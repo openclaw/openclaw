@@ -223,7 +223,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    // Metadata ownership is scoped to plugin + tool, preventing cross-plugin decoration.
     const existing = registry.toolMetadata.find(
       (entry) => entry.pluginId === record.id && entry.metadata.toolName === toolName,
     );
@@ -291,7 +290,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
       return;
     }
     if (inspection && dispose) {
-      // A disposer may be inherited and require the original registration as its receiver.
       const instance = getPluginInstance(record);
       inspection.register(record.id, {
         id,
@@ -362,7 +360,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
     });
     registry.agentEventSubscriptions.push({
       ...registration,
-      // Normalized filters are host data; their array methods must not enter plugin scope.
       subscription: { ...registration.subscription, streams, phases },
     });
   };
@@ -399,7 +396,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, `session scheduler job cleanup must be a function: ${jobId}`);
       return undefined;
     }
-    // Publication owns scheduler registration; candidate validation cannot replace live jobs.
     owner.sessionSchedulerJobs.push(
       createRegistration(record, {
         job: { ...job, id: jobId, sessionKey, kind },

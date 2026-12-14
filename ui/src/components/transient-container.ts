@@ -2,7 +2,6 @@ interface TransientModalHost extends HTMLElement {
   getOverlayContainer(): HTMLElement | null;
 }
 
-/** Keep transient UI inside the native modal's non-inert, separately owned range. */
 export function resolveTransientContainer(
   ancestry: Iterable<EventTarget>,
   ownerDocument: Document,

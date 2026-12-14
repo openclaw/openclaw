@@ -14,7 +14,6 @@ import {
 } from "../../tools/tts-tool-result-provenance.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 
-/** Channel payload shape produced by embedded runs after auto-reply normalization. */
 type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number];
 
 type ToolMediaBatch = {
@@ -58,11 +57,6 @@ function selectToolMedia(params: ToolMediaMergeParams) {
   return { payloads, mediaUrls, payloadIndex, isSourceReplyTranscriptMirror };
 }
 
-/**
- * Merges media emitted by tools into the channel payloads produced by the
- * assistant turn. The first successful, non-reasoning reply owns the media so
- * text and attachments stay together; metadata is preserved for delivery bookkeeping.
- */
 export function mergeAttemptToolMediaPayloads(
   params: ToolMediaMergeParams,
 ): EmbeddedRunPayload[] | undefined {
@@ -117,8 +111,6 @@ function mergeSelectedToolMedia(
     const owned = [
       shouldSplitHostOwnedMedia &&
         markReplyPayloadForSourceSuppressionDelivery(buildMediaPayload(hostOwnedMediaUrls, false)),
-      // Contract-owned media remains separate from private assistant text and
-      // generic tool media so only its explicit provenance bypasses suppression.
       shouldSplitAutoDeliveryMedia &&
         markReplyPayloadForSourceSuppressionDelivery({
           ...buildMediaPayload(autoDeliveryOnlyMediaUrls, true),
@@ -128,8 +120,6 @@ function mergeSelectedToolMedia(
     return owned.length ? [...nextPayloads, ...owned] : nextPayloads;
   };
 
-  // A transcript mirror is already delivered; every batch observes the same
-  // exclusion, including media projected separately from the mirrored payload.
   if (isSourceReplyTranscriptMirror) {
     return appendOwnedMedia(payloads);
   }
@@ -169,7 +159,6 @@ function mergeSelectedToolMedia(
     return appendOwnedMedia(payloads);
   }
 
-  // Media must reach the channel even when it doesn't deliver the accompanying commentary.
   const needsMediaPayload =
     mergeableMediaUrls.length > 0 || (!shouldSplitHostOwnedMedia && !shouldSplitAutoDeliveryMedia);
   return appendOwnedMedia(
@@ -177,7 +166,6 @@ function mergeSelectedToolMedia(
   );
 }
 
-/** Keeps unsent artifacts with the logical run while their plugin generation retires. */
 export function createPendingToolMediaCarry() {
   const batches: ToolMediaBatch[] = [];
   return {
@@ -226,8 +214,6 @@ export function createPendingToolMediaCarry() {
         }),
       );
       const owners = new Map<string, ToolMediaBatch>();
-      // Keep the existing host-before-TTS-before-generic projection for an
-      // artifact appearing in multiple batches, without combining their flags.
       for (const field of [
         "hostOwnedToolMediaUrls",
         "toolAutoDeliveryMediaUrls",
@@ -246,8 +232,6 @@ export function createPendingToolMediaCarry() {
         }
       }
       const visible = selected.payloads[selected.payloadIndex];
-      // Existing assistant media has its own provenance; carried media must
-      // not promote it with another origin's trusted-local or voice flags.
       let payloads: EmbeddedRunPayload[] | undefined;
       if (visible?.mediaUrl || visible?.mediaUrls?.length) {
         payloads = selected.payloads;
@@ -257,8 +241,6 @@ export function createPendingToolMediaCarry() {
           visible.mediaUrl && !owners.has(visible.mediaUrl.trim()) ? visible.mediaUrl : undefined;
         const mediaUrls = visible.mediaUrls?.filter((url) => !owners.has(url.trim()));
         if (mediaUrl !== visible.mediaUrl || mediaUrls?.length !== visible.mediaUrls?.length) {
-          // The source batch owns this exact artifact's flags. Leave unrelated
-          // assistant media in place and carry its delivery metadata unchanged.
           payloads[selected.payloadIndex] = copyReplyPayloadMetadata(visible, {
             ...visible,
             mediaUrl,
@@ -278,8 +260,6 @@ export function createPendingToolMediaCarry() {
           continue;
         }
         const first = payloads === undefined;
-        // Selection is shared, but each origin keeps its own trust, voice and
-        // suppression provenance. Combining flags would authorize unrelated media.
         const current = first
           ? selected
           : {
@@ -324,8 +304,6 @@ export function createPendingToolMediaCarry() {
             ),
         );
         if (replacement) {
-          // The media-only original no longer reaches normalization or delivery.
-          // Move its transcript/completion ownership to one surviving source batch.
           copyReplyPayloadMetadata(visible, replacement);
           payloads.splice(selected.payloadIndex, 1);
         }
