@@ -255,8 +255,17 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   const expectCost = (usd: number, partial: boolean) =>
     vi.waitFor(() => expect(reports.get(target).cost).toMatchObject({ usd, partial }));
   await expectCost(3, true);
+  emitGatewayEvent("agent", {
+    sessionKey: row.key,
+    runId: "inventory",
+    seq: 1,
+    stream: "tool",
+    ts: Date.now(),
+    data: { phase: "start", name: "read", toolCallId: "stock", args: { path: "stock.txt" } },
+  });
+  await vi.waitFor(() => expect(state.followedTurn?.toolMessages).toHaveLength(1));
   spend = 4;
-  const usage = { sessionKey: row.key, seq: 1, stream: "usage", data: { outputTokens: 20 } };
+  const usage = { sessionKey: row.key, seq: 2, stream: "usage", data: { outputTokens: 20 } };
   emitGatewayEvent("agent", { ...usage, runId: "unrelated" });
   expect(reports.get(target).loading).toBe(false);
   emitGatewayEvent("agent", { ...usage, runId: "inventory" });
@@ -273,6 +282,7 @@ it("follows only the workflow moved to this copy when the original chat is reuse
   expect(subscribeMessages).toHaveBeenCalledTimes(1);
   expect(sourceUsage).toHaveBeenCalledTimes(3);
   expect(state.followedTurn?.runId).toBeNull();
+  expect(state.followedTurn?.toolMessages).toEqual([]);
   expect(children()).toEqual([]);
 });
 

@@ -15,6 +15,7 @@ import {
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { readLiveAgentEvent } from "./chat-live-events.runtime.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedToolStreamMessages } from "./stream-segment-pruning.ts";
@@ -59,7 +60,6 @@ export function observeMovedTurn(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let messages: unknown[] = [];
   let opening: Promise<unknown> | undefined;
-  let toolMessages: Record<string, unknown>[] = [];
   let usage: ToolStreamHost["chatRunUsageById"];
   const refreshCost = () => {
     if (currentPane()) {
@@ -81,7 +81,7 @@ export function observeMovedTurn(
     state.followedTurn = {
       movedRunId,
       runId: holder.chatRunId,
-      toolMessages,
+      toolMessages: holder.chatToolMessages,
       merge(own) {
         const index = own.findIndex((message) => Number(asRecord(message)?.timestamp ?? 0) > start);
         return own.toSpliced(index < 0 ? own.length : index, 0, ...moved);
@@ -98,22 +98,18 @@ export function observeMovedTurn(
     chatStreamSegments: [],
     toolStreamById: new Map(),
     toolStreamOrder: [],
-    get chatRunUsageById() {
-      return usage;
-    },
-    set chatRunUsageById(next) {
-      usage = next;
-      refreshCost();
-    },
-    get chatToolMessages() {
-      return toolMessages;
-    },
-    set chatToolMessages(next) {
-      toolMessages = next;
-      publish();
-    },
+    chatToolMessages: [],
     sessions: state.sessions,
   };
+  const stopPresentation = chatRunPresentation(holder).subscribe(() => {
+    if (usage !== holder.chatRunUsageById) {
+      usage = holder.chatRunUsageById;
+      refreshCost();
+    }
+    if (holder.chatToolMessages !== state.followedTurn?.toolMessages) {
+      publish();
+    }
+  });
   let reading: AbortController | undefined;
   const readPage = async (selector?: { cursor: string } | { offset: number }) => {
     if (!client) {
@@ -294,6 +290,7 @@ export function observeMovedTurn(
   return {
     refresh,
     stop() {
+      stopPresentation();
       stop();
       state.followedTurn = null;
     },
