@@ -1356,3 +1356,46 @@ it("keeps a container endpoint that reuses the metadata path on the SDK budget",
     expect(containerRequests).toBe(2);
   });
 });
+
+it("does not carry profile metadata evidence into the container provider", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-mixed-provider-");
+  await writeFile(
+    configFile,
+    "[profile ec2role]\nrole_arn = arn:aws:iam::123456789012:role/proof\ncredential_source = Ec2InstanceMetadata\n",
+  );
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_PROFILE", "ec2role");
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      res.end("synthetic-token");
+      return;
+    }
+    roleRequests += 1;
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("not found");
+  };
+  let containerRequests = 0;
+  const container: RequestListener = (_req, res) => {
+    containerRequests += 1;
+    res.writeHead(500, { "content-type": "text/plain" });
+    res.end("container unavailable");
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withServer(container, async (url) => {
+      vi.stubEnv(
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        `${url}/latest/meta-data/iam/security-credentials/proof`,
+      );
+      vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN", "proof-token");
+      const provider = bedrockCredentialDefaultProvider({ maxRetries: 0 });
+      await expect(provider({})).rejects.toThrow();
+      expect(tokenRequests).toBe(1);
+      expect(roleRequests).toBeGreaterThanOrEqual(1);
+      expect(containerRequests).toBe(2);
+    });
+  });
+});

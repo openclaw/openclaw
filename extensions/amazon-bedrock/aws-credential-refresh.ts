@@ -61,6 +61,7 @@ type ImdsAttemptObservation = {
   inRemoteProvider: boolean;
   earlierProviderFailed: boolean;
   inInstanceMetadata: boolean;
+  providerStage?: string;
   metadataTokenRequested: boolean;
   outcomes: ImdsRequestOutcome[];
   signal?: AbortSignal;
@@ -296,10 +297,41 @@ function createImdsAttemptObservation(signal?: AbortSignal): ImdsAttemptObservat
     inRemoteProvider: false,
     earlierProviderFailed: false,
     inInstanceMetadata: false,
+    providerStage: undefined,
     metadataTokenRequested: false,
     outcomes: [],
     signal,
   };
+}
+
+function enterProviderStage(observation: ImdsAttemptObservation, stage: string) {
+  if (observation.providerStage === stage) {
+    return;
+  }
+  observation.providerStage = stage;
+  observation.metadataTokenRequested = false;
+}
+
+function observeProviderStage(observation: ImdsAttemptObservation, first: unknown): boolean {
+  if (typeof first !== "string") {
+    return false;
+  }
+  const defaultProviderPrefix = "@aws-sdk/credential-provider-node - defaultProvider::";
+  if (first.startsWith(defaultProviderPrefix)) {
+    enterProviderStage(observation, first.slice(defaultProviderPrefix.length));
+    return true;
+  }
+  if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
+    enterProviderStage(observation, "remoteProvider:instanceMetadata");
+    return true;
+  }
+  if (
+    first === "@aws-sdk/credential-provider-node - remoteProvider::fromHttp/fromContainerMetadata"
+  ) {
+    enterProviderStage(observation, "remoteProvider:container");
+    return true;
+  }
+  return false;
 }
 
 function createCredentialChainLogger(baseLogger?: SdkLogger): SdkLogger {
@@ -309,12 +341,13 @@ function createCredentialChainLogger(baseLogger?: SdkLogger): SdkLogger {
       return;
     }
     const first = content[0];
-    if (first === "@aws-sdk/credential-provider-node - defaultProvider::remoteProvider") {
-      observation.inRemoteProvider = true;
-      return;
-    }
-    if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
-      observation.inInstanceMetadata = true;
+    if (observeProviderStage(observation, first)) {
+      if (first === "@aws-sdk/credential-provider-node - defaultProvider::remoteProvider") {
+        observation.inRemoteProvider = true;
+      }
+      if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
+        observation.inInstanceMetadata = true;
+      }
       return;
     }
     if (!observation.inRemoteProvider && typeof first === "string") {
