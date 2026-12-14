@@ -115,6 +115,8 @@ public enum OpenClawChatStatusPriority {
     /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
     /// connection.
     public static let composerReplacement = 65
+    /// The selected model can't send until someone signs in; a connection problem comes first.
+    public static let modelSignIn = 60
     /// A failed reply left the chat in a state the next message would run into.
     public static let runBlocked = 50
     /// Your turn waits for the session creator's approval.

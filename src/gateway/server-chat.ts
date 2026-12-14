@@ -231,7 +231,11 @@ export function createAgentEventHandler({
       );
     }
     const clientRunId = chatLink?.clientRunId ?? evt.runId;
-    const isControlUiVisible = evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true;
+    const isControlUiVisible =
+      (evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true) ||
+      (runContext?.projectNodePermissionNotices === true &&
+        evt.stream === "notice" &&
+        evt.data.kind === "permission_missing");
     const chatDelivery = sessionKey
       ? {
           sessionKey,
