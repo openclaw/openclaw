@@ -161,10 +161,6 @@ public struct OpenClawWatchChatDeliveryTerminal: Codable, Sendable, Equatable {
     public let runId: String?
     public let completedAtMs: Int64
 
-    public static func makeReceiptID(isSideAnswer: Bool) -> String {
-        (isSideAnswer ? self.sideAnswerPrefix : "") + UUID().uuidString
-    }
-
     public var isSideAnswer: Bool {
         guard case .reply = self.outcome else { return false }
         return self.receiptId.hasPrefix(Self.sideAnswerPrefix)

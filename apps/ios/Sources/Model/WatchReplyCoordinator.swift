@@ -313,22 +313,11 @@ final class WatchReplyCoordinator {
         var inputRunIDs: [String]? = [runID]
         while await canObserve() {
             let deadline = Date().addingTimeInterval(75)
-            let result = await transport.waitForRunResult(
+            let observation = await transport.waitForRunCompletion(
                 runId: runID,
                 timeoutMs: 60000,
                 ifCurrentRoute: route)
             guard await canObserve() else { return }
-            if let side = result?.sideReply(for: runID) {
-                let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
-                await self.finish(
-                    entry,
-                    outcome: side.isError
-                        ? .failed(code: "gateway_run_failed", message: text)
-                        : .reply(text: text),
-                    isSideAnswer: !side.isError)
-                return
-            }
-            let observation = result?.observation
             if case let .terminal(.failed(message)) = observation {
                 await self.finish(entry, outcome: .failed(
                     code: "gateway_run_failed",
@@ -368,16 +357,11 @@ final class WatchReplyCoordinator {
         }
     }
 
-    private func finish(
-        _ entry: OpenClawWatchMessageEntry,
-        outcome: OpenClawWatchChatDeliveryOutcome,
-        isSideAnswer: Bool = false) async
-    {
+    private func finish(_ entry: OpenClawWatchMessageEntry, outcome: OpenClawWatchChatDeliveryOutcome) async {
         do {
             guard try await self.journal.recordTerminal(
                 entry,
                 outcome: outcome,
-                isSideAnswer: isSideAnswer,
                 nowMs: WatchMessagingPayloadCodec.nowMs()) == .applied
             else {
                 return

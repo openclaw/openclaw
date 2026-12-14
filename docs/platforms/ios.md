@@ -574,6 +574,9 @@ app or losing a result acknowledgment can therefore redeliver a saved reply
 without submitting the same chat again. A queued message is still **not**
 confirmation that the Gateway has processed it.
 
+Watch Chat shows replies from the conversation. It does not display or read
+aloud side answers to `/btw` or `/side`.
+
 A permanent rejection, such as an expired message or retired Gateway route,
 does not mean the phone accepted the message. The Watch records that outcome
 without retrying the command. Reconnecting the Watch or requesting Refresh

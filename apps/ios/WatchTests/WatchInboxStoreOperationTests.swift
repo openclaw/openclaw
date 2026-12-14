@@ -628,43 +628,43 @@ struct WatchInboxStoreOperationTests {
                     completedAtMs: WatchVoiceTurnState.nowMs())))
             #expect(try await restored.recordChatDeliveryReceipt(receipt)?.receiptId == "late-result")
             #expect(restored.takeVoiceReply() == nil)
-            #expect(restored.savedChatDeliveryReceipts == [receipt])
+            #expect(restored.savedChatDeliveryReceipt == receipt)
             #expect(restored.appCommandStatus?.code == (supersedingEvent == "reply" ? .sent : .failed))
             let reopened = WatchInboxStore(
                 defaults: defaults,
                 requestNotificationAuthorization: false,
                 chatDeliveryJournal: OpenClawWatchChatDeliveryStore(databaseURL: url))
             try await reopened.reloadChatDeliveryEntries()
-            #expect(reopened.savedChatDeliveryReceipts == [receipt])
+            #expect(reopened.savedChatDeliveryReceipt == receipt)
             #expect(reopened.appCommandStatus == restored.appCommandStatus)
             #expect(!reopened.isAwaitingVoiceReply)
         }
     }
 
-    @Test func `reloading chat keeps earlier side answers alongside the latest result`() async throws {
+    @Test func `reloading chat skips legacy side answers without discarding their receipts`() async throws {
         try await Self.withJournalStore { store, _, _ in
             let context = Self.deliveryContext()
-            var snapshot = Self.snapshot(id: "side-answers")
+            var snapshot = Self.snapshot(id: "legacy-side-answer")
             snapshot.chatDeliveryContext = context
             store.consume(appSnapshot: snapshot)
-            let messages = [
-                ("/btw", "Usage", false), ("/btw peru", "Lima", true),
-                ("/side japan", "Tokyo", true), ("Hello", "Hi", false),
-            ]
-            for (index, (text, reply, isSideAnswer)) in messages.enumerated() {
-                let now = Int64(1000 + index)
+            let messages = [("Hello", "Hi", "ordinary-result"), ("/side japan", "Tokyo", "side:legacy-result")]
+            let start = WatchVoiceTurnState.nowMs() - Int64(messages.count)
+            for (index, (text, reply, receiptId)) in messages.enumerated() {
+                let now = start + Int64(index)
                 let id = "chat-\(index)"
                 try await store.chatDeliveryJournal.enqueue(.init(
                     context: context, commandId: id, submittedAtMs: now, body: .chat(text: text)), nowMs: now)
                 _ = try await store.chatDeliveryJournal.record(.init(
                     context: context, commandId: id,
                     state: .terminal(.init(
-                        receiptId: OpenClawWatchChatDeliveryTerminal.makeReceiptID(isSideAnswer: isSideAnswer),
+                        receiptId: receiptId,
                         outcome: .reply(text: reply), runId: id, completedAtMs: now))), nowMs: now)
             }
-            try await store.reloadChatDeliveryEntries(nowMs: 1004)
-            let outcomes = store.savedChatDeliveryReceipts.compactMap(\.outcome)
-            #expect(outcomes == [.reply(text: "Lima"), .reply(text: "Tokyo"), .reply(text: "Hi")])
+            try await store.reloadChatDeliveryEntries()
+            #expect(store.savedChatDeliveryReceipt?.outcome == .reply(text: "Hi"))
+            let legacy = try await store.chatDeliveryJournal.receipt(context: context, commandId: "chat-1")
+            #expect(legacy?.terminal?.receiptId == "side:legacy-result")
+            #expect(legacy?.outcome == .reply(text: "Tokyo"))
         }
     }
 
@@ -739,7 +739,7 @@ struct WatchInboxStoreOperationTests {
                         completedAtMs: 1002)))
                 #expect(try await store.recordChatDeliveryReceipt(receipt, nowMs: 1002)?.receiptId ==
                     "completed-before-expiry")
-                #expect(store.savedChatDeliveryReceipts == [receipt])
+                #expect(store.savedChatDeliveryReceipt == receipt)
                 #expect(store.appCommandStatus?.code == .sent)
                 cutoff = completed.expiresAtMs
             }
@@ -847,14 +847,14 @@ struct WatchInboxStoreOperationTests {
             }
             let replayed = XCTestExpectation(description: "The retained wake reloads the saved receipt")
             withObservationTracking {
-                _ = store.savedChatDeliveryReceipts
+                _ = store.savedChatDeliveryReceipt
             } onChange: {
                 replayed.fulfill()
             }
             receiver.replayChatDelivery()
             let result = await XCTWaiter.fulfillment(of: [replayed], timeout: 5)
             #expect(result == .completed)
-            #expect(store.savedChatDeliveryReceipts == [receipt])
+            #expect(store.savedChatDeliveryReceipt == receipt)
             // A terminal receipt has no outbound command: this proof never activates WCSession.
             #expect(try await readyJournal.pendingCommands(nowMs: now).isEmpty)
         }
@@ -885,7 +885,7 @@ struct WatchInboxStoreOperationTests {
                 commandId: commandId,
                 state: .rejected(code: "routing_changed", message: "Refresh the delivery target on iPhone."))
             #expect(try await store.recordChatDeliveryReceipt(rejection) == nil)
-            #expect(store.savedChatDeliveryReceipts == [rejection])
+            #expect(store.savedChatDeliveryReceipt == rejection)
             #expect(!store.isAwaitingVoiceReply)
 
             let restored = WatchInboxStore(
@@ -893,14 +893,14 @@ struct WatchInboxStoreOperationTests {
                 requestNotificationAuthorization: false,
                 chatDeliveryJournal: OpenClawWatchChatDeliveryStore(databaseURL: url))
             try await restored.reloadChatDeliveryEntries()
-            #expect(restored.savedChatDeliveryReceipts == [rejection])
+            #expect(restored.savedChatDeliveryReceipt == rejection)
             let admitted = OpenClawWatchChatDeliveryReceipt(
                 context: context, commandId: commandId, state: .admitted(atMs: WatchVoiceTurnState.nowMs()))
             #expect(try await restored.recordChatDeliveryReceipt(admitted) == nil)
             restored.beginVoiceTurn(commandId: commandId)
             #expect(try await restored.recordChatDeliveryReceipt(rejection) == nil)
             #expect(restored.chatDeliveryEntries.first?.receipt == admitted)
-            #expect(restored.savedChatDeliveryReceipts.isEmpty)
+            #expect(restored.savedChatDeliveryReceipt == nil)
             #expect(restored.isAwaitingVoiceReply)
         }
     }
@@ -1078,7 +1078,7 @@ struct WatchInboxStoreOperationTests {
                 commandId: quickReply.commandId,
                 receiptId: "mixed-quick-reply-result"))
             #expect(store.appCommandStatus?.code == .failed)
-            #expect(store.savedChatDeliveryReceipts == [chatRejection])
+            #expect(store.savedChatDeliveryReceipt == chatRejection)
             #expect(store.replyStatus?.code == .sent)
             #expect(store.savedPromptDeliveryReceipt == forwarded)
 
@@ -1088,7 +1088,7 @@ struct WatchInboxStoreOperationTests {
                 chatDeliveryJournal: OpenClawWatchChatDeliveryStore(databaseURL: url))
             try await restored.reloadChatDeliveryEntries(nowMs: now)
             #expect(restored.appCommandStatus?.code == .failed)
-            #expect(restored.savedChatDeliveryReceipts == [chatRejection])
+            #expect(restored.savedChatDeliveryReceipt == chatRejection)
             #expect(restored.replyStatus?.code == .sent)
             #expect(restored.savedPromptDeliveryReceipt == forwarded)
             #expect(try await restored.chatDeliveryJournal.receipt(
