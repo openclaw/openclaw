@@ -2514,6 +2514,50 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       timestamp: 1,
     }) as unknown as AgentMessage;
 
+  it.each([
+    ["fitting", 0],
+    ["cut", 3],
+    ["no-seed", -1],
+  ] as const)(
+    "keeps settled-tools fallback work once after the admitted task (%s)",
+    async (_label, cut) => {
+      const same = toolResult("call-same", "SAME-RESULT");
+      const old: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
+      const admitted = {
+        role: "user",
+        content: "ADMITTED-ASK",
+        timestamp: 2,
+        idempotencyKey: "admitted-key",
+      } as unknown as AgentMessage;
+      const postCall = {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-post", name: "read", arguments: {} }],
+        stopReason: "toolUse",
+        timestamp: 3,
+      } as unknown as AgentMessage;
+      const post = toolResult("call-post", `POST-WORK ${"p".repeat(3_000)}`);
+      const transcript = [old, same, admitted, postCall, post, same];
+      const input = retryWith(transcript, [], [], true, cut >= 0);
+      delete input.continuation;
+      const hostSeed = [old, same, postCall, post, same].map((message) => structuredClone(message));
+      if (cut >= 0) {
+        input.hostCapabilities = {
+          ...input.hostCapabilities,
+          prepareBoundedSeed: async () => hostSeed.slice(cut),
+        };
+      }
+      await runAttempt(input);
+      const text = sent();
+      expect(text.split("POST-WORK")).toHaveLength(2);
+      expect(text).toContain(`POST-WORK ${"p".repeat(3_000)}`);
+      expect(text.split("ADMITTED-ASK")).toHaveLength(2);
+      expect(text.indexOf("ADMITTED-ASK")).toBeLessThan(text.indexOf("POST-WORK"));
+      expect(text.split("SAME-RESULT")).toHaveLength(cut === 3 ? 2 : 3);
+      expect(text.split("OLD-HISTORY")).toHaveLength(cut === 3 ? 1 : 2);
+      expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+    },
+  );
+
   it("keeps persisted post-admission work once across repeated retry snapshots", async () => {
     const old: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
     const admitted = {

@@ -783,21 +783,37 @@ export async function runAcpHarnessAttempt(params: {
     const admissionIndex = admission?.entryId
       ? entries.findIndex((entry) => entry.id === admission.entryId)
       : entries.findIndex((entry) => entry.type === "message" && isAdmittedUser(entry.message));
-    const seededHistory = seeded?.slice(0, seeded.length - handoffCount);
-    const seededAdmitted = seededHistory?.findIndex(isAdmittedUser) ?? -1;
-    const replaySource = seededHistory
-      ? seededAdmitted < 0
-        ? seededHistory
-        : seededHistory.slice(0, seededAdmitted)
-      : admissionIndex < 0
-        ? buildReplayMessages(entries, previousIndex, admission?.entryId)
-        : buildReplayMessages(entries.slice(0, admissionIndex), previousIndex);
     const persistedWork =
       admissionIndex < 0
         ? []
         : buildReplayMessages(entries, Math.max(previousIndex, admissionIndex)).filter(
             (message) => !isAdmittedUser(message),
           );
+    const seededHistory = seeded?.slice(0, seeded.length - handoffCount);
+    const seededAdmitted = seededHistory?.findIndex(isAdmittedUser) ?? -1;
+    const seededWork =
+      seededHistory && !handoffPresent && seededAdmitted < 0
+        ? Math.min(persistedWork.length, seededHistory.length)
+        : 0;
+    if (
+      seededWork &&
+      seededHistory
+        ?.slice(seededHistory.length - seededWork)
+        .some(
+          (message, index) =>
+            JSON.stringify(message) !==
+            JSON.stringify(persistedWork[persistedWork.length - seededWork + index]),
+        )
+    ) {
+      throw new Error("ACP seed did not return the active turn context");
+    }
+    const replaySource = seededHistory
+      ? seededAdmitted < 0
+        ? seededHistory.slice(0, seededHistory.length - seededWork)
+        : seededHistory.slice(0, seededAdmitted)
+      : admissionIndex < 0
+        ? buildReplayMessages(entries, previousIndex, admission?.entryId)
+        : buildReplayMessages(entries.slice(0, admissionIndex), previousIndex);
     const transcriptKeys = handoff.length ? messages.map((message) => JSON.stringify(message)) : [];
     let cursor = 0;
     const handoffWork = handoff.filter((message) => {
