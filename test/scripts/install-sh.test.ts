@@ -3428,6 +3428,7 @@ JS
       ) >&2
       (
         rm "$HOME/loaded" "$HOME/.local/bin/openclaw"
+        ln -s "$(type -P node)" "$HOME/.local/bin/openclaw"
         checkout_git_openclaw_ref() { echo "Unexpected checkout without wrapper"; exit 92; }
         gateway_before_install="" install_openclaw_from_git "$repo"
       ) && exit 1
