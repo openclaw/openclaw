@@ -16,8 +16,8 @@ import {
   createLlmCompleteError as completionError,
   createLlmOperatorAuthorizationError,
   isLlmOperatorAuthorizationError,
-  isLlmRuntimeLifecycleFailure,
 } from "./runtime-llm-error.js";
+import { isLlmRuntimeLifecycleFailure } from "./runtime-llm-lifecycle-error.js";
 import type {
   LlmCompleteErrorCode,
   LlmCompleteParams,

@@ -801,7 +801,9 @@ it("binds an authorized session action through the lazy SDK without enabling ove
     ).finally(deviceRequest.release);
   };
   expect((await run("work")).agentId).toBe("work");
+  expect((await run(" Work ")).agentId).toBe("work");
   expect((await run(undefined, ["main"])).agentId).toBe("main");
+  expect((await run("   ", ["main"])).agentId).toBe("main");
   expect(target.assertCurrent).toHaveBeenCalled();
   await expect(run("other")).rejects.toThrow(/cannot override/);
   await expectDenied(run("work", ["main"]));
@@ -812,7 +814,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   await expectDenied(late);
   await expectDenied(run(undefined, ["main"], settled.promise));
   await expectDenied(run("main", ["main"], settled.promise));
-  expect(mocks.acquire).toHaveBeenCalledTimes(2);
+  expect(mocks.acquire).toHaveBeenCalledTimes(4);
   mocks.acquire.mockImplementation(async ({ signal }) => {
     signal?.throwIfAborted();
     return preparedModel();
@@ -821,5 +823,5 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   const stopping = run("work", ["work"], undefined, stopped.signal);
   stopped.abort(new Error("Stopped model work"));
   await expect(stopping).rejects.toThrow("Stopped model work");
-  expect(mocks.complete).toHaveBeenCalledTimes(2);
+  expect(mocks.complete).toHaveBeenCalledTimes(4);
 });

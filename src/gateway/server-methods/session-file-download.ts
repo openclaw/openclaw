@@ -2,7 +2,7 @@ import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget } from "./session-file-read.js";
 import { getSessionWorkspaceFile, type LoadedSessionFiles } from "./workspace-files.js";
-import { openWorkspaceRoot } from "./workspace-fs.js";
+import { literalWorkspaceRelativePath, openWorkspaceRoot } from "./workspace-fs.js";
 
 export async function readSessionFileDownloadWindow(
   params: LoadedSessionFiles & {
@@ -19,7 +19,7 @@ export async function readSessionFileDownloadWindow(
   }
   const target = await resolveSessionFileReadTarget(
     { ...params, fileRoot: params.root },
-    file.workspacePath,
+    literalWorkspaceRelativePath(file.workspacePath),
   );
   params.assertCurrent();
   if (!target || target === "outside_session_boundary") {

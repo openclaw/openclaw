@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
@@ -8,6 +9,7 @@ import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-
 import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import type {
@@ -66,7 +68,11 @@ export function bindLlmOperatorAuthority(
         !borrowed && !caller
           ? (capturedTarget ?? captureSessionActionModelTarget(hostCaller?.id))
           : undefined;
-      const selected = action?.agentId === params.agentId ? action : undefined;
+      const requestedAgentId = normalizeOptionalString(params.agentId);
+      const selected =
+        requestedAgentId && action?.agentId === normalizeAgentId(requestedAgentId)
+          ? action
+          : undefined;
       const target = borrowed?.target ?? caller ?? selected;
       const agentBinding = target
         ? {

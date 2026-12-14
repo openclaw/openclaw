@@ -300,7 +300,7 @@ export function applyLocalTsgoPolicy(
   args: string[],
   env: Env,
   hostResources: Resources,
-  coreProject = false,
+  productionProject?: "core" | "extensions",
 ) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
@@ -323,21 +323,27 @@ export function applyLocalTsgoPolicy(
   if (localCheckEnabled && nextEnv.OPENCLAW_TSGO_PPROF_DIR && !hasFlag(nextArgs, "--pprofDir")) {
     insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
   }
-  const coreTsrs =
-    coreProject &&
+  const productionTsrs =
+    productionProject !== undefined &&
     resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
+  // Preserve host-based Go and profiling limits for extensions. The extension
+  // process capacity probe qualifies only the production Rust checker.
+  const checkResources =
+    productionProject === "extensions" && !productionTsrs
+      ? { ...hostResources, memoryCapacityBytes: undefined }
+      : hostResources;
   if (
     shouldThrottleLocalChecks(
       nextEnv,
-      hostResources,
+      checkResources,
       "auto",
-      coreTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      productionTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
     ) ||
-    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(hostResources))
+    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(checkResources))
   ) {
     insertBeforeSeparator(nextArgs, "--singleThreaded");
     insertBeforeSeparator(nextArgs, "--checkers", "1");
-    applyThrottledGoRuntimeEnv(nextEnv, hostResources);
+    applyThrottledGoRuntimeEnv(nextEnv, checkResources);
   }
 
   return { env: nextEnv, args: nextArgs };
