@@ -78,6 +78,10 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         let restored = captured.presentation(current: [live, next], deletionRevision: 0, previous: retracted)
         XCTAssertEqual(restored, projected)
         XCTAssertEqual(captured.presentation(current: [note, next], deletionRevision: 0, previous: retracted), saved)
+        let prepended = [later, edited, note, next]
+        XCTAssertEqual(captured.presentation(current: prepended, deletionRevision: 0, previous: projected), prepended)
+        let trimmed = captured.presentation(current: [next], deletionRevision: 0, previous: prepended)
+        XCTAssertEqual(trimmed, [edited, note, next])
         let foreign = [note, next]
         XCTAssertEqual(shorter.presentation(current: foreign, deletionRevision: 0, previous: recent), foreign)
         XCTAssertEqual(shorter.presentation(current: foreign, deletionRevision: 1, previous: leading), foreign)

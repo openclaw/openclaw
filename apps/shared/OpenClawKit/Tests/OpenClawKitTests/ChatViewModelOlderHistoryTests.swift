@@ -712,8 +712,8 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.historyOlderCursor == nil)
     }
 
-    @Test @MainActor
-    func `confirming a local send retains the older reply being read`() async throws {
+    @Test(arguments: [nil, "former"] as [String?]) @MainActor
+    func `confirming a local send retains the older reply being read`(alias: String?) async throws {
         let question = AnyCodable([
             "role": "user", "timestamp": 2000, "content": "Saved", "idempotencyKey": "turn:user",
             "__openclaw": ["id": "m2", "seq": 2],
@@ -728,7 +728,11 @@ struct ChatViewModelOlderHistoryTests {
         defer { reader.detachTransport() }
         try #require(await reader.refreshHistoryAfterRun().applied)
         let local = OpenClawChatMessage(
-            role: "user", content: [.init(type: "text", text: "Sending")], timestamp: 2000, idempotencyKey: "turn:user")
+            role: "user",
+            content: [.init(type: "text", text: "Sending")],
+            timestamp: 2000,
+            transcriptMessageID: alias,
+            idempotencyKey: "turn:user")
         reader.appendMessage(local)
         let held = ChatReaderHistorySnapshot(
             messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
@@ -739,7 +743,11 @@ struct ChatViewModelOlderHistoryTests {
         #expect(rows.map(\.rawText) == ["Older", "Saved", "Reply"])
         #expect(rows.first { $0.id == local.id }?.transcriptMessageID == "m2")
 
-        try #require(await reader.refreshHistoryAfterRun().applied)
+        // An ordinary run refresh deliberately preserves the latest user turn.
+        // Reopen a partial page to force the confirmed send out of the model.
+        let opened = await reader.refreshHistoryOnOpen(
+            request: reader.beginHistoryRequest(), preservingHeldHistory: false, openingPage: nil)
+        try #require(opened.applied)
         let gap = held.presentation(
             current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision, previous: rows)
         #expect(gap.map(\.rawText) == ["Reply"])
@@ -748,6 +756,7 @@ struct ChatViewModelOlderHistoryTests {
             current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision, previous: gap)
         #expect(reloaded.map(\.rawText) == ["Older", "Saved", "Reply"])
         #expect(reloaded.suffix(2).elementsEqual(reader.transcriptMessages))
+        #expect(reader.transcriptMessages.first?.id != local.id)
     }
 
     @Test @MainActor

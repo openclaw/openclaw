@@ -67,59 +67,56 @@ final class ChatReaderHistorySnapshot: Equatable {
         }
 
         private var local: [UUID: Int] = [:]
-        private var saved: [Source: Int] = [:]
-        private var unconfirmed: Set<UUID> = []
+        private var saved: [Source: Set<Int>] = [:]
+        private var sendSources: [UUID: Source] = [:]
 
         init(_ rows: [OpenClawChatMessage]) {
             for (position, row) in rows.enumerated() {
-                if self.local[row.id] == nil { self.local[row.id] = position }
+                self.local[row.id] = position
                 if let source = Source(row) {
-                    if self.saved[source] == nil { self.saved[source] = position }
-                } else if row.role == "user", row.idempotencyKey != nil {
-                    self.unconfirmed.insert(row.id)
+                    self.saved[source, default: []].insert(position)
+                    if row.role == "user" { self.sendSources[row.id] = source }
                 }
             }
         }
 
         func confirmLocalRows(in rows: [OpenClawChatMessage]) {
-            guard !self.unconfirmed.isEmpty else { return }
-            for row in rows where self.unconfirmed.contains(row.id) {
-                guard let source = Source(row), let position = self.local[row.id] else { continue }
-                self.saved[source] = position
-                self.unconfirmed.remove(row.id)
-                if self.unconfirmed.isEmpty { return }
+            for row in rows where row.role == "user" && row.idempotencyKey != nil {
+                guard let position = self.local[row.id], let source = Source(row),
+                      self.sendSources[row.id] != source else { continue }
+                if let old = self.sendSources.updateValue(source, forKey: row.id) {
+                    self.saved[old]?.remove(position)
+                    if self.saved[old]?.isEmpty == true { self.saved[old] = nil }
+                }
+                self.saved[source, default: []].insert(position)
             }
         }
 
         func position(_ row: OpenClawChatMessage) -> Int? {
-            self.local[row.id] ?? Source(row).flatMap { self.saved[$0] }
+            if let position = self.local[row.id] { return position }
+            guard let source = Source(row), let owners = self.saved[source], owners.count == 1 else { return nil }
+            return owners.first
         }
     }
 
-    /// Retain only confirmed rows through the saved boundary. A prepended page
-    /// can bring a newer edit even while its first row falls outside the pin.
+    /// An older page can carry a new edit or turn live narration into a saved
+    /// message. Keep both in pinned order, excluding withdrawn progress notes.
     private func rememberConfirmedRows(
         in current: [OpenClawChatMessage],
         previous: [OpenClawChatMessage],
         index: RowIndex)
     {
-        if self.interrupted == nil {
-            guard let last = self.messages.lastIndex(where: { !$0.isTransientNarration }),
-                  let end = previous.lastIndex(where: { index.position($0) == last }), end > 0 else { return }
-            self.interrupted = previous[...end].compactMap { row in
-                guard !row.isTransientNarration, index.position(row) != nil else { return nil }
-                return row.retiringPrivateCommandDisplay
-            }
-        }
-        guard let interrupted, !current.isEmpty else { return }
-        var offsets: [Int: Int] = [:]
-        for (offset, row) in interrupted.enumerated() {
-            if let position = index.position(row) { offsets[position] = offset }
+        guard let last = self.messages.lastIndex(where: { !$0.isTransientNarration }),
+              let end = previous.lastIndex(where: { index.position($0) == last }), end > 0 else { return }
+        var confirmed: [Int: OpenClawChatMessage] = [:]
+        for row in previous[...end] where !row.isTransientNarration {
+            if let position = index.position(row) { confirmed[position] = row.retiringPrivateCommandDisplay }
         }
         for row in current where !row.isTransientNarration {
-            guard let position = index.position(row), let offset = offsets[position] else { continue }
-            self.interrupted?[offset] = row.retiringPrivateCommandDisplay
+            guard let position = index.position(row), position <= last else { continue }
+            confirmed[position] = row.retiringPrivateCommandDisplay
         }
+        self.interrupted = self.messages.indices.compactMap { confirmed[$0] }
     }
 
     private func overlap(
