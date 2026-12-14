@@ -163,11 +163,20 @@ it("withholds saved-enabled startup subscriptions until the real renderer is rea
 it.each([false, true])(
   "recovers a mounted startup failure without clearing newer errors (%s)",
   async (newerError) => {
-    const loading = vi
-      .spyOn(presentation, "inlineCommandPresentation")
-      .mockRejectedValue(new Error("Synthetic startup presentation unavailable"));
+    const failure = new Error("Synthetic startup presentation unavailable");
+    const loading = vi.spyOn(presentation, "inlineCommandPresentation").mockRejectedValue(failure);
     const { pane } = savedInlinePane();
-    await waitForSolid(() => expect(pane.querySelector("textarea")).not.toBeNull());
+    await waitForSolid(() => {
+      expect(pane.querySelector("textarea")).not.toBeNull();
+      expect(pane.state.lastError).toContain("Grouped commands remain available");
+      expect(formatUiErrorDetails(pane.state.lastErrorDetail)).toContain(failure.message);
+    });
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => {
+      expect(pane.querySelector(".chat-error")?.textContent).toContain(
+        "Grouped commands remain available",
+      );
+    });
     const chatShowThinking = !pane.state.settings.chatShowThinking;
     patchSettings({ chatShowThinking });
     await waitForSolid(() => {
@@ -176,9 +185,7 @@ it.each([false, true])(
       expect(pane.querySelector(".chat-error")?.textContent).toContain(
         "Grouped commands remain available",
       );
-      expect(formatUiErrorDetails(pane.state.lastErrorDetail)).toContain(
-        "Synthetic startup presentation unavailable",
-      );
+      expect(pane.state.lastErrorDetail).toBe(failure);
       expect(pane.state.inlineCommandPresentation).toBeUndefined();
       expect(pane.state.chatSessionMessageSubscription?.key).toBe("agent:main:inline-readiness");
       expect(pane.state.chatSessionMessageSubscription?.includeLiveToolOutput).not.toBe(true);
