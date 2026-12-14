@@ -25,7 +25,6 @@ for (const [loseReplacement, holdActivation] of [
     const delivered = createDeferred();
     const expectedStarts = loseReplacement ? 3 : 2;
     const requiredStarts = createDeferred();
-    const reconnected = createDeferred();
     let releaseActivation: (() => void) | undefined;
     const runSessionEvent = vi.fn(async () => {
       delivered.resolve();
@@ -50,7 +49,6 @@ for (const [loseReplacement, holdActivation] of [
     log.info.mockImplementation((_fields, message) => {
       if (message === "cron: scheduler reconnected after native worker loss") {
         record("recovery.reconnected");
-        reconnected.resolve();
       }
     });
     const { cron, state } = createCronServiceWithStateForTest({
@@ -87,6 +85,14 @@ for (const [loseReplacement, holdActivation] of [
             if (phase) {
               pending.delete(result.id);
               record(phase + ".reply", id, result.ok);
+              if (
+                phase === "schedulerStart" &&
+                result.ok &&
+                workers.length === expectedStarts &&
+                workers.at(-1) === this
+              ) {
+                requiredStarts.resolve();
+              }
             }
           };
           const exit = () => record("native.exit", id);
@@ -107,9 +113,6 @@ for (const [loseReplacement, holdActivation] of [
       }
       if (starts && !workers.includes(this)) {
         workers.push(this);
-        if (workers.length === expectedStarts) {
-          requiredStarts.resolve();
-        }
         if (workers.length === 2 && loseReplacement) {
           void this.terminate();
         }
@@ -152,7 +155,6 @@ for (const [loseReplacement, holdActivation] of [
         throw error;
       }
       if (holdActivation) {
-        await withinTest(reconnected.promise, signal);
         expect(runSessionEvent).not.toHaveBeenCalled();
         releaseActivation?.();
         releaseActivation = undefined;

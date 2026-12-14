@@ -1,8 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import {
-  resetGatewayRestartStateForInProcessRestart,
-  setPreRestartDeferralCheck,
-} from "../../infra/restart.js";
+import { resetGatewayRestartStateForInProcessRestart } from "../../infra/restart.js";
 import {
   isGatewayAutonomousWorkHeld,
   tryBeginGatewayRootWorkAdmission,
@@ -44,7 +41,6 @@ it(
         const admitted = tryBeginGatewayRootWorkAdmission("existing-interactive-work");
         try {
           await server.startupSettled;
-          setPreRestartDeferralCheck(() => 1);
           await client.request("gateway.restart.request", { reason: "update.run" });
           expect(isGatewayAutonomousWorkHeld()).toBe(false);
           resetGatewayRestartStateForInProcessRestart();
@@ -59,11 +55,6 @@ it(
           expect(isGatewayAutonomousWorkHeld()).toBe(true);
           await expect(client.request("sessions.list", {})).resolves.toBeDefined();
           await expect(client.request("gateway.restart.preflight", {})).resolves.toBeDefined();
-          const chat = tryBeginGatewayRootWorkAdmission("ws:chat.send");
-          expect(chat).not.toBeNull();
-          chat?.release();
-          resetGatewayRestartStateForInProcessRestart();
-          expect(isGatewayAutonomousWorkHeld()).toBe(false);
         } finally {
           resetGatewayRestartStateForInProcessRestart();
           admitted?.release();

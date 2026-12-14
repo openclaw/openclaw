@@ -8,6 +8,7 @@ import {
   resolveGatewayLaneConcurrency,
 } from "../gateway/server-lanes.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import {
   resetGatewayRestartStateForInProcessRestart,
   scheduleGatewayRestart,
@@ -107,7 +108,7 @@ it("defers later cron and idle starts during activation without consuming their 
   const { wake } = await captureCronSchedulerWakeForTest(() =>
     startCronScheduler(state, new Set()),
   );
-  setPreRestartDeferralCheck(() => 1);
+  setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
   try {
     vi.setSystemTime(t0 + 1_000);
     await wake(state);
