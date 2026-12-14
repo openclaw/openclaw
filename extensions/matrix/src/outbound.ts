@@ -7,7 +7,6 @@ import {
   createMessageReceiptFromOutboundResults,
   createReplyToFanout,
   resolveOutboundSendDep,
-  type MessageReceipt,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
 import {
@@ -226,66 +225,34 @@ export const matrixOutbound: ChannelOutboundAdapter = {
         ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
       });
     if (urls.length > 0) {
-      const sentResults: Awaited<ReturnType<typeof sendMessageMatrix>>[] = [];
-      const receiptResults: Array<{
-        receipt?: MessageReceipt;
-        messageId?: string;
-        content?: string;
-      }> = [];
-      const recordResult = (
-        result:
-          | Awaited<ReturnType<typeof sendMessageMatrix>>
-          | { receipt?: MessageReceipt; messageId?: string; content?: string },
-      ) => {
-        receiptResults.push(result);
-        if ("roomId" in result) {
-          sentResults.push(result);
+      const outcome = await sendMatrixAttachmentSequence({
+        text: payloadText,
+        mediaUrls: urls,
+        missingAttachmentFallback: deliveryQueueId === undefined,
+        send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
+          sendPart(text, index, mediaUrl, missingAttachmentNotice),
+      });
+      const receipt = createMessageReceiptFromOutboundResults({ results: outcome.accepted });
+      receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+      const content = outcome.accepted
+        .map((result) => result.content)
+        .filter(Boolean)
+        .join("\n");
+      if (outcome.cause !== undefined) {
+        if (outcome.acceptedMessageIds.length === 0) {
+          throw outcome.cause;
         }
-      };
-      const buildReceipt = () => {
-        const receipt = createMessageReceiptFromOutboundResults({ results: receiptResults });
-        receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
-        return receipt;
-      };
-      const buildContent = () =>
-        receiptResults
-          .map((result) => result.content)
-          .filter(Boolean)
-          .join("\n");
-      let missingAttachmentError: unknown;
-      try {
-        ({ missingAttachmentError } = await sendMatrixAttachmentSequence({
-          text: payloadText,
-          mediaUrls: urls,
-          hasVisibleResult: () => sentResults.length > 0,
-          record: recordResult,
-          send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
-            sendPart(text, index, mediaUrl, missingAttachmentNotice),
-        }));
-      } catch (error) {
-        const receipt = buildReceipt();
-        if (receipt.platformMessageIds.length === 0) {
-          throw error;
-        }
-        throw createChannelPartialDeliveryError(error, {
-          messageIds: receipt.platformMessageIds,
-          threadId: receipt.threadId ?? resolvedThreadId,
-          receipt,
-          content: buildContent(),
-          visibleReplySent: true,
-        });
-      }
-      const receipt = buildReceipt();
-      const content = buildContent();
-      if (missingAttachmentError !== undefined) {
-        throw createChannelPartialDeliveryError(missingAttachmentError, {
-          messageIds: receipt.platformMessageIds,
+        throw createChannelPartialDeliveryError(outcome.cause, {
+          messageIds: outcome.acceptedMessageIds,
           threadId: receipt.threadId ?? resolvedThreadId,
           receipt,
           content,
           visibleReplySent: true,
         });
       }
+      const sentResults = outcome.accepted.filter(
+        (result): result is Awaited<ReturnType<typeof sendMessageMatrix>> => "roomId" in result,
+      );
       const lastResult = sentResults.at(-1)!;
       return attachChannelToResult(
         "matrix",

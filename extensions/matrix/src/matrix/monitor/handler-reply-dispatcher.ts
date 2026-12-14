@@ -266,66 +266,60 @@ export function createMatrixReplyDispatcher(config: {
     };
     const extraContent = resolveMatrixExtraContent(reply);
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
-    try {
-      const { missingAttachmentError } = await sendMatrixAttachmentSequence({
-        text: visibleText ?? "",
-        mediaUrls: targets,
-        textAlreadyVisible: options?.textAlreadyVisible,
-        hasVisibleResult: () => accepted.result().visibleReplySent,
-        record: (
-          result:
-            | MatrixSendResult
-            | { messageIds?: string[]; receipt?: MessageReceipt; content?: string },
-        ) => {
-          const messageIds =
-            "messageIds" in result && result.messageIds
-              ? result.messageIds
-              : (result.receipt?.platformMessageIds ?? []);
-          if (
-            !result.receipt ||
-            (messageIds.length > 0 && messageIds.every((id) => acceptedMessageIds.has(id)))
-          ) {
-            return;
-          }
-          accepted.add({ receipt: result.receipt }, result.content);
-          for (const messageId of messageIds) {
-            acceptedMessageIds.add(messageId);
-          }
-        },
-        send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
-          sendMessageMatrix(roomId, text, {
-            client,
-            cfg,
-            ...(mediaUrl !== undefined
-              ? {
-                  mediaUrl,
-                  mediaLocalRoots,
-                  mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
-                  audioAsVoice: reply.audioAsVoice,
-                }
-              : {}),
-            replyToId: replyToIdForReply,
-            fallbackReplyToId,
-            threadId: threadTarget,
-            accountId,
-            extraContent: index === 0 ? extraContent : undefined,
-            onDeliveryResult,
-            ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
-          }),
-      });
-      if (missingAttachmentError) {
-        const acceptedResult = mergeMatrixReplyDeliveryResults([accepted.result()]);
-        throw acceptedResult.visibleReplySent
-          ? createChannelPartialDeliveryError(missingAttachmentError, {
-              ...acceptedResult,
-              visibleReplySent: true,
-            })
-          : missingAttachmentError;
+    const outcome = await sendMatrixAttachmentSequence({
+      text: visibleText ?? "",
+      mediaUrls: targets,
+      textAlreadyVisible: options?.textAlreadyVisible,
+      send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
+        sendMessageMatrix(roomId, text, {
+          client,
+          cfg,
+          ...(mediaUrl !== undefined
+            ? {
+                mediaUrl,
+                mediaLocalRoots,
+                mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
+                audioAsVoice: reply.audioAsVoice,
+              }
+            : {}),
+          replyToId: replyToIdForReply,
+          fallbackReplyToId,
+          threadId: threadTarget,
+          accountId,
+          extraContent: index === 0 ? extraContent : undefined,
+          onDeliveryResult,
+          ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
+        }),
+    });
+    for (const result of outcome.accepted) {
+      const messageIds =
+        "messageIds" in result && result.messageIds
+          ? result.messageIds
+          : (result.receipt?.platformMessageIds ?? []);
+      if (
+        !result.receipt ||
+        (messageIds.length > 0 && messageIds.every((id) => acceptedMessageIds.has(id)))
+      ) {
+        continue;
       }
-    } catch (error: unknown) {
-      throw toMatrixPartialDeliveryError(error, [accepted.result()]);
+      accepted.add({ receipt: result.receipt }, result.content);
+      for (const messageId of messageIds) {
+        acceptedMessageIds.add(messageId);
+      }
     }
-    return mergeMatrixReplyDeliveryResults([accepted.result()]);
+    const acceptedResult = mergeMatrixReplyDeliveryResults([accepted.result()]);
+    if (outcome.cause !== undefined) {
+      const hasAcceptedId =
+        outcome.acceptedMessageIds.length > 0 ||
+        [...acceptedMessageIds].some((id) => id.trim() && id.trim() !== "unknown");
+      throw hasAcceptedId && acceptedResult.visibleReplySent
+        ? createChannelPartialDeliveryError(outcome.cause, {
+            ...acceptedResult,
+            visibleReplySent: true,
+          })
+        : outcome.cause;
+    }
+    return acceptedResult;
   };
   const { previewLifecycle } = draftController;
   let nonFinalReplyDeliveryFailed = false;

@@ -23,7 +23,6 @@ function partialResult(id: string) {
 describe("sendMatrixAttachmentSequence", () => {
   it("continues past a typed missing attachment and notices after the first working file", async () => {
     const calls: MatrixAttachmentSendInput[] = [];
-    const recorded: string[] = [];
     const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
       calls.push(input);
       if (input.missingAttachmentNotice) {
@@ -37,26 +36,20 @@ describe("sendMatrixAttachmentSequence", () => {
       return { messageId: `$file${input.index}` };
     });
 
-    const { missingAttachmentError } = await sendMatrixAttachmentSequence({
+    const outcome = await sendMatrixAttachmentSequence({
       text: "",
       mediaUrls: ["missing.pdf", "a.pdf", "b.pdf"],
-      hasVisibleResult: () => recorded.length > 0,
       send,
-      record: (result) => {
-        recorded.push(
-          "messageId" in result ? result.messageId : (result.messageIds?.[0] ?? "unknown"),
-        );
-      },
     });
 
-    expect(missingAttachmentError).toBeInstanceOf(MatrixMissingAttachmentError);
+    expect(outcome.cause).toBeInstanceOf(MatrixMissingAttachmentError);
     expect(calls.map((call) => [call.index, call.missingAttachmentNotice ?? false])).toEqual([
       [0, false],
       [1, false],
       [0, true],
       [2, false],
     ]);
-    expect(recorded).toEqual(["$file1", "$notice", "$file2"]);
+    expect(outcome.acceptedMessageIds).toEqual(["$file1", "$notice", "$file2"]);
   });
 
   it("sends no notice when every attachment is missing and there is no text", async () => {
@@ -65,15 +58,79 @@ describe("sendMatrixAttachmentSequence", () => {
       throw failure;
     });
 
-    await expect(
-      sendMatrixAttachmentSequence({
-        text: "",
-        mediaUrls: ["a.pdf", "b.pdf"],
-        hasVisibleResult: () => false,
-        send,
-      }),
-    ).rejects.toBe(failure);
+    const outcome = await sendMatrixAttachmentSequence({
+      text: "",
+      mediaUrls: ["a.pdf", "b.pdf"],
+      send,
+    });
+
+    expect(outcome.cause).toBe(failure);
+    expect(outcome.accepted).toEqual([]);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not flush a deferred notice after an unknown-id success", async () => {
+    const calls: MatrixAttachmentSendInput[] = [];
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
+      calls.push(input);
+      if (input.index === 0) {
+        throw failure;
+      }
+      return {
+        messageId: "unknown",
+        receipt: { platformMessageIds: [], parts: [], sentAt: 123 },
+        content: "file",
+      };
+    });
+
+    const outcome = await sendMatrixAttachmentSequence({
+      text: "",
+      mediaUrls: ["missing.pdf", "a.pdf"],
+      send,
+    });
+
+    expect(outcome.cause).toBe(failure);
+    expect(outcome.acceptedMessageIds).toEqual([]);
+    expect(calls.map((call) => call.missingAttachmentNotice ?? false)).toEqual([false, false]);
+  });
+
+  it("flushes a deferred notice once a later file has a concrete id", async () => {
+    const calls: MatrixAttachmentSendInput[] = [];
+    const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
+      calls.push(input);
+      if (input.missingAttachmentNotice) {
+        throw createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+          ...partialResult("$notice"),
+        });
+      }
+      if (input.index === 0) {
+        throw new MediaFetchError("http_error", "missing", { status: 404 });
+      }
+      if (input.index === 1) {
+        return {
+          messageId: "unknown",
+          receipt: { platformMessageIds: [], parts: [], sentAt: 123 },
+          content: "file",
+        };
+      }
+      return { messageId: "$file2" };
+    });
+
+    const outcome = await sendMatrixAttachmentSequence({
+      text: "",
+      mediaUrls: ["missing.pdf", "a.pdf", "b.pdf"],
+      send,
+    });
+
+    expect(outcome.cause).toBeInstanceOf(MatrixMissingAttachmentError);
+    expect(calls.map((call) => [call.index, call.missingAttachmentNotice ?? false])).toEqual([
+      [0, false],
+      [1, false],
+      [2, false],
+      [0, true],
+    ]);
+    expect(outcome.acceptedMessageIds).toEqual(["$file2", "$notice"]);
   });
 
   it("notices a single missing attachment when preview text is already visible", async () => {
@@ -88,35 +145,52 @@ describe("sendMatrixAttachmentSequence", () => {
       throw new MediaFetchError("http_error", "missing", { status: 404 });
     });
 
-    const { missingAttachmentError } = await sendMatrixAttachmentSequence({
+    const outcome = await sendMatrixAttachmentSequence({
       text: "",
       mediaUrls: ["missing.pdf"],
       textAlreadyVisible: true,
-      hasVisibleResult: () => false,
       send,
     });
 
-    expect(missingAttachmentError).toBeInstanceOf(MatrixMissingAttachmentError);
+    expect(outcome.cause).toBeInstanceOf(MatrixMissingAttachmentError);
     expect(calls.map((call) => call.missingAttachmentNotice ?? false)).toEqual([false, true]);
   });
 
   it("stops on a non-404 partial failure and preserves its cause and accepted result", async () => {
     const failure = new Error("send failed");
-    const recorded: unknown[] = [];
     const send = vi.fn(async () => {
       throw createChannelPartialDeliveryError(failure, { ...partialResult("$a") });
     });
 
-    await expect(
-      sendMatrixAttachmentSequence({
-        text: "caption",
-        mediaUrls: ["a.pdf", "b.pdf"],
-        hasVisibleResult: () => recorded.length > 0,
-        send,
-        record: (result) => recorded.push(result),
-      }),
-    ).rejects.toBe(failure);
+    const outcome = await sendMatrixAttachmentSequence({
+      text: "caption",
+      mediaUrls: ["a.pdf", "b.pdf"],
+      send,
+    });
+
+    expect(outcome.cause).toBe(failure);
+    expect(outcome.acceptedMessageIds).toEqual(["$a"]);
     expect(send).toHaveBeenCalledOnce();
-    expect(recorded).toMatchObject([{ messageIds: ["$a"] }]);
+  });
+
+  it("keeps raw 404 terminal and sends no notice when fallback is off", async () => {
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
+      if (input.index === 0) {
+        return { messageId: "$a" };
+      }
+      throw failure;
+    });
+
+    const outcome = await sendMatrixAttachmentSequence({
+      text: "caption",
+      mediaUrls: ["a.pdf", "missing.pdf", "b.pdf"],
+      missingAttachmentFallback: false,
+      send,
+    });
+
+    expect(outcome.cause).toBe(failure);
+    expect(outcome.acceptedMessageIds).toEqual(["$a"]);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
-import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
+import {
+  createMessageReceiptFromOutboundResults,
+  resolveReceiptSourceId,
+} from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -200,6 +204,95 @@ export async function deliverOutboundPayloadsCore(
     results.push(delivery);
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
     await params.onDeliveryResult?.(delivery);
+  };
+  const settleFailedPayloadResults = async (
+    startIndex: number,
+    error: unknown,
+  ): Promise<OutboundDeliveryResult[]> => {
+    const reindex = (failed: OutboundDeliveryResult[]): OutboundDeliveryResult[] => {
+      let nextIndex = 0;
+      return failed.map((result) =>
+        result.receipt
+          ? {
+              ...result,
+              receipt: {
+                ...result.receipt,
+                parts: result.receipt.parts.map((part) => ({ ...part, index: nextIndex++ })),
+              },
+            }
+          : result,
+      );
+    };
+    let failed = results.slice(startIndex);
+    let unreportedAggregate: OutboundDeliveryResult | undefined;
+    if (isChannelPartialDeliveryError(error)) {
+      const partial = error.deliveryResult;
+      const aggregateIds = [
+        ...new Set(
+          normalizePlatformIds([
+            ...(partial.receipt?.parts ?? []).map((part) => part.platformMessageId),
+            ...(partial.receipt?.platformMessageIds ?? []),
+            ...(partial.messageIds ?? []),
+          ]),
+        ),
+      ];
+      if (aggregateIds.length > 0) {
+        const aggregateIdSet = new Set(aggregateIds);
+        const reportedIds = new Set(failed.flatMap((result) => [...resultPlatformIds(result)]));
+        const covered = failed.map((result) =>
+          [...resultPlatformIds(result)].some((id) => aggregateIdSet.has(id)),
+        );
+        const firstCoveredIndex = covered.indexOf(true);
+        const base = firstCoveredIndex >= 0 ? failed[firstCoveredIndex] : undefined;
+        const receipt = partial.receipt?.parts.length
+          ? {
+              ...partial.receipt,
+              platformMessageIds: aggregateIds,
+              parts: partial.receipt.parts
+                .filter((part) => aggregateIdSet.has(part.platformMessageId.trim()))
+                .map((part, index) => Object.assign({}, part, { index })),
+            }
+          : createMessageReceiptFromOutboundResults({
+              results: aggregateIds.map((messageId) => ({ messageId })),
+              threadId: partial.threadId,
+            });
+        const primaryMessageId = normalizePlatformIds([
+          partial.receipt?.primaryPlatformMessageId,
+        ])[0];
+        const aggregate: OutboundDeliveryResult = {
+          channel: base?.channel ?? channel,
+          messageId: primaryMessageId ?? aggregateIds[0]!,
+          ...(base?.target ? { target: base.target } : {}),
+          ...(base?.timestamp !== undefined ? { timestamp: base.timestamp } : {}),
+          ...(base?.toJid ? { toJid: base.toJid } : {}),
+          receipt: {
+            ...receipt,
+            ...(primaryMessageId ? { primaryPlatformMessageId: primaryMessageId } : {}),
+          },
+        };
+        const uncovered = failed.filter((_result, index) => !covered[index]);
+        const insertAt =
+          firstCoveredIndex >= 0
+            ? covered.slice(0, firstCoveredIndex).filter((isCovered) => !isCovered).length
+            : uncovered.length;
+        failed = [...uncovered.slice(0, insertAt), aggregate, ...uncovered.slice(insertAt)];
+        if (aggregateIds.some((id) => !reportedIds.has(id))) {
+          unreportedAggregate = aggregate;
+        }
+      }
+    }
+    failed = reindex(failed);
+    results.splice(startIndex, results.length - startIndex, ...failed);
+    reportedResults.clear();
+    if (unreportedAggregate) {
+      const settledAggregate = failed.find(
+        (result) => result.receipt && result.messageId === unreportedAggregate!.messageId,
+      );
+      if (settledAggregate && observeDeliveryResult(settledAggregate)) {
+        await params.onDeliveryResult?.(settledAggregate);
+      }
+    }
+    return failed;
   };
   let activeSourceIndex: number | undefined;
   let payloadSendStarted: boolean;
@@ -588,7 +681,10 @@ export async function deliverOutboundPayloadsCore(
         }
       }
       const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
-      const failedPayloadResults = results.slice(payloadResultStartIndex);
+      const failedPayloadResults = await settleFailedPayloadResults(
+        payloadResultStartIndex,
+        caughtError,
+      );
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
         await maybeNotifyAfterDeliveredPayload({
