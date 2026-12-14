@@ -1,7 +1,7 @@
 import type { Api, Model, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
-import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
+import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-payload-policy.js";
@@ -88,15 +88,18 @@ function createSupportedTransportStreamFn(
 }
 
 export function resolvePromptCachePrewarmRefusal(
-  model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
+  model: Pick<Model, "api" | "baseUrl" | "id" | "provider" | "compat" | "reasoning">,
   requestParams?: Record<string, unknown>,
 ): string | undefined {
   const form = PROMPT_CACHE_PREWARM_FORMS.get(model.api);
   if (requestParams?.cacheRetention === "none" || !form) {
     return "no known warmable lifetime";
   }
-  if (form === "one output token" && isNativeOpenAIEndpoint(model)) {
-    // OpenAI fails a reasoning reply cut short by its output cap (400) instead of returning it.
+  // Only Chat Completions caps a prewarm at one token; a route that fails a cut-short reply cannot.
+  if (
+    form === "one output token" &&
+    !resolveOpenAICompletionsCompat(model as Model<"openai-completions">).returnsTruncatedOutput
+  ) {
     return "prewarm unsupported on this route";
   }
   // OpenAI rejects `prompt_cache_options.prewarm` on the ultrafast tier (400 unsupported_value).
