@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../packages/gateway-protocol/src/schema/sessions-search.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -19,6 +19,7 @@ import {
   setupSessionCreateTestHarness,
   requireNonEmptyString,
 } from "./server.sessions.create.test-support.js";
+import * as background from "./session-background-turn.js";
 import {
   agentDiscoveryMock,
   dispatchInboundMessageMock,
@@ -105,9 +106,13 @@ test("a stale move cannot take the next workflow in the same chat", async () => 
 });
 
 test("explains a saved fork when a workflow cannot attach after creation", async () => {
-  const { copy, registration, storePath } = await moveWorkflow("agent:main:dashboard:stock", {
-    $backgroundTurn: { runId: "previous", endedAt: 1 },
+  const register = background.registerBackgroundTurn;
+  const late = vi.spyOn(background, "registerBackgroundTurn").mockImplementationOnce((params) => {
+    clearAgentRunContext(params.turn.runId);
+    return register(params);
   });
+  onTestFinished(() => late.mockRestore());
+  const { copy, registration, storePath } = await moveWorkflow("agent:main:dashboard:stock", {});
   expect(copy.payload).toMatchObject({
     runError: { message: expect.stringContaining("separate copy") },
   });
@@ -153,6 +158,7 @@ test.each<[string, Partial<SessionEntry>]>([
     },
   ],
   ["dashboard:child", { spawnedBy: "agent:main:dashboard:owner" }],
+  ["dashboard:moved", { $backgroundTurn: { runId: "previous", endedAt: 1 } }],
   ["dashboard:delegated", { completionOwnerSessionKey: "agent:main:dashboard:owner" }],
 ])(
   "sessions.create refuses a background move from %s before saving the copy",

@@ -52,7 +52,7 @@ import {
   refreshSessionPatchQueuedSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
 import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
-import { findBackgroundableTurn } from "./session-background-turn.js";
+import { findBackgroundableTurn, hasBackgroundTurnOwner } from "./session-background-turn.js";
 import { resolveActiveParentSessionCreate } from "./session-create-active-parent.js";
 import {
   completeGatewaySessionCreation,
@@ -479,8 +479,7 @@ async function createGatewaySessionInScope(
           currentParentEntry.createdVia === "channel" ||
           currentParentEntry.delivery?.kind === "external" ||
           parseSessionDeliveryRoute(canonicalParentSessionKey) ||
-          currentParentEntry.spawnedBy ||
-          currentParentEntry.completionOwnerSessionKey)
+          hasBackgroundTurnOwner(currentParentEntry))
       ) {
         return invalidSessionRequest("This chat can’t move a workflow to the background.");
       }

@@ -6,6 +6,7 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../infra/agent-run-registry.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -20,6 +21,10 @@ export type BackgroundTurn = {
   skillName: string;
   sessionKey: string;
 };
+
+export function hasBackgroundTurnOwner(entry: SessionEntry) {
+  return Boolean(entry.spawnedBy || entry.$backgroundTurn || entry.completionOwnerSessionKey);
+}
 
 export function findBackgroundableTurn(
   cfg: OpenClawConfig,
@@ -134,12 +139,7 @@ export async function registerBackgroundTurn(params: {
       ) {
         return { result: false };
       }
-      if (
-        from.spawnedBy ||
-        from.$backgroundTurn ||
-        from.completionOwnerSessionKey ||
-        to.$movedRunId
-      ) {
+      if (hasBackgroundTurnOwner(from) || to.$movedRunId) {
         throw new Error("This workflow is no longer available to move.");
       }
       const backgroundTurn = {
