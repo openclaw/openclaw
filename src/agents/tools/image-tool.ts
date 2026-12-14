@@ -22,6 +22,7 @@ import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js"
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
+import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
@@ -162,6 +163,17 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
+  const catalog =
+    params.preparedModelRuntime?.readFullModelCatalog?.() ??
+    params.preparedModelRuntime?.modelCatalog;
+  const preferredPrimaryCandidate =
+    primary &&
+    !isMinimaxVlmProvider(primary.provider) &&
+    modelSupportsVision(findModelInCatalog(catalog?.entries ?? [], primary.provider, primary.model))
+      ? primary.provider === "openai"
+        ? resolveImplicitOpenAiImageCandidate(primary.model)
+        : `${primary.provider}/${primary.model}`
+      : undefined;
   const providerVisionFromConfig =
     primary &&
     resolveProviderVisionModelFromConfig({
@@ -239,7 +251,12 @@ function resolveImageModelConfigForTool(params: {
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
     authStore: params.authStore,
-    candidates: [...primaryAliasCandidates, ...primaryCandidates, ...remainingAutoCandidates],
+    candidates: [
+      ...primaryAliasCandidates,
+      preferredPrimaryCandidate,
+      ...primaryCandidates,
+      ...remainingAutoCandidates,
+    ],
     isProviderConfigured: (provider) =>
       verifiedSubstituteProvider && provider === verifiedSubstituteProvider ? true : undefined,
   });
