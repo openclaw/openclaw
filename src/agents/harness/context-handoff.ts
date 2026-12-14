@@ -145,34 +145,37 @@ function admissionKey(message: AgentMessage | undefined): string | undefined {
   return typeof key === "string" && key ? key : undefined;
 }
 
-/** The route that answered an admitted request last, and when its replies started and ended. */
-export type AdmittedReply = { route: string; firstAt?: number; lastAt?: number };
+/** The replies an admitted request got, as the transcript recorded them before replay. */
+type RecordedRequest = {
+  /** The route that answered last. */
+  route: string;
+  /** Replies of more than one route answered it. */
+  mixed: boolean;
+  /** Indexes of its replies in the recorded transcript. */
+  replies: number[];
+};
 
-/**
- * Each admitted request's `AdmittedReply` in `messages`, a transcript before replay
- * normalization: a silent reply it drops still marks the route its request went to.
- */
-export function admittedReplyRoutes(messages: readonly AgentMessage[]): Map<string, AdmittedReply> {
-  const replies = new Map<string, AdmittedReply>();
+function recordedRequests(recorded: readonly AgentMessage[]): Map<string, RecordedRequest> {
+  const requests = new Map<string, RecordedRequest>();
   let key: string | undefined;
-  for (const message of messages) {
+  recorded.forEach((message, index) => {
     if (message.role === "user" && !isSteeredTurnInput(message)) {
       key = admissionKey(message);
     }
     const route = messageRoute(message);
     if (key === undefined || route === undefined) {
-      continue;
+      return;
     }
-    const timestamp = Reflect.get(message, "timestamp");
-    const at = typeof timestamp === "number" ? timestamp : undefined;
-    const reply = replies.get(key);
-    if (reply?.route === route) {
-      reply.lastAt = at;
+    const request = requests.get(key);
+    if (request) {
+      request.mixed ||= request.route !== route;
+      request.route = route;
+      request.replies.push(index);
     } else {
-      replies.set(key, { route, firstAt: at, lastAt: at });
+      requests.set(key, { route, mixed: false, replies: [index] });
     }
-  }
-  return replies;
+  });
+  return requests;
 }
 
 /**
@@ -184,7 +187,7 @@ export function replaysWholeHistory(params: {
   route: string;
   maxBytes: number;
   maxSerializedBytes?: number;
-  admittedRoutes?: ReadonlyMap<string, AdmittedReply>;
+  recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
 }): boolean {
@@ -210,7 +213,7 @@ function previousHandoffModel(messages: readonly AgentMessage[]): string | undef
   return undefined;
 }
 
-/** A prefix that differs from the request a reply's usage measured makes its copy drop it. */
+/** A view's copy of an earlier reply drops the usage it measured against another prefix. */
 function withoutContextUsage(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant" || !message.usage?.contextUsage) {
     return message;
@@ -474,8 +477,8 @@ type ReplayTurn = {
   /** Replies of more than one route answered in it (a fallback took over mid-turn). */
   mixed: boolean;
   bytes: number;
-  /** Its request's replies, as the transcript recorded them before replay normalization. */
-  admitted?: AdmittedReply;
+  /** Its request's replies as recorded; they decide its route, mixing and timing. */
+  recorded?: RecordedRequest;
 };
 
 /**
@@ -526,8 +529,8 @@ export function selectSwitchView(params: {
   pointer: () => Omit<HandoffPointer, "previousModel">;
   /** Transcript entry id of a message, for the pointer's lookup ids; read only for a view. */
   entryId: (message: AgentMessage) => string | undefined;
-  /** `admittedReplyRoutes` of the transcript `messages` was replayed from. */
-  admittedRoutes?: ReadonlyMap<string, AdmittedReply>;
+  /** The transcript `messages` was replayed from, before normalization dropped silent replies. */
+  recorded?: readonly AgentMessage[];
   /** A ready idle summary of the transcript up to `firstKeptEntryId`; read only for a view. */
   checkpoint?: () =>
     | { summary: string; firstKeptEntryId: string; tokensBefore: number }
@@ -565,6 +568,8 @@ export function selectSwitchView(params: {
     pairedSpan[index]! += pairedSpan[index - 1]!;
   }
   const insidePair = (index: number) => pairedSpan[index]! > 0;
+  const recorded = params.recorded ?? messages;
+  const requests = params.recorded ? recordedRequests(params.recorded) : undefined;
   const turns: ReplayTurn[] = [];
   let answered: string | undefined;
   for (let index = first; index < pendingStart; index++) {
@@ -581,15 +586,16 @@ export function selectSwitchView(params: {
         !isSteeredTurnInput(message) &&
         !insidePair(index));
     if (opens) {
-      // A turn whose replies replay dropped keeps the route that answered it.
-      const admitted = key === undefined ? undefined : params.admittedRoutes?.get(key);
+      // A recorded request keeps the route, mixing and timing its replies had, silent ones
+      // included; replayed rows never override them.
+      const request = key === undefined ? undefined : requests?.get(key);
       turns.push({
         start: index,
         end: index,
-        route: admitted?.route ?? turns.at(-1)?.route,
-        mixed: false,
+        route: request?.route ?? turns.at(-1)?.route,
+        mixed: request?.mixed ?? false,
         bytes: 0,
-        admitted,
+        recorded: request,
       });
       answered = undefined;
     }
@@ -597,7 +603,7 @@ export function selectSwitchView(params: {
     turn.end = index + 1;
     turn.bytes += replayMessageBytes(message);
     const replyRoute = messageRoute(message);
-    if (replyRoute !== undefined) {
+    if (replyRoute !== undefined && !turn.recorded) {
       turn.mixed ||= answered !== undefined && answered !== replyRoute;
       answered = replyRoute;
       turn.route = replyRoute;
@@ -614,34 +620,35 @@ export function selectSwitchView(params: {
       runs.push({ start: index, end: index + 1, route: turn.route });
     }
   });
-  const timestampOf = (index: number) => {
-    const value = Reflect.get(messages[index] ?? {}, "timestamp");
-    return typeof value === "number" ? value : undefined;
-  };
-  const isRouteReply = (index: number) =>
-    messages[index]?.role === "assistant" && messageRoute(messages[index]!) === route;
-  // When this route's replies in a turn started and ended, and the history through them; a
-  // turn whose replies replay dropped has its recorded ones.
+  // When this route's replies in a turn started and ended, and the history through its last
+  // one (whose cache writes set the lifetime), from the recorded replies when there are any.
   const routeReplies = (turn: ReplayTurn) => {
-    let firstAt: number | undefined;
-    let last = -1;
-    for (let index = turn.start; index < turn.end; index++) {
-      if (isRouteReply(index)) {
-        firstAt = last < 0 ? timestampOf(index) : firstAt;
-        last = index;
-      }
+    const indexes = turn.recorded
+      ? turn.recorded.replies
+      : Array.from({ length: turn.end - turn.start }, (_, offset) => turn.start + offset);
+    const source = turn.recorded ? recorded : messages;
+    const own = indexes.filter(
+      (index) => source[index]?.role === "assistant" && messageRoute(source[index]!) === route,
+    );
+    if (!own.length) {
+      return undefined;
     }
-    if (last >= 0) {
-      return { firstAt, lastAt: timestampOf(last), end: last + 1 };
-    }
-    return turn.admitted?.route === route ? { ...turn.admitted, end: turn.end } : undefined;
+    const at = (index: number) => {
+      const value = Reflect.get(source[index]!, "timestamp");
+      return typeof value === "number" ? value : undefined;
+    };
+    return {
+      firstAt: at(own[0]!),
+      lastAt: at(own.at(-1)!),
+      history: source.slice(0, own.at(-1)! + 1),
+    };
   };
   const cacheAliveAt = (run: { start: number; end: number }, startedAt: number | undefined) => {
     const replies = turns
       .slice(run.start, run.end)
       .map(routeReplies)
       .findLast((value) => value !== undefined);
-    const lifetimeMs = replies && params.cacheLifetimeMs(messages.slice(0, replies.end));
+    const lifetimeMs = replies && params.cacheLifetimeMs(replies.history);
     const gap =
       startedAt === undefined || replies?.lastAt === undefined || lifetimeMs === undefined
         ? Number.NaN
@@ -799,35 +806,25 @@ export function selectSwitchView(params: {
   let end = historyEnd;
   // Earlier boundaries repeat the previous request's; only the pending turn's start is new.
   let advanced = false;
-  // The first turn whose request had this boundary.
-  let measured = anchor;
   if (limit !== undefined) {
     const room = limit - 2 - Math.floor((limit - 2) / 2);
     const starts = [...turns.slice(anchor).map((turn) => turn.start), pendingStart];
-    starts.forEach((start, offset) => {
+    for (const start of starts) {
       if (start > end && serializedBetween(end, start) > room) {
         end = start;
         advanced = start === pendingStart;
-        measured = anchor + offset;
-      }
-    });
-  }
-  const { prefix, omitted } = view(end);
-  // A kept reply's usage measured this prefix only when this route's request for its turn sent
-  // it: one with the same boundary, not whole history.
-  const suffix = messages.slice(end);
-  turns.forEach((turn, index) => {
-    if (
-      turn.end > end &&
-      (index < measured || turn.route !== route || turn.mixed || (fitsCap && fitsLimit(turn.start)))
-    ) {
-      for (let at = Math.max(turn.start, end); at < turn.end; at++) {
-        suffix[at - end] = withoutContextUsage(messages[at]!);
       }
     }
-  });
+  }
+  const { prefix, omitted } = view(end);
+  // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
+  // since), so earlier replies' copies drop it and the request is priced from what it sends.
   return {
-    messages: [...prefix, ...suffix],
+    messages: [
+      ...prefix,
+      ...messages.slice(end, pendingStart).map(withoutContextUsage),
+      ...messages.slice(pendingStart),
+    ],
     omitted,
     switched: current === runs.length,
     advanced: advanced || previousWhole,

@@ -45,7 +45,7 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
-import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
+import { shouldPreemptivelyCompactBeforePrompt } from "./preemptive-compaction.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
@@ -877,12 +877,12 @@ it.each([
         tools: [],
         messages: convertToLlm(messages),
       });
-    // Each reply records the size of the request it answered.
+    // Each reply measured a request far over the budget, which no view sends.
     const measuredReply = (turn: number) => {
       const reply = answer(current, `reply ${turn} ${"r".repeat(2_000)}`);
       reply.usage = {
         ...reply.usage,
-        contextUsage: { state: "available", promptTokens: 1_000 + turn, totalTokens: 1_000 + turn },
+        contextUsage: { state: "available", promptTokens: 900_000, totalTokens: 900_000 },
       };
       return reply;
     };
@@ -910,13 +910,17 @@ it.each([
         }
         // The first overflow moves the boundary once and is declared; append-only turns pass.
         expect(() => observe(sent)).not.toThrow();
-        // Pressure reads only a measurement of this prefix: none right after a repack or the
-        // first bounded request, the previous reply's while the prefix holds.
-        const anchor = resolvePersistedRequestAnchor(sent, current);
-        if (bounded.at(-1) && turn > 0 && bounded.at(-2) && !repacked) {
-          expect(anchor?.contextTokens).toBe(1_000 + turn - 1);
-        } else if (bounded.at(-1)) {
-          expect(anchor).toBeUndefined();
+        // A bounded view is priced from what it sends, on its first request, after a repack
+        // and on stable appends alike, so preflight does not compact it.
+        if (bounded.at(-1)) {
+          const decision = shouldPreemptivelyCompactBeforePrompt({
+            messages: sent,
+            prompt: "",
+            contextTokenBudget: 64_000,
+            reserveTokens: 4_000,
+            model: current,
+          });
+          expect(decision.shouldCompact).toBe(false);
         }
         transcript.push(measuredReply(turn));
       }
@@ -991,6 +995,116 @@ it.each([
       vi.unstubAllEnvs();
       clearPromptCacheObservations("parent-session");
     }
+  },
+);
+
+it.each(["legacy", "none"] as const)(
+  "keeps a fallback that ended silent after another model's tool work on its view (%s engine)",
+  async (engine) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    clearPromptCacheObservations("parent-session");
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const answer = (writer: typeof other, text: string) =>
+      Object.assign(createAssistantOutput(writer), { content: [{ type: "text", text }] });
+    const ask = (key: string, content: string, timestamp: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp,
+    });
+    const observe = (messages: AgentMessage[]) =>
+      beginPromptCacheObservation({
+        sessionId: "parent-session",
+        sessionKey: "agent:main:main",
+        provider: "test-provider",
+        modelId: "test-model",
+        streamStrategy: "test",
+        systemPrompt: "System prompt",
+        tools: [],
+        messages: convertToLlm(messages),
+      });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", 1)];
+    for (let turn = 0; turn < 40; turn++) {
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, 2 + turn),
+        answer(other, `answer ${turn} ${"a".repeat(2_000)}`),
+      );
+    }
+    // The other model ran a tool for the admitted request, then this one took over.
+    transcript.push(
+      ask("fallback", "Read the file.", 100),
+      ...completedRead("read-1", "file", other),
+    );
+    const sent = [await prepareSanitizedTurn(engine, transcript, "fallback:user")];
+    try {
+      expect(() => observe(sent[0]!)).not.toThrow();
+      // It ended silent; later requests continue its view.
+      transcript.push(answer(current, "NO_REPLY"), ask("next-1", "Next 1", 200));
+      sent.push(await prepareSanitizedTurn(engine, transcript));
+      transcript.push(answer(current, "done"), ask("next-2", "Next 2", 201));
+      sent.push(await prepareSanitizedTurn(engine, transcript));
+      for (const [index, messages] of sent.entries()) {
+        expect(JSON.stringify(messages[0])).toContain("[OpenClaw context handoff]");
+        expect(JSON.stringify(messages)).not.toContain("NO_REPLY");
+        if (index > 0) {
+          expect(() => observe(messages)).not.toThrow();
+          expect(messages.slice(0, sent[index - 1]!.length)).toEqual(sent[index - 1]);
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      clearPromptCacheObservations("parent-session");
+    }
+  },
+);
+
+it.each(["legacy", "none"] as const)(
+  "returns warm to a model whose silent reply wrote the longer cache tier (%s engine)",
+  async (engine) => {
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const minute = 60_000;
+    const start = Date.now();
+    const answer = (writer: typeof other, text: string, at: number) =>
+      Object.assign(createAssistantOutput(writer), {
+        content: [{ type: "text", text }],
+        timestamp: at,
+      });
+    const ask = (key: string, content: string, at: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp: at,
+    });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", start - 60 * minute)];
+    for (let turn = 0; turn < 40; turn++) {
+      const at = start - 59 * minute + turn;
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, at),
+        answer(current, `answer ${turn} ${"a".repeat(2_000)}`, at),
+      );
+    }
+    // This model ran a tool (a five minute write), then ended silent with a one hour write.
+    const [call, result] = completedRead("read-1", "file", current);
+    Object.assign(call, {
+      timestamp: start - 35 * minute,
+      usage: { ...call.usage, cacheWrite5m: 1_000, cacheWrite1h: 0 },
+    });
+    const silent = answer(current, "NO_REPLY", start - 15 * minute);
+    silent.usage = { ...silent.usage, cacheWrite5m: 0, cacheWrite1h: 1_000 };
+    transcript.push(ask("read", "Read the file.", start - 35 * minute), call, result, silent);
+    // The other model answered one request, then this one is back within its hour.
+    transcript.push(
+      ask("away", "Quick question", start - 14 * minute),
+      answer(other, "Quick answer", start - 14 * minute),
+      ask("back", "Back again", start),
+    );
+    const sent = await prepareSanitizedTurn(engine, transcript);
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+    expect(texts.some((text) => text.includes("answer 0 "))).toBe(true);
+    expect(texts.some((text) => text.includes("NO_REPLY"))).toBe(false);
   },
 );
 
