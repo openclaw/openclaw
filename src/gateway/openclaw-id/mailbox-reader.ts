@@ -167,7 +167,7 @@ export function startMailboxReader(params: {
     let needsSave = false;
     let retry = false;
     let complete = false;
-    while (!controller.signal.aborted) {
+    nextBatch: while (!controller.signal.aborted) {
       try {
         if (pendingAck) {
           const now = Date.now() / 1000;
@@ -194,16 +194,7 @@ export function startMailboxReader(params: {
           if (controller.signal.aborted) {
             return;
           }
-          const receipts = pendingAck.incorrectEmail;
-          if (
-            !next?.messages.length ||
-            next.messages.filter(
-              (message) =>
-                message.payload.kind === "invite_redemption" && !hasReceipt(receipts, message),
-            ).length +
-              receipts.length >
-              MAILBOX_PAGE_SIZE
-          ) {
+          if (!next?.messages.length) {
             continue;
           }
           batch = next;
@@ -262,6 +253,12 @@ export function startMailboxReader(params: {
               incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
             }
             continue;
+          }
+          if (
+            message.payload.kind === "invite_redemption" &&
+            incorrectEmail.length === MAILBOX_PAGE_SIZE
+          ) {
+            continue nextBatch;
           }
           await applyMailboxMessage(
             message,

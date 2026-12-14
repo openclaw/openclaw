@@ -183,9 +183,9 @@ describe("mailbox reader callbacks", () => {
       const claw = await linkedClaw();
       const invite = await ownerInvite(claw, { email: "invited@example.test", expiresIn: 10 });
       await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
-      const mail = async (accountId: string) => {
+      const mail = async (accountId: string, target = invite) => {
         const { message } = await redemptionMail({
-          ...invite,
+          ...target,
           clawId: claw.clawId,
           accountId,
           email: `${accountId}@example.test`,
@@ -200,7 +200,15 @@ describe("mailbox reader callbacks", () => {
       const intended = await mail("invited");
       const sink = createMailboxSink(claw.authority, claw.clawId);
       const ids = other.from.email ? [other.message_id] : [];
+      const later = [intended];
       if (restart) {
+        const second = await ownerInvite(claw, { email: "second@example.test", expiresIn: 10 });
+        await claw.authority.registerInvite(
+          { cap: second.cap, proofKey: second.proofKey },
+          "tunnel",
+        );
+        later.unshift(other);
+        later.push(await mail("second", second));
         ids.unshift(...Array.from({ length: 98 }, (_, i) => i.toString(16).padStart(32, "0")));
         await sink.saveCursor(null, {
           cursor: "1",
@@ -230,7 +238,7 @@ describe("mailbox reader callbacks", () => {
               return new Promise<never>(() => {});
             }
             if (after === "1") {
-              return { messages: restart ? [other, intended] : [intended], cursor: "2" };
+              return { messages: later, cursor: "2" };
             }
             throw new Error("read failed");
           },
@@ -264,7 +272,7 @@ describe("mailbox reader callbacks", () => {
       await saved.promise;
       expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("2");
       expect(onRefused).toHaveBeenCalledTimes(restart ? 0 : 1);
-      expect(onEffects).toHaveBeenCalledTimes(1);
+      expect(onEffects).toHaveBeenCalledTimes(restart ? 2 : 1);
     },
   );
 
