@@ -42,10 +42,12 @@ type CronOperatorSourceRestoreParams = {
   sourceGuard?: () => void;
 };
 
+function operatorSourceExecutionHost(job: CronStoredJob): "gateway" | undefined {
+  return job.payload.kind === "command" || job.schedule.kind === "on-exit" ? "gateway" : undefined;
+}
+
 function requiredStartScope(job: CronStoredJob): "operator.write" | undefined {
-  return job.payload.kind === "command" ||
-    job.schedule.kind === "on-exit" ||
-    job.schedule.kind === "stream"
+  return operatorSourceExecutionHost(job) || job.schedule.kind === "stream"
     ? "operator.write"
     : undefined;
 }
@@ -60,8 +62,15 @@ export async function assertCronOperatorSourceCanResume(
   },
 ) {
   try {
+    const executionHost = operatorSourceExecutionHost(params.job);
     let operator: RestoredGatewayOperatorAuthority | undefined;
     if (params.renewedSource) {
+      if (
+        !params.renewedSource.snapshot.participationCeiling &&
+        !(params.job.enabled && executionHost)
+      ) {
+        return;
+      }
       const context =
         params.context ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
       const sourceGuard = params.sourceGuard;
@@ -69,6 +78,7 @@ export async function assertCronOperatorSourceCanResume(
         throw new Error("Scheduled operator continuation requires its live Gateway operation");
       }
       operator = await restoreScheduledAutomationOperator({
+        executionHost,
         agentId: params.renewedSource.agentId,
         source: { kind: "gateway", snapshot: params.renewedSource.snapshot },
         context,
@@ -83,7 +93,7 @@ export async function assertCronOperatorSourceCanResume(
       });
     } else {
       operator = await restoreCronOperatorSourceForOperation(
-        { ...params, deliveryAttemptFence: null },
+        { ...params, executionHost, deliveryAttemptFence: null },
         "resume",
       );
     }

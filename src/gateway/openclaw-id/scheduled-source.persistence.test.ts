@@ -21,6 +21,7 @@ import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
   ensureCanonicalUserProfileForOpenClawIdIdentity,
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
@@ -28,6 +29,7 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
+import { withCronHostProcessSource } from "../cron-command-source.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
@@ -38,6 +40,7 @@ import {
   recoveryFixture,
 } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
+import { createReadService } from "../server-methods/cron-read.test-support.js";
 import { cronHandlers } from "../server-methods/cron.js";
 import {
   createContext,
@@ -659,6 +662,103 @@ it.each(["member", "owner"] as const)(
         }
       } finally {
         setOpenClawIdTunnelPrincipalLookup(undefined);
+      }
+    });
+  },
+);
+
+it.each([false, true])(
+  "keeps a host command paused when its writer now requires a sandbox (save=%s)",
+  async (save) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const profile = await ensureCanonicalUserProfileForEmail("host-resume@example.test");
+      await setCanonicalUserProfileRole(profile.id, "writer");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const writer = MEMBER_ROLE_PRESETS.operator;
+      const { client, context, snapshot } = await recoveryFixture(stateDir, profile.id, {
+        scopes: ["operator.write"],
+        config: {
+          gateway: {
+            roles: {
+              default: "isolated",
+              definitions: { writer, isolated: { ...writer, sandbox: "required" } },
+            },
+          },
+        },
+      });
+      client.internal = {
+        ...client.internal,
+        authenticatedControlUi: true,
+        operatorAccessAuthority: null,
+      };
+      const storePath = path.join(stateDir, "cron", "jobs.json");
+      const cron = createReadService({
+        storePath,
+        cronEnabled: false,
+        defaultAgentId: "main",
+        enqueueSystemEvent() {},
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+      });
+      context.cron = cron;
+      const capture = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+      try {
+        const job = await cron.add(
+          {
+            name: "Paused command",
+            enabled: false,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "command", argv: ["fixture-command"] },
+            delivery: { mode: "none" },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: profile.id },
+            operatorSource: {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "original",
+              snapshot,
+            },
+          },
+        );
+        const before = await loadCronStore(storePath);
+        const resume = (patch: CronJobPatch) =>
+          dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job), patch },
+            { client, context, hasCurrentClientAuthority: capture.isCurrent },
+          );
+        await setCanonicalUserProfileRole(profile.id, "isolated");
+        const run = vi.fn(async () => {});
+        await expect(
+          withCronHostProcessSource(
+            { job, deliveryAttemptFence: null, sourceGuard() {} },
+            () => context,
+            run,
+          ),
+        ).rejects.toMatchObject({ cause: { refusal: "automation-host-sandbox-required" } });
+        expect(run).not.toHaveBeenCalled();
+        const patch = save
+          ? {
+              enabled: true,
+              name: job.name,
+              sessionTarget: job.sessionTarget,
+              wakeMode: job.wakeMode,
+            }
+          : { enabled: true };
+        await expect(resume(patch)).rejects.toMatchObject({
+          message: expect.stringMatching(/sign-in/i),
+          details: { code: "automation-edit-sign-in" },
+        });
+        expect(await loadCronStore(storePath)).toEqual(before);
+        await setCanonicalUserProfileRole(profile.id, "writer");
+        await expect(resume(patch)).resolves.toMatchObject({ enabled: true });
+        expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+      } finally {
+        capture.release();
+        cron.stop();
       }
     });
   },
