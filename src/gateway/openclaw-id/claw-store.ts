@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   AuthorityState,
+  KeyFingerprint,
   SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
@@ -60,6 +61,7 @@ export type MemberBrowserRequestState = {
 };
 
 export type InviteReport = {
+  tunnelSubmitter?: { ownerDevice: KeyFingerprint; listedSeq: number };
   account_id?: string;
   email: string | null;
   display_name: string | null;

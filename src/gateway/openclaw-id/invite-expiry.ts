@@ -41,6 +41,23 @@ export function expirePendingRedemptions(
   return { state: { ...state, invites, node_invites }, expired };
 }
 
+export function retainOpenInviteSubmitters(record: StoredClaw, now: number): StoredClaw {
+  let reports: StoredClaw["invite_reports"];
+  for (const [id, report] of Object.entries(record.invite_reports ?? {})) {
+    if (!report.tunnelSubmitter) {
+      continue;
+    }
+    const invite = record.authority?.invites[id];
+    if (invite?.status === "open" && invite.cap.expires_at > now) {
+      continue;
+    }
+    reports ??= { ...record.invite_reports };
+    const { tunnelSubmitter: _ended, ...remaining } = report;
+    reports[id] = remaining;
+  }
+  return reports ? { ...record, invite_reports: reports } : record;
+}
+
 function nextInviteExpiry(
   state: AuthorityState | null | undefined,
   now: number,

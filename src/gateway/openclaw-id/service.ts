@@ -10,7 +10,12 @@ import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
+import type {
+  LinkCommit,
+  LinkPreparation,
+  OpenClawIdAuthority,
+  TunnelInviteOwner,
+} from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
@@ -129,7 +134,19 @@ export function createOpenClawIdService(params: {
   const peopleExpiry = createPeopleExpiry({
     next: () => authority?.nextPeopleExpiry(),
     enabled,
-    changed: authorityPeopleChanged,
+    changed: () => {
+      void authority
+        ?.expireInviteSubmitters()
+        .catch((error: unknown) => {
+          params.log.warn(`openclaw-id: invitation cleanup failed: ${String(error)}`);
+          return false;
+        })
+        .then((committed) => {
+          if (!committed && enabled()) {
+            authorityPeopleChanged();
+          }
+        });
+    },
   });
   let queue: Promise<void> = Promise.resolve();
   const ownerExpiry = createOwnerExpiryTimer({
@@ -568,9 +585,9 @@ export function createOpenClawIdService(params: {
     owner: OpenClawIdAuthority,
     channel: Channel,
     input: InviteRegistration,
-    tunnelPeer?: string,
+    caller?: TunnelInviteOwner,
   ): Promise<InviteRegistrationResult> => {
-    const result = await owner.registerInvite(input, channel, tunnelPeer);
+    const result = await owner.registerInvite(input, channel, caller);
     if (!result.ok) {
       return result;
     }
@@ -656,12 +673,13 @@ export function createOpenClawIdService(params: {
   const handleTunnelApi: TunnelApiHandler = async (req, res, peerKey) => {
     const { handleTunnelApiRequest } = await import("./tunnel-api.js");
     const owner = await getAuthority();
+    const caller = owner.captureTunnelOwner(peerKey, enabled);
     await handleTunnelApiRequest(req, res, peerKey, {
-      isAdmitted: async (key) => isOpenClawIdTunnelPrincipalAdmitted(await owner.resolvePeer(key)),
+      admitted: isOpenClawIdTunnelPrincipalAdmitted(owner.currentPeer(peerKey)),
       membership: async (key) => (await owner.memberView(key)) ?? (await owner.ownerView(key)),
-      prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
+      isOwner: () => caller?.isCurrent() ?? false,
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
-      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input, peerKey),
+      registerInvite: (input) => registerMemberInvite(owner, "tunnel", input, caller),
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);

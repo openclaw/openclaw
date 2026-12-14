@@ -1,11 +1,21 @@
 import fs from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
 import {
+  bytesToBase64url,
+  fingerprint,
+  formatEd25519PublicKey,
   formatIrohEndpointKey,
+  generateEd25519Signer,
+  randomBytes,
   signStatement,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../test/helpers/gateway-integration-fixtures.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -18,12 +28,121 @@ import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
-import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
+import {
+  inviteIssuer,
+  linkedClaw,
+  ownerInvite,
+  redemptionMail,
+  serviceFor,
+} from "./openclaw-id.test-support.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
 
 const it = stateTest("openclaw-id-claw-persistence");
 afterEach(() => vi.restoreAllMocks());
+
+it("keeps tunnel confirmation with the submitting owner across restart, independently of the signer", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const store = { read: readStoredClaw, write: writeStoredClaw };
+  const claw = await linkedClaw(store);
+  const submitter = formatIrohEndpointKey(randomBytes(32));
+  const cert = await signStatement(
+    "OwnerDeviceCert",
+    {
+      ...claw.cert.body,
+      device_pub: formatEd25519PublicKey((await generateEd25519Signer()).publicKey),
+      peer_keys: [submitter],
+    },
+    claw.device,
+  );
+  expect(
+    await claw.authority.submit(await claw.sign({ op: "add_owner_device", cert }), "tunnel"),
+  ).toMatchObject({ ok: true });
+  let available = false;
+  const { config } = await inviteIssuer(() => (available ? 204 : 503));
+  let { service } = serviceFor(claw.authority, config);
+  const server = createServer((req, res) => {
+    void service.serveTunnelApi(req, res, String(req.headers["x-test-peer"]));
+  });
+  const url = (await listenLoopback(server)) + "/_openclaw-id/v1/invites";
+  const post = async (peer: string, body: string) => {
+    const response = await fetch(url, { method: "POST", headers: { "x-test-peer": peer }, body });
+    return { status: response.status, body: await response.json() };
+  };
+  try {
+    const legacy = await ownerInvite(claw, { email: "legacy@example.test" });
+    expect(await claw.authority.registerInvite(legacy, "local_operator")).toMatchObject({
+      ok: true,
+    });
+    const registrations = new Map<string, string>();
+    for (const [kind, signer] of [
+      ["device", claw.device],
+      ["root", claw.root],
+    ] as const) {
+      const invite = await ownerInvite(claw, { email: kind + "@example.test" });
+      const cap = await signStatement("InviteCap", invite.cap.body, signer);
+      const body = JSON.stringify({ cap, proof_key: bytesToBase64url(invite.proofKey) });
+      expect(await post(submitter, body)).toMatchObject({
+        status: 409,
+        body: { error: { code: "invite_publication_pending" } },
+      });
+      registrations.set(kind, body);
+    }
+    await service.stop();
+    await closeOpenClawStateDatabaseAsync();
+    const restored = createOpenClawIdAuthority(store);
+    available = true;
+    service = serviceFor(restored, config, claw.stateDir).service;
+    await service.linkStatus();
+    const original = restored.current();
+    expect(Object.keys(original?.authority?.invites ?? {})).toHaveLength(3);
+    const legacyBody = JSON.stringify({
+      cap: legacy.cap,
+      proof_key: bytesToBase64url(legacy.proofKey),
+    });
+    expect((await post(claw.w1, legacyBody)).status).toBe(200);
+    expect((await post(submitter, legacyBody)).status).toBe(409);
+    for (const [kind, body] of registrations) {
+      expect.soft(await post(claw.w1, body), kind + " other owner").toMatchObject({
+        status: 409,
+        body: { error: { code: "invite_used" } },
+      });
+      expect.soft(await post(submitter, body), kind + " original submitter").toEqual({
+        status: 200,
+        body: { status: "applied", seq: 2 },
+      });
+    }
+    expect(restored.current() === original).toBe(true);
+    const revoke = await signStatement(
+      "Revocation",
+      {
+        claw_id: claw.clawId,
+        seq: 2,
+        target_fp: await fingerprint(cert.body.device_pub),
+        target_kind: "owner_device",
+        reason: "lost",
+        root_epoch: 1,
+        issued_at: Math.floor(Date.now() / 1000),
+      },
+      claw.device,
+    );
+    expect(await restored.submit(revoke, "tunnel")).toMatchObject({ ok: true });
+    expect(
+      await restored.submit(await claw.sign({ op: "add_owner_device", cert }), "tunnel"),
+    ).toMatchObject({ ok: true });
+    for (const body of registrations.values()) {
+      expect(await post(submitter, body)).toMatchObject({
+        status: 409,
+        body: { error: { code: "invite_used" } },
+      });
+    }
+  } finally {
+    await closeHttpServer(server);
+    await service.stop();
+  }
+});
 
 it("saves an escaped full-capacity claw and restores every section after reopening", async ({
   state,

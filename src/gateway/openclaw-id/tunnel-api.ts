@@ -7,9 +7,9 @@ const TUNNEL_API_PREFIX = "/_openclaw-id/v1/";
 const MAX_BODY_BYTES = 64 * 1024;
 
 export type TunnelApiOwner = {
-  isAdmitted: (peerKey: string) => Promise<boolean>;
+  admitted: boolean;
   membership: (peerKey: string) => Promise<unknown>;
-  prepareOwnerCheck: (peerKey: string) => Promise<() => boolean>;
+  isOwner: () => boolean;
   submit: (statement: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   registerInvite: (input: {
     cap: unknown;
@@ -114,7 +114,7 @@ export async function handleTunnelApiRequest(
   peerKey: string,
   owner: TunnelApiOwner,
 ): Promise<void> {
-  if (!(await owner.isAdmitted(peerKey))) {
+  if (!owner.admitted) {
     sendError(res, 403, "not_admitted", "this device is not admitted");
     return;
   }
@@ -164,8 +164,7 @@ export async function handleTunnelApiRequest(
     sendError(res, 400, "malformed", "cap and a 32-byte base64url proof_key are required");
     return;
   }
-  const isOwner = await owner.prepareOwnerCheck(peerKey);
-  if (!isOwner()) {
+  if (!owner.isOwner()) {
     sendError(res, 403, "not_owner_device", "only owner devices register invites");
     return;
   }
@@ -173,7 +172,7 @@ export async function handleTunnelApiRequest(
     await answerWrite(
       res,
       owner,
-      await owner.registerNodeInvite({ cap: body.cap, proofKey }, isOwner),
+      await owner.registerNodeInvite({ cap: body.cap, proofKey }, owner.isOwner),
     );
     return;
   }

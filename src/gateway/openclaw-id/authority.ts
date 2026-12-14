@@ -1,20 +1,23 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  activeOwnerDevices,
   DEFAULT_INACTIVITY_WINDOWS,
   dropInactive,
   isAdmitted,
   isIrohEndpointKey,
+  isKeyFingerprint,
   isOwnerDeviceActive,
   linkClaw,
   nextInactivityDrop,
   nextOwnerExpiry,
+  ownerDeviceListedSeq,
+  ownerPeerListedSeq,
   recordSeen,
   randomBytes,
   bytesToHex,
   submitRedemption,
   submitStatement,
+  type AuthorityState,
   type Channel,
   type Ed25519PublicKey,
   type InactivityWindows,
@@ -43,7 +46,7 @@ import {
   type OpenClawIdAccount,
   type StoredClaw,
 } from "./claw-store.js";
-import { nextPeopleExpiry } from "./invite-expiry.js";
+import { nextPeopleExpiry, retainOpenInviteSubmitters } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,
   selectInviteProfile,
@@ -98,22 +101,39 @@ export type RedemptionSender = {
   location_hint?: string | null;
 };
 
+class TunnelOwnerLost extends Error {}
+
+export type TunnelInviteOwner = {
+  submitter: NonNullable<InviteReport["tunnelSubmitter"]>;
+  isCurrent: () => boolean;
+};
+
+function ownerForPeer(state: AuthorityState, peerKey: IrohEndpointKey, now: number) {
+  return Object.entries(state.owner_devices).find(
+    ([, device]) =>
+      isOwnerDeviceActive(device, now) && device.cert.body.peer_keys.includes(peerKey),
+  );
+}
+
 function savedTunnelInviteTarget(
   current: StoredClaw,
   input: InviteRegistration,
-  peerKey: string,
+  submitter: TunnelInviteOwner["submitter"],
 ): InvitePublicationTarget | undefined {
   const parsed = parseStatement(input.cap, "InviteCap");
-  if (!parsed.ok || !isIrohEndpointKey(peerKey)) {
+  if (!parsed.ok) {
     return undefined;
   }
   const { body: cap, signer } = parsed.statement;
   const invite = current.authority?.invites[cap.invite_id];
-  const profile = current.invite_reports?.[cap.invite_id]?.existingProfile;
+  const report = current.invite_reports?.[cap.invite_id];
+  const profile = report?.existingProfile;
   if (
     invite?.status !== "open" ||
     !invite.created_by ||
-    invite.created_by === "root" ||
+    (report?.tunnelSubmitter
+      ? !isDeepStrictEqual(report.tunnelSubmitter, submitter)
+      : invite.created_by !== submitter.ownerDevice) ||
     !isDeepStrictEqual(invite.cap, cap) ||
     invite.proof_key !== bytesToHex(input.proofKey) ||
     profile?.placeholder ||
@@ -121,8 +141,11 @@ function savedTunnelInviteTarget(
   ) {
     return undefined;
   }
-  const creator = current.authority?.owner_devices[invite.created_by]?.cert.body;
-  return creator?.device_pub === signer && creator.peer_keys.includes(peerKey)
+  const creator =
+    invite.created_by === "root"
+      ? current.authority?.anchor.root_pub
+      : current.authority?.owner_devices[invite.created_by]?.cert.body.device_pub;
+  return creator === signer
     ? { clawId: cap.claw_id, inviteId: cap.invite_id, secretHash: cap.secret_hash }
     : undefined;
 }
@@ -166,6 +189,7 @@ export function createOpenClawIdAuthority(
       ? await upgradeToAllowlist(stored, nowSeconds())
       : stored;
     current = retainBrowserRequests(upgradeNodeCollections(current), nowSeconds());
+    current = retainOpenInviteSubmitters(current, nowSeconds());
     const retained = await retainMemberRecoveryUses(stored, current, profiles, memberRolesEnabled);
     let committed = false;
     try {
@@ -218,7 +242,8 @@ export function createOpenClawIdAuthority(
     assertCurrent?: () => void,
     requestedRoles?: ReadonlyMap<string, string>,
   ) => {
-    const retained = retainBrowserRequests(candidate, nowSeconds(), record);
+    const now = nowSeconds();
+    const retained = retainBrowserRequests(retainOpenInviteSubmitters(candidate, now), now, record);
     const prepared = await retainMemberRecoveryUses(
       record,
       retained,
@@ -303,10 +328,7 @@ export function createOpenClawIdAuthority(
     if (!state || !isAdmitted(state, peerKey, now)) {
       return undefined;
     }
-    const owner = Object.entries(state.owner_devices).find(
-      ([, device]) =>
-        isOwnerDeviceActive(device, now) && device.cert.body.peer_keys.includes(peerKey),
-    );
+    const owner = ownerForPeer(state, peerKey, now);
     const source = { clawId: state.claw_id, rootPub: state.anchor.root_pub };
     const node = state.nodes[peerKey];
     if (node) {
@@ -381,6 +403,34 @@ export function createOpenClawIdAuthority(
       });
     },
 
+    captureTunnelOwner(peerKey: string, enabled: () => boolean): TunnelInviteOwner | undefined {
+      if (!isIrohEndpointKey(peerKey) || !record?.authority) {
+        return undefined;
+      }
+      const owner = ownerForPeer(record.authority, peerKey, nowSeconds());
+      const ownerDevice = owner?.[0];
+      if (!owner || !isKeyFingerprint(ownerDevice)) {
+        return undefined;
+      }
+      const listedSeq = ownerDeviceListedSeq(owner[1]);
+      const peerSeq = ownerPeerListedSeq(owner[1], peerKey);
+      const { binding } = record;
+      return {
+        submitter: { ownerDevice, listedSeq },
+        isCurrent: () => {
+          const live = record?.authority?.owner_devices[ownerDevice];
+          return Boolean(
+            live &&
+            enabled() &&
+            record?.binding === binding &&
+            isOwnerDeviceActive(live, nowSeconds()) &&
+            ownerDeviceListedSeq(live) === listedSeq &&
+            ownerPeerListedSeq(live, peerKey) === peerSeq,
+          );
+        },
+      };
+    },
+
     async prepareOwnerPeerCheck(peerKey: string): Promise<() => boolean> {
       if (!isIrohEndpointKey(peerKey)) {
         return () => false;
@@ -388,12 +438,7 @@ export function createOpenClawIdAuthority(
       await load();
       return () => {
         const state = record?.authority;
-        return Boolean(
-          state &&
-          activeOwnerDevices(state, nowSeconds()).some((device) =>
-            device.cert.body.peer_keys.includes(peerKey),
-          ),
-        );
+        return Boolean(state && ownerForPeer(state, peerKey, nowSeconds()));
       };
     },
 
@@ -530,10 +575,15 @@ export function createOpenClawIdAuthority(
       }).catch(refuseMemberRole);
     },
 
-    registerInvite(input: InviteRegistration, channel: Channel, tunnelPeer?: string) {
+    registerInvite(input: InviteRegistration, channel: Channel, caller?: TunnelInviteOwner) {
       type SavedInvite =
         | AuthorityRefusal
         | (AuthorityAccepted & { profileId?: string; target: InvitePublicationTarget });
+      const assertCurrent = () => {
+        if (caller && !caller.isCurrent()) {
+          throw new TunnelOwnerLost();
+        }
+      };
       return serialize<SavedInvite>(async () => {
         const stored = await load();
         if (!stored?.authority) {
@@ -548,13 +598,14 @@ export function createOpenClawIdAuthority(
           channel,
           now,
         });
+        assertCurrent();
         if (!result.ok) {
           const target =
-            result.code === "invite_used" && channel === "tunnel" && tunnelPeer
-              ? savedTunnelInviteTarget(current, input, tunnelPeer)
+            result.code === "invite_used" && caller
+              ? savedTunnelInviteTarget(current, input, caller.submitter)
               : undefined;
           if (events.length > 0) {
-            await commit(current);
+            await commit(current, assertCurrent);
           }
           return target
             ? { ok: true, status: "applied", events, target }
@@ -570,13 +621,19 @@ export function createOpenClawIdAuthority(
           return existingProfile;
         }
         const next = { ...current, authority: result.state };
-        if (existingProfile) {
+        if (existingProfile || caller) {
           next.invite_reports = {
             ...current.invite_reports,
-            [inviteId]: { email: null, display_name: null, location_hint: null, existingProfile },
+            [inviteId]: {
+              email: null,
+              display_name: null,
+              location_hint: null,
+              ...(existingProfile ? { existingProfile } : {}),
+              ...(caller ? { tunnelSubmitter: caller.submitter } : {}),
+            },
           };
         }
-        await commit(next);
+        await commit(next, assertCurrent);
         return {
           ok: true,
           status: result.status,
@@ -584,7 +641,19 @@ export function createOpenClawIdAuthority(
           target: { clawId: invite.cap.claw_id, inviteId, secretHash: invite.cap.secret_hash },
           ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
         };
-      }).catch(refuseMemberRole);
+      }).catch((error: unknown): AuthorityRefusal => {
+        if (
+          error instanceof TunnelOwnerLost ||
+          (error instanceof Error && error.cause instanceof TunnelOwnerLost)
+        ) {
+          return {
+            ok: false,
+            code: "not_owner_device",
+            detail: "only owner devices register invites",
+          };
+        }
+        return refuseMemberRole(error);
+      });
     },
 
     ...createNodeInviteOperations({ serialize, load, commit }),
@@ -717,6 +786,21 @@ export function createOpenClawIdAuthority(
         return { seq: 0, admitted: [] };
       }
       return { seq: state.seq, admitted: listAdmitted(state, nowSeconds()) };
+    },
+
+    expireInviteSubmitters(): Promise<boolean> {
+      return serialize(async () => {
+        const current = await load();
+        if (!current) {
+          return false;
+        }
+        const retained = retainOpenInviteSubmitters(current, nowSeconds());
+        if (retained === current) {
+          return false;
+        }
+        await commit(retained);
+        return true;
+      });
     },
 
     nextPeopleExpiry(): number | undefined {

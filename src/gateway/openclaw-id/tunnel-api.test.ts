@@ -441,7 +441,7 @@ describe("OpenClaw ID tunnel API", () => {
     ).toMatchObject({ status: 403, body: { error: { code: "bad_proof" } } });
     expect(publications()).toBe(1);
     const success = { status: 200, body: { status: "applied", seq: 2 } };
-    expect(await register()).toEqual(success);
+    expect(await Promise.all([register(), register()])).toEqual([success, success]);
     expect(await register()).toEqual(success);
     expect(publications()).toBe(2);
     expect(writes.mock.calls).toHaveLength(0);
