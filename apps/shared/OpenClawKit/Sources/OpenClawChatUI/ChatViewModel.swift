@@ -132,6 +132,8 @@ public final class OpenClawChatViewModel {
     }
 
     public var errorText: String?
+    /// The last failed history read, while `errorText` still shows its text.
+    var chatLoadFailure: ChatLoadFailure?
     public var attachments: [OpenClawPendingAttachment] = [] {
         didSet { self.composerAttachmentsChanged(from: oldValue) }
     }
