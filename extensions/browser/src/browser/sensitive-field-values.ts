@@ -120,19 +120,8 @@ export class SensitiveSnapshotValues {
     if (!live && /^[•●]+$/u.test(String(rendered))) {
       this.missingValue = true;
     }
-    if (field) {
-      this.add(live);
-      this.add(rendered);
-    } else if (rendered) {
-      const local = new SensitiveSnapshotValues(this);
-      local.add(rendered);
-      if (node.name) {
-        node.name = local.redact(node.name);
-      }
-      if (node.description) {
-        node.description = local.redact(node.description);
-      }
-    }
+    this.add(live);
+    this.add(rendered);
   }
 
   addObservedValue(value: string | null) {
@@ -431,19 +420,7 @@ export async function collectSensitiveAXFields(
           const value = axValue(node.value);
           const caption = node.name?.sources?.find((source) => source.attribute === "value");
           sensitive.add(axValue(caption?.value));
-          const control = {
-            role: axValue(node.role),
-            name: axValue(node.name),
-            description: axValue(node.description),
-            value,
-          };
-          sensitive.addField(control, field);
-          if (node.name && control.name !== axValue(node.name)) {
-            node.name = { value: control.name };
-          }
-          if (node.description && control.description !== axValue(node.description)) {
-            node.description = { value: control.description };
-          }
+          sensitive.addField({ role: axValue(node.role), name: axValue(node.name), value }, field);
           if (!value && !field?.value) {
             return;
           }

@@ -85,6 +85,7 @@ describe("redactSensitiveAXNodeValues", () => {
       3: ["id", "pw", "TYPE", "Password"],
       4: ["autocomplete", "one-time-code"],
       5: ["type", "password"],
+      12: [],
     };
     const send = (async (method: string, params?: { backendNodeId?: number }) => {
       if (method === "DOM.resolveNode") {
@@ -132,6 +133,7 @@ describe("redactSensitiveAXNodeValues", () => {
         ...axNode("lost", "textbox", { name: "654321", value: "654321", backendDOMNodeId: 11 }),
         description: { value: "Code 654321" },
       },
+      axNode("sibling", "button", { name: "Copy 654321", backendDOMNodeId: 12 }),
       axNode("caption", "button", { name: "SECRET-PIN", backendDOMNodeId: 10 }),
       axNode("copy", "StaticText", { name: "Copy SECRET-PIN" }),
       axNode("slider", "slider", { name: "Volume", value: "7" }),
@@ -141,8 +143,8 @@ describe("redactSensitiveAXNodeValues", () => {
       REDACTED_FIELD_VALUE,
     );
     expect(nodes.map((node) => [node.name?.value, node.value?.value])).toEqual([
-      ["Email", "a@example.test"],
-      ["a@example.test", undefined],
+      [REDACTED_FIELD_VALUE, "a@example.test"],
+      [REDACTED_FIELD_VALUE, undefined],
       ["Card", REDACTED_FIELD_VALUE],
       [REDACTED_FIELD_VALUE, undefined],
       [REDACTED_FIELD_VALUE, undefined],
@@ -152,6 +154,7 @@ describe("redactSensitiveAXNodeValues", () => {
       ["Search", REDACTED_FIELD_VALUE],
       ["Pick", REDACTED_FIELD_VALUE],
       [REDACTED_FIELD_VALUE, REDACTED_FIELD_VALUE],
+      [REDACTED_FIELD_VALUE, undefined],
       [REDACTED_FIELD_VALUE, undefined],
       [REDACTED_FIELD_VALUE, undefined],
       ["Volume", "7"],

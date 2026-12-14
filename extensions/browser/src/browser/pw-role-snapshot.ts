@@ -336,10 +336,11 @@ export async function redactAiSnapshotFieldValues(
 ): Promise<string> {
   const lines = aiSnapshot.split("\n");
   const localNames = new Map<number, SensitiveSnapshotValues>();
+  const ordinaryValueRows = new Set<number>();
   const fields: Array<{
     lineIndex: number;
     ref: string | null;
-    fieldRole: boolean;
+    fieldRole: string | undefined;
     values: Array<{ index: number; head: string }>;
   }> = [];
   for (const [index, line] of lines.entries()) {
@@ -372,7 +373,7 @@ export async function redactAiSnapshotFieldValues(
       fields.push({
         lineIndex: index,
         ref: parseAiSnapshotRef(parsed.ref),
-        fieldRole,
+        fieldRole: fieldRole ? parsed.role : undefined,
         values,
       });
     }
@@ -380,11 +381,25 @@ export async function redactAiSnapshotFieldValues(
   await Promise.all(
     fields.map(async ({ lineIndex, ref, fieldRole, values }) => {
       const field = ref ? await describeRef(ref) : null;
-      if (field ? !isSensitiveFieldDescriptor(field) : !fieldRole) {
+      if (field && !isSensitiveFieldDescriptor(field)) {
+        if (
+          fieldRole &&
+          fieldRole !== "combobox" &&
+          (field.tagName === "INPUT" || field.tagName === "TEXTAREA")
+        ) {
+          for (const { index } of values) {
+            if (index !== lineIndex) {
+              ordinaryValueRows.add(index);
+            }
+          }
+        }
         return;
       }
-      const matches = field ? sensitive : new SensitiveSnapshotValues(sensitive);
-      if (!field) {
+      if (!field && !fieldRole) {
+        return;
+      }
+      const matches = ref ? sensitive : new SensitiveSnapshotValues(sensitive);
+      if (!ref) {
         localNames.set(lineIndex, matches);
       }
       for (const { index, head } of values) {
@@ -427,6 +442,9 @@ export async function redactAiSnapshotFieldValues(
           lines[index] = placeholder[1] + REDACTED_FIELD_VALUE;
         }
       }
+      continue;
+    }
+    if (ordinaryValueRows.has(index)) {
       continue;
     }
     const { role, tail } = parsed;

@@ -663,9 +663,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
 
     it("masks copied names when Chromium cannot inspect a masked password", async () => {
       await withSnapshotPage(
-        '<input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN" onclick="document.title=1"></button>',
+        '<input type=password value="SECRET-PIN"><input aria-label="Contact" placeholder="Address" value="visible@example.test"><button aria-label="Copy SECRET-PIN" onclick="document.title=1"></button>',
         async ({ page, target }) => {
-          await page.locator("input").evaluate((element) => {
+          await page.locator("input[type=password]").evaluate((element) => {
             Object.defineProperty(element, "getAttribute", { value: null });
             Object.defineProperty(HTMLInputElement.prototype, "value", {
               get() {
@@ -678,6 +678,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const guarded = await snapshotRoleViaPlaywright({ ...opts, refsMode: "aria" });
           expect(JSON.stringify(guarded)).not.toContain("SECRET-PIN");
           expect(guarded.snapshot).toContain("[redacted]");
+          expect(guarded.snapshot).toContain("text: visible@example.test");
           const aria = await snapshotAriaViaPlaywright(opts);
           const role = await snapshotRoleViaPlaywright(opts);
           expect(JSON.stringify([aria, role])).not.toContain("SECRET-PIN");
@@ -686,7 +687,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const ref = Object.keys(role.refs).find((key) => role.refs[key]?.role === "button");
           await clickViaPlaywright({ ...opts, ref: ref!, timeoutMs: 2500 });
           expect(await page.title()).toBe("1");
-          await page.locator("input").evaluate((element) => {
+          await page.locator("input[type=password]").evaluate((element) => {
             element.setAttribute("type", "text");
           });
           const revealed = await snapshotRoleViaPlaywright(opts);

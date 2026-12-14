@@ -532,6 +532,7 @@ describe("chrome MCP page parsing", () => {
             },
             { id: "caption", role: "button", name: "SECRET-PIN" },
             { id: "copy", role: "StaticText", name: "Copy SECRET-PIN" },
+            { id: "code", role: "StaticText", name: "Copy 654321" },
           ),
         ),
       evaluate_script: () => textResult("element no longer exists", true),
@@ -557,6 +558,7 @@ describe("chrome MCP page parsing", () => {
               value: index === 0 ? "Email" : "ordinary",
             })),
             { id: "copy", role: "StaticText", name: "Email us" },
+            { id: "other", role: "StaticText", name: "Continue" },
           ),
         ),
       evaluate_script: (call) => {
@@ -581,7 +583,8 @@ describe("chrome MCP page parsing", () => {
     expect(calls).toBe(13);
     expect(root.children?.[0]?.value).toBe(REDACTED_FIELD_VALUE);
     expect(root.children?.[1]?.value).toBe("ordinary");
-    expect(root.children?.at(-1)?.name).toBe("Email us");
+    expect(root.children?.at(-2)?.name).toBe(REDACTED_FIELD_VALUE);
+    expect(root.children?.at(-1)?.name).toBe("Continue");
     cancel = true;
     await expect(takeChromeMcpSnapshot({ ...target, signal: controller.signal })).rejects.toThrow(
       /Cancelled snapshot/,
