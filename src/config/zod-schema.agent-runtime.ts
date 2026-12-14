@@ -249,6 +249,7 @@ const ToolExecBaseShape = {
   approvalRunningNoticeMs: z.number().int().nonnegative().optional(),
   timeoutSeconds: z.number().int().positive().optional(),
   cleanupMs: z.number().int().positive().optional(),
+  maxCompletionTurnsPerMessage: z.number().int().nonnegative().optional(),
   notifyOnExit: z.boolean().optional(),
   notifyOnExitEmptySuccess: z.boolean().optional(),
   applyPatch: ToolExecApplyPatchSchema,

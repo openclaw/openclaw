@@ -1,4 +1,6 @@
+import { readAgentConfigEntry } from "../../agents/agent-scope-config.js";
 import { isSubagentEnvelopeSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
@@ -49,10 +51,9 @@ const BATCH_SETTLE_MS = 1_000;
 
 const BATCH_MAX_CHARS = 8_000;
 
-const MAX_TURNS_PER_MESSAGE = 20;
+const DEFAULT_MAX_TURNS_PER_MESSAGE = 20;
 
 const budgets = new Map<string, { since?: number; turns: number; noticed?: true }>();
-const PAUSED = `Paused automatic follow-ups: ${MAX_TURNS_PER_MESSAGE} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
 
 export function enqueueBatchedSessionEventForHost(
   text: string,
@@ -173,12 +174,15 @@ async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
         budget = { since, turns: 0 };
         budgets.set(key, budget);
       }
-      if (
-        budget.turns < MAX_TURNS_PER_MESSAGE ||
-        isSubagentEnvelopeSession(sessionKey, { entry })
-      ) {
+      const cfg = getRuntimeConfigSnapshot();
+      const limit =
+        (cfg && readAgentConfigEntry(cfg, agentId)?.tools?.exec?.maxCompletionTurnsPerMessage) ??
+        cfg?.tools?.exec?.maxCompletionTurnsPerMessage ??
+        DEFAULT_MAX_TURNS_PER_MESSAGE;
+      if (limit === 0 || budget.turns < limit || isSubagentEnvelopeSession(sessionKey, { entry })) {
         return startGroup(key, held);
       }
+      const pauseMessage = `Paused automatic follow-ups: ${budget.turns} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
       const group = held.splice(0);
       for (const member of group) {
         member.ownership.release();
@@ -188,7 +192,7 @@ async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
         held,
         group,
         group.map((member) => member.occurrence),
-        PAUSED,
+        pauseMessage,
       );
       const { storePath } = expectedTarget;
       if (!budget.noticed && entry?.sessionId && storePath) {
@@ -206,7 +210,7 @@ async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
             },
             notice: {
               type: "system-notice",
-              text: PAUSED,
+              text: pauseMessage,
               data: {},
             },
             idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,

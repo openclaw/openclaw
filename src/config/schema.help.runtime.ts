@@ -477,6 +477,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     'Optional allowlist of model ids (e.g. "gpt-5.4" or "openai/gpt-5.4").',
   "tools.loopDetection.enabled":
     "Controls the tool repeat guard. The guard adds a redirect note on the third identical consecutive tool call and ends the turn at the twentieth. Omit or set true to keep it on; set false to disable it.",
+  "tools.exec.maxCompletionTurnsPerMessage":
+    "Maximum automatic turns started by background command completions per conversation between human messages (default: 20). Set 0 for unlimited turns only with external bounds to prevent runaway token use.",
   "tools.exec.notifyOnExit":
     "When true (default), backgrounded exec sessions on exit and node exec lifecycle events enqueue a follow-up for the originating session.",
   "tools.exec.notifyOnExitEmptySuccess":
