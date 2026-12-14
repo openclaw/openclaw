@@ -13,13 +13,13 @@ import { modelKey } from "../../shared/model-key.js";
 import {
   createLlmCompleteError as completionError,
   isLlmOperatorAuthorizationError,
-  withLlmRuntimeLifecycleErrors,
 } from "./runtime-llm-error.js";
 import {
   assertSupportedExecutionMode,
   isIsolatedAgentRuntimeRequest,
   runIsolatedAgentRuntimeCompletion,
 } from "./runtime-llm-isolated.js";
+import { withLlmRuntimeLifecycleErrors } from "./runtime-llm-lifecycle-error.js";
 import { bindLlmOperatorAuthority } from "./runtime-llm-operator-authority.js";
 import type { LlmCompleteParams, LlmCompleteResult } from "./runtime-llm.types.js";
 import { writeRuntimeLog } from "./runtime-logging.js";
