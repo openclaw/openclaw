@@ -1316,6 +1316,7 @@
   "src/shared/chat-envelope.ts",
   "src/shared/chat-message-content.ts",
   "src/shared/clawhub-recommendations.ts",
+  "src/shared/context-handoff-fact.ts",
   "src/shared/html-escape.ts",
   "src/shared/model-fallback-notice.ts",
   "src/shared/plugin-inline-view.ts",
