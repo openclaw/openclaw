@@ -346,7 +346,7 @@ export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => vo
 }
 
 export function prepareColdSweepNavigationInDatabase(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
   assertCurrent?: () => void,
 ): ((current: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {

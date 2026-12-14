@@ -10,7 +10,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
-import { createAgentWorkerOperationLoaders } from "../../state/openclaw-agent-execution-operations.js";
+import { createAgentWorkerTestLoaders } from "../../state/openclaw-agent-execution-operations.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -401,18 +401,21 @@ it("precomputes cold navigation outside the write transaction and falls back on 
       ).run(historicalId, `${hash}.jsonl.zst`, hash);
     }, fixture.options);
 
-    const sweepHandler = (await createAgentWorkerOperationLoaders()["session.cold.sweep"]())[
-      "session.cold.sweep"
-    ];
     const agentDatabase = openOpenClawAgentDatabase(fixture.options);
+    const workerContext = {
+      open: () => agentDatabase,
+      options: fixture.options,
+      admit: () => {},
+    };
+    const sweepHandler = (
+      await createAgentWorkerTestLoaders(workerContext)["session.cold.sweep"]()
+    )["session.cold.sweep"];
     let writeCounts: Record<"withCte" | "eventSelect" | "bulkUpdate" | "rowUpdate", number> | null =
       null;
     const swept = sweepHandler(
       { sessionId: historicalId, afterSeq: -1, maxRows: 256 },
       {
-        open: () => agentDatabase,
-        options: fixture.options,
-        admit: () => {},
+        ...workerContext,
         writeTransaction: (_label, _owner, write) =>
           runOpenClawAgentWriteTransaction((current) => {
             const work = trackSqliteStatementExecutions(

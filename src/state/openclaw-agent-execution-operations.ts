@@ -361,11 +361,11 @@ async function loadSessionColdOperations() {
       input: { sessionId: string; afterSeq?: number; maxRows: number },
       { open, writeTransaction, admit },
     ) => {
+      const startedAt = performance.now();
       const preparedNavigation =
         input.afterSeq !== undefined
           ? prepareColdSweepNavigationInDatabase(open(), input)
           : undefined;
-      const startedAt = performance.now();
       const rows = writeTransaction("session.cold.sweep", "Cold transcript cleanup", (database) => {
         const deleted = sweepSessionColdInTransaction(
           database,
