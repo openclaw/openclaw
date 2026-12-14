@@ -18,9 +18,9 @@ export const SYSTEM_PROMPT_SECTIONS = [
   },
   {
     id: "interaction_style",
-    owner: "provider contribution (sectionOverrides.interaction_style)",
+    owner: "system-prompt-policy-sections.ts",
     region: "stable",
-    includedWhen: "the provider contributes it",
+    includedWhen: "full prompt, or a provider override",
     budgetBytes: 4_096,
   },
   {

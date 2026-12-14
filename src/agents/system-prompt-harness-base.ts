@@ -8,6 +8,7 @@ import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
   buildCareSection,
   buildExecutionBiasSection,
+  buildInteractionStyleSection,
   buildMediaGenerationToolLines,
   buildProcessInputLine,
   buildRuntimeContextSection,
@@ -36,7 +37,12 @@ export function buildAgentHarnessBasePrompt(params: {
   const toolGuidance = listToolPromptGuidance(availableTools);
   const sections: (readonly (string | undefined | false)[])[] = [
     [HARNESS_IDENTITY, ""],
-    [normalizeProviderPromptBlock(overrides?.interaction_style)],
+    [
+      buildInteractionStyleSection(
+        isMinimal,
+        normalizeProviderPromptBlock(overrides?.interaction_style),
+      ),
+    ],
     normalizeProviderPromptBlock(overrides?.execution_bias)
       ? [normalizeProviderPromptBlock(overrides?.execution_bias)]
       : isMinimal
