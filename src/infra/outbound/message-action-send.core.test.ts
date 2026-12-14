@@ -377,6 +377,50 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
+  it.each([
+    { source: "inline", message: "[[reply_to:42]] agenda" },
+    { source: "explicit", message: "agenda", replyTo: "42" },
+    { source: "implicit", message: "agenda" },
+    { source: "adapter", message: "agenda" },
+  ])("rejects the $source reply parent only for run", async ({ source, ...params }) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "channel:abc"));
+    const bind = vi.fn();
+    registerTestChatPlugin(
+      {
+        deliveryMode: "direct",
+        chunker: (text) => [text],
+        sendText,
+        normalizePayload:
+          source === "adapter" ? ({ payload }) => ({ ...payload, replyToId: "42" }) : undefined,
+      },
+      { actions: { describeMessageTool: () => ({ actions: ["send"], singleLiteralText: true }) } },
+    );
+    const input = {
+      params: { ...params, accountId: "default" },
+      toolContext:
+        source === "implicit"
+          ? {
+              currentChannelProvider: "testchat",
+              currentChannelId: "channel:abc",
+              currentMessageId: "42",
+              replyToMode: "all" as const,
+            }
+          : undefined,
+    };
+    await expect(
+      runMessageAction({ ...input, beforeTextSend: { bind, validate: vi.fn() } }),
+    ).rejects.toThrow("Nothing was posted");
+    expect(bind).toHaveBeenCalledTimes(source === "adapter" ? 1 : 0);
+    expect(sendText).not.toHaveBeenCalled();
+
+    await runMessageAction(input);
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(mockFirstRecordArg(sendText, "ordinary reply")).toMatchObject({
+      text: "agenda",
+      replyToId: "42",
+    });
+  });
+
   it("explains how to recover from a resolved thread before posting", async () => {
     const sendText = vi.fn();
     const bind = vi.fn();
@@ -398,7 +442,7 @@ describe("runMessageAction core send routing", () => {
         beforeTextSend: { bind, validate: vi.fn() },
       }),
     ).rejects.toThrow(
-      "Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
+      "Nothing was posted; post to a bound group without a reply target or thread, or omit run for a plain send.",
     );
     expect(bind).not.toHaveBeenCalled();
     expect(sendText).not.toHaveBeenCalled();

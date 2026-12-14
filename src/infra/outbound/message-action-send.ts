@@ -442,13 +442,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     if (
       dryRun ||
       !accountId ||
+      initialReply != null ||
       resolvedThreadId != null ||
       sendPayload.asVoice ||
       sendPayload.mediaUrls?.length ||
       sendPayload.mediaUrl
     ) {
       throw new Error(
-        "Run requires a single text post. Nothing was posted; choose a bound group without a thread or omit run for a plain send.",
+        "Run requires a single text post. Nothing was posted; post to a bound group without a reply target or thread, or omit run for a plain send.",
       );
     }
     const discovery = await resolveMessageActionDiscoveryForPluginAsync({

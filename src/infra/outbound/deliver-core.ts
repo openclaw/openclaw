@@ -501,6 +501,7 @@ export async function deliverOutboundPayloadsCore(
           deliveryHandler.sendFormattedText ||
           payloadSummary.mediaUrls.length ||
           effectivePayload.audioAsVoice ||
+          replyToResolution.replyToId != null ||
           preparedTarget.threadId != null)
       ) {
         rejectUnsupportedTextPost();
