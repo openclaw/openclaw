@@ -3,7 +3,7 @@ import {
   formatSqliteErrorCodeSuffix,
   isSqliteLockError,
 } from "../infra/sqlite-error-diagnostics.js";
-import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-contract.js";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-error.js";
 import { formatStateLeaseLoss } from "../shared/state-lease-loss-format.js";
 import type { StateLeaseLoss } from "../shared/state-lease-loss.js";
 
