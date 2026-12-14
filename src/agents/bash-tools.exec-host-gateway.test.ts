@@ -132,7 +132,8 @@ const startupCancellationMocks = vi.hoisted(() => ({
   cancel: vi.fn<ProcessSupervisor["cancel"]>(),
 }));
 
-vi.mock("../process/supervisor/index.js", () => ({
+vi.mock("../process/supervisor/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/supervisor/index.js")>()),
   getProcessSupervisor: () => ({
     spawn: startupCancellationMocks.spawn,
     cancel: startupCancellationMocks.cancel,
@@ -1430,6 +1431,14 @@ describe("processGatewayAllowlist", () => {
         spawnMode: "session" as const,
       };
       seedSubagentRunForReadTest(task);
+      const bindings = await import("../infra/outbound/session-binding-service.js");
+      const binding = createDeferredCore<[]>();
+      const listBindings = bindings.listSessionBindingsBySessionAsync;
+      using _ = vi
+        .spyOn(bindings, "listSessionBindingsBySessionAsync")
+        .mockImplementation((key) =>
+          key === childSessionKey ? binding.promise : listBindings(key),
+        );
       const decision = createDeferredCore<"allow-once">();
       const launched = createDeferredCore<Awaited<ReturnType<typeof runtime.runExecProcess>>>();
       approvalDecisionMock.mockReturnValueOnce(decision.promise);
@@ -1458,10 +1467,12 @@ describe("processGatewayAllowlist", () => {
         decision.resolve("allow-once");
         run = await launched.promise;
         const { session } = run;
-        const before = {
-          physical: session.startedByRunId,
-          task: session.startedByTaskRunId,
-        };
+        expect(session.startedByRunId).toBe(runId);
+        expect(session.startedByTaskRunId).toBeUndefined();
+        expect(session.pendingSubagentTask).toBeDefined();
+        expect(session.exited).toBe(false);
+        binding.resolve([]);
+        await vi.waitFor(() => expect(session.startedByTaskRunId).toBe(runId));
         seedSubagentRunForReadTest({ ...task, endedAt: Date.now(), outcome: { status: "ok" } });
         const notice = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
         stopEndedSubagentProcesses({ runIds: [runId] });
@@ -1469,13 +1480,10 @@ describe("processGatewayAllowlist", () => {
           run.promise.then(() => session.exited),
           delay(1_000, false),
         ]);
-        expect({ ...before, notice: Boolean(notice), stopped }).toEqual({
-          physical: runId,
-          task: runId,
-          notice: true,
-          stopped: true,
-        });
+        expect(notice).toContain("sleep 60");
+        expect(stopped).toBe(true);
       } finally {
+        binding.resolve([]);
         decision.resolve("allow-once");
         subagentRuns.delete(runId);
         await supervisor.shutdown();

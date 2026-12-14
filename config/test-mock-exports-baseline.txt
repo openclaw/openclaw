@@ -1116,7 +1116,6 @@
 ["src/agents/bash-tools.exec-group-cleanup.real.test.ts","../process/supervisor/index.js","02491ba7410aea476f4e672812d338e236fae48d46187570611161b7dbfd1018",1]
 ["src/agents/bash-tools.exec-host-gateway.integration.test.ts","../process/supervisor/index.js","7559e5588b68f4a62eb37fb81f82d8daa2c3c582b9506273bb00a06a327e70c0",1]
 ["src/agents/bash-tools.exec-host-gateway.integration.test.ts","./tools/gateway.js","88d8fc35c2b800a9c737d433573b120cc7589c5348f10a6e6aead6ecfcf45794",1]
-["src/agents/bash-tools.exec-host-gateway.test.ts","../process/supervisor/index.js","a975140b813a63bcc6b8bad3b86a3ce8430acdd4de6331dd48921642747fd645",1]
 ["src/agents/bash-tools.exec-host-gateway.test.ts","./shell-snapshot.js","f67a3424d442a708fd71b56a10b516d1640d411665209676aa4d40bfca1e45d3",1]
 ["src/agents/bash-tools.exec-host-node-phases.test.ts","./tools/gateway.js","580e936546443014e7b89b9398595960a1d2b06675703b5d3ead3e43d57d3ab3",1]
 ["src/agents/bash-tools.exec-host-node.cancellation.test.ts","./tools/gateway.js","9f72fb50fe551b382468878516b861d26d2d36b04e074cd7483a96e0c21121a3",1]
