@@ -74,8 +74,8 @@ Select the agent's name to open the full chat page.
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
 - Your draft and attachments follow the conversation between the page and dock.
-- Pills above the composer show running subagents, task progress, a goal, or pull
-  requests. Select one to open it.
+- Pills above the queue and message box show running subagents, task progress,
+  a goal, or pull requests. Select one to open it.
 
 **Add context from another chat.** With the dock open, highlight text in the chat and
 choose **Add to Home agent**. You can add a comment. Home sends the quote with your

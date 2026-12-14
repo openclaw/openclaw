@@ -46,6 +46,10 @@
   );
 }
 
+.chat-activity-pills[data-navigates] + .chat-footer__context {
+  padding-block: 0 4px;
+}
+
 .chat-footer__context {
   display: flex;
   flex: 0 1 auto;
