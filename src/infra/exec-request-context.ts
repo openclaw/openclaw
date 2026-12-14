@@ -6,6 +6,7 @@ import {
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createAbortError } from "./abort-signal.js";
 
@@ -288,7 +289,7 @@ export function retainExecRequestProcess(
       owner.pendingProcesses.delete(settlement);
     }
   };
-  void settlement.then(release, release);
+  runInDetachedAsyncContext(() => void settlement.then(release, release));
 }
 
 export async function withExecRequestTurn<T>(

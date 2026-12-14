@@ -172,6 +172,23 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
+        const toMs = plan.job.state.nextRunAtMs;
+        const noticeIds = outcome.activeJobMarker?.deferredNoticeIds;
+        if (
+          toMs !== undefined &&
+          noticeIds &&
+          !outcome.request?.preserveCadence &&
+          !outcome.activeJobMarker?.scheduleMutated
+        ) {
+          try {
+            await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, noticeIds, toMs);
+          } catch (error) {
+            state.deps.log.warn(
+              { jobId: plan.job.id, err: String(error) },
+              "cron: deferred notices could not follow the next check",
+            );
+          }
+        }
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);

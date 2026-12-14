@@ -217,6 +217,7 @@ export type CronTriggerEvalOutcome = {
 export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
+    hasNoticeOverflow?: true;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;

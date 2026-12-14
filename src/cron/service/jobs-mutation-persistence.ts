@@ -89,9 +89,22 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
-  if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
-    await state.deps.discardDeferredSessionEvents?.(nextJob.id);
-  }
+  const disabling =
+    params.jobMutation.kind === "update"
+      ? params.jobMutation.patch.enabled === false
+      : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
+  const keepOverflowForJobCreatedAtMs =
+    !ownerChanged &&
+    !disabling &&
+    !isJobEnabled(previousJob) &&
+    (!isJobEnabled(nextJob) ||
+      (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
+      ? previousJob.createdAtMs
+      : undefined;
+  const recovered =
+    !isJobEnabled(previousJob) && isJobEnabled(nextJob)
+      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowForJobCreatedAtMs)
+      : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
@@ -184,11 +197,7 @@ export async function persistUpdatedJob(params: {
       try {
         if (ownerChanged) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
-        } else if (
-          jobMutation.kind === "update"
-            ? jobMutation.patch.enabled === false
-            : isJobEnabled(previousJob) && !isJobEnabled(nextJob)
-        ) {
+        } else if (disabling) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");
         }
       } finally {
@@ -210,11 +219,14 @@ export async function persistUpdatedJob(params: {
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
   if (ownerChanged || !isJobEnabled(committedJob)) {
-    await discardCommittedJobNotices(state, committedJob.id);
+    await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
+  } else if (recovered?.size && toMs !== undefined) {
+    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, recovered, toMs);
   } else if (
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
-    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
+    (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing)) &&
     toMs !== undefined
   ) {
     const fromMs =
@@ -223,7 +235,7 @@ export async function persistUpdatedJob(params: {
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
       ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined) {
+    if (fromMs !== undefined && fromMs !== toMs) {
       await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
     }
   }
