@@ -810,6 +810,7 @@ class NodeRuntime internal constructor(
   private class GatewayConnectAttempt(
     val id: Long,
     val endpoint: GatewayEndpoint,
+    @Volatile var setupTlsFingerprint: String?,
   ) {
     val operatorReady = MutableStateFlow<GatewaySession.RequestLease?>(null)
     var operation: GatewayConnectionOperation? = null
@@ -1410,7 +1411,6 @@ class NodeRuntime internal constructor(
     var handedOff = false
     var waitingForAdmission = true
     var deadlineExpired = false
-    var setupTlsPinApplied = false
 
     // Set by the timeout recovery action: open manual pin entry instead of re-probing a handshake that stalls.
     var manualTlsTrust = false
@@ -3523,7 +3523,7 @@ class NodeRuntime internal constructor(
     persistConfig: () -> Unit,
   ): Boolean {
     val intent = beginGatewayReplacementOperation(operation) ?: return false
-    return connectGateway(endpoint, explicitAuth, intent) {
+    return connectGateway(endpoint, explicitAuth, intent, setupTlsFingerprint) {
       if (persistProxyAuth != null && (connectedEndpoint?.stableId == endpoint.stableId || connectingEndpoint?.stableId == endpoint.stableId)) {
         drainPrimaryGatewaySessions()
         if (!intent()) return@connectGateway false
@@ -3541,10 +3541,6 @@ class NodeRuntime internal constructor(
       synchronized(gatewayLifecycleIntentLock) {
         if (!operation()) return@synchronized false
         if (!persistGatewayConfigOrReportFailure(persistConfig)) return@synchronized false
-        if (setupTlsFingerprint != null) {
-          prefs.saveGatewayTlsFingerprint(endpoint.stableId, setupTlsFingerprint)
-          intent.setupTlsPinApplied = true
-        }
         resumeSecondaryProxyConnectionLocked(endpoint.stableId)
         true
       }
@@ -3580,13 +3576,15 @@ class NodeRuntime internal constructor(
     endpoint: GatewayEndpoint,
     explicitAuth: GatewayConnectAuth?,
     intent: GatewayConnectionOperation,
+    setupTlsFingerprint: String? = null,
     prepare: suspend () -> Boolean = { true },
-  ): Boolean = gatewaySwitchMutex.withLock { connectGatewayLocked(endpoint, explicitAuth, intent, prepare) }
+  ): Boolean = gatewaySwitchMutex.withLock { connectGatewayLocked(endpoint, explicitAuth, intent, setupTlsFingerprint, prepare) }
 
   private suspend fun connectGatewayLocked(
     endpoint: GatewayEndpoint,
     explicitAuth: GatewayConnectAuth?,
     intent: GatewayConnectionOperation,
+    setupTlsFingerprint: String? = null,
     prepare: suspend () -> Boolean = { true },
   ): Boolean {
     try {
@@ -3599,7 +3597,7 @@ class NodeRuntime internal constructor(
         ) {
           prefs.gatewayRegistry.setActive(endpoint.stableId)
         }
-        beginConnect(endpoint, resolveGatewayConnectAuth(endpoint, explicitAuth), intent)
+        beginConnect(endpoint, resolveGatewayConnectAuth(endpoint, explicitAuth), intent, setupTlsFingerprint)
       }
       return intent()
     } finally {
@@ -4492,10 +4490,24 @@ class NodeRuntime internal constructor(
     isCurrent: () -> Boolean = { true },
     manualTlsTrust: Boolean = false,
   ) {
-    val intent = beginGatewayReplacementOperation(isCurrent) ?: return
+    val (intent, setupAttempt) =
+      synchronized(gatewayLifecycleIntentLock) {
+        val setupAttempt = acceptedConnectAttempt.value?.takeIf { it.setupTlsFingerprint != null }
+        val intent =
+          if (setupAttempt == null) beginGatewayReplacementOperation(isCurrent) else beginGatewayConnectionOperation(isCurrent)
+        (intent ?: return) to setupAttempt
+      }
     intent.manualTlsTrust = manualTlsTrust
     intent.handedOff = true
     launchGatewayLifecycle(intent) {
+      if (setupAttempt != null) {
+        finishGatewayConnectionOperation(intent)
+        if (acceptedConnectAttempt.value === setupAttempt) {
+          operatorSession.reconnect()
+          nodeSession.reconnect()
+        }
+        return@launchGatewayLifecycle
+      }
       val endpoint = connectedEndpoint
       if (endpoint == null) {
         val preferred = resolvePreferredGatewayEndpoint()
@@ -4559,7 +4571,7 @@ class NodeRuntime internal constructor(
         // admission so a duplicate cannot retire the node handshake we just started.
         if (options == lastNodeConnectOptions) return@launchGatewayLifecycle
         runGatewayConnectOperation {
-          connectNodeSession(endpoint, auth, connectionManager.resolveTlsParams(endpoint), options)
+          connectNodeSession(endpoint, auth, connection, options)
         }
       }
     }
@@ -4721,8 +4733,9 @@ class NodeRuntime internal constructor(
     runGatewayConnectOperation {
       beforeConnect()
       activeGatewayConnection?.bootstrapHandoff?.invalidate()
-      val tls = connectionManager.resolveTlsParams(endpoint)
-      val connection = GatewayConnectionContext(auth, acceptedConnectAttempt.value, tls)
+      val attempt = acceptedConnectAttempt.value
+      val tls = connectionManager.resolveTlsParams(endpoint, attempt?.setupTlsFingerprint)
+      val connection = GatewayConnectionContext(auth, attempt, tls)
       activeGatewayConnection = connection
       connection.attempt?.operatorReady?.value = null
       val storedOperatorEntry = loadStoredRoleDeviceAuthEntry(endpoint, "operator")
@@ -4751,7 +4764,7 @@ class NodeRuntime internal constructor(
           onReady = { publishOperatorReadiness(connection) },
         )
       }
-      connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions())
+      connectNodeSession(endpoint, auth, connection, connectionManager.buildNodeConnectOptions())
     }
 
   private fun operatorConnectOptions(
@@ -4769,7 +4782,7 @@ class NodeRuntime internal constructor(
   private fun connectNodeSession(
     endpoint: GatewayEndpoint,
     auth: GatewayConnectAuth,
-    tls: GatewayTlsParams?,
+    connection: GatewayConnectionContext,
     options: GatewayConnectOptions,
   ) {
     lastNodeConnectOptions = options
@@ -4779,8 +4792,9 @@ class NodeRuntime internal constructor(
       auth.bootstrapToken,
       auth.password,
       options,
-      tls,
+      connection.tls,
       bootstrapHandoff = auth.bootstrapHandoff,
+      onReady = { persistVerifiedSetupPin(connection) },
     )
   }
 
@@ -4811,6 +4825,7 @@ class NodeRuntime internal constructor(
     endpoint: GatewayEndpoint,
     auth: GatewayConnectAuth,
     intent: GatewayConnectionOperation,
+    setupTlsFingerprint: String?,
   ) {
     synchronized(gatewayAuthLifecycleLock) {
       if (gatewayAuthResetInProgress) return
@@ -4821,7 +4836,7 @@ class NodeRuntime internal constructor(
     }
     notificationOutbox.clear()
     invalidateNodeCapabilityApprovalState()
-    val connectAttemptId = beginConnectAttempt(endpoint, intent)
+    val connectAttemptId = beginConnectAttempt(endpoint, intent, setupTlsFingerprint)
     connectingEndpoint = endpoint
     chat.onGatewayScopeChanging()
     val attempt = checkNotNull(acceptedConnectAttempt.value)
@@ -4845,7 +4860,7 @@ class NodeRuntime internal constructor(
     connectAttemptId: Long,
   ) {
     _pendingGatewayTrust.value = null
-    if (intent.setupTlsPinApplied) {
+    if (acceptedConnectAttempt.value?.setupTlsFingerprint != null) {
       finishGatewayConnectionOperation(intent)
       connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
       return
@@ -4971,13 +4986,14 @@ class NodeRuntime internal constructor(
   private fun beginConnectAttempt(
     endpoint: GatewayEndpoint,
     operation: GatewayConnectionOperation? = null,
+    setupTlsFingerprint: String? = null,
   ): Long {
     clearAcceptedConnectAttempt()
     activeGatewayConnection?.bootstrapHandoff?.invalidate()
     preferredGatewayReconnectSuppressed = false
     secondaryGatewayConnectionsEnabled = true
     return connectAttemptSeq.incrementAndGet().also {
-      acceptedConnectAttempt.value = GatewayConnectAttempt(it, endpoint).apply { this.operation = operation }
+      acceptedConnectAttempt.value = GatewayConnectAttempt(it, endpoint, setupTlsFingerprint).apply { this.operation = operation }
     }
   }
 
@@ -5003,6 +5019,19 @@ class NodeRuntime internal constructor(
     val attempt = connection.attempt ?: return
     if (activeGatewayConnection !== connection || acceptedConnectAttempt.value !== attempt) return
     attempt.operatorReady.value = operatorSession.captureRequestLease(attempt.endpoint.stableId)
+    persistVerifiedSetupPin(connection)
+  }
+
+  private fun persistVerifiedSetupPin(connection: GatewayConnectionContext) {
+    val attempt = connection.attempt ?: return
+    if (attempt.setupTlsFingerprint == null) return
+    scope.launch {
+      launchGatewayLifecycle({ activeGatewayConnection === connection && acceptedConnectAttempt.value === attempt }) {
+        val fingerprint = attempt.setupTlsFingerprint ?: return@launchGatewayLifecycle
+        prefs.saveGatewayTlsFingerprint(attempt.endpoint.stableId, fingerprint)
+        attempt.setupTlsFingerprint = null
+      }
+    }
   }
 
   private fun publishGatewayTrustPromptIfCurrent(
@@ -5239,7 +5268,7 @@ class NodeRuntime internal constructor(
             operatorAuth.bootstrapToken,
             operatorAuth.password,
             operatorConnectOptions(auth, storedOperatorEntry),
-            connectionManager.resolveTlsParams(endpoint),
+            connection.tls,
             onReady = { publishOperatorReadiness(connection) },
           )
         }
