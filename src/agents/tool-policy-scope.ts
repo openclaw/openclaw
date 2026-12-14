@@ -19,6 +19,10 @@ export function resolveRequestedToolPolicy(params: {
       : undefined;
 }
 
+export function promptToolsAllowRestrictsTools(toolsAllow?: string[]): boolean {
+  return toolPolicyRestrictsTools(resolveRequestedToolPolicy({ toolsAllow }));
+}
+
 export function classifyToolPolicyScope(params: {
   disableTools?: boolean;
   requestedToolPolicy?: { allow?: string[]; deny?: string[] };

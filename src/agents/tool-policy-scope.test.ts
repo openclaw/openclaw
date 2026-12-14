@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import { isSessionEventSteerEligible } from "./tool-policy-scope.js";
+import {
+  isSessionEventSteerEligible,
+  promptToolsAllowRestrictsTools,
+} from "./tool-policy-scope.js";
 
 type EligibilityInput = Parameters<typeof isSessionEventSteerEligible>[0];
 
@@ -50,4 +53,13 @@ it.for<[string, Partial<EligibilityInput["policy"]>, boolean]>([
   expect(
     isSessionEventSteerEligible({ ...ordinary, policy: { ...ordinary.policy, ...policy } }),
   ).toBe(expected);
+});
+
+it.each<[name: string, toolsAllow: string[] | undefined, restricts: boolean]>([
+  ["no prompt hook allowlist", undefined, false],
+  ["wildcard prompt hook allowlist", ["*"], false],
+  ["finite prompt hook allowlist", ["exec"], true],
+  ["empty prompt hook allowlist", [], true],
+])("treats a %s as narrowing: %s", (_name, toolsAllow, restricts) => {
+  expect(promptToolsAllowRestrictsTools(toolsAllow)).toBe(restricts);
 });

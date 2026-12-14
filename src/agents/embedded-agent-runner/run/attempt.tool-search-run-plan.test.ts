@@ -98,6 +98,7 @@ async function plan(
     } satisfies EmbeddedRunAttemptParams;
     const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
+      settleSessionEventSteerEligibility() {},
       bindRunAbortDeadline() {},
       toolHookContext: {
         getRunAbortDeadlineAtMs: () => undefined,

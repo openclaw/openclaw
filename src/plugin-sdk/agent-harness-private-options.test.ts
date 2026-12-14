@@ -218,3 +218,40 @@ it.each([
   expect(identity).toBeDefined();
   expect(identity?.sessionEventSteerEligible).toBe(eligible);
 });
+
+it("reads host wake steering eligibility when the tool runs, after prompt narrowing", async () => {
+  setRuntimeConfigSnapshot({});
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const seen: Array<true | (() => boolean) | undefined> = [];
+  const tool = {
+    ...createStubTool("file_fetch"),
+    execute: async () => {
+      seen.push(getGatewayToolCallerIdentity()?.sessionEventSteerEligible);
+      return { content: [], details: {} };
+    },
+  };
+  using resolveAsync = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockResolvedValue([tool]);
+  const holder = { eligible: true };
+  const sessionKey = "agent:main:main";
+  const tools = await createOpenClawCodingToolsInternalAsync({
+    agentId: "main",
+    sessionKey,
+    runSessionKey: sessionKey,
+    runtimeToolAllowlist: ["file_fetch"],
+    includeCoreTools: false,
+    toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+    sessionEventSteerEligible: () => holder.eligible,
+  });
+  const fileFetch = expectDefined(
+    tools.find((candidate) => candidate.name === "file_fetch"),
+    "file_fetch tool",
+  );
+  await fileFetch.execute("before-narrowing", {});
+  holder.eligible = false;
+  await fileFetch.execute("after-narrowing", {});
+
+  expect(resolveAsync).toHaveBeenCalled();
+  expect(seen).toEqual([true, undefined]);
+});

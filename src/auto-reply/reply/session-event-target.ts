@@ -22,6 +22,7 @@ import {
 } from "../../agents/tool-policy-shared.js";
 import {
   getGatewayToolCallerIdentity,
+  resolveGatewayToolCallerSteerEligible,
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -303,7 +304,7 @@ export async function captureSessionEventTargetForHost(
       !options.producerPolicy &&
       (inheritedOrigin
         ? callerRun?.sessionEventRequesterSteerEligible
-        : caller?.sessionEventSteerEligible)
+        : resolveGatewayToolCallerSteerEligible(caller))
         ? (true as const)
         : undefined;
     targetScopes.set(target, {
