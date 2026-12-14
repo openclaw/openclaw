@@ -3421,7 +3421,7 @@ export function readLaunchAgentProgramArguments(_env, options) {
   options.onEffectiveExecutable?.(process.env.HOME + "/saved/node");
   const command = JSON.parse(fs.readFileSync(process.env.HOME + "/status.json", "utf8")).service.command;
   const saved = JSON.parse(fs.readFileSync(process.env.HOME + "/service-env.json", "utf8"));
-  return { ...command, workingDirectory: process.env.HOME + "/settings", environment: saved };
+  return { ...command, workingDirectory: command.workingDirectory ?? process.env.HOME + "/settings", environment: saved };
 }
 NATIVE
       git -C source add .
@@ -3596,6 +3596,9 @@ CLI
       echo '{"phase":"pending","target":"releases/other/openclaw","buildId":"other"}' > "$prefix/releases/.trial"
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
+      mv saved/node saved/away
+      if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted missing runtime"; exit 1; fi
+      mv saved/away saved/node
       prepare_stopped_git_gateway node "$PWD/linked"
       printf '{"pending":false,"attempts":1,"previous":"%s","target":"%s","buildId":"selected-build"}' "$HOME/former-package" "$release" > "$prefix/releases/.trial"
       cp "$prefix/releases/.trial" saved-trial

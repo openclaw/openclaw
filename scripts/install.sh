@@ -4093,36 +4093,44 @@ prepare_stopped_git_gateway() {
                 const next = build(path.resolve(base, trial.target));
                 return next?.commit === revision && next.buildId === trial.buildId;
             }
+            await import("tsx/esm");
+            const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
+            const { resolveRuntimeScriptPosition } = await import("./src/daemon/runtime-binary.ts");
+            const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");
+            const { applyCliProfileEnv, parseCliProfileArgs } = await import("./src/cli/profile.ts");
+            const { resolveStateDir } = await import("./src/config/paths.ts");
+            const { resolveOwnedManagedUpdateEnv, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
+                await import("./src/cli/update-cli/update-command-service-env.ts");
+            let runtime;
+            const saved = await readLaunchAgentProgramArguments(process.env, {
+                requireEffective: true, onEffectiveExecutable: value => { runtime = value; }
+            });
+            if (!saved || !runtime || !path.isAbsolute(runtime) || saved.sourcePath !== command.sourcePath ||
+                !isDeepStrictEqual(saved.programArguments, command.programArguments)) process.exit(1);
+            const cwd = path.resolve("/", saved.workingDirectory || ".");
+            const args = [runtime, ...saved.programArguments.slice(1)];
+            const { position } = resolveRuntimeScriptPosition(args);
+            if (typeof position !== "number" || path.resolve(cwd, args[position]) !== entry) process.exit(1);
+            const profile = parseCliProfileArgs([runtime, ...args.slice(position)]);
+            if (!profile.ok) process.exit(1);
+            const serviceEnv = resolveServiceRefreshEnv(mergeGatewayServiceEnv(process.env, saved), cwd);
+            const env = stripGatewayServiceMarkerEnv(resolveOwnedManagedUpdateEnv({
+                serviceEnv, serviceDefinitionEnv: saved.environment, invocationCwd
+            }));
+            if (profile.profile) applyCliProfileEnv({ profile: profile.profile, env });
+            if (fs.realpathSync(resolveStateDir(env)) !== path.dirname(prefix)) process.exit(1);
+            env.OPENCLAW_STATE_DIR = path.dirname(prefix);
+            env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
+            const { resolveRecordedDaemonRuntime } = await import("./src/daemon/runtime-paths.ts");
+            const info = await resolveRecordedDaemonRuntime(runtime, env);
+            const engine = read("package.json")?.engines?.node;
+            if (info?.status !== "supported" || (info.runtime === "node" && engine &&
+                !(await import("semver")).default.satisfies(info.version || "", engine, {includePrerelease:true}))) {
+                console.error("The saved Gateway cannot run this checkout with " + runtime + ". Update its runtime and rerun the installer.");
+                process.exit(1);
+            }
             if (!matches()) {
                 if (!selected || revision.startsWith(selected)) process.exit(1);
-                await import("tsx/esm");
-                const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
-                const { resolveRuntimeScriptPosition } = await import("./src/daemon/runtime-binary.ts");
-                const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");
-                const { applyCliProfileEnv, parseCliProfileArgs } = await import("./src/cli/profile.ts");
-                const { resolveStateDir } = await import("./src/config/paths.ts");
-                const { resolveOwnedManagedUpdateEnv, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
-                    await import("./src/cli/update-cli/update-command-service-env.ts");
-                let runtime;
-                const saved = await readLaunchAgentProgramArguments(process.env, {
-                    requireEffective: true, onEffectiveExecutable: value => { runtime = value; }
-                });
-                if (!saved || !runtime || !path.isAbsolute(runtime) || saved.sourcePath !== command.sourcePath ||
-                    !isDeepStrictEqual(saved.programArguments, command.programArguments)) process.exit(1);
-                const cwd = path.resolve("/", saved.workingDirectory || ".");
-                const args = [runtime, ...saved.programArguments.slice(1)];
-                const { position } = resolveRuntimeScriptPosition(args);
-                if (typeof position !== "number" || path.resolve(cwd, args[position]) !== entry) process.exit(1);
-                const profile = parseCliProfileArgs([runtime, ...args.slice(position)]);
-                if (!profile.ok) process.exit(1);
-                const serviceEnv = resolveServiceRefreshEnv(mergeGatewayServiceEnv(process.env, saved), cwd);
-                const env = stripGatewayServiceMarkerEnv(resolveOwnedManagedUpdateEnv({
-                    serviceEnv, serviceDefinitionEnv: saved.environment, invocationCwd
-                }));
-                if (profile.profile) applyCliProfileEnv({ profile: profile.profile, env });
-                if (fs.realpathSync(resolveStateDir(env)) !== path.dirname(prefix)) process.exit(1);
-                env.OPENCLAW_STATE_DIR = path.dirname(prefix);
-                env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
                 const run = spawnSync(runtime,
                     [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
                     {cwd, env, stdio:["ignore",2,2]});
