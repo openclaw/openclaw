@@ -215,16 +215,14 @@ it("account-scoped limits change the retained transcript without affecting other
 });
 
 it("keeps a late-resolved attachment with the admission it belongs to", () => {
-  const user = (key: string, content = key) =>
-    ({ role: "user", content, idempotencyKey: key }) as AgentMessage;
-  const assistant = (content: string) => ({ role: "assistant", content }) as AgentMessage;
-  const lateMedia = (key: string, content = "") =>
-    ({
-      role: "user",
-      content,
-      idempotencyKey: `${key}:late-media`,
-      __openclaw: { lateMedia: true },
-    }) as AgentMessage;
+  const user = (key: string, content = key) => ({ role: "user", content, idempotencyKey: key });
+  const assistant = (content: string) => ({ role: "assistant", content });
+  const lateMedia = (key: string, content = "") => ({
+    role: "user",
+    content,
+    idempotencyKey: `${key}:late-media`,
+    __openclaw: { lateMedia: true },
+  });
   const earlier = [user("q0"), assistant("a0"), user("q1"), assistant("a1")];
   const recent = [user("q2"), assistant("a2"), user("q3", "describe this photo")];
   for (const tail of [
