@@ -864,6 +864,43 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect(requestSchemas).toEqual([definition.inputSchema]);
   });
 
+  it("re-reads the event type after HeaderMismatch so the next poll sends the current headers", async () => {
+    const withTenant = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    offered = ["poll"];
+    pollReplies.push(Object.assign(new Error("HeaderMismatch"), { code: -32020 }));
+    current = new McpEventsService(deps);
+    await current.start();
+    const [pending] = diagnostics();
+    assert(pending && "bindingId" in pending, "Missing poll binding");
+    expect(pending).toMatchObject({ lastError: "poll_failed" });
+    expect(requestSchemas).toEqual([definition.inputSchema]);
+    listEvents.mockImplementationOnce(() => [
+      { ...definition, inputSchema: withTenant, payloadSchema, delivery: offered },
+    ]);
+    await runSchedule("refresh:" + pending.bindingId, true);
+    expect(requestSchemas.at(-1)).toEqual(withTenant);
+    expect(diagnostics()).toMatchObject([{ delivery: "poll", status: "active" }]);
+  });
+
+  it("keeps the stored event type when a poll fails with another error", async () => {
+    offered = ["poll"];
+    pollReplies.push(Object.assign(new Error("Upstream unavailable"), { code: -32603 }));
+    current = new McpEventsService(deps);
+    await current.start();
+    const [pending] = diagnostics();
+    assert(pending && "bindingId" in pending, "Missing poll binding");
+    const listed = listEvents.mock.calls.length;
+    await runSchedule("refresh:" + pending.bindingId, true);
+    expect(listEvents.mock.calls.length).toBe(listed);
+    expect(requestSchemas.at(-1)).toEqual(definition.inputSchema);
+  });
+
   it("re-polls a queued batch when its cursor write fails, without a duplicate queue row", async () => {
     offered = ["poll"];
     await current!.start();

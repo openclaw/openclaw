@@ -428,6 +428,26 @@ export class McpEventsService {
     return pending;
   }
 
+  /** Re-lists the binding's event type and stores it; `rotate` also stages a new signing secret. */
+  private async rereadDefinition(
+    binding: LiveBinding,
+    source: NonNullable<SourceBinding["source"]>,
+    rotate: boolean,
+  ) {
+    const definition = await this.readDefinition(
+      source,
+      binding.facts.definition.name,
+      binding.facts.arguments,
+    );
+    await this.mutate(binding, (facts) => {
+      facts.definition = definition;
+      if (rotate) {
+        facts.pendingSecret ??= createSigningSecret();
+      }
+    });
+    binding.staleDefinition = false;
+  }
+
   private async refresh(binding: LiveBinding) {
     let retryAt: number | undefined;
     try {
@@ -435,19 +455,7 @@ export class McpEventsService {
       const source = binding.source!;
       const guard = this.authority.guard(binding);
       if (binding.facts.status === "active" || binding.staleDefinition) {
-        const rotate = binding.facts.status === "active";
-        const definition = await this.readDefinition(
-          source,
-          binding.facts.definition.name,
-          binding.facts.arguments,
-        );
-        await this.mutate(binding, (facts) => {
-          facts.definition = definition;
-          if (rotate) {
-            facts.pendingSecret ??= createSigningSecret();
-          }
-        });
-        binding.staleDefinition = false;
+        await this.rereadDefinition(binding, source, binding.facts.status === "active");
       }
       const secret = binding.facts.pendingSecret ?? binding.facts.secret;
       if (!secret) {
@@ -507,6 +515,9 @@ export class McpEventsService {
       await this.authority.refresh(binding);
       const source = binding.source!;
       const guard = this.authority.guard(binding);
+      if (binding.staleDefinition) {
+        await this.rereadDefinition(binding, source, false);
+      }
       const result = parsePollResult(
         await source.request(
           "events/poll",
