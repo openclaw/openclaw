@@ -52,7 +52,6 @@ export function watchSlackRoomHistory(
       if (editedTs) {
         revisions.set(entry, Number(editedTs));
       }
-      return entry;
     },
     select(entries: readonly HistoryEntry[]) {
       rows = () => entries;
@@ -85,7 +84,7 @@ export async function editSlackRoomHistory(
   channel: string,
   messageId: string,
   senderId: string,
-  text: string,
+  readText: () => string | undefined,
   revision: number,
 ) {
   const rooms = windows.get(ctx.app);
@@ -94,6 +93,7 @@ export async function editSlackRoomHistory(
   if (!active || !Number.isFinite(revision)) {
     return;
   }
+  let text: string | undefined;
   const matches = new Set<HistoryEntry>();
   for (const read of active) {
     for (const entry of read()) {
@@ -102,12 +102,16 @@ export async function editSlackRoomHistory(
         senders.get(entry)?.[0] === senderId &&
         revision > (revisions.get(entry) ?? Number(messageId))
       ) {
+        text ??= readText();
+        if (text === undefined) {
+          return;
+        }
         revisions.set(entry, revision);
         matches.add(entry);
       }
     }
   }
-  if (!matches.size) {
+  if (text === undefined) {
     return;
   }
   const { render } = await resolveSlackUserMentions([text], (id) =>

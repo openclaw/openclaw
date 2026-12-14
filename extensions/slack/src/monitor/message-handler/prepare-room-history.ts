@@ -18,7 +18,7 @@ import {
 } from "../thread.js";
 import { resolveSlackUserMentions } from "./prepare-content.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
-import { watchSlackRoomHistory, type SlackRoomHistory } from "./room-history-edits.js";
+import type { SlackRoomHistory } from "./room-history-edits.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS = 4;
@@ -74,28 +74,22 @@ export async function resolveSlackRoomHistory(params: {
         })
       : await resolveSlackChannelHistory(request);
     params.assertCurrent();
-    using temporary = params.history
-      ? undefined
-      : watchSlackRoomHistory(params.ctx, params.message.channel, params.eventScope);
-    const edits = params.history ?? temporary!;
+    const edits = params.history;
     const history = messages
       .filter(
         (message) => !isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message }),
       )
-      .map((message) => ({
-        message,
-        entry: edits.track(
-          {
-            sender: message.userId ?? `Bot (${message.botId ?? "unknown"})`,
-            body: message.text,
-            timestamp: resolveSlackTimestampMs(message.ts),
-            messageId: message.ts,
-          },
-          message.userId ?? message.botId,
-          message.editedTs,
-        ),
-      }));
-    edits.select(history.map(({ entry }) => entry));
+      .map((message) => {
+        const entry: HistoryEntry = {
+          sender: message.userId ?? `Bot (${message.botId ?? "unknown"})`,
+          body: message.text,
+          timestamp: resolveSlackTimestampMs(message.ts),
+          messageId: message.ts,
+        };
+        edits?.track(entry, message.userId ?? message.botId, message.editedTs);
+        return { message, entry };
+      });
+    edits?.select(history.map(({ entry }) => entry));
     const userIds = [
       ...new Set(history.flatMap(({ message }) => (message.userId ? [message.userId] : []))),
     ];
@@ -138,7 +132,7 @@ export async function resolveSlackRoomHistory(params: {
     }
     const selected = permitted.slice(-params.ctx.historyLimit);
     const entries = selected.map(({ entry }) => entry);
-    edits.select(entries);
+    edits?.select(entries);
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
     for (const { message, entry } of selected) {
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {

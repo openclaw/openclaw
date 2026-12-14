@@ -199,20 +199,17 @@ export function registerSlackMessageEvents(params: {
                 const ts = asString(edited?.ts);
                 const revision = asRecord(edited?.edited);
                 const editor = asString(revision?.user);
-                if (
-                  event.message &&
-                  ts &&
-                  senderId &&
-                  (!editor || editor === senderId) &&
-                  typeof edited?.text === "string"
-                ) {
+                const editedMessage = event.message;
+                if (editedMessage && ts && senderId && (!editor || editor === senderId)) {
                   await editSlackRoomHistory(
                     ctx,
                     eventScope,
                     message.channel,
                     ts,
                     senderId,
-                    resolveSlackHistoryMessageText(event.message) ?? "",
+                    () =>
+                      resolveSlackHistoryMessageText(editedMessage) ??
+                      (typeof edited?.text === "string" ? "" : undefined),
                     Number(asString(revision?.ts) ?? event.event_ts),
                   );
                 }

@@ -291,16 +291,16 @@ describe("Slack platform-authoritative automatic room history", () => {
     });
     const handleSlackMessage = vi.fn(createSlackMessageHandler({ ctx }));
     registerSlackMessageEvents({ ctx, handleSlackMessage });
-    const edit = (time: number, text: string, user = original.user) =>
+    const edit = (time: number, changes: Partial<typeof original>) =>
       channelEvents(app)({
         type: "message",
         subtype: "message_changed",
-        message: { ...original, user, text },
+        message: { ...original, ...changes },
         event_ts: String(time),
       });
     mediaFetchMock.mockImplementation(async () => {
       vi.mocked(enqueueRoutedSystemEvent).mockClear();
-      await edit(21, "Friday");
+      await edit(21, { text: "Friday" });
       return imageResponse();
     });
     const queued = new AbortController();
@@ -336,15 +336,22 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(initial?.caption?.split("\n")[0]).toBe("Friday");
     expect(initial?.caption).toContain("Retained schedule");
     expect(initial?.image).toBe(original.ts);
-    await edit(23, "Saturday <@U1>");
-    await edit(24, "Sunday", "U3");
-    await edit(22, "Thursday");
+    await edit(23, { text: "Saturday <@U1>" });
+    await edit(24, { text: "Sunday", user: "U3" });
+    await edit(22, { text: "Thursday" });
     const corrected = readBody();
     expect(corrected?.split("\n")[0]).toBe("Saturday <@U1> (U1)");
     expect(corrected).toContain("Retained schedule");
+    await edit(25, {
+      text: undefined,
+      blocks: [],
+      files: [{ ...imageFile("F2"), name: "schedule.pdf", mimetype: "application/pdf" }],
+    });
+    const fileOnly = readBody();
+    expect(fileOnly).toContain("[attached: schedule.pdf (application/pdf");
     queued.abort();
-    await edit(25, "Monday");
-    expect(readBody()).toBe(corrected);
+    await edit(26, { text: "Monday" });
+    expect(readBody()).toBe(fileOnly);
     expect(handleSlackMessage).toHaveBeenCalledOnce();
     expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
   });
