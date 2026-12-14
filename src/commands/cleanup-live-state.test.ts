@@ -258,7 +258,8 @@ it.each([
 ] as const)(
   "refuses %s until the SQLite owner exits",
   async (_command, nixMode, serviceChecks, uninstall, all) => {
-    if (all) {
+    if (all && process.platform === "darwin") {
+      // Avoid the real macOS app path without changing native Windows path and lock semantics.
       mockProcessPlatform("linux");
     }
     const state = await makeState();
@@ -304,7 +305,12 @@ it.each([
     await expect(readFiles(preservedPaths)).resolves.toEqual(liveBytes);
 
     await stopLiveStateOwner(owner);
-    await expect(runCleanup(uninstall, quietRuntime(), all)).resolves.toBeUndefined();
+    const releasedRuntime = quietRuntime();
+    await expect(
+      runCleanup(uninstall, releasedRuntime, all).catch((cause) => {
+        throw new Error(vi.mocked(releasedRuntime.error).mock.calls.flat().join("\n"), { cause });
+      }),
+    ).resolves.toBeUndefined();
     await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(
       uninstall ? retainedProfile : completionHook + retainedProfile,
     );
@@ -418,7 +424,7 @@ it.each([
 });
 
 it.for(["include", "include-link", "relative-link", "absolute-link"] as const)(
-  "retains configuration traversal dependencies during workspace-only uninstall (%s)",
+  "honors stored configuration traversal dependencies during workspace-only uninstall (%s)",
   async (layout, context) => {
     const state = await makeState();
     const configDir = path.dirname(state.configPath);
@@ -474,17 +480,30 @@ it.for(["include", "include-link", "relative-link", "absolute-link"] as const)(
     await closeOpenClawAgentDatabaseByPathAsync(session.storePath, session.agentId);
     const before = await readFiles([state.configPath, sourcePath, marker]);
     expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
-    for (const dryRun of [true, false]) {
-      const runtime = quietRuntime();
-      await expect(
-        uninstallCommand(runtime, { workspace: true, dryRun, yes: true, nonInteractive: true }),
-      ).rejects.toMatchObject({ name: "ExitError", code: 1 });
-      expect(runtime.error).toHaveBeenCalledWith(
-        expect.stringContaining("retained OpenClaw state"),
-      );
+    if (layout === "absolute-link" && process.platform === "win32") {
+      // Node normalizes absolute Windows link targets before creating the link, removing the pivot.
+      expect(await fs.readlink(state.configPath)).not.toMatch(/(^|[\\/])\.\.([\\/]|$)/);
+      expect(await fs.realpath(state.configPath)).toBe(await fs.realpath(sourcePath));
+      await uninstallWorkspaces(true);
       expect(await readFiles([state.configPath, sourcePath, marker])).toEqual(before);
+      await uninstallWorkspaces();
+      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFiles([state.configPath, sourcePath])).toEqual(before.slice(0, 2));
       expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
       expect(loadSessionEntry(session)).toMatchObject(entry);
+    } else {
+      for (const dryRun of [true, false]) {
+        const runtime = quietRuntime();
+        await expect(
+          uninstallCommand(runtime, { workspace: true, dryRun, yes: true, nonInteractive: true }),
+        ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("retained OpenClaw state"),
+        );
+        expect(await readFiles([state.configPath, sourcePath, marker])).toEqual(before);
+        expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(true);
+        expect(loadSessionEntry(session)).toMatchObject(entry);
+      }
     }
 
     await writeSource(safeWorkspace);
@@ -519,7 +538,9 @@ it("settles both workspace identities when selected directories overlap", async 
       false,
     );
   }
-  expect(await fs.readFile(state.configPath, "utf8")).toContain(parent);
+  expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
+    agents: { entries: { main: { workspace: parent }, other: { workspace: child } } },
+  });
 });
 
 it.runIf(process.platform !== "win32").each(["directory", "link"] as const)(
