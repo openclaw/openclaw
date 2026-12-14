@@ -436,44 +436,49 @@ class RealtimeAgentCoordinatorTest {
     }
 
   @Test
-  fun `reports a pending reply once a spoken final result is delivered`() =
+  fun `a delivered spoken result closes the consult before its submit returns`() =
     runTest {
       val submit = CompletableDeferred<String>()
-      val events = mutableListOf<String>()
+      val settled = mutableListOf<RealtimeAgentSession>()
       val coordinator =
         coordinator(
           responses = { method ->
             if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-1"}"""
           },
-          onReplyPending = { events += "reply:${it.relaySessionId}" },
-          onSettled = { events += "settled:${it.relaySessionId}" },
+          onSettled = settled::add,
         )
       coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
       coordinator.consult("call-1")
       runCurrent()
+      assertFalse("The agent has not answered yet", coordinator.handleToolResultDelivered("call-1"))
 
       assertTrue(coordinator.complete("session-1", "run-1", "done"))
       runCurrent()
-      assertTrue("The result has not reached the Gateway yet", events.isEmpty())
+      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+      assertFalse(coordinator.handleToolResultDelivered("call-other"))
+      assertTrue(coordinator.hasPendingConsult("relay-1"))
+
+      assertTrue(coordinator.handleToolResultDelivered("call-1"))
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertFalse("A result is delivered once", coordinator.handleToolResultDelivered("call-1"))
 
       submit.complete("{}")
       runCurrent()
-      assertEquals(listOf("reply:relay-1", "settled:relay-1"), events)
+      assertTrue("The surface already waits for the reply", settled.isEmpty())
     }
 
   @Test
-  fun `reports no pending reply for undelivered silent failed or cancelled results`() =
+  fun `silent failed cancelled or stale results are never delivered replies`() =
     runTest {
-      for (case in listOf("submit failed", "empty", "error", "aborted", "cancelled", "session replaced")) {
+      val openUntilSubmitted = setOf("empty", "error", "aborted", "cancelled by provider")
+      for (case in openUntilSubmitted + setOf("turn cancelled", "session replaced", "session ended")) {
         val submit = CompletableDeferred<String>()
-        val replies = mutableListOf<RealtimeAgentSession>()
         val settled = mutableListOf<RealtimeAgentSession>()
         val coordinator =
           coordinator(
             responses = { method ->
               if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-1"}"""
             },
-            onReplyPending = replies::add,
             onSettled = settled::add,
           )
         val session = RealtimeAgentSession("relay-1", "session-1")
@@ -481,7 +486,7 @@ class RealtimeAgentCoordinatorTest {
         coordinator.consult("call-1")
         runCurrent()
 
-        if (case == "cancelled") coordinator.handleToolCallCancelled("call-1")
+        if (case == "cancelled by provider") coordinator.handleToolCallCancelled("call-1")
         when (case) {
           "empty" -> coordinator.complete("session-1", "run-1", " ")
           "error", "aborted" -> coordinator.handleChatEvent("session-1", "run-1", case, null)
@@ -489,14 +494,57 @@ class RealtimeAgentCoordinatorTest {
         }
         runCurrent()
         assertEquals(case, 1, calls.count { it.method == "talk.session.submitToolResult" })
-        if (case == "session replaced") coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
-        if (case == "submit failed") submit.completeExceptionally(IllegalStateException("gateway offline")) else submit.complete("{}")
-        runCurrent()
+        when (case) {
+          "turn cancelled" -> coordinator.handleTurnCancelled()
+          "session replaced" -> coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
+          "session ended" -> coordinator.endSession()
+        }
 
-        assertTrue(case, replies.isEmpty())
-        assertEquals(case, if (case == "session replaced") emptyList<RealtimeAgentSession>() else listOf(session), settled)
+        assertFalse(case, coordinator.handleToolResultDelivered("call-1"))
+        assertEquals(case, case in openUntilSubmitted, coordinator.hasPendingConsult("relay-1"))
+        submit.complete("{}")
+        runCurrent()
+        assertEquals(case, if (case in openUntilSubmitted) listOf(session) else emptyList(), settled)
         coordinator.endSession()
       }
+    }
+
+  @Test
+  fun `a cancelled turn closes every consult and later requests do not settle again`() =
+    runTest {
+      val submit = CompletableDeferred<String>()
+      val settled = mutableListOf<RealtimeAgentSession>()
+      var toolCalls = 0
+      val coordinator =
+        coordinator(
+          responses = { method ->
+            if (method == "talk.session.submitToolResult") submit.await() else """{"runId":"run-${++toolCalls}"}"""
+          },
+          onSettled = settled::add,
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+      coordinator.consult("call-1")
+      coordinator.consult("call-2")
+      runCurrent()
+      assertTrue(coordinator.complete("session-1", "run-2", "done"))
+      runCurrent()
+      assertTrue(coordinator.hasPendingConsult("relay-1"))
+
+      coordinator.handleTurnCancelled()
+      assertFalse(coordinator.hasPendingConsult("relay-1"))
+      assertFalse(coordinator.handleToolResultDelivered("call-2"))
+
+      assertTrue(coordinator.complete("session-1", "run-1", "late"))
+      runCurrent()
+      assertEquals(2, calls.count { it.method == "talk.session.submitToolResult" })
+      assertFalse(coordinator.handleToolResultDelivered("call-1"))
+      submit.complete("{}")
+      runCurrent()
+      assertTrue(settled.isEmpty())
+
+      coordinator.consult("call-3")
+      runCurrent()
+      assertTrue("A new consult after the cancelled turn is tracked again", coordinator.hasPendingConsult("relay-1"))
     }
 
   @Test
@@ -819,7 +867,6 @@ class RealtimeAgentCoordinatorTest {
     onWorking: (RealtimeAgentSession) -> Unit = {},
     onError: (String) -> Unit = {},
     onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
-    onReplyPending: (RealtimeAgentSession) -> Unit = {},
     onSettled: (RealtimeAgentSession) -> Unit = {},
     maxCachedCompletions: Int = 128,
   ): RealtimeAgentCoordinator {
@@ -833,7 +880,6 @@ class RealtimeAgentCoordinatorTest {
       onWorking = onWorking,
       onError = { _, message -> onError(message) },
       onUnhandledCompletion = onUnhandledCompletion,
-      onReplyPending = onReplyPending,
       onSettled = onSettled,
       maxCachedCompletions = maxCachedCompletions,
     )

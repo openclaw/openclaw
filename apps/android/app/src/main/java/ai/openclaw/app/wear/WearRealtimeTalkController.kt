@@ -123,23 +123,18 @@ internal class WearRealtimeTalkController(
   // The relay owns full text; the public snapshot is only its bounded wire projection.
   private var conversation = emptyList<WearRealtimeTalkEntry>()
   private val streamingEntryIds = mutableMapOf<WearRealtimeTalkRole, String>()
-  private val realtimeAgentCoordinator =
+  private val realtimeAgentCoordinator: RealtimeAgentCoordinator =
     RealtimeAgentCoordinator(
       parentScope = scope,
       requestGateway = requestGateway,
       onWorking = { activeSession ->
         synchronized(lifecycleStateLock) {
-          if (sessionId == activeSession.relaySessionId) {
+          if (sessionId == activeSession.relaySessionId && realtimeAgentCoordinator.hasPendingConsult(activeSession.relaySessionId)) {
             updateActiveState(ActiveTalkState.Thinking)
           }
         }
       },
       onError = { _, message -> Log.w(TAG, message) },
-      onReplyPending = { activeSession ->
-        synchronized(lifecycleStateLock) {
-          if (sessionId == activeSession.relaySessionId) replyPendingSessionId = activeSession.relaySessionId
-        }
-      },
       onSettled = { activeSession ->
         synchronized(lifecycleStateLock) {
           if (
@@ -418,8 +413,12 @@ internal class WearRealtimeTalkController(
       }
 
       "clear" -> {
+        val turnCancelled = (obj["talkEvent"] as? JsonObject)?.get("type").asStringOrNull() == "turn.cancelled"
         synchronized(lifecycleStateLock) {
-          if (isCurrent(owner, currentSessionId)) replyPendingSessionId = null
+          if (isCurrent(owner, currentSessionId)) {
+            replyPendingSessionId = null
+            if (turnCancelled) realtimeAgentCoordinator.handleTurnCancelled()
+          }
         }
         enqueueOutput(owner, currentSessionId, null)
       }
@@ -441,6 +440,16 @@ internal class WearRealtimeTalkController(
         val callId = obj["callId"].asStringOrNull() ?: return
         synchronized(lifecycleStateLock) {
           if (isCurrent(owner, currentSessionId)) realtimeAgentCoordinator.handleToolCallCancelled(callId)
+        }
+      }
+
+      "toolResult" -> {
+        val callId = obj["callId"].asStringOrNull() ?: return
+        if ((obj["talkEvent"] as? JsonObject)?.get("final").asBooleanOrNull() != true) return
+        synchronized(lifecycleStateLock) {
+          if (isCurrent(owner, currentSessionId) && realtimeAgentCoordinator.handleToolResultDelivered(callId)) {
+            replyPendingSessionId = currentSessionId
+          }
         }
       }
 
