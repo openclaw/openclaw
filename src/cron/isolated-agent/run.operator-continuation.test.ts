@@ -158,6 +158,7 @@ it.each([
   "queued owner payload edit",
   "queued manager rename",
   "owner capture races manager payload",
+  "owner notes race manager payload",
   "recurring trigger reload",
 ] as const)("scheduled continuation preserves the %s boundary", async (scenario) => {
   const restartBeforeScheduling = scenario.startsWith("restart before scheduling");
@@ -174,7 +175,9 @@ it.each([
   const ownerEdit = scenario === "queued owner payload edit";
   const managerRename = scenario === "queued manager rename";
   const captureRace = scenario === "owner capture races manager payload";
-  const queuedEdit = ownerEdit || managerRename || captureRace;
+  const managerPayload = captureRace || scenario === "owner notes race manager payload";
+  const managerEdit = managerRename || managerPayload;
+  const queuedEdit = ownerEdit || managerEdit;
   const recurring = scenario === "recurring trigger reload";
   const selfRemoving = scenario.startsWith("self removal");
   const roleRevokedDuringMerge =
@@ -391,15 +394,17 @@ it.each([
                     const refresh = automations.execute("refresh-continuation", {
                       action: "update",
                       jobId: created.id,
-                      job: captureRace
-                        ? { description: "Owner metadata refresh" }
-                        : {
+                      job: ownerEdit
+                        ? {
                             name: "Refreshed authorized landing",
                             payload: {
                               kind: "agentTurn",
                               message: "Land the refreshed reviewed PR",
                             },
-                          },
+                          }
+                        : captureRace
+                          ? { name: "Refreshed authorized landing" }
+                          : { description: "Owner metadata refresh" },
                     });
                     if (captureRace) {
                       await expect(refresh).rejects.toThrow(
@@ -567,7 +572,7 @@ it.each([
   let nextCheckDefinition: string | undefined;
   runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
     entered++;
-    if (ownerEdit || recurring || managerRename || captureRace) {
+    if (queuedEdit || recurring) {
       expect(params.prompt).toContain(
         ownerEdit
           ? "Land the refreshed reviewed PR"
@@ -743,7 +748,7 @@ it.each([
         expect(entered).toBe(0);
         if (managerRename) {
           await managerUpdate({ name: "Manager-authored instructions" });
-        } else if (captureRace) {
+        } else if (managerPayload) {
           const update = execution.updateWithPrecondition.bind(execution);
           vi.spyOn(execution, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
             await managerUpdate({
@@ -754,6 +759,13 @@ it.each([
         }
         updateCreator.resolve();
         await Promise.race([creatorUpdated.promise, expectDefined(creation, "creator turn")]);
+        if (managerPayload) {
+          expect((await fixture.read())[0]).toMatchObject({
+            name: job.name,
+            payload: { message: "Manager replacement payload" },
+            ...(captureRace ? {} : { description: "Owner metadata refresh" }),
+          });
+        }
         expect(entered).toBe(0);
         releaseCreator.resolve();
         await creation;
@@ -821,16 +833,11 @@ it.each([
       expect(modelAdmissions, "Refused authority must not reach model admission").toBe(0);
       return;
     }
-    if (managerRename || captureRace) {
+    if (managerEdit) {
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
     }
-    if (
-      scenario === "legacy attribution" ||
-      scenario === "foreign target" ||
-      managerRename ||
-      captureRace
-    ) {
+    if (scenario === "legacy attribution" || scenario === "foreign target" || managerEdit) {
       expect(state.lastRunStatus).toBe("error");
       expect(state.lastError).toContain("original Gateway access wasn’t saved");
       expect(modelAdmissions).toBe(0);

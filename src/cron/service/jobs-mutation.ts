@@ -29,13 +29,12 @@ export function isCronMetadataOnlyPatch(patch: CronJobPatch): boolean {
   return keys.length > 0 && keys.every((key) => key === "description" || key === "displayName");
 }
 
-export function cronUpdateRetainsExecutionAuthority(
+export function cronToggleRetainsExecutionAuthority(
   job: Pick<CronStoredJob, "operatorSource" | "ownerTransferPending">,
   patch: CronJobPatch,
 ): boolean {
   return (
     isCronDisableOnlyPatch(patch) ||
-    isCronMetadataOnlyPatch(patch) ||
     (job.operatorSource !== undefined &&
       !job.ownerTransferPending &&
       patch.enabled === true &&

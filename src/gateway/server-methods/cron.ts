@@ -22,8 +22,9 @@ import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
-  cronUpdateRetainsExecutionAuthority,
+  cronToggleRetainsExecutionAuthority,
   isCronDisableOnlyPatch,
+  isCronMetadataOnlyPatch,
 } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
@@ -211,7 +212,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = cronUpdateRetainsExecutionAuthority(currentJob, patch);
+    let keepExecutionSource =
+      isCronMetadataOnlyPatch(patch) || cronToggleRetainsExecutionAuthority(currentJob, patch);
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       candidate.expectedConfigRevision ??
