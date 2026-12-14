@@ -636,49 +636,20 @@ export async function upgradeStateDirectory(params: {
                   inspectSharedAuthLegacySourceFile,
                   hasPendingSharedAuthCleanup,
                 );
-                upgraded ||= legacyWork;
-                if (legacyWork) {
-                  const legacy = await measureStateUpgradeStep(
-                    "legacy-apply",
-                    autoMigrateLegacyState,
-                    {
+                const legacy = legacyWork
+                  ? await measureStateUpgradeStep("legacy-apply", autoMigrateLegacyState, {
                       invocationPurpose: "startup",
                       cfg: mandatoryConfig,
                       env,
                       doctorOnlyStateMigrations: true,
                       configIncludedPaths: snapshot.includedPaths,
                       legacySessionSurfaces,
-                    },
-                  );
+                    })
+                  : undefined;
+                upgraded ||= legacyWork;
+                if (legacy) {
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
-                  const postSessionPluginMigration = legacy.postSessionPluginMigration;
-                  if (
-                    (postSessionPluginMigration &&
-                      postSessionPluginMigration.step.requiredness !== "not-required") ||
-                    (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env))
-                  ) {
-                    const { noteSessionTranscriptHealth } =
-                      await import("../commands/doctor-session-transcripts.js");
-                    await measureStateUpgradeStep(
-                      "transcripts-apply",
-                      noteSessionTranscriptHealth,
-                      {
-                        cfg: mandatoryConfig,
-                        env,
-                        shouldRepair: true,
-                        invocationPurpose: "startup",
-                        postSessionPluginMigration,
-                        postSessionPluginMigrationPlanBound: true,
-                        onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
-                        onWarnings: (warnings) => {
-                          for (const warning of warnings) {
-                            log.warn(warning);
-                          }
-                        },
-                      },
-                    );
-                  }
                 } else if (legacyState.agentDir.hasInspectionFailures) {
                   logStateMigrationResult({ ...legacyState, changes: [] }, log);
                   if (legacyState.warningDisposition !== "recoverable") {
@@ -687,6 +658,84 @@ export async function upgradeStateDirectory(params: {
                       reason: formatStartupMigrationFailure(legacyState.warnings),
                     };
                   }
+                }
+                const postSessionPluginMigration = legacy?.postSessionPluginMigration;
+                if (
+                  (postSessionPluginMigration &&
+                    postSessionPluginMigration.step.requiredness !== "not-required") ||
+                  (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env))
+                ) {
+                  upgraded = true;
+                  const { noteSessionTranscriptHealth } =
+                    await import("../commands/doctor-session-transcripts.js");
+                  const [
+                    { getAgentDatabaseStartupAdmission },
+                    { readSqliteDatabaseIntegrityVerification },
+                    { OPENCLAW_AGENT_SCHEMA_VERSION },
+                    { canonicalMigrationFilePath },
+                    { readEngineAnchorIdentity },
+                    { readSqliteUserVersion },
+                  ] = await Promise.all([
+                    import("./agent-database-startup.js"),
+                    import("../infra/sqlite-database-admission.js"),
+                    import("./openclaw-agent-db-contract.js"),
+                    import("../infra/session-sqlite-migration-manifest.js"),
+                    import("../infra/database-engine/physical-store-inspection.js"),
+                    import("../infra/sqlite-user-version.js"),
+                  ]);
+                  const startup = getAgentDatabaseStartupAdmission();
+                  const agentInventory = new Map(
+                    inventory.targets
+                      .filter((target) => target.kind === "agent")
+                      .map((target) => [canonicalMigrationFilePath(target.path), target]),
+                  );
+                  const isCurrentSqlite = (sqlitePath: string) => {
+                    const target = agentInventory.get(sqlitePath);
+                    if (target) {
+                      return (
+                        target.engine === "sqlite" &&
+                        target.version === OPENCLAW_AGENT_SCHEMA_VERSION
+                      );
+                    }
+                    const stat = fs.statSync(sqlitePath, { throwIfNoEntry: false });
+                    if (!stat?.isFile() || stat.size === 0) {
+                      return false;
+                    }
+                    using database = openNodeSqliteDatabase(sqlitePath, { readOnly: true });
+                    return (
+                      readSqliteUserVersion(database) === OPENCLAW_AGENT_SCHEMA_VERSION &&
+                      readEngineAnchorIdentity(database, sqlitePath).engine === "sqlite"
+                    );
+                  };
+                  await measureStateUpgradeStep("transcripts-apply", noteSessionTranscriptHealth, {
+                    cfg: mandatoryConfig,
+                    env,
+                    shouldRepair: true,
+                    invocationPurpose: "startup",
+                    ...(startup
+                      ? {
+                          startupImport: {
+                            needsVerification: ({ sqlitePath }) =>
+                              isCurrentSqlite(sqlitePath) &&
+                              readSqliteDatabaseIntegrityVerification(sqlitePath) === undefined,
+                            defer: (targets, unverified, run, settle) => {
+                              startup.deferSessionImport(env, targets, unverified, run, settle);
+                              log.info(
+                                "Legacy session import is pending agent database integrity verification.",
+                              );
+                            },
+                          },
+                        }
+                      : {}),
+                    postSessionPluginMigration,
+                    postSessionPluginMigrationPlanBound: true,
+                    onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
+                    onWarnings: (warnings) => {
+                      for (const warning of warnings) {
+                        log.warn(warning);
+                      }
+                    },
+                  });
                 }
               }
             } finally {
