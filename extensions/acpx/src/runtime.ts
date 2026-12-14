@@ -24,7 +24,7 @@ import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   ACPX_STALE_HANDLE,
   AcpRuntimeError,
-  mintToolsBridgeMcpServer,
+  createToolsBridgeHost,
   type AcpRuntime,
   type AcpRuntimeCapabilities,
   type AcpRuntimeErrorCode,
@@ -398,6 +398,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly generationRegistry: AcpxGenerationRegistry;
   private readonly sessionScope = new AsyncLocalStorage<BridgeSession | null>();
   private readonly probe: AcpxRuntimeProbe;
+  private readonly toolsBridge = createToolsBridgeHost();
   private readonly pluginToolsMcpBridgeEnabled: boolean;
   private readonly openclawToolsMcpBridgeEnabled: boolean;
   private readonly managedToolsMcpBridgeEnabled: boolean;
@@ -507,7 +508,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
               ...servers,
               ...bridges.map(([name, server]): AcpxMcpServer => ({
                 name,
-                ...mintToolsBridgeMcpServer({
+                ...this.toolsBridge.mint({
                   server,
                   agentId: target.agentId,
                   sessionKey: target.sessionKey,
@@ -995,6 +996,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const [sessions] = await Promise.allSettled([
       this.generationRegistry.shutdown(),
       this.probe.shutdown(),
+      this.toolsBridge.close(),
     ]);
     if (sessions.status === "rejected") {
       throw sessions.reason;

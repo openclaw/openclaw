@@ -5,11 +5,11 @@ import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV } from "./agent-session-env.js";
-import { mintToolsBridgeMcpServer } from "./tools-bridge-host.js";
+import { createToolsBridgeHost } from "./tools-bridge-host.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
-type Minted = ReturnType<typeof mintToolsBridgeMcpServer>;
+type Minted = ReturnType<ReturnType<typeof createToolsBridgeHost>["mint"]>;
 
 function listTools(minted: Minted, env: Record<string, string> = {}) {
   return new Promise<{ ms: number; tools?: string[]; exit?: number | null }>((resolve, reject) => {
@@ -78,17 +78,19 @@ it("serves each session's tools from the host by token, never from client claims
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   onTestFinished(clearRuntimeConfigSnapshot);
 
-  const main = mintToolsBridgeMcpServer({
+  const host = createToolsBridgeHost();
+  onTestFinished(() => host.close());
+  const main = host.mint({
     server: "openclaw-tools",
     agentId: "main",
     sessionKey: "agent:main:acp:bridge",
   });
-  const work = mintToolsBridgeMcpServer({
+  const work = host.mint({
     server: "openclaw-tools",
     agentId: "work",
     sessionKey: "agent:work:acp:bridge",
   });
-  const plugins = mintToolsBridgeMcpServer({
+  const plugins = host.mint({
     server: "plugin-tools",
     sessionKey: "agent:main:acp:bridge",
   });
@@ -97,7 +99,7 @@ it("serves each session's tools from the host by token, never from client claims
     OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV,
   );
   expect(main).toEqual(
-    mintToolsBridgeMcpServer({
+    host.mint({
       server: "openclaw-tools",
       agentId: "main",
       sessionKey: "agent:main:acp:bridge",
@@ -115,10 +117,16 @@ it("serves each session's tools from the host by token, never from client claims
     exit: 0,
   });
   expect(() =>
-    mintToolsBridgeMcpServer({
+    host.mint({
       server: "openclaw-tools",
       agentId: "work",
       sessionKey: "agent:main:acp:bridge",
     }),
   ).toThrow(OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV);
+
+  await host.close();
+  expect(await listTools(main)).toEqual({ ms: expect.any(Number), exit: expect.any(Number) });
+  expect(() =>
+    host.mint({ server: "plugin-tools", agentId: "main", sessionKey: "agent:main:acp:bridge" }),
+  ).toThrow("closed");
 }, 60_000);

@@ -2,8 +2,8 @@ export type { AcpRuntimeErrorCode } from "openclaw/plugin-sdk/acp-runtime-backen
 export {
   ACPX_STALE_HANDLE,
   AcpRuntimeError,
+  createToolsBridgeHost,
   getAcpRuntimeBackend,
-  mintToolsBridgeMcpServer,
   tryDispatchAcpReplyHook,
   registerAcpRuntimeBackend,
   unregisterAcpRuntimeBackend,

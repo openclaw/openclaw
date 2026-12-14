@@ -18,40 +18,167 @@ type ToolsBridgeAuthority = Readonly<{
   sessionKey: string;
 }>;
 
-type ToolsBridgeHost = Readonly<{ socketPath: string; secret: Buffer }>;
+type ToolsBridgeMcpServerConfig = {
+  command: string;
+  args: string[];
+  env: Array<{ name: string; value: string }>;
+};
+
+export type ToolsBridgeHost = {
+  mint(params: {
+    server: ToolsBridgeServer;
+    agentId?: string;
+    sessionKey: string;
+  }): ToolsBridgeMcpServerConfig;
+  close(): Promise<void>;
+};
+
+type ToolsBridgeListener = Readonly<{
+  socketPath: string;
+  server: net.Server;
+  removeDirectory: () => void;
+}>;
 
 const MAX_TOKEN_LINE_BYTES = 8192;
 const MAX_SOCKET_PARENT_LENGTH = 64;
-let host: ToolsBridgeHost | undefined;
 
-export function mintToolsBridgeMcpServer(params: {
-  server: ToolsBridgeServer;
-  agentId?: string;
-  sessionKey: string;
-}): { command: string; args: string[]; env: Array<{ name: string; value: string }> } {
-  const context = resolveToolsMcpSessionContext({
-    agentSessionKey: params.sessionKey,
-    agentId: params.agentId,
-  });
-  if (!context.sessionKey || !context.agentId) {
-    throw new Error("OpenClaw tools bridge requires a session owner");
-  }
-  const bridge = ensureToolsBridgeHost();
-  const payload = Buffer.from(
-    JSON.stringify([params.server, context.agentId, context.sessionKey]),
-  ).toString("base64url");
-  const shim = resolveRuntimeProcessEntrypointUrl("toolsBridgeShim");
-  const env = {
-    ...resolveRuntimeWorkerEnv(shim, {}),
-    OPENCLAW_TOOLS_BRIDGE_SOCKET: bridge.socketPath,
-    OPENCLAW_TOOLS_BRIDGE_TOKEN: `${payload}.${sign(bridge.secret, payload).toString("base64url")}`,
+export function createToolsBridgeHost(): ToolsBridgeHost {
+  const secret = randomBytes(32);
+  const servers = new Set<{ close(): Promise<void> }>();
+  const sockets = new Set<net.Socket>();
+  let listener: ToolsBridgeListener | undefined;
+  let closed = false;
+
+  const stop = (current: ToolsBridgeListener) => {
+    if (listener === current) {
+      listener = undefined;
+    }
+    current.server.close();
+    current.removeDirectory();
+    process.off("exit", current.removeDirectory);
   };
+
+  const serve = async (socket: net.Socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => socket.destroy());
+    const token = await readToolsBridgeToken(socket);
+    const authority = token === undefined ? undefined : admitToolsBridgeToken(secret, token);
+    if (!authority) {
+      socket.destroy();
+      return;
+    }
+    try {
+      const [server, { StdioServerTransport }] = await Promise.all([
+        createToolsBridgeMcpServer(authority),
+        import("@modelcontextprotocol/server/stdio"),
+      ]);
+      if (closed || socket.destroyed) {
+        await server.close();
+        socket.destroy();
+        return;
+      }
+      servers.add(server);
+      server.onclose = () => {
+        servers.delete(server);
+        socket.destroy();
+      };
+      await server.connect(new StdioServerTransport(socket, socket));
+      socket.resume();
+    } catch (error) {
+      logWarn(`openclaw tools bridge (${authority.server}): ${formatErrorMessage(error)}`);
+      socket.destroy();
+    }
+  };
+
+  const listen = (): ToolsBridgeListener => {
+    if (listener) {
+      return listener;
+    }
+    const tmp = os.tmpdir();
+    const directory =
+      process.platform === "win32"
+        ? undefined
+        : fs.mkdtempSync(
+            path.join(tmp.length > MAX_SOCKET_PARENT_LENGTH ? "/tmp" : tmp, "openclaw-tools-"),
+          );
+    const socketPath = directory
+      ? path.join(directory, "bridge.sock")
+      : `\\\\.\\pipe\\openclaw-tools-${randomBytes(16).toString("hex")}`;
+    const server = runInDetachedAsyncContext(() =>
+      net.createServer((socket) => {
+        void serve(socket);
+      }),
+    );
+    const created: ToolsBridgeListener = {
+      socketPath,
+      server,
+      removeDirectory: () => {
+        if (directory) {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    };
+    const fail = (error: unknown) => {
+      logWarn(`openclaw tools bridge: ${formatErrorMessage(error)}`);
+      stop(created);
+    };
+    server.on("error", fail);
+    server.listen(socketPath, () => {
+      try {
+        if (directory) {
+          fs.chmodSync(socketPath, 0o600);
+        }
+      } catch (error) {
+        fail(error);
+      }
+    });
+    server.unref();
+    process.once("exit", created.removeDirectory);
+    listener = created;
+    return created;
+  };
+
   return {
-    command: process.execPath,
-    args: resolveRuntimeWorkerArgv(shim),
-    env: Object.entries(env).flatMap(([name, value]) =>
-      value === undefined ? [] : [{ name, value }],
-    ),
+    mint(params) {
+      if (closed) {
+        throw new Error("OpenClaw tools bridge is closed");
+      }
+      const context = resolveToolsMcpSessionContext({
+        agentSessionKey: params.sessionKey,
+        agentId: params.agentId,
+      });
+      if (!context.sessionKey || !context.agentId) {
+        throw new Error("OpenClaw tools bridge requires a session owner");
+      }
+      const { socketPath } = listen();
+      const payload = Buffer.from(
+        JSON.stringify([params.server, context.agentId, context.sessionKey]),
+      ).toString("base64url");
+      const shim = resolveRuntimeProcessEntrypointUrl("toolsBridgeShim");
+      const env = {
+        ...resolveRuntimeWorkerEnv(shim, {}),
+        OPENCLAW_TOOLS_BRIDGE_SOCKET: socketPath,
+        OPENCLAW_TOOLS_BRIDGE_TOKEN: `${payload}.${sign(secret, payload).toString("base64url")}`,
+      };
+      return {
+        command: process.execPath,
+        args: resolveRuntimeWorkerArgv(shim),
+        env: Object.entries(env).flatMap(([name, value]) =>
+          value === undefined ? [] : [{ name, value }],
+        ),
+      };
+    },
+    async close() {
+      closed = true;
+      if (listener) {
+        stop(listener);
+      }
+      await Promise.allSettled([...servers].map((server) => server.close()));
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+    },
   };
 }
 
@@ -71,55 +198,6 @@ function admitToolsBridgeToken(secret: Buffer, token: string): ToolsBridgeAuthor
     Buffer.from(payload, "base64url").toString("utf8"),
   ) as [ToolsBridgeServer, string, string];
   return { server, agentId, sessionKey };
-}
-
-function ensureToolsBridgeHost(): ToolsBridgeHost {
-  if (host) {
-    return host;
-  }
-  const tmp = os.tmpdir();
-  const directory =
-    process.platform === "win32"
-      ? undefined
-      : fs.mkdtempSync(
-          path.join(tmp.length > MAX_SOCKET_PARENT_LENGTH ? "/tmp" : tmp, "openclaw-tools-"),
-        );
-  const socketPath = directory
-    ? path.join(directory, "bridge.sock")
-    : `\\\\.\\pipe\\openclaw-tools-${randomBytes(16).toString("hex")}`;
-  const created: ToolsBridgeHost = { socketPath, secret: randomBytes(32) };
-  const removeDirectory = () => {
-    if (directory) {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  };
-  runInDetachedAsyncContext(() => {
-    const server = net.createServer((socket) => {
-      void serveToolsBridgeConnection(socket, created.secret);
-    });
-    const fail = (error: unknown) => {
-      logWarn(`openclaw tools bridge: ${formatErrorMessage(error)}`);
-      if (host === created) {
-        host = undefined;
-      }
-      server.close();
-      removeDirectory();
-    };
-    server.on("error", fail);
-    server.listen(socketPath, () => {
-      try {
-        if (directory) {
-          fs.chmodSync(socketPath, 0o600);
-        }
-      } catch (error) {
-        fail(error);
-      }
-    });
-    server.unref();
-  });
-  process.once("exit", removeDirectory);
-  host = created;
-  return created;
 }
 
 function readToolsBridgeToken(socket: net.Socket): Promise<string | undefined> {
@@ -150,28 +228,6 @@ function readToolsBridgeToken(socket: net.Socket): Promise<string | undefined> {
     socket.on("data", onData);
     socket.once("close", onClose);
   });
-}
-
-async function serveToolsBridgeConnection(socket: net.Socket, secret: Buffer): Promise<void> {
-  socket.on("error", () => socket.destroy());
-  const token = await readToolsBridgeToken(socket);
-  const authority = token === undefined ? undefined : admitToolsBridgeToken(secret, token);
-  if (!authority) {
-    socket.destroy();
-    return;
-  }
-  try {
-    const [server, { StdioServerTransport }] = await Promise.all([
-      createToolsBridgeMcpServer(authority),
-      import("@modelcontextprotocol/server/stdio"),
-    ]);
-    server.onclose = () => socket.destroy();
-    await server.connect(new StdioServerTransport(socket, socket));
-    socket.resume();
-  } catch (error) {
-    logWarn(`openclaw tools bridge (${authority.server}): ${formatErrorMessage(error)}`);
-    socket.destroy();
-  }
 }
 
 async function createToolsBridgeMcpServer(authority: ToolsBridgeAuthority) {

@@ -403,6 +403,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "toolsBridgeShim": {
+    "acpSessionRelay": {
+      "owner": "src/mcp/tools-bridge-host.ts",
+      "start": "lazy",
+      "retire": "The ACP agent spawns one relay per session MCP server and closes its stdio when the session ends. The relay exits when its stdio or Gateway bridge connection closes; ACPX runtime shutdown closes the bridge and its connections.",
+      "memory": { "scope": "process-rss", "expectedMiB": 64 }
+    }
+  },
   "workerNativeLifecycle": {
     "defaultSource": {
       "owner": "src/infra/worker-native-lifecycle.ts",
