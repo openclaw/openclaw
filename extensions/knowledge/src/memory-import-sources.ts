@@ -107,8 +107,9 @@ sha256sum < "$1"
 [ "$2" = hash ] || LC_ALL=C awk '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
   { window = tail $0 "\\n"
+    consumed += length($0) + 1
     if (index(window, quote)) {
-      lines = (FNR == 1 ? "\\n" : "") window
+      lines = (length(window) == consumed ? "\\n" : "") window
       found = 1
       if (index(lines, "\\n" quote "\\n") || index(lines, "\\n" quote "\\r\\n")) {
         print "line"; exit

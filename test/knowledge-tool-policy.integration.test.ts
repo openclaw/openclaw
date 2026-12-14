@@ -281,6 +281,11 @@ it.each([
     occurred_at: "2025-04-01",
   },
   {
+    text: "Confirm the annual report is due on 2026-12-16.",
+    kind: "commitment",
+    due_at: "2026-12-16",
+  },
+  {
     text: "Submit the report next Friday and attach the invoice due on 2026-12-16.",
     kind: "commitment",
     due_at: "2026-12-16",
@@ -446,7 +451,9 @@ it.each([false, true])(
     const guest = path.join(workspace, "admitted");
     const note = "memory/2026-12-11.md";
     const fact = "The gallery opened on 2025-04-01.";
-    const source = `Summary: ${fact}\r\n${fact}\r\n`;
+    const first = "The museum opened on 2025-04-02.";
+    const excerpt = `${first}\nThe café reopened.`;
+    const source = `${excerpt}\nSummary: ${fact}\r\n${fact}\r\n`;
     const file = { path: note, sha256: createHash("sha256").update(source).digest("hex") };
     await mkdir(path.join(guest, "memory"), { recursive: true });
     await writeFile(path.join(guest, note), source);
@@ -577,6 +584,13 @@ it.each([false, true])(
         : JSON.parse(expectDefined(value, "Memory import result"));
     };
     const inventory = await progressCall({ operation: "check" });
+    const partial = await progressCall({
+      operation: "save",
+      file,
+      result: { excerpt, items: [{ kind: "event", text: first, occurred_at: "2025-04-02" }] },
+    });
+    expect(partial.saved).toBe(1);
+    expect(partial.unresolvedDate).toBeUndefined();
     const complete = await progressCall({
       operation: "complete",
       file,

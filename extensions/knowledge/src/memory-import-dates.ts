@@ -53,9 +53,9 @@ function dateRole(
     const subject = prefix.slice(0, label.index);
     const direct =
       !subject ||
-      /^[\p{L}\p{N}_-]+ $/iu.test(subject) ||
-      (/^[\p{L}\p{N}_ -]+ (?:is|are) $/iu.test(subject) &&
-        !/\b(?:and|but|that|which|who|whose|while|then|whereas)\b/iu.test(subject));
+      /^[\p{L}\p{N}_-]+ (?:is |are )?$/iu.test(subject) ||
+      (/^(?:the|our|your|my|this|these) [\p{L}\p{N}_ -]+ (?:is|are) $/iu.test(subject) &&
+        !/\b(?:and|but|that|which|who|whose|while|then|whereas|to)\b/iu.test(subject));
     return !suffix && direct ? "due_at" : undefined;
   }
   if (
