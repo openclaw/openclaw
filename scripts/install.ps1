@@ -2707,7 +2707,17 @@ function Switch-OpenClawToGit {
                 $candidates = if ($prefix) { $prefix } else {
                     Write-Host "[!] Could not check npm. Continuing the Git repair without removing npm." -ForegroundColor Yellow
                     Get-NpmGlobalBinCandidates -NpmPrefix $env:npm_config_prefix
-                    "$(Get-SavedWindowsPath);$env:Path" -split ";"
+                    foreach ($directory in ("$(Get-SavedWindowsPath);$env:Path" -split ";" | Select-Object -Unique)) {
+                        if (!$directory -or ![IO.Path]::IsPathRooted($directory)) { continue }
+                        $launcher = Join-Path $directory "node_modules/openclaw/openclaw.mjs"
+                        if (!(Test-Path -LiteralPath (Split-Path -Parent $launcher) -PathType Container -ErrorAction SilentlyContinue)) { continue }
+                        foreach ($backup in Get-ChildItem -LiteralPath $directory -Filter ".openclaw-shim-backup-*.cmd" -File -Force -ErrorAction SilentlyContinue) {
+                            if (Test-NpmOpenClawCmdShim -Path $backup.FullName -ExpectedLauncher $launcher) {
+                                $directory
+                                break
+                            }
+                        }
+                    }
                 }
                 foreach ($candidate in $candidates) {
                     if (!$candidate -or ![IO.Path]::IsPathRooted($candidate)) { continue }

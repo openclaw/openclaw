@@ -690,6 +690,17 @@ try {
             $script:DoctorRan = $false
             $repair = Main 6>&1 | Out-String
             if ($script:InstallExitCode -or !$script:DoctorRan -or $repair -match 'Previous npm install retired|Could not check npm') { throw 'Git-only repair skipped npm recheck or Doctor' }
+            $project = Join-Path $root 'tooling'
+            $localPackage = Join-Path $project 'node_modules/openclaw'
+            New-Item -ItemType Directory -Path $localPackage -Force | Out-Null
+            $manifest = Join-Path $localPackage 'package.json'
+            [IO.File]::WriteAllText($manifest, '{"name":"openclaw"}')
+            $script:SavedPath = $env:Path = "$gitBin;$project"
+            $script:PrefixFails = $true
+            $script:DoctorRan = $false
+            $repair = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -or !$script:DoctorRan -or !(Test-Path $manifest) -or $repair -match 'Previous npm install retired') { throw 'Local project blocked Git repair' }
+            $script:PrefixFails = $false
         }
         if ($layout -in @('shared', 'shared-alias')) {
             foreach ($file in Get-ChildItem -LiteralPath $gitBin -Force -File -Filter '.openclaw-shim-backup-*') {
