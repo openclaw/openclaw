@@ -408,7 +408,8 @@ it.skipIf(process.platform === "win32").each(["unbound", "active", "unavailable"
       const notice = JSON.stringify(details);
       expect.soft(notice).toContain("Commands left behind");
       expect.soft(notice).toContain("still running");
-      expect.soft(notice).not.toMatch(/, stop(?:ping|ped))/);
+      expect.soft(notice).not.toContain(", stopping)");
+      expect.soft(notice).not.toContain(", stopped)");
       if (binding === "unavailable") {
         completionBinding.reject(new Error("Binding lookup unavailable"));
       } else {
