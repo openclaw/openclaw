@@ -6,19 +6,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
 export { parseEnvValue as parseEnvAssignmentValue } from "./shared.js";
 
-/** Lists global dotenv files that can supply secrets for the selected config and state roots. */
-export function listSecretsDotEnvPaths(params: { configPath: string; stateDir: string }): string[] {
-  const candidates = [
-    path.join(params.stateDir, ".env"),
-    path.join(path.dirname(params.configPath), ".env"),
-  ];
-  return [...new Map(candidates.map((candidate) => [path.resolve(candidate), candidate])).values()];
-}
-
-/**
- * Lists deduplicated models.json paths that may contain materialized provider credentials.
- * Includes active env override, implicit main agent, discovered state dirs, and configured agents.
- */
 export function listAgentModelsJsonPaths(
   config: OpenClawConfig,
   stateDir: string,
