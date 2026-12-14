@@ -5,6 +5,7 @@ import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-ch
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -135,6 +136,7 @@ export function createRequestBoundaryCompaction(params: {
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
+  let compactionError: Error | undefined;
   const engineBoundary =
     params.engineRequest &&
     createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
@@ -272,6 +274,9 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        onError: (error) => {
+          compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
+        },
         ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
@@ -415,6 +420,9 @@ export function createRequestBoundaryCompaction(params: {
     }
     const continueWithoutCompaction = () => {
       if (overWindow) {
+        if (compactionError !== undefined) {
+          throw compactionError;
+        }
         throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
       }
       return undefined;

@@ -27,6 +27,7 @@ import {
   extractObservedOverflowTokenCount,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -107,14 +108,18 @@ type Reply =
   | "tool-unless-none"
   | "hang"
   | "slow-summary"
-  | "slow-done";
+  | "slow-done"
+  | "billing-error";
 let requests: Payload[];
 let replies: Reply[];
 let slowGapMs: number;
 let slowDeltas: number;
 
 const anthropicEvents = (
-  reply: Exclude<Reply, "tool-unless-none" | "hang" | "slow-summary" | "slow-done">,
+  reply: Exclude<
+    Reply,
+    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error"
+  >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
   const text =
@@ -214,6 +219,14 @@ beforeEach(() => {
     ) as Payload;
     requests.push(payload);
     const next = replies.shift() ?? "done";
+    if (next === "billing-error") {
+      return new Response(
+        JSON.stringify({
+          error: { type: "insufficient_balance_error", message: "Insufficient Balance" },
+        }),
+        { status: 402, headers: { "content-type": "application/json" } },
+      );
+    }
     if (next === "hang") {
       return await new Promise<Response>(() => {});
     }
@@ -310,7 +323,7 @@ async function fixture(
       createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
     );
   }
-  const { session } = await createTestSession({
+  const { session, modelRegistry } = await createTestSession({
     model: activeModel,
     extension: options.extension,
     sessionManager,
@@ -431,13 +444,76 @@ async function fixture(
       {},
     );
   };
-  return { session, sessionManager, events, onModelRequest, onCompacted, submit, prepareRequest };
+  return {
+    session,
+    modelRegistry,
+    sessionManager,
+    events,
+    onModelRequest,
+    onCompacted,
+    submit,
+    prepareRequest,
+  };
 }
 
 const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
+  it("preserves a billing failure during oversized-history compaction and can resume the session", async () => {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+    await f.sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Latest request",
+      timestamp: 3,
+    });
+    await f.sessionManager.appendMessageAsync(createAssistant(model, "Latest answer"));
+    const before = structuredClone(f.sessionManager.getBranch());
+    const sessionId = f.session.sessionId;
+    replies = ["billing-error", "billing-error"];
+
+    const failure = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(requests).toHaveLength(2);
+    expect(requests.every(isSummaryRequest)).toBe(true);
+    expect(classifyFailoverReason((failure as Error).message), (failure as Error).message).toBe(
+      "billing",
+    );
+    expect((failure as Error).message).toContain("Insufficient Balance");
+    expect((failure as Error).message).not.toMatch(/context overflow|\/reset|\/new/i);
+    expect(f.sessionManager.getBranch()).toEqual(before);
+    expect(f.session.sessionId).toBe(sessionId);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+
+    f.session.dispose();
+    const resumed = await fixture({
+      history: f.sessionManager,
+      model: { ...model, contextWindow: 8_000 },
+    });
+    replies = ["summary", "done"];
+    await resumed.submit("continue after restoring provider balance");
+
+    expect(completedCompactions(resumed.events)).toHaveLength(1);
+    expect(resumed.onCompacted).toHaveBeenCalledOnce();
+    await resumed.submit("continue after restoring provider balance");
+    expect(resumed.session.getLastAssistantText()).toBe("done");
+    expect(resumed.session.sessionId).toBe(sessionId);
+  });
+
+  it("preserves credential resolution errors before an oversized summary request", async () => {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+    const failure = new Error("Authentication failed: credentials expired");
+    vi.spyOn(f.modelRegistry, "getApiKeyAndHeaders").mockRejectedValue(failure);
+    const before = structuredClone(f.sessionManager.getBranch());
+
+    await expect(f.prepareRequest()).rejects.toBe(failure);
+
+    expect(requests).toHaveLength(0);
+    expect(f.sessionManager.getBranch()).toEqual(before);
+    expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
   it("continues a fitting request with nothing to compact and fails clearly over the window", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
     const boundary = createRequestBoundaryCompaction({
