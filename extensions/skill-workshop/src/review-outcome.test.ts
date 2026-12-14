@@ -3,7 +3,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { WorkshopChange } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkshopMutationContext } from "./library.js";
-import { postWorkshopChangeNotice } from "./review-outcome.js";
+import { postWorkshopChangeNotice, postWorkshopProposalNotice } from "./review-outcome.js";
 import {
   undoWorkshopReview,
   WorkshopReviewNotFoundError as NotFound,
@@ -77,6 +77,30 @@ beforeEach(() => {
     },
     logging: { getChildLogger: () => mocks.log },
   } as unknown as PluginRuntime); // SAFETY: notice and undo read only these runtime members.
+});
+
+it("keeps a read-only proposal in the reviewed conversation without applying or delivering it", async () => {
+  const generation = {
+    agentId: "main",
+    storePath: "/tmp/sessions.json",
+    sessionKey: "agent:main:telegram:direct:42",
+    sessionId: "reviewed-session",
+    lifecycleRevision: "reviewed-revision",
+  };
+  for (const text of [undefined, "  ", "NO_REPLY"]) {
+    await postWorkshopProposalNotice({ generation, runId: "review", text });
+  }
+  expect(mocks.postSessionNotice).not.toHaveBeenCalled();
+  await postWorkshopProposalNotice({ generation, runId: "review", text: "Check the balance." });
+  expect(mocks.postSessionNotice).toHaveBeenCalledExactlyOnceWith({
+    generation,
+    notice: {
+      type: "skill-proposal",
+      text: "Suggested skill improvement. Nothing was applied.\n\nCheck the balance.",
+      data: { runId: "review" },
+    },
+    idempotencyKey: "skill-workshop-proposal:review",
+  });
 });
 
 describe("postWorkshopChangeNotice", () => {

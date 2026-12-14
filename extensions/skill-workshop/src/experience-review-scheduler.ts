@@ -43,6 +43,7 @@ type ExperienceReviewSource = {
 };
 
 type ExperienceReviewAgentContext = {
+  readOnly?: boolean;
   runId?: string;
   sessionKey?: string;
   workspaceDir?: string;
@@ -63,6 +64,7 @@ export type SkillExperienceReviewParams = {
 };
 
 export type ExperienceReviewCandidate = {
+  readOnly?: boolean;
   ctx: Pick<ExperienceReviewAgentContext, "runId">;
   config: OpenClawConfig;
   /** The fork owner reads the anchored turn's requester, model and workspace at admission. */
@@ -360,6 +362,7 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
         }
       }
       const candidate: ExperienceReviewCandidate = {
+        readOnly: params.ctx.readOnly !== false,
         ctx: { runId: params.ctx.runId },
         config: params.config,
         source: { ...source },

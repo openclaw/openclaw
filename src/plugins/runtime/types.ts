@@ -63,12 +63,14 @@ export type SubagentForkedTurnSource = {
  */
 type SubagentForkedTurnOutcome = {
   runId: string;
+  readOnly?: boolean;
   /** Absent when the fork stopped before it admitted the source session. */
   source?: SubagentForkedTurnSource;
 } & ({ ok: true; text?: string } | { ok: false; error: unknown; cancelled: boolean });
 
 export type SubagentForkedTurnParams<T> = {
   sessionKey: string;
+  readOnly?: boolean;
   /**
    * The completed transcript entry the fork reads through; the session's latest message when
    * omitted. Refused when `sessionId` is no longer the session's current id or the entry is no
