@@ -780,47 +780,50 @@ export async function runAcpHarnessAttempt(params: {
       }
       handoffCount = handoff.length;
     }
-    const replaySource = seeded
-      ? seeded.slice(0, seeded.length - handoffCount)
-      : buildReplayMessages(entries, previousIndex, admission?.entryId);
-    const transcriptKeys = handoffCount ? messages.map((message) => JSON.stringify(message)) : [];
-    const admittedAt = messages.findIndex(isAdmittedUser);
-    const historyEnd = admittedAt < 0 ? messages.length : admittedAt;
-    const keptPositions = new Set<number>();
+    const admissionIndex = admission?.entryId
+      ? entries.findIndex((entry) => entry.id === admission.entryId)
+      : entries.findIndex((entry) => entry.type === "message" && isAdmittedUser(entry.message));
+    const seededHistory = seeded?.slice(0, seeded.length - handoffCount);
+    const seededAdmitted = seededHistory?.findIndex(isAdmittedUser) ?? -1;
+    const replaySource = seededHistory
+      ? seededAdmitted < 0
+        ? seededHistory
+        : seededHistory.slice(0, seededAdmitted)
+      : admissionIndex < 0
+        ? buildReplayMessages(entries, previousIndex, admission?.entryId)
+        : buildReplayMessages(entries.slice(0, admissionIndex), previousIndex);
+    const persistedWork =
+      admissionIndex < 0
+        ? []
+        : buildReplayMessages(entries, Math.max(previousIndex, admissionIndex)).filter(
+            (message) => !isAdmittedUser(message),
+          );
+    const transcriptKeys = handoff.length ? messages.map((message) => JSON.stringify(message)) : [];
     let cursor = 0;
-    const handoffActive = handoff.slice(handoff.length - handoffCount).filter((message) => {
+    const handoffWork = handoff.filter((message) => {
       const key = JSON.stringify(message);
       const position = transcriptKeys[cursor] === key ? cursor : transcriptKeys[0] === key ? 0 : -1;
       if (position >= 0) {
         cursor = position + 1;
       }
-      if (isAdmittedUser(message)) {
-        return false;
-      }
-      if (position < 0) {
-        return true;
-      }
-      if (position < historyEnd || keptPositions.has(position)) {
-        return false;
-      }
-      keptPositions.add(position);
-      return true;
+      return position < 0 && !isAdmittedUser(message);
     });
-    const admittedEntry = entries.find((entry) => entry.id === admission?.entryId);
+    const admittedEntry = admissionIndex < 0 ? undefined : entries[admissionIndex];
     const originalTask = input.pluginRuntimeRefreshUserPrompt ?? input.continuation?.prompt;
     const admittedTask: AgentMessage | undefined = !input.skipPreparedUserTurnMessage
       ? undefined
-      : ([...handoff, ...replaySource].find(isAdmittedUser) ??
+      : ([...handoff, ...(seededHistory ?? [])].find(isAdmittedUser) ??
         (admittedEntry?.type === "message" ? admittedEntry.message : undefined) ??
         recorder?.message ??
         (originalTask
           ? { role: "user", content: originalTask, timestamp: Date.now() }
           : undefined));
-    const active = [...(admittedTask ? [admittedTask] : []), ...handoffActive];
+    const activeWork = [...persistedWork, ...handoffWork];
+    const active = [...(admittedTask ? [admittedTask] : []), ...activeWork];
     const activeText = active.length ? `${ACTIVE_HEADER}${JSON.stringify(active)}` : undefined;
     const fixedText = [instructions, activeText, currentTurn].filter(Boolean).join(PART_SEPARATOR);
     if (
-      active.length &&
+      activeWork.length &&
       (Buffer.byteLength(fixedText) > promptByteRoom ||
         estimateTextTokens(fixedText) > promptTokenRoom)
     ) {

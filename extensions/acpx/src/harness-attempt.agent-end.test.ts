@@ -2469,9 +2469,21 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     hostHistory: AgentMessage[],
     snapshot: AgentMessage[],
     internal = false,
+    seeded = true,
   ) => {
+    const branch = transcript.map((message, index) => ({
+      type: "message",
+      id: Reflect.get(message, "idempotencyKey") === "admitted-key" ? "user-entry-1" : `t-${index}`,
+      ...(index ? { parentId: `t-${index - 1}` } : {}),
+      message,
+    }));
+    branch.forEach((entry, index) => {
+      if (index && branch[index - 1]?.id === "user-entry-1") {
+        entry.parentId = "user-entry-1";
+      }
+    });
     sessionMock.openModelContext.mockResolvedValue({
-      getBranch: () => [],
+      getBranch: () => branch,
       buildSessionContext: () => ({ messages: transcript }),
     });
     const input = makeInput({
@@ -2483,10 +2495,12 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
         getAdmissionReceipt: () => ({ entryId: "user-entry-1", idempotencyKey: "admitted-key" }),
       },
     });
-    input.hostCapabilities = {
-      ...input.hostCapabilities,
-      prepareBoundedSeed: async () => [...hostHistory, ...snapshot],
-    };
+    if (seeded) {
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        prepareBoundedSeed: async () => [...hostHistory, ...snapshot],
+      };
+    }
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     return input;
   };
@@ -2517,6 +2531,69 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text.split("OLD-HISTORY")).toHaveLength(2);
     expect(text.split("ADMITTED-ASK")).toHaveLength(2);
     expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+  });
+
+  it.each([true, false])(
+    "sends the admitted task once before persisted and unsaved retry work (seeded=%s)",
+    async (seeded) => {
+      const old: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
+      const admitted = {
+        role: "user",
+        content: "ADMITTED-ASK",
+        timestamp: 2,
+        idempotencyKey: "admitted-key",
+      } as unknown as AgentMessage;
+      const post = toolResult("call-post", `POST-WORK ${"p".repeat(3_000)}`);
+      const unsaved = toolResult("call-unsaved", "UNSAVED-WORK");
+      const transcript = [old, admitted, post];
+      const snapshot = [...transcript, ...transcript, unsaved].map((message) =>
+        structuredClone(message),
+      );
+      await runAttempt(retryWith(transcript, [old], snapshot, true, seeded));
+      const text = sent();
+      expect(text).toContain(`POST-WORK ${"p".repeat(3_000)}`);
+      expect(text.split("POST-WORK")).toHaveLength(2);
+      expect(text.split("UNSAVED-WORK")).toHaveLength(2);
+      expect(text.split("ADMITTED-ASK")).toHaveLength(2);
+      expect(text.indexOf("OLD-HISTORY")).toBeLessThan(text.indexOf("ADMITTED-ASK"));
+      expect(text.indexOf("ADMITTED-ASK")).toBeLessThan(text.indexOf("POST-WORK"));
+      expect(text.endsWith("Current turn:\nCONTINUE-PROMPT")).toBe(true);
+    },
+  );
+
+  it("resends an oversized admitted task alone but rejects unfit extra retry work", async () => {
+    const bigTask = {
+      role: "user",
+      content: `BIG-TASK ${"t".repeat(170 * 1024)}`,
+      timestamp: 2,
+      idempotencyKey: "admitted-key",
+    } as unknown as AgentMessage;
+    await runAttempt(
+      retryWith([bigTask], [], [], true),
+      makeRuntime(),
+      ["fixture"],
+      "fixture",
+      160 * 1024,
+    );
+    expect(sent()).toContain(`BIG-TASK ${"t".repeat(170 * 1024)}`);
+    streamMock.consume.mockClear();
+    const small = {
+      role: "user",
+      content: "SMALL-TASK",
+      timestamp: 2,
+      idempotencyKey: "admitted-key",
+    } as unknown as AgentMessage;
+    const result = await runAttempt(
+      retryWith([small], [], [toolResult("call-big", `EXTRA ${"x".repeat(170 * 1024)}`)], true),
+      makeRuntime(),
+      ["fixture"],
+      "fixture",
+      160 * 1024,
+    );
+    expect((result.terminal as { error: Error }).error.message).toContain(
+      "Active ACP turn context exceeds the prompt limit",
+    );
+    expect(streamMock.consume).not.toHaveBeenCalled();
   });
 
   it("keeps history the host cut out of a retry and retains distinct later work", async () => {
