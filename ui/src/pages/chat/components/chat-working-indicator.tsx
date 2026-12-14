@@ -181,11 +181,28 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   );
 }
 
-export function ChatTranscriptStatus(props: { label: string }) {
+export function ChatTranscriptStatus(props: { reason: "background-command" | "message" }) {
+  const command = () => props.reason === "background-command";
+  function Status() {
+    return (
+      <div class="chat-working-indicator" role="status" aria-live="off">
+        <span class="chat-working-indicator__status">
+          <Show when={command()} fallback={t("chat.waitingForMessage")}>
+            <Icon name="terminal" class="chat-working-indicator__icon" />
+            {t("sessionsView.waitingForBackgroundProcess")}
+          </Show>
+        </span>
+      </div>
+    );
+  }
   return (
-    <div class="chat-working-indicator" role="status" aria-live="off">
-      <span class="chat-working-indicator__status">{props.label}</span>
-    </div>
+    <Show when={command()} fallback={<Status />}>
+      <div class="chat-group assistant chat-group--working">
+        <div class="chat-group-messages">
+          <Status />
+        </div>
+      </div>
+    </Show>
   );
 }
 

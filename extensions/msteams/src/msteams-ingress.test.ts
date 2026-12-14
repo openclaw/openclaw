@@ -10,16 +10,6 @@ import * as channelOutbound from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getRuntimeApiMockState } from "./monitor-handler/message-handler-mock-support.test-support.js";
-import {
-  createMSTeamsMessageHandler,
-  trackMSTeamsPendingHistory,
-} from "./monitor-handler/message-handler.js";
-import {
-  buildChannelActivity,
-  createMessageHandlerDeps,
-  createTurnContext,
-} from "./monitor-handler/message-handler.test-support.js";
 import { createMSTeamsIngress } from "./msteams-ingress.js";
 import { createMSTeamsReplayContext } from "./replay-context.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
@@ -160,41 +150,6 @@ describe("Microsoft Teams durable ingress", () => {
     await ingress.accept(retryActivity, retryContext);
     await vi.waitFor(() => expect(contexts).toHaveLength(1));
     expect(contexts[0]).toBe(retryContext);
-  });
-
-  it("keeps a history edit across a claim retry without reusing the transport", async () => {
-    const { deps } = createMessageHandlerDeps({
-      channels: { msteams: { groupPolicy: "open", requireMention: true } },
-    });
-    const handler = createMSTeamsMessageHandler(deps);
-    const post = buildChannelActivity({ text: "Thursday", entities: [], channelData: {} });
-    const deliveries: Array<string | undefined> = [];
-    const ingress = createMSTeamsIngress({
-      accountId: "app-id",
-      queue,
-      runtime: deps.runtime,
-      trackHistory: (incoming) => trackMSTeamsPendingHistory(deps, incoming),
-      dispatch: async (delivered, lifecycle, liveContext) => {
-        deliveries.push(delivered.text);
-        if (liveContext) {
-          await handler(createTurnContext({ ...post, type: "messageUpdate", text: "Friday" }));
-          throw new Error("temporary dispatch outage");
-        }
-        return handler(createTurnContext(delivered), lifecycle);
-      },
-    });
-    ingresses.push(ingress);
-    ingress.start();
-    await ingress.accept(post, createTurnContext(post));
-    await waitForVerdict(post.id, "completed");
-    expect(deliveries).toEqual(["Thursday", "Thursday"]);
-    const question = buildChannelActivity({ id: "ask", text: "when?", channelData: {} });
-    await handler(createTurnContext(question));
-    const dispatch = getRuntimeApiMockState().dispatchReplyWithBufferedBlockDispatcher;
-    expect(dispatch.mock.calls.at(-1)?.[0].ctx).toMatchObject({
-      InboundHistory: [{ body: "Friday" }],
-      CommandBody: "when?",
-    });
   });
 
   it.each([

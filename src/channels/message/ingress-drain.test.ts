@@ -84,13 +84,9 @@ describe("channel ingress drain", () => {
       };
       const dispatched: string[] = [];
       const onDeadLetter = vi.fn();
-      const pending = new Set(["poison", "follower"]);
       const drain = createChannelIngressDrain<Payload>({
         queue,
         onDeadLetter,
-        onClaimCommitted: (id) => {
-          pending.delete(id);
-        },
         retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
         dispatchClaimedEvent: async (event, lifecycle) => {
           dispatched.push(event.id);
@@ -105,7 +101,6 @@ describe("channel ingress drain", () => {
       const idle = drain.waitForIdle();
       await vi.advanceTimersByTimeAsync(0);
       expect(failAttempts).toBe(1);
-      expect(pending.has("poison")).toBe(true);
       expect(onDeadLetter).not.toHaveBeenCalled();
       expect(drain.activeLaneKeys()).toEqual(new Set(["shared"]));
       expect(await drain.drainOnce()).toEqual({ started: 0 });
@@ -115,11 +110,9 @@ describe("channel ingress drain", () => {
       await idle;
       expect(failAttempts).toBe(3);
       expect(onDeadLetter).toHaveBeenCalledOnce();
-      expect(pending).toEqual(new Set(["follower"]));
       expect(await drain.drainOnce()).toEqual({ started: 1 });
       await drain.waitForIdle();
       expect(dispatched).toEqual(["poison", "follower"]);
-      expect(pending.size).toBe(0);
       drain.dispose();
     });
   });

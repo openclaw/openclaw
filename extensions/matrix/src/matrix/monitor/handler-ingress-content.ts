@@ -2,10 +2,7 @@ import { logInboundDrop, resolveInboundMentionDecision } from "openclaw/plugin-s
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
-import {
-  buildInboundHistoryFromEntries,
-  createChannelHistoryWindow,
-} from "openclaw/plugin-sdk/reply-history";
+import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import {
   formatMatrixMessageText,
@@ -32,7 +29,7 @@ import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
 import { isMatrixAudioContent, matrixPreflightAudio } from "./preflight-audio.js";
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
-import { EventType, type MatrixRawEvent } from "./types.js";
+import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
   handler: MatrixHandlerRuntimeConfig;
@@ -96,7 +93,6 @@ export async function resolveMatrixIngressContent(config: {
     accessState,
   } = access;
   const { resolveMessageIngress } = accessState;
-  const { replacedEventId } = paramsLocal;
   let content = accessContent;
   let pollSnapshotPromise: Promise<MatrixPollSnapshot | null> | null = null;
   const getPollSnapshot = async (): Promise<MatrixPollSnapshot | null> => {
@@ -185,7 +181,6 @@ export async function resolveMatrixIngressContent(config: {
   const hasExplicitSessionBinding = _configuredBinding !== null || _runtimeBindingId !== null;
   const preflightAudioMediaUrl = mediaUrl?.startsWith("mxc://") ? mediaUrl : undefined;
   const shouldRunMatrixAudioPreflight =
-    !replacedEventId &&
     isMatrixAudioContent({
       msgtype: typeof content.msgtype === "string" ? content.msgtype : undefined,
       mimetype: mediaContent.contentType,
@@ -290,16 +285,6 @@ export async function resolveMatrixIngressContent(config: {
     discardReservedHistorySlot();
     return undefined;
   }
-  if (replacedEventId) {
-    if (pendingHistoryText) {
-      createChannelHistoryWindow({ owner: roomHistoryTracker, historyKey: roomId }).edit(
-        replacedEventId,
-        senderId,
-        pendingHistoryText,
-      );
-    }
-    return undefined;
-  }
   const configuredRequireMention = isRoom
     ? roomConfig?.autoReply === true
       ? false
@@ -336,21 +321,17 @@ export async function resolveMatrixIngressContent(config: {
   });
   const { effectiveWasMentioned, shouldBypassMention } = mentionDecision;
   const canDetectMention = agentMentionRegexes.length > 0 || hasExplicitMention;
-  const historyEntry = (sender: string, body: string): HistoryEntry => {
-    const entry = { sender, body, timestamp: eventTs, messageId };
-    return eventType === EventType.RoomMessage && event.state_key === undefined
-      ? createChannelHistoryWindow({ owner: roomHistoryTracker, historyKey: roomId }).track(
-          entry,
-          senderId,
-        )
-      : entry;
-  };
   if (mentionDecision.shouldSkip) {
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
       : pendingHistoryText || pendingHistoryPollText;
     if (historyLimit > 0 && pendingHistoryBody) {
-      const pendingEntry = historyEntry(senderId, pendingHistoryBody);
+      const pendingEntry: HistoryEntry = {
+        sender: senderId,
+        body: pendingHistoryBody,
+        timestamp: eventTs ?? undefined,
+        messageId,
+      };
       if (reservedHistorySlot) {
         roomHistoryTracker.finalizePending(
           roomId,
@@ -466,7 +447,12 @@ export async function resolveMatrixIngressContent(config: {
           _route.agentId,
           roomId,
           historyLimit,
-          historyEntry(senderName, bodyText),
+          {
+            sender: senderName,
+            body: bodyText,
+            timestamp: eventTs ?? undefined,
+            messageId,
+          },
           historyThreadId,
           reservedHistorySlot,
         )

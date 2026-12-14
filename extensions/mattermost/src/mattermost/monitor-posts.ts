@@ -21,7 +21,7 @@ import {
   normalizeTrimmedStringList,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { MattermostPostSchema, type MattermostPost } from "./client.js";
+import { MattermostPostSchema } from "./client.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
 import {
   formatMattermostDirectMessageDropLog,
@@ -43,7 +43,7 @@ import {
 import { createMattermostThreadBackfill } from "./monitor-thread-backfill.js";
 import { dispatchMattermostInboundTurn } from "./monitor-turn.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
-import { parseMattermostPost, type MattermostEventPayload } from "./monitor-websocket.js";
+import type { MattermostEventPayload } from "./monitor-websocket.js";
 import {
   DEFAULT_GROUP_HISTORY_LIMIT,
   createChannelHistoryWindow,
@@ -52,44 +52,6 @@ import {
 } from "./runtime-api.js";
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
-
-function postFileIds(post: MattermostPost) {
-  return uniqueStrings(normalizeTrimmedStringList(post.file_ids ?? []));
-}
-
-function pendingPostBody(post: MattermostPost) {
-  return formatMattermostPendingMediaText({
-    body: normalizeOptionalString(post.message) ?? "",
-    media: postFileIds(post).map(() => ({})),
-  });
-}
-
-export function editMattermostPostHistory(
-  monitor: MattermostMonitorContext,
-  payload: MattermostEventPayload,
-) {
-  const post = parseMattermostPost(payload.data?.post);
-  const senderId = post?.user_id?.trim();
-  const channelId = post?.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
-  if (
-    !post ||
-    !channelId ||
-    !senderId ||
-    senderId === monitor.botUserId ||
-    post.type?.startsWith("system_") ||
-    post.delete_at
-  ) {
-    return;
-  }
-  const body = pendingPostBody(post);
-  if (body) {
-    createChannelHistoryWindow({ owner: monitor, historyKey: channelId }).edit(
-      post.id,
-      senderId,
-      body,
-    );
-  }
-}
 
 export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
@@ -102,7 +64,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
   const channelHistories = new Map<string, HistoryEntry[]>();
-  const history = createChannelHistoryWindow({ historyMap: channelHistories });
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
@@ -114,7 +75,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
-    batch?: readonly { post: MattermostIngressPost; historyEdit?: { body: string } }[],
+    messageIds?: string[],
   ) => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
@@ -125,7 +86,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       monitor.logVerboseMessage("mattermost: drop post (missing message id)");
       return;
     }
-    const allMessageIds = batch?.map((part) => part.post.id) ?? [post.id];
+    const allMessageIds = messageIds?.length ? messageIds : [post.id];
     const senderId = post.user_id;
     if (senderId === botUserId) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
@@ -177,28 +138,24 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       sessionKey,
     });
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
+    const fileIds = uniqueStrings(normalizeTrimmedStringList(post.file_ids ?? []));
+    const nativeMedia = fileIds.map(() => ({}));
+    const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
     const recordPendingHistory = () => {
-      const body = pendingPostBody(post);
-      if (!historyKey || !body || historyLimit <= 0) {
-        return;
-      }
-      const entry = {
-        sender: senderName,
-        body,
-        timestamp: post.create_at ?? undefined,
-        messageId: post.id,
-      };
-      if (kind !== "direct") {
-        createChannelHistoryWindow({ owner: monitor, historyKey: channelId }).track(
-          entry,
-          senderId,
-          batch?.map(({ post: part, historyEdit }) => ({
-            messageId: part.id,
-            body: historyEdit?.body || pendingPostBody(part),
-          })),
-        );
-      }
-      history.record({ limit: historyLimit, historyKey, entry });
+      const trimmed = pendingBody.trim();
+      createChannelHistoryWindow({ historyMap: channelHistories }).record({
+        limit: historyLimit,
+        historyKey: historyKey ?? "",
+        entry:
+          historyKey && trimmed
+            ? {
+                sender: senderName,
+                body: trimmed,
+                timestamp: post.create_at ?? undefined,
+                messageId: post.id,
+              }
+            : null,
+      });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
       cfg,
@@ -434,8 +391,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       return;
     }
 
-    const fileIds = postFileIds(post);
-    const nativeMedia = fileIds.map(() => ({}));
     const mediaList = await resolveMattermostMedia(fileIds);
     const bodySource = oncharTriggered ? oncharResult.stripped : rawText;
     const baseText = formatMattermostInboundMediaText({

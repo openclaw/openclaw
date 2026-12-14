@@ -68,7 +68,6 @@ export type CreateChannelIngressDrainOptions<
   ) => Promise<ChannelIngressDrainDispatchResult | void> | ChannelIngressDrainDispatchResult | void;
   resolveNonRetryableFailure?: (err: unknown) => IngressNonRetryableFailure | null;
   onDeadLetter?: IngressDeadLetterNotice<TPayload, TMetadata>;
-  onClaimCommitted?: (id: string) => void;
   shouldSupersedePending?: (
     newEvent:
       | ChannelIngressQueueRecord<TPayload, TMetadata>
@@ -221,16 +220,7 @@ export function createChannelIngressDrainOwner<
     formatError,
     log,
     isStopped,
-    onTerminal: (id, committed) => {
-      retry.clear(id);
-      if (committed) {
-        try {
-          options.onClaimCommitted?.(id);
-        } catch {
-          log("ingress drain: claim cleanup failed after commit");
-        }
-      }
-    },
+    onTerminal: retry.clear,
   });
 
   const applyFailureDisposition = async (

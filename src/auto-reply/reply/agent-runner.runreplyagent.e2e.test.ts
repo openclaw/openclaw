@@ -31,7 +31,7 @@ import {
   buildHandledBeforeAgentReplyPayloads,
   runBeforeAgentReplyForTurn,
 } from "../../plugins/before-agent-reply.js";
-import type { ReplyBackendQueueMessageOptions } from "../../sessions/session-controller.contracts.js";
+import type { ReplyMessageInjectionOptions } from "../../sessions/session-controller.contracts.js";
 import {
   createReplyOperation,
   type ReplyOperation,
@@ -62,8 +62,7 @@ import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steer
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { buildInboundHistoryFromEntries, channelHistoryEdits } from "./history.js";
-import { buildInboundUserContext } from "./inbound-meta.js";
+import type { HistoryEntry } from "./history.types.js";
 import {
   enqueueFollowupRun,
   scheduleFollowupDrain,
@@ -453,6 +452,7 @@ function createMinimalRun(params?: {
           supportsTranscriptCommitWait: true,
           messageInjectionV2: {
             version: 2,
+            supportsDeferredContext: true,
             isAvailable: () => true,
             claimPendingUserInputAnswer: async (prompt, options, assertCurrent) => {
               assertCurrent();
@@ -1478,7 +1478,7 @@ describe("runReplyAgent active steering", () => {
     }
   });
 
-  it.each(["history", "chat_window"])("refreshes %s on steer fallback", async (kind) => {
+  it("queues a rejected steer with the group edit made while awaiting rejection", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onAdopted = vi.fn();
     state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
@@ -1501,44 +1501,32 @@ describe("runReplyAgent active steering", () => {
       sessionKey: "main",
       storePath,
     });
-    const edits = channelHistoryEdits({}, "room");
     const entry = { sender: "Ada", body: "Thursday" };
-    const context = buildInboundUserContext({
-      ChatType: "group",
-      ...(kind === "history"
-        ? {
-            InboundHistory: buildInboundHistoryFromEntries({
-              entries: [
-                edits.track({ ...entry, messageId: "2" }, "ada", [
-                  { messageId: "1", body: entry.body },
-                  { messageId: "2", body: "Dock 3" },
-                ]),
-              ],
-              limit: 1,
-            }),
-          }
-        : {
-            ChannelStructuredContext: [
-              {
-                label: "Conversation context",
-                type: "chat_window",
-                payload: {
-                  relation: "selected_for_current_message",
-                  messages: [edits.track({ ...entry, message_id: "1" }, "ada")],
-                },
-              },
-            ],
-          }),
+    let pending: () => readonly HistoryEntry[] = () => [];
+    followupRun.currentInboundContext = { text: entry.body };
+    bindQueuedGroupHistory(followupRun, {
+      owner: Symbol("group-history"),
+      key: "group",
+      includesSender: () => true,
+      ownBlock: entry.body,
+      own: [{ senderIds: ["ada"], line: entry.body, editable: { entry, format: (body) => body } }],
+      carried: [],
+      spare: 0,
+      retainQueuedRows: (rows) => {
+        pending = rows;
+        return (row) => row.body;
+      },
     });
-    followupRun.currentInboundContext = { text: context.text };
-    bindQueuedGroupHistory(followupRun, context.pendingGroupHistory);
     let submitted: string | undefined;
     state.backendQueueMessageMock.mockImplementationOnce(
-      (_session, _prompt, options: ReplyBackendQueueMessageOptions) => {
-        edits.edit("1", "ada", "Friday");
-        edits.edit("1", "other", "wrong sender");
+      (_session, _prompt, options: ReplyMessageInjectionOptions) => {
+        for (const row of pending()) {
+          row.body = "Friday";
+        }
         submitted = options.currentInboundContext?.consumeForSubmission?.().text;
-        edits.edit("1", "ada", "Saturday");
+        for (const row of pending()) {
+          row.body = "Saturday";
+        }
         return false;
       },
     );
@@ -1547,8 +1535,7 @@ describe("runReplyAgent active steering", () => {
       await expect(run()).resolves.toBeUndefined();
 
       expect(state.backendQueueMessageMock).toHaveBeenCalledOnce();
-      expect(submitted).toContain(kind === "history" ? "Ada: Friday Dock 3" : "Ada: Friday");
-      expect(submitted).not.toContain("Thursday");
+      expect(submitted).toBe("Friday");
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
       expect(parkedSteer.consume).not.toHaveBeenCalled();
@@ -1557,11 +1544,7 @@ describe("runReplyAgent active steering", () => {
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
-        currentInboundContext: {
-          text: expect.stringContaining(
-            kind === "history" ? "Ada: Saturday Dock 3" : "Ada: Saturday",
-          ),
-        },
+        currentInboundContext: { text: expect.stringMatching(/^Saturday(?:\n|$)/) },
       });
     } finally {
       active.complete();

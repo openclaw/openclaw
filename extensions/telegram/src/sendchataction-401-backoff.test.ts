@@ -117,9 +117,7 @@ describe("createTelegramSendChatActionHandler", () => {
         `sendChatAction transient error (1). Cooling down ${cooldown}ms before retry.`,
       ]);
       now += cooldown - 1;
-      await expect(send(chatId, sameChat ? undefined : 2)).rejects.toThrow(
-        "transient cooldown active",
-      );
+      await expect(send(chatId, sameChat ? undefined : 2)).resolves.toBeUndefined();
       expect(fn).toHaveBeenCalledTimes(1);
       now += 1;
       await send(chatId);
@@ -185,7 +183,7 @@ describe("createTelegramSendChatActionHandler", () => {
       .mockReturnValueOnce(older.promise)
       .mockRejectedValueOnce(make401Error())
       .mockResolvedValue(true);
-    const { send } = setup(fn);
+    const { send, logger } = setup(fn);
     const inFlight = send(-100, 1);
     await expect(send(-100, 2)).rejects.toThrow("401");
     mocks.sleepWithAbort.mockImplementationOnce(() => {
@@ -197,10 +195,19 @@ describe("createTelegramSendChatActionHandler", () => {
     const floodFailure = expect(inFlight).rejects.toThrow("Too Many Requests");
     older.reject(makeTelegramError("Too Many Requests", 429, { retry_after: 20 }));
     await floodFailure;
-    const rejection = expect(waiting).rejects.toThrow("transient cooldown active");
+    const skipped = expect(waiting).resolves.toBeUndefined();
     backoff.resolve();
-    await rejection;
+    await skipped;
     expect(fn).toHaveBeenCalledTimes(2);
+    now += 19_999;
+    await send(-100, 4);
+    expect(fn).toHaveBeenCalledTimes(2);
+    now += 1;
+    fn.mockRejectedValueOnce(make401Error());
+    await expect(send(-100, 4)).rejects.toThrow("401");
+    expect(logger).toHaveBeenLastCalledWith(
+      "sendChatAction 401 error (2/10). Retrying with exponential backoff.",
+    );
   });
 
   it("resets transient counters on non-transient errors", async () => {

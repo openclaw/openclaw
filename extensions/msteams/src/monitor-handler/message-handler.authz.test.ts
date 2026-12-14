@@ -614,16 +614,6 @@ describe("msteams message authorization and supplemental context", () => {
     );
   });
 
-  it("applies thread corrections with rolling history disabled", async () => {
-    graph.fetchThreadReplies.mockResolvedValue([threadMessage("alice-reply", "Thursday")]);
-    const { handler } = setup({ ...threadConfig(), historyLimit: 0 });
-    await handler(threadActivity());
-    const update = threadActivity();
-    Object.assign(update.activity, { type: "messageUpdate", id: "alice-reply", text: "Friday" });
-    await handler(update);
-    expectThreadContext([{ message_id: "alice-reply", sender: "Alice", body: "Friday" }]);
-  });
-
   it("allows thread context by opted-in display name when its sender ID is missing", async () => {
     graph.fetchChannelMessage.mockResolvedValue(
       threadMessage(parentId, "Allowlisted by display name", { displayName: "Alice" }),
@@ -782,26 +772,6 @@ describe("msteams message authorization and supplemental context", () => {
 
   describe("pending history", () => {
     const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-    it.each(["Friday", ""])(
-      "retains the original image label after a caption edit: %j",
-      async (caption) => {
-        const { handle } = setup({ groupPolicy: "open", requireMention: true, historyLimit: 10 });
-        await handle({
-          id: "photo",
-          text: "Thursday",
-          attachments: [{ contentType: "image/png" }],
-        });
-        await handle({ id: "photo", type: "messageUpdate", text: caption });
-        await handle({
-          text: "when?",
-          entities: [{ type: "mention", mentioned: { id: "bot-id" } }],
-        });
-        expect(context().InboundHistory).toMatchObject([
-          { body: caption ? "Friday\n<media:image>" : "<media:image>" },
-        ]);
-      },
-    );
-
     function historyHandler(conversationType = "channel") {
       const tempDir = tempDirs.make("msteams-history-");
       const { handle } = setup(

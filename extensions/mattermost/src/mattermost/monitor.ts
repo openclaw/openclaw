@@ -22,7 +22,7 @@ import {
 } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
-import { createMattermostPostHandler, editMattermostPostHistory } from "./monitor-posts.js";
+import { createMattermostPostHandler } from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
@@ -210,7 +210,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
 
   type DebounceEntry = {
     post: MattermostIngressPost;
-    historyEdit?: { body: string };
     payload: MattermostEventPayload;
     turnAdoptionLifecycle: MattermostIngressLifecycle;
   };
@@ -264,9 +263,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
           if (!last) {
             return;
           }
-          let post = last.post;
-          if (entries.length > 1) {
-            post = {
+          if (entries.length === 1) {
+            await handlePost(last.post, last.payload, admissionLifecycle);
+          } else {
+            const mergedPost: MattermostIngressPost = {
               ...last.post,
               message: entries
                 .map((entry) => normalizeOptionalString(entry.post.message) ?? "")
@@ -274,8 +274,13 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
                 .join("\n"),
               file_ids: [],
             };
+            await handlePost(
+              mergedPost,
+              last.payload,
+              admissionLifecycle,
+              entries.length > 1 ? entries.map((entry) => entry.post.id) : undefined,
+            );
           }
-          await handlePost(post, last.payload, admissionLifecycle, entries);
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
             await cancel();
           } else {
@@ -302,15 +307,14 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   });
   const ingress = createMattermostIngressMonitor({
     accountId: account.accountId,
-    historyOwner: monitor,
     runtime,
     abortSignal: opts.abortSignal,
-    dispatch: async (post, payload, turnAdoptionLifecycle, historyEdit) => {
+    dispatch: async (post, payload, turnAdoptionLifecycle) => {
       if (shutdown.signal.aborted || turnAdoptionLifecycle.abortSignal.aborted) {
         await fanInChannelIngressLifecycles([turnAdoptionLifecycle]).cancel();
         return { kind: "deferred" };
       }
-      const entry = { post, payload, turnAdoptionLifecycle, historyEdit };
+      const entry = { post, payload, turnAdoptionLifecycle };
       pendingPosts.add(entry);
       try {
         await debouncer.enqueue(entry);
@@ -331,7 +335,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     nextSeq: () => sequence++,
     getBotUpdateAt: async () => (await fetchMattermostMe(client)).update_at ?? 0,
     onPosted: ingress.receive,
-    onPostEdited: (payload) => editMattermostPostHistory(monitor, payload),
     onReaction: handleReactionEvent,
   });
 

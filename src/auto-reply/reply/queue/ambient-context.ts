@@ -113,20 +113,9 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
   }
 }
 
-export function hasEditableHistory(source: InternalFollowupRun): boolean {
-  return Boolean(source.readHistoryEdits || source.pendingGroupHistory?.active);
-}
-
 function readHistoryBlocks(source: InternalFollowupRun) {
   const history = source.pendingGroupHistory;
   const input = source.controllerInput;
-  if (source.readHistoryEdits) {
-    if (input?.retirementRequested || isFollowupRunAborted(source)) {
-      return undefined;
-    }
-    const changes = source.readHistoryEdits();
-    return changes.size ? changes : undefined;
-  }
   if (!history?.active) {
     return undefined;
   }
@@ -183,7 +172,7 @@ export function consumePendingGroupHistory(
   const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
     run.controllerInput?.source ?? run,
   ];
-  if (!current || !sources.some(hasEditableHistory)) {
+  if (!current || !sources.some((source) => source.pendingGroupHistory?.active)) {
     return current;
   }
   const edits = sources.map(readHistoryBlocks);

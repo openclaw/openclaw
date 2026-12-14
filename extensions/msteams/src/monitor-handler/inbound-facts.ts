@@ -75,7 +75,6 @@ export async function prepareMSTeamsDebounceEntry(params: {
   const conversationId = normalizeMSTeamsConversationId(activity.conversation?.id ?? "");
   const replyToId = activity.replyToId;
   const implicitMentionKinds: Array<"reply_to_bot"> =
-    activity.type !== "messageUpdate" &&
     conversationId &&
     replyToId &&
     (await wasMSTeamsMessageSentWithPersistence({
@@ -130,43 +129,36 @@ export function buildMSTeamsConversationReference(
   };
 }
 
-export function resolveMSTeamsConversationScope(activity: MSTeamsTurnContext["activity"]) {
+export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
+  const activity = entry.context.activity;
   const conversation = activity.conversation;
   const rawConversationId = conversation?.id ?? "";
   const conversationId = normalizeMSTeamsConversationId(rawConversationId);
   const conversationMessageId = extractMSTeamsConversationMessageId(rawConversationId);
   const conversationType = conversation?.conversationType ?? "personal";
   const isChannel = conversationType === "channel";
+  const teamId = activity.channelData?.team?.id;
   const threadId = isChannel ? (conversationMessageId ?? activity.replyToId) : undefined;
-  const tenantId = activity.channelData?.tenant?.id ?? conversation?.tenantId;
-  return {
-    conversationId,
-    conversationMessageId,
-    conversationType,
-    isChannel,
-    threadId,
-    historyKey: conversationId && JSON.stringify([tenantId, conversationId, threadId]),
-  };
-}
-
-export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
-  const activity = entry.context.activity;
-  const scope = resolveMSTeamsConversationScope(activity);
   const advertisedMedia = resolveMSTeamsAdvertisedMedia(entry.attachments);
-  const conversationRef = buildMSTeamsConversationReference(activity, scope.threadId);
+  const conversationRef = buildMSTeamsConversationReference(activity, threadId);
 
   return {
     ...entry,
     activity,
     from: activity.from,
-    conversation: activity.conversation,
+    conversation,
     rawBody: entry.text,
     advertisedMedia,
     quoteInfo: extractMSTeamsQuoteInfo(entry.attachments),
     htmlSummary: summarizeMSTeamsHtmlAttachments(entry.attachments),
-    ...scope,
-    teamId: activity.channelData?.team?.id,
-    graphChannelId: activity.channelData?.channel?.id?.trim() || scope.conversationId,
+    conversationId,
+    conversationMessageId,
+    conversationType,
+    isChannel,
+    teamId,
+    graphChannelId: activity.channelData?.channel?.id?.trim() || conversationId,
+    threadId,
+    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
     conversationRef,
   };
 }

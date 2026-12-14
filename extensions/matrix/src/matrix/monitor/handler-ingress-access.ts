@@ -18,7 +18,6 @@ export type MatrixIngressAccessParams = {
   content: RoomMessageEventContent;
   isDirectMessage: boolean;
   locationPayload: MatrixLocationPayload | null;
-  replacedEventId?: string;
   selfUserId: string;
   reservedHistorySlot?: ReservedHistorySlot;
 };

@@ -507,7 +507,6 @@ describe("mattermost inbound user posts", () => {
         },
         connectionCount: () => socketFactory.mock.calls.length,
         post: (post) => emitMattermostChannelPost(socket, post),
-        edit: (post) => socket.emitMessage({ ...mattermostPostEvent(post), event: "post_edited" }),
       };
     },
   });

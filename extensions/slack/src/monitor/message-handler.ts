@@ -29,6 +29,7 @@ import {
   buildSlackDebounceKey,
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
+import { watchSlackRoomHistory } from "./message-handler/room-history-edits.js";
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
 import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
@@ -271,7 +272,13 @@ export function createSlackMessageHandler(params: {
                 const { prepareSlackMessage, dispatchPreparedSlackMessage } =
                   await loadSlackMessagePipeline();
                 admissionLifecycle.abortSignal.throwIfAborted();
+                using history = watchSlackRoomHistory(
+                  runtimeContext,
+                  syntheticMessage.channel,
+                  lastOpts.eventScope,
+                );
                 const prepared = await prepareSlackMessage({
+                  history,
                   ctx: runtimeContext,
                   account: resolveSlackAccount({
                     cfg: runtimeContext.cfg,

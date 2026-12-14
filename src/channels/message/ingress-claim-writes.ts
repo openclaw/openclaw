@@ -24,7 +24,7 @@ export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
     formatError: (err: unknown) => string;
     log: (message: string) => void;
     isStopped: () => boolean;
-    onTerminal: (id: string, committed: boolean) => void;
+    onTerminal: (id: string) => void;
   },
 ) {
   const commitClaimWriteWithRetry = async (params: {
@@ -82,7 +82,7 @@ export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
       write: () => queue.complete(claim),
       falseMeansReclaimed: true,
     });
-    onTerminal(claim.id, true);
+    onTerminal(claim.id);
   };
 
   const releaseClaim = (
@@ -112,7 +112,7 @@ export function createIngressWriter<TPayload, TMetadata, TCompletedMetadata>(
       write: () => queue.fail(claim, { reason, message, failedAt: now() }),
       falseMeansReclaimed: false,
     }).then((committed) => {
-      onTerminal(claim.id, committed);
+      onTerminal(claim.id);
       return committed;
     });
 

@@ -567,22 +567,22 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
-  if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory && historyLimit > 0) {
-    const entry: DiscordHistoryEntry = {
-      sender: senderName,
-      body: formatDiscordMessageHistoryText(message, text),
-      timestamp: parseDateStringTimestampMs(message.timestamp),
-      messageId: message.id,
-      mediaIds: resolveDiscordHistoryMediaIds(message),
-      senderProvenance: createDiscordHistorySenderProvenance({ sender, memberRoleIds }),
-    };
+  if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
+    const historyText = formatDiscordMessageHistoryText(message, text);
     await channelHistory.recordWithMedia({
       historyKey: messageChannelId,
       limit: historyLimit,
-      entry: createChannelHistoryWindow({
-        owner: guildHistories,
-        historyKey: messageChannelId,
-      }).track(entry, author.id),
+      entry: {
+        sender: senderName,
+        body: historyText,
+        timestamp: parseDateStringTimestampMs(message.timestamp),
+        messageId: message.id,
+        mediaIds: resolveDiscordHistoryMediaIds(message),
+        senderProvenance: createDiscordHistorySenderProvenance({
+          sender,
+          memberRoleIds,
+        }),
+      },
       media: toHistoryMediaEntries(
         mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
         { messageId: message.id },

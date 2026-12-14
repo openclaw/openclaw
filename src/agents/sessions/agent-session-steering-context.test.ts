@@ -326,21 +326,13 @@ it("persists retained steering context through session reopen", async () => {
   const retainedBoundary = () => ({ sessionVersion: 4 });
   installBoundary(session, retainedBoundary);
   await withHeldPrompt(session, held, async (queue) => {
-    const context = {
-      text: "draft",
-      color: "violet",
-      consumeForSubmission() {
-        return quotedContext("Replied message (untrusted, for context): keep " + this.color);
-      },
-    };
+    const contextText = "Replied message (untrusted, for context): keep violet";
     await queue("Use the same color.", {
       isInboundUserMessage: true,
-      currentInboundContext: context,
+      currentInboundContext: quotedContext(contextText),
     });
-    context.color = "orange";
   });
 
-  expect(JSON.stringify(held.requests[1]?.messages)).toContain("keep violet");
   session.dispose();
   const replayRequests = captureResponses();
   const { session: reopened } = await createTestSession({ model: claudeModel, sessionManager });

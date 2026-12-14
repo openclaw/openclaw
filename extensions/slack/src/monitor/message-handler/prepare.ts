@@ -31,7 +31,6 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildHistoryContextFromEntries,
-  buildInboundHistoryFromEntries,
   type HistoryEntry,
 } from "openclaw/plugin-sdk/reply-history";
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -93,6 +92,7 @@ import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { resolveSlackGroupSessionSubject } from "./prepare-session-presentation.js";
 import { resolveSlackThreadContextData } from "./prepare-thread-context.js";
 import { resolveSlackThreadMentionPolicy } from "./prepare-thread-mentions.js";
+import type { SlackRoomHistory } from "./room-history-edits.js";
 import {
   collectSlackMentionIds,
   isSlackSubteamMentionForBot,
@@ -208,6 +208,7 @@ type SlackInboundDropReason =
   | "final-route-denied";
 
 export async function prepareSlackMessage(params: {
+  history?: SlackRoomHistory;
   ctx: SlackMonitorContext;
   account: ResolvedSlackAccount;
   message: SlackMessageEvent;
@@ -1060,6 +1061,7 @@ export async function prepareSlackMessage(params: {
     sessionEntry?.updatedAt !== 0
   ) {
     roomHistory = await resolveSlackRoomHistory({
+      history: params.history,
       ctx,
       message,
       threadTs: threadScopedHistory ? threadTs : undefined,
@@ -1101,12 +1103,7 @@ export async function prepareSlackMessage(params: {
         envelope: envelopeOptions,
       }),
   });
-  const inboundHistory = useRoomHistory
-    ? buildInboundHistoryFromEntries({
-        entries: roomHistory,
-        limit: ctx.historyLimit,
-      })
-    : dmHistoryContext.inboundHistory;
+  const inboundHistory = useRoomHistory ? roomHistory : dmHistoryContext.inboundHistory;
   const executableText = stripSlackMentionsForCommandDetection(
     projectChannelCommandText(commandSource),
   );
@@ -1293,6 +1290,7 @@ export async function prepareSlackMessage(params: {
     ctxPayload,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
+      pendingGroupHistory: roomHistory.length ? params.history?.pending(ctxPayload) : undefined,
       record: {
         updateLastRoute:
           isDirectMessage || eventScope

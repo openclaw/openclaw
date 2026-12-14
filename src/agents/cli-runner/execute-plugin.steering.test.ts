@@ -282,7 +282,7 @@ it("steers configured, session and explicit inputs through current authority int
         {
           userTurnTranscriptRecorder: completion,
           currentInboundContext: {
-            text: "Draft completion",
+            text: "draft",
             consumeForSubmission: () => ({ text, fragments }),
           },
         },

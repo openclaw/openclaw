@@ -21,7 +21,7 @@ import {
   selectInboundHistoryContext,
 } from "./channel-prompt-context.js";
 import { resolvePromptHistoryLimit } from "./history-limit.js";
-import { CURRENT_MESSAGE_MARKER, historyBodyReader } from "./history.js";
+import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import {
@@ -32,7 +32,7 @@ import {
   sanitizeTranscriptText,
   truncateBodyHeadTail,
 } from "./inbound-meta.text.js";
-import type { PendingGroupHistory, QueuedGroupHistory } from "./queue/types.js";
+import type { QueuedGroupHistory } from "./queue/types.js";
 
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
 export const OPTIONAL_CURRENT_MESSAGE_MARKER =
@@ -321,7 +321,7 @@ export function buildInboundUserContext(
   envelope?: EnvelopeFormatOptions,
   sessionEntry?: SessionEntry,
   pending?: GetReplyOptions["pendingGroupHistory"],
-): { text: string; hasHistory: boolean; pendingGroupHistory?: PendingGroupHistory } {
+): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
   const blocks: string[] = [];
   let hasHistory = false;
   const appendJsonContext = (label: string, payload: unknown) => {
@@ -523,46 +523,13 @@ export function buildInboundUserContext(
     appendJsonContext("Location:", locationContext);
   }
 
-  const readers: Array<(changes: Map<string, string>) => void> = [];
-  const appendHistory = (
-    header: string,
-    lines: string[],
-    edits: Map<number, () => string | undefined>,
-  ) => {
-    const block = [markInboundContextLabel(header), ...lines].join("\n");
-    blocks.push(block);
-    hasHistory = true;
-    if (edits.size) {
-      readers.push((changes) => {
-        const updated = block.split("\n");
-        for (const [index, render] of edits) {
-          updated[index + 1] = render() ?? "";
-        }
-        const text = updated.join("\n");
-        if (text !== block) {
-          changes.set(block, text);
-        }
-      });
-    }
-    return block;
-  };
   for (const entry of structuredContext) {
     if (isChatWindowStructuredContext(entry)) {
       const messages = Array.isArray(entry.payload["messages"]) ? entry.payload["messages"] : [];
-      const edits = new Map<number, () => string | undefined>();
-      const lines: string[] = [];
-      for (const message of messages) {
+      const lines = messages.flatMap((message) => {
         const line = formatChatWindowMessage(message, envelope);
-        if (line) {
-          const read = historyBodyReader(message);
-          if (read) {
-            edits.set(lines.length, () =>
-              formatChatWindowMessage({ ...message, body: read() }, envelope),
-            );
-          }
-          lines.push(line);
-        }
-      }
+        return line ? [line] : [];
+      });
       if (lines.length > 0) {
         const label = sanitizeTranscriptText(entry.label) ?? "Chat window";
         const rawRelation = sanitizeTranscriptText(entry.payload["relation"]);
@@ -573,7 +540,8 @@ export function buildInboundUserContext(
         const order = sanitizeTranscriptText(entry.payload["order"]);
         const qualifiers = [order, relation].filter(Boolean).join(", ");
         const header = qualifiers ? `${label} (${qualifiers}):` : `${label}:`;
-        appendHistory(header, lines, edits);
+        blocks.push([markInboundContextLabel(header), ...lines].join("\n"));
+        hasHistory = true;
         continue;
       }
     }
@@ -603,9 +571,7 @@ export function buildInboundUserContext(
         }
       : undefined;
   if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
-    const edits = new Map<number, () => string | undefined>();
-    const historyLines: string[] = [];
-    for (const [index, entry] of boundedHistory.entries()) {
+    const historyLines = boundedHistory.flatMap((entry, index) => {
       const mediaTypes = [
         ...new Set(
           entry.media?.flatMap((media) => {
@@ -650,19 +616,15 @@ export function buildInboundUserContext(
           senderIds: pending.senders.get(entry)!,
         });
       }
-      if (line) {
-        const read = historyBodyReader(entry);
-        if (read) {
-          edits.set(historyLines.length, () => formatLine(read()));
-        }
-        historyLines.push(line);
-      }
-    }
+      return line ? [line] : [];
+    });
     if (historyLines.length > 0) {
-      const historyText = appendHistory(historyLabel, historyLines, edits);
+      const historyText = [markInboundContextLabel(historyLabel), ...historyLines].join("\n");
+      blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
       }
+      hasHistory = true;
     }
   }
 
@@ -675,17 +637,9 @@ export function buildInboundUserContext(
     blocks.push(currentMessageContext);
   }
 
-  function readHistoryEdits() {
-    const changes = new Map<string, string>();
-    for (const read of readers) {
-      read(changes);
-    }
-    return changes;
-  }
-  const history = pendingGroupHistory ?? (readers.length ? readHistoryEdits : undefined);
   return {
     text: blocks.join("\n\n"),
     hasHistory,
-    ...(history && { pendingGroupHistory: history }),
+    ...(pendingGroupHistory && { pendingGroupHistory }),
   };
 }

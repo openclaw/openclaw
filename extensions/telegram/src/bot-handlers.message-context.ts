@@ -4,7 +4,6 @@ import { formatMediaPlaceholderText } from "openclaw/plugin-sdk/channel-inbound"
 import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import {
   getSessionEntryAsync,
   readAmbientTranscriptWatermarkAsync,
@@ -262,12 +261,12 @@ export function createTelegramMessageContextRuntime({
     return isTelegramSelfSenderName(node.sender) ? `${node.sender} (Telegram sender)` : node.sender;
   };
 
-  const recordMessageForReplyChain = async (
+  const recordMessageForReplyChain = (
     msg: Message,
     providerObservedThread?: TelegramThreadSpec,
     botUserId?: number,
-  ) => {
-    const node = await messageCache.record({
+  ) =>
+    messageCache.record({
       accountId,
       chatId: msg.chat.id,
       msg,
@@ -276,15 +275,6 @@ export function createTelegramMessageContextRuntime({
       ...(providerObservedThread ? { providerObservedThread } : {}),
       ...(providerObservedThread?.id != null ? { threadId: providerObservedThread.id } : {}),
     });
-    if (msg.edit_date != null && node.body !== undefined) {
-      createChannelHistoryWindow({ owner: messageCache, historyKey: String(msg.chat.id) }).edit(
-        node.messageId,
-        node.senderId,
-        node.body,
-      );
-    }
-    return node;
-  };
 
   const recordMessageResolvedMedia = (params: {
     msg: Message;
@@ -487,15 +477,7 @@ export function createTelegramMessageContextRuntime({
     const completeProjectionIds = resolveCompleteTelegramPromptContextProjectionIds(
       cacheEntries.map((entry) => entry.node.promptContextProjectionMarker),
     );
-    const edits = createChannelHistoryWindow({
-      owner: messageCache,
-      historyKey: String(msg.chat.id),
-    });
-    const messages = cacheEntries.map(({ message }) =>
-      isGroup && typeof message.body === "string"
-        ? edits.track({ ...message, body: message.body }, message.sender_id)
-        : message,
-    );
+    const messages = cacheEntries.map((entry) => entry.message);
     return messages.length > 0
       ? [
           {

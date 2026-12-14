@@ -79,31 +79,6 @@ describe("Microsoft Teams drain claim ownership", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("keeps edits to buffered posts in history without changing the trigger", async () => {
-    vi.useFakeTimers();
-    const clock = createDebounceControl();
-    const handler = createHandler(
-      { channels: { msteams: { groupPolicy: "open", requireMention: true } } },
-      clock.createDebouncer,
-    );
-    const send = (id: string, text: string, type = "message") =>
-      handler(context(buildChannelActivity({ id, text, type, entities: [], channelData: {} })));
-    await send("a", "first");
-    await send("b", "second");
-    await send("a", "corrected first", "messageUpdate");
-    await clock.flush(40);
-    await send("b", "corrected second", "messageUpdate");
-    await handler(context(buildChannelActivity({ id: "ask", text: "question", channelData: {} })));
-    await send("ask", "changed question", "messageUpdate");
-    await clock.flush(40);
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch.mock.calls[0]?.[0].ctx).toMatchObject({
-      InboundHistory: [{ body: "corrected first\ncorrected second" }],
-      BodyForAgent: "question",
-      CommandBody: "question",
-    });
-  });
-
   it.each(["batched", "gated", "html"])("settles %s claims once", async (mode) => {
     vi.useFakeTimers();
     const clock = createDebounceControl();

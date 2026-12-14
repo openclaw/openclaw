@@ -48,11 +48,7 @@ import {
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
-import {
-  consumePendingGroupHistory,
-  hasEditableHistory,
-  retainQueuedHistory,
-} from "./queue/ambient-context.js";
+import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -391,7 +387,7 @@ export async function runActiveReplySteer(
     const context = followupRun.currentInboundContext;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext:
-        hasEditableHistory(followupRun) && context
+        followupRun.pendingGroupHistory?.active && context
           ? {
               ...context,
               consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,

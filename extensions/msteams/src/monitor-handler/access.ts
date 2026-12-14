@@ -310,9 +310,6 @@ export async function admitMSTeamsMessage(params: {
     return null;
   }
 
-  if (isDirectMessage && params.activity.type === "messageUpdate") {
-    return null;
-  }
   if (isDirectMessage && msteamsCfg && senderAccess.decision !== "allow") {
     if (senderAccess.reasonCode === "dm_policy_disabled") {
       params.log.info("dropping dm (dms disabled)", {
@@ -416,9 +413,7 @@ export async function admitMSTeamsMessage(params: {
     return null;
   }
 
-  if (params.activity.type !== "messageUpdate") {
-    void saveConversationReference();
-  }
+  void saveConversationReference();
 
   return {
     ...access,

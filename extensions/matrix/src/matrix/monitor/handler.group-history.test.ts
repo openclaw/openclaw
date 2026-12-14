@@ -5,7 +5,7 @@ import {
   createMatrixHandlerTestHarness,
   createMatrixTextMessageEvent,
 } from "./handler.test-helpers.js";
-import { createBundledReplacementEvent, createPollStartEvent } from "./test-events.js";
+import { createPollStartEvent } from "./test-events.js";
 import type { MatrixRawEvent } from "./types.js";
 
 const roomId = "!room:example.org";
@@ -47,22 +47,6 @@ function setup(options: HarnessOptions = {}) {
 beforeEach(() => installMatrixMonitorTestRuntime());
 
 describe("matrix group chat history", () => {
-  it("applies only the original sender's bundled correction without starting a turn", async () => {
-    const f = setup();
-    const original = createBundledReplacementEvent("$delivery");
-    await f.receive({ ...original, unsigned: undefined });
-    await f.receive(original);
-    await f.receive(
-      createBundledReplacementEvent("$delivery", {
-        replacement: { sender: "@other:example.org" },
-        replacementContent: { "m.new_content": { msgtype: "m.text", body: "another sender" } },
-      }),
-    );
-    expect(f.runPrepared).not.toHaveBeenCalled();
-    await f.trigger("$question", "when?");
-    expect(f.history()).toEqual(["edited text"]);
-  });
-
   it("respects historyLimit: caps to the most recent N entries", async () => {
     const f = setup({ historyLimit: 2 });
     for (let i = 1; i <= 4; i++) {

@@ -105,7 +105,6 @@ type ThreadContextMessage = {
 export function buildThreadContext(
   messages: GraphThreadMessage[],
   currentMessageId?: string,
-  track?: (entry: ThreadContextMessage, senderId: string | undefined) => void,
 ): ThreadContextMessage[] {
   const context: ThreadContextMessage[] = [];
   for (const msg of messages) {
@@ -120,9 +119,7 @@ export function buildThreadContext(
     if (!content) {
       continue;
     }
-    const entry = { message_id: msg.id, sender, body: content };
-    track?.(entry, msg.from?.user?.id ?? msg.from?.application?.id);
-    context.push(entry);
+    context.push({ message_id: msg.id, sender, body: content });
   }
   return context;
 }

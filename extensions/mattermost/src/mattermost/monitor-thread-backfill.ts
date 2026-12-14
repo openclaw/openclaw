@@ -166,22 +166,15 @@ export function createMattermostThreadBackfill(params: {
       ),
     );
     signal.throwIfAborted();
-    const edits =
-      turn.kind === "direct"
-        ? undefined
-        : createChannelHistoryWindow({ owner: monitor, historyKey: turn.channelId });
     return candidates
       .filter((post) => allowed.get(post.user_id!))
       .toSorted((a, b) => a.create_at! - b.create_at! || a.id.localeCompare(b.id))
-      .map((post) => {
-        const entry = {
-          sender: names.get(post.user_id!) ?? post.user_id!,
-          body: post.message?.trim() || "[attachment]",
-          timestamp: post.create_at!,
-          messageId: post.id,
-        };
-        return edits?.track(entry, post.user_id!) ?? entry;
-      });
+      .map((post) => ({
+        sender: names.get(post.user_id!) ?? post.user_id!,
+        body: post.message?.trim() || "[attachment]",
+        timestamp: post.create_at!,
+        messageId: post.id,
+      }));
   };
 
   return async (turn: ThreadTurn): Promise<BackfillResult> => {

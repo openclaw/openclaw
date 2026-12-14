@@ -3,7 +3,6 @@ import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-i
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
 import {
@@ -51,10 +50,6 @@ export async function recoverDiscordChannelHistory(params: {
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
   const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
   const entries: DiscordHistoryEntry[] = [];
-  const edits = createChannelHistoryWindow({
-    owner: ctx.guildHistories,
-    historyKey: ctx.messageChannelId,
-  });
   try {
     while (remaining > 0 && isCurrent()) {
       const limit = Math.min(100, remaining);
@@ -67,7 +62,8 @@ export async function recoverDiscordChannelHistory(params: {
       }
       const window = page.slice(0, limit);
       remaining -= window.length;
-      const candidates = window.flatMap((row: HistoryMessage) => {
+      for (const raw of window) {
+        const row: HistoryMessage = raw;
         const timestamp = parseDateStringTimestampMs(row.timestamp);
         if (
           row.channel_id !== ctx.messageChannelId ||
@@ -83,7 +79,7 @@ export async function recoverDiscordChannelHistory(params: {
           row.type === MessageType.ContextMenuCommand ||
           row.author.id === ctx.botUserId
         ) {
-          return [];
+          continue;
         }
         excludedIds.add(row.id);
         const message = new Message(ctx.client, row);
@@ -108,36 +104,8 @@ export async function recoverDiscordChannelHistory(params: {
             text: body,
           })
         ) {
-          return [];
+          continue;
         }
-        const mediaIds = resolveDiscordHistoryMediaIds(message);
-        const cached = cachedMedia.get(row.id);
-        const media =
-          mediaIds.length > 0 &&
-          cached?.mediaIds?.length === mediaIds.length &&
-          cached.mediaIds.every((id, index) => id === mediaIds[index])
-            ? cached.media
-            : undefined;
-        const missingMedia = mediaIds.length > (media?.length ?? 0);
-        const entry = {
-          get body() {
-            return missingMedia
-              ? formatInboundMediaUnavailableText({
-                  body,
-                  notice: "[discord historical attachment unavailable]",
-                })
-              : body;
-          },
-          set body(value: string) {
-            body = value;
-          },
-          timestamp,
-          messageId: row.id,
-          ...(media?.length ? { media } : {}),
-        };
-        return [{ row, message, entry: edits.track(entry, row.author.id) }];
-      });
-      for (const { row, message, entry } of candidates) {
         const needsPluralKitLookup = Boolean(
           ctx.discordConfig?.pluralkit?.enabled && message.webhookId,
         );
@@ -178,7 +146,28 @@ export async function recoverDiscordChannelHistory(params: {
           sender,
           memberRoleIds: member?.roles ?? [],
         });
-        entries.push(Object.assign(entry, { sender: sender.label, senderProvenance }));
+        const mediaIds = resolveDiscordHistoryMediaIds(message);
+        const cached = cachedMedia.get(row.id);
+        const media =
+          mediaIds.length > 0 &&
+          cached?.mediaIds?.length === mediaIds.length &&
+          cached.mediaIds.every((id, index) => id === mediaIds[index])
+            ? cached.media
+            : undefined;
+        if (mediaIds.length > (media?.length ?? 0)) {
+          body = formatInboundMediaUnavailableText({
+            body,
+            notice: "[discord historical attachment unavailable]",
+          });
+        }
+        entries.push({
+          sender: sender.label,
+          body,
+          timestamp,
+          messageId: row.id,
+          senderProvenance,
+          ...(media?.length ? { media } : {}),
+        });
       }
       const nextBefore = window.at(-1)?.id;
       if (

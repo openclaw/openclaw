@@ -6,7 +6,6 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMattermostIngressMonitor } from "./monitor-ingress.js";
 
@@ -64,7 +63,6 @@ function startMonitor(
 ) {
   const monitor = createMattermostIngressMonitor({
     accountId,
-    historyOwner: ingressQueue,
     queue: ingressQueue,
     dispatch,
     runtime,
@@ -282,26 +280,6 @@ it("does not let ignored post_edited events tombstone a later posted event", asy
   await monitor.receive(postedEvent("post-edit", "posted"));
   await monitor.waitForIdle();
   expect(defaultDispatch).toHaveBeenCalledTimes(1);
-});
-
-it("keeps a history correction across a retry without rewriting the posted event", async () => {
-  const retried = createDeferred<{ original?: string | null; history?: string }>();
-  defaultDispatch
-    .mockImplementationOnce(async () => {
-      createChannelHistoryWindow({ owner: queue, historyKey: "channel-1" }).edit(
-        "post-1",
-        "user-1",
-        "corrected",
-      );
-      throw new Error("temporary delivery failure");
-    })
-    .mockImplementationOnce(async (post, _payload, lifecycle, edit) => {
-      await lifecycle.onAdopted();
-      retried.resolve({ original: post.message, history: edit?.body });
-    });
-  const monitor = startMonitor(queue, defaultDispatch);
-  await monitor.receive(postedEvent());
-  await expect(retried.promise).resolves.toEqual({ original: "hello", history: "corrected" });
 });
 
 it("preserves same-channel arrival order across an append retry backoff", async () => {

@@ -27,7 +27,6 @@ import {
 
 export async function resolveMSTeamsThreadContext(params: {
   route: ResolvedAgentRoute;
-  trackHistory: Parameters<typeof buildThreadContext>[2];
   threadRootId?: string;
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
   context: MSTeamsTurnContext;
@@ -150,7 +149,7 @@ export async function resolveMSTeamsThreadContext(params: {
         parentMsg?.from?.user?.displayName ??
         parentMsg?.from?.application?.displayName ??
         params.quoteInfo?.sender;
-      threadContext = buildThreadContext(threadMessages, activity.id, params.trackHistory);
+      threadContext = buildThreadContext(threadMessages, activity.id);
     } catch (err) {
       params.log.debug?.("failed to fetch thread history", {
         error: formatUnknownError(err),

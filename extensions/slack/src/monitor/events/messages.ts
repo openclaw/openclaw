@@ -1,6 +1,5 @@
 import type { AllMiddlewareArgs, SlackEventMiddlewareArgs } from "@slack/bolt";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalRecord as asRecord,
@@ -15,7 +14,7 @@ import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-sc
 import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
-import { resolveSlackUserMentions } from "../message-handler/prepare-content.js";
+import { editSlackRoomHistory } from "../message-handler/room-history-edits.js";
 import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
@@ -195,19 +194,26 @@ export function registerSlackMessageEvents(params: {
               : resolveSlackMessageSubtypeHandler(message);
             if (subtypeHandler) {
               if (event.type === "message" && event.subtype === "message_changed") {
-                const edited = event.message;
-                if (edited && "text" in edited && typeof edited.text === "string") {
-                  const { render } = await resolveSlackUserMentions([edited.text], (id) =>
-                    ctx.resolveUserName(id, eventScope, "cache-only"),
+                const edited = asRecord(event.message);
+                const senderId = asString(edited?.user) ?? asString(edited?.bot_id);
+                const ts = asString(edited?.ts);
+                const revision = asRecord(edited?.edited);
+                const editor = asString(revision?.user);
+                if (
+                  ts &&
+                  senderId &&
+                  (!editor || editor === senderId) &&
+                  typeof edited?.text === "string"
+                ) {
+                  await editSlackRoomHistory(
+                    ctx,
+                    eventScope,
+                    message.channel,
+                    ts,
+                    senderId,
+                    edited.text,
+                    Number(asString(revision?.ts) ?? event.event_ts),
                   );
-                  createChannelHistoryWindow({
-                    owner: ctx.app,
-                    historyKey: JSON.stringify([
-                      ctx.accountId,
-                      eventScope?.teamId ?? ctx.teamId,
-                      message.channel,
-                    ]),
-                  }).edit(edited.ts, subtypeHandler.senderId, render(edited.text));
                 }
               }
               const ingressContext = await authorizeAndResolveSlackSystemEventContext({

@@ -1,10 +1,6 @@
 import path from "node:path";
 import { ChannelType, type APIMessage } from "discord-api-types/v10";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import {
-  buildInboundHistoryFromEntries,
-  createChannelHistoryWindow,
-} from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -185,28 +181,18 @@ describe("Discord native recent history through process context", () => {
       const roles = access === "roles";
       const body = roles ? "role-permitted discussion" : "permitted bot discussion";
       const messages = roles
-        ? [nativeMessage(900, "before role lookup")]
+        ? [nativeMessage(900, body)]
         : [
             nativeMessage(900, "blocked discussion", {
               author: { ...nativeMessage(900).author, id: "222" },
             }),
             nativeMessage(899, body, { author: { ...nativeMessage(899).author, bot: true } }),
           ];
-      const guildHistories = new Map<string, DiscordHistoryEntry[]>();
-      const get = vi.fn(async (route: string) => {
-        if (route === "/channels/c1/messages") {
-          return messages;
-        }
-        createChannelHistoryWindow({ owner: guildHistories, historyKey: "c1" }).edit(
-          "900",
-          "111",
-          body,
-        );
-        return { roles: ["333"], nick: "Reviewer" };
-      });
+      const get = vi.fn(async (route: string) =>
+        route === "/channels/c1/messages" ? messages : { roles: ["333"], nick: "Reviewer" },
+      );
       const ctx = await recentContext({
         get,
-        guildHistories,
         historyLimit: roles ? 20 : 2,
         discordConfig: roles ? {} : { allowBots: "mentions" },
         channelConfig: { allowed: true, [access]: [roles ? "333" : "111"] },
@@ -255,11 +241,10 @@ describe("Discord native recent history through process context", () => {
           },
         ],
       });
-      const ctx = await recentContext({
+      const result = await history({
         messages: [fresh],
         cached: [cachedEntry("899", "deleted discussion"), cached],
       });
-      const result = await buildContext(ctx);
 
       expect(result?.Body).toContain("current caption");
       expect(result?.Body).not.toContain("stale caption");
@@ -277,20 +262,6 @@ describe("Discord native recent history through process context", () => {
         expect(result?.InboundHistory?.[0]?.media).toBeUndefined();
         expect(result?.Body).toContain("historical attachment unavailable");
       }
-      createChannelHistoryWindow({ owner: ctx.guildHistories, historyKey: "c1" }).edit(
-        "900",
-        "111",
-        "new caption",
-      );
-      const refreshed = buildInboundHistoryFromEntries({
-        entries: result?.InboundHistory ?? [],
-        limit: 1,
-      });
-      expect(refreshed?.[0]?.body).toBe(
-        attachmentId === "unchanged-image"
-          ? "new caption"
-          : "new caption\n\n[discord historical attachment unavailable]",
-      );
     },
   );
 

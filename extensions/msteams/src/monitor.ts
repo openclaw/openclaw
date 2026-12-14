@@ -30,7 +30,6 @@ import { normalizeMSTeamsConversationId } from "./inbound.js";
 import { isMSTeamsInvokeAuthorized, createMSTeamsActivityHandler } from "./monitor-handler.js";
 import type { MSTeamsMessageHandlerDeps } from "./monitor-handler.types.js";
 import { createMSTeamsHandlerConfigReader } from "./monitor-handler/config.js";
-import { trackMSTeamsPendingHistory } from "./monitor-handler/message-handler.js";
 import { createMSTeamsIngress } from "./msteams-ingress.js";
 import { createMSTeamsPollStoreState, extractMSTeamsPollVote } from "./polls.js";
 import { resolveMSTeamsPrivateQaRuntime } from "./qa/private-runtime.js";
@@ -315,7 +314,6 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   const ingress = createMSTeamsIngress({
     accountId: appId,
     runtime,
-    trackHistory: (activity) => trackMSTeamsPendingHistory(handlerDeps, activity),
     dispatch: async (activity, lifecycle, liveContext) => {
       if (liveContext) {
         liveContext.activity = activity;

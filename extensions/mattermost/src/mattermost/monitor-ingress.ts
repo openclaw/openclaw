@@ -7,7 +7,6 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { getMattermostRuntime } from "../runtime.js";
 import type { MattermostPost } from "./client.js";
@@ -29,13 +28,11 @@ type MattermostIngressPayload = {
 };
 
 export type MattermostIngressPost = MattermostPost & { user_id: string };
-type HistoryEdit = { body: string };
 
 type MattermostIngressDispatch = (
   post: MattermostIngressPost,
   payload: MattermostEventPayload,
   lifecycle: MattermostIngressLifecycle,
-  historyEdit?: HistoryEdit,
 ) =>
   | Promise<ChannelIngressMonitorDeliveryResult | void>
   | ChannelIngressMonitorDeliveryResult
@@ -93,7 +90,7 @@ function inspectMattermostIngressEvent(rawEvent: string) {
   const data = isRecord(envelope.data) ? envelope.data : null;
   const post = parseRawPost(data?.post);
   const eventId = requiredString(post.id, "post.id");
-  const senderId = requiredString(post.user_id, "post.user_id");
+  requiredString(post.user_id, "post.user_id");
   const broadcast = isRecord(envelope.broadcast) ? envelope.broadcast : null;
   const channelId =
     typeof post.channel_id === "string" && post.channel_id.trim()
@@ -101,7 +98,7 @@ function inspectMattermostIngressEvent(rawEvent: string) {
       : typeof data?.channel_id === "string" && data.channel_id.trim()
         ? data.channel_id.trim()
         : requiredString(broadcast?.channel_id, "channel_id");
-  return { eventId, laneKey: `channel:${channelId}`, channelId, senderId };
+  return { eventId, laneKey: `channel:${channelId}` };
 }
 
 function resolveMattermostIngressNonRetryableFailure(error: unknown) {
@@ -116,7 +113,6 @@ function resolveMattermostIngressNonRetryableFailure(error: unknown) {
 
 export function createMattermostIngressMonitor(options: {
   accountId: string;
-  historyOwner: object;
   queue?: ChannelIngressQueue<MattermostIngressPayload>;
   dispatch: MattermostIngressDispatch;
   runtime: Pick<RuntimeEnv, "error" | "log">;
@@ -124,14 +120,8 @@ export function createMattermostIngressMonitor(options: {
   adoptionStallTimeoutMs?: number;
   abortSignal?: AbortSignal;
 }) {
-  const pendingEdits = new Map<string, HistoryEdit>();
-  const track = (channelId: string, messageId: string, senderId: string) =>
-    createChannelHistoryWindow({ owner: options.historyOwner, historyKey: channelId }).track(
-      { messageId, body: "" },
-      senderId,
-    );
   const monitor = createChannelIngressMonitor<
-    { rawEvent: string; historyEdit?: HistoryEdit },
+    string,
     Omit<MattermostIngressPayload, "version">,
     MattermostIngressPayload
   >({
@@ -141,16 +131,11 @@ export function createMattermostIngressMonitor(options: {
         getMattermostRuntime().state.openChannelIngressQueue<MattermostIngressPayload>({
           accountId: options.accountId,
         })),
-    inspect: ({ rawEvent }) => inspectMattermostIngressEvent(rawEvent),
-    onDurableAdmission: ({ historyEdit }, { facts, isNew }) => {
-      if (isNew && historyEdit) {
-        pendingEdits.set(facts.eventId, historyEdit);
-      }
-    },
+    inspect: inspectMattermostIngressEvent,
     payload: {
       version: MATTERMOST_INGRESS_PAYLOAD_VERSION,
-      serialize: ({ rawEvent }, { receivedAt }) => ({ receivedAt, rawEvent }),
-      deserialize: ({ rawEvent }) => ({ rawEvent }),
+      serialize: (rawEvent, { receivedAt }) => ({ receivedAt, rawEvent }),
+      deserialize: (body) => body.rawEvent,
       encode: ({ body }) => ({ version: MATTERMOST_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload) => ({
         version: payload.version,
@@ -164,7 +149,7 @@ export function createMattermostIngressMonitor(options: {
             : `Mattermost ingress row ${claim.id} has invalid post identity.`,
         ),
     },
-    deliver: async ({ rawEvent }, lifecycle, claim) => {
+    deliver: async (rawEvent, lifecycle, claim) => {
       const payload = parseMattermostEventPayload(rawEvent);
       if (!payload || payload.event !== "posted") {
         throw new MattermostIngressPermanentError(
@@ -184,22 +169,12 @@ export function createMattermostIngressMonitor(options: {
           `Mattermost ingress row ${claim.id} has invalid post identity.`,
         );
       }
-      const historyEdit = pendingEdits.get(claim.id) ?? track(claimedChannelId, post.id, senderId);
-      pendingEdits.set(claim.id, historyEdit);
-      return await options.dispatch(
-        { ...post, user_id: senderId },
-        payload,
-        lifecycle,
-        historyEdit,
-      );
+      return await options.dispatch({ ...post, user_id: senderId }, payload, lifecycle);
     },
     pollIntervalMs: options.pollIntervalMs ?? MATTERMOST_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     drain: {
       deferredLaneOccupancy: "release",
-      onClaimCommitted: (id) => {
-        pendingEdits.delete(id);
-      },
       resolveNonRetryableFailure: resolveMattermostIngressNonRetryableFailure,
       adoptionStallTimeoutMs: options.adoptionStallTimeoutMs,
       onLog: (message) => options.runtime.log?.(`mattermost ${message}`),
@@ -214,11 +189,7 @@ export function createMattermostIngressMonitor(options: {
   return {
     receive: async (rawEvent: string) => {
       try {
-        const facts = inspectMattermostIngressEvent(rawEvent);
-        if (facts) {
-          const historyEdit = track(facts.channelId, facts.eventId, facts.senderId);
-          await monitor.admit({ rawEvent, historyEdit }, { facts });
-        }
+        await monitor.admit(rawEvent);
       } catch (error) {
         if (
           !(error instanceof MattermostIngressPermanentError) ||
@@ -229,7 +200,7 @@ export function createMattermostIngressMonitor(options: {
         options.runtime.error?.(`mattermost ingress rejected invalid event: ${error.message}`);
       }
     },
-    stop: () => monitor.stop().finally(() => pendingEdits.clear()),
+    stop: monitor.stop,
     waitForIdle: monitor.waitForIdle,
   };
 }

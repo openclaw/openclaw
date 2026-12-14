@@ -19,6 +19,7 @@ import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 
 export type SlackThreadStarter = {
   text: string;
+  editedTs?: string;
   userId?: string;
   botId?: string;
   ts?: string;
@@ -192,6 +193,7 @@ const SLACK_THREAD_HISTORY_MAX_PAGES = 3;
 function toSlackHistoryMessage(message: SlackRepliesPageMessage, text: string | undefined) {
   return {
     text: text ?? formatSlackFilePlaceholder(message.files),
+    editedTs: message.edited?.ts,
     userId: message.user,
     botId: message.bot_id,
     ts: message.ts,

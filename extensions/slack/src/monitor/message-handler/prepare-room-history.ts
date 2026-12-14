@@ -4,11 +4,7 @@ import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { mimeTypeFromFilePath, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
-import {
-  createChannelHistoryWindow,
-  DEFAULT_GROUP_HISTORY_LIMIT,
-  type HistoryEntry,
-} from "openclaw/plugin-sdk/reply-history";
+import { DEFAULT_GROUP_HISTORY_LIMIT, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { SlackAttachment, SlackFile, SlackMessageEvent } from "../../types.js";
@@ -22,6 +18,7 @@ import {
 } from "../thread.js";
 import { resolveSlackUserMentions } from "./prepare-content.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
+import { watchSlackRoomHistory, type SlackRoomHistory } from "./room-history-edits.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const SLACK_HISTORY_MEDIA_MAX_ATTACHMENTS = 4;
@@ -31,6 +28,7 @@ const SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS = 3_000;
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
 
 export async function resolveSlackRoomHistory(params: {
+  history?: SlackRoomHistory;
   ctx: SlackMonitorContext;
   message: SlackMessageEvent;
   threadTs?: string;
@@ -76,21 +74,17 @@ export async function resolveSlackRoomHistory(params: {
         })
       : await resolveSlackChannelHistory(request);
     params.assertCurrent();
-    const edits = createChannelHistoryWindow({
-      owner: params.ctx.app,
-      historyKey: JSON.stringify([
-        params.ctx.accountId,
-        params.eventScope?.teamId ?? params.ctx.teamId,
-        params.message.channel,
-      ]),
-    });
+    using temporary = params.history
+      ? undefined
+      : watchSlackRoomHistory(params.ctx, params.message.channel, params.eventScope);
+    const edits = params.history ?? temporary!;
     const history = messages
       .filter(
         (message) => !isSlackThreadAuthorCurrentBot({ identity: params.ctx, author: message }),
       )
       .map((message) => ({
         message,
-        entry: edits.track<HistoryEntry>(
+        entry: edits.track(
           {
             sender: message.userId ?? `Bot (${message.botId ?? "unknown"})`,
             body: message.text,
@@ -98,8 +92,10 @@ export async function resolveSlackRoomHistory(params: {
             messageId: message.ts,
           },
           message.userId ?? message.botId,
+          message.editedTs,
         ),
       }));
+    edits.select(history.map(({ entry }) => entry));
     const userIds = [
       ...new Set(history.flatMap(({ message }) => (message.userId ? [message.userId] : []))),
     ];
@@ -140,9 +136,11 @@ export async function resolveSlackRoomHistory(params: {
       entry.sender = user?.name ?? entry.sender;
       permitted.push({ message, entry });
     }
-    const entries: HistoryEntry[] = [];
+    const selected = permitted.slice(-params.ctx.historyLimit);
+    const entries = selected.map(({ entry }) => entry);
+    edits.select(entries);
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
-    for (const { message, entry } of permitted.slice(-params.ctx.historyLimit)) {
+    for (const { message, entry } of selected) {
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
         kind: "image",
         messageId: message.ts,
@@ -158,10 +156,10 @@ export async function resolveSlackRoomHistory(params: {
       if (media.length) {
         entry.media = media;
       }
-      entries.push(entry);
     }
     return entries;
   } catch (error) {
+    params.history?.select([]);
     warnOmission(formatErrorMessage(error));
     return [];
   }

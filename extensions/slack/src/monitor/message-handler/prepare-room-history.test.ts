@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../../types.js";
 import { registerSlackMessageEvents } from "../events/messages.js";
 import type * as SlackMediaRuntime from "../media.runtime.js";
+import { createSlackMessageHandler } from "../message-handler.js";
 import { resolveSlackRoomHistory } from "./prepare-room-history.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
@@ -126,7 +127,18 @@ describe("Slack platform-authoritative automatic room history", () => {
       replies.mockImplementation(async ({ limit: pageLimit }: { limit: number }) => ({
         messages: pageLimit === 1 ? [root] : messages,
       }));
-    return { history, replies, createContext, ctx, account, prepare, setHistory, setThread, seed };
+    return {
+      history,
+      replies,
+      createContext,
+      ctx,
+      account,
+      message,
+      prepare,
+      setHistory,
+      setThread,
+      seed,
+    };
   }
 
   it("drains bounded sender lookups when room history authority is revoked", async () => {
@@ -254,7 +266,7 @@ describe("Slack platform-authoritative automatic room history", () => {
     },
   );
 
-  it("keeps a visible author's caption edit during download without allowing a notification", async () => {
+  it("keeps only the visible author's edits during download and while queued without notifying", async () => {
     const f = fixture(3, "all");
     const app = new App({
       token: "synthetic-token",
@@ -264,30 +276,67 @@ describe("Slack platform-authoritative automatic room history", () => {
       tokenVerificationEnabled: false,
     });
     const ctx = f.createContext(app);
-    ctx.cfg.messages = { ackReactionScope: "off" };
+    ctx.cfg.messages = { ackReactionScope: "off", inbound: { debounceMs: 0 } };
+    ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
     const original = { ts: "19.000", user: "U2", text: "Thursday", files: [imageFile("F1")] };
     vi.spyOn(app.client.conversations, "history").mockResolvedValue({
       ok: true,
       messages: [original],
     });
-    const handleSlackMessage = vi.fn(async () => false);
+    const handleSlackMessage = vi.fn(createSlackMessageHandler({ ctx }));
     registerSlackMessageEvents({ ctx, handleSlackMessage });
-    vi.mocked(enqueueRoutedSystemEvent).mockClear();
-    mediaFetchMock.mockImplementation(async () => {
-      await channelEvents(app)({
+    const edit = (time: number, text: string, user = original.user) =>
+      channelEvents(app)({
         type: "message",
         subtype: "message_changed",
-        message: { ...original, text: "Friday" },
-        event_ts: "21.000",
+        message: { ...original, user, text },
+        event_ts: String(time),
       });
+    mediaFetchMock.mockImplementation(async () => {
+      vi.mocked(enqueueRoutedSystemEvent).mockClear();
+      await edit(21, "Friday");
       return imageResponse();
     });
-    const prepared = await f.prepare({}, {}, ctx);
-    expect(handleSlackMessage).not.toHaveBeenCalled();
+    const queued = new AbortController();
+    let readBody: () => string | undefined = () => undefined;
+    let initial: { caption?: string; image?: string } | undefined;
+    ctx.dispatchReplyFromConfig = async ({ ctx: payload, replyOptions, dispatcher }) => {
+      const entry = payload.InboundHistory?.[0];
+      const path = entry?.media?.[0]?.path;
+      if (path) {
+        mediaPaths.add(path);
+      }
+      initial = { caption: entry?.body, image: entry?.media?.[0]?.messageId };
+      const pending = replyOptions?.pendingGroupHistory;
+      if (
+        entry &&
+        pending?.rowCount === payload.InboundHistory?.length &&
+        pending?.senders.has(entry)
+      ) {
+        const read = pending.retainQueuedRows?.(() => [entry], queued.signal);
+        readBody = () => read?.(entry);
+      }
+      return {
+        queuedFinal: false,
+        counts: dispatcher.getQueuedCounts(),
+        deferredToActiveRun: "followup",
+      };
+    };
+    await handleSlackMessage(f.message, {
+      source: "app_mention",
+      wasMentioned: true,
+      awaitDispatch: true,
+    });
+    expect(initial).toEqual({ caption: "Friday", image: original.ts });
+    await edit(23, "Saturday <@U1>");
+    await edit(24, "Sunday", "U3");
+    await edit(22, "Thursday");
+    expect(readBody()).toBe("Saturday <@U1> (U1)");
+    queued.abort();
+    await edit(25, "Monday");
+    expect(readBody()).toBe("Saturday <@U1> (U1)");
+    expect(handleSlackMessage).toHaveBeenCalledOnce();
     expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
-    expect(prepared?.InboundHistory).toMatchObject([
-      { body: "Friday", media: [{ messageId: "19.000" }] },
-    ]);
   });
 
   it("shares the history media budget across direct files, forwarded images and later messages", async () => {
