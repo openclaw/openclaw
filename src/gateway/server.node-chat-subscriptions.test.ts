@@ -50,12 +50,16 @@ async function pairCompanion(name: string) {
   return identity;
 }
 
-function connectReader(port: number, deviceIdentity: Awaited<ReturnType<typeof pairNode>>) {
+function connectReader(
+  port: number,
+  deviceIdentity: Awaited<ReturnType<typeof pairNode>>,
+  scopes = ["operator.read"],
+) {
   return connectGatewayClient({
     url: `ws://127.0.0.1:${port}`,
     token: "secret",
     role: "operator",
-    scopes: ["operator.read"],
+    scopes,
     clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
     mode: GATEWAY_CLIENT_MODES.NODE,
     deviceIdentity,
@@ -135,6 +139,17 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     cleanup.defer(() => node.stopAndWait());
     cleanup.defer(() => admin.stopAndWait());
     await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
+    await pairDeviceIdentity({
+      name,
+      role: "operator",
+      scopes: ["operator.pairing"],
+      clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      clientMode: GATEWAY_CLIENT_MODES.NODE,
+    });
+    const pairingOperator = await connectReader(getStarted().port, identity, ["operator.pairing"]);
+    cleanup.defer(() => pairingOperator.stopAndWait());
+    await expect(subscribe(node, "main")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await pairingOperator.stopAndWait();
     await pairDeviceIdentity({
       name,
       role: "operator",
