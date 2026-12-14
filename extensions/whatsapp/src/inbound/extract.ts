@@ -149,6 +149,18 @@ export function extractContextInfo(
   return undefined;
 }
 
+export type WhatsAppForwardedInfo = { forwardingScore?: number };
+
+export function extractForwardedInfo(
+  message: WhatsAppInboundMessageSource,
+): WhatsAppForwardedInfo | undefined {
+  const contextInfo = extractContextInfo(message);
+  if (!contextInfo?.isForwarded) {
+    return undefined;
+  }
+  return { forwardingScore: contextInfo.forwardingScore ?? undefined };
+}
+
 export function extractMentionedJids(message: WhatsAppInboundMessageSource): string[] | undefined {
   const mentionedJids = extractContextInfo(message)?.mentionedJid?.filter(Boolean);
   if (!mentionedJids?.length) {

@@ -5,6 +5,7 @@ import { generateWAMessageFromContent, type proto } from "baileys";
 import { expect, it } from "vitest";
 import {
   describeReplyContext,
+  extractForwardedInfo,
   extractMentionedJids,
   extractText,
   hasInboundUserContent,
@@ -167,4 +168,28 @@ it.each<[string, proto.IMessage | undefined, boolean]>([
   ["empty text", { extendedTextMessage: { text: "  " } }, false],
 ])("classifies %s user content", (_name, message, expected) => {
   expect(hasInboundUserContent(message)).toBe(expected);
+});
+
+it.each<[string, proto.IMessage | undefined, ReturnType<typeof extractForwardedInfo>]>([
+  [
+    "a forwarded audio",
+    { audioMessage: { contextInfo: { isForwarded: true, forwardingScore: 1 } } },
+    { forwardingScore: 1 },
+  ],
+  ["a forwarded text", extended({ isForwarded: true, forwardingScore: 5 }), { forwardingScore: 5 }],
+  ["a forward with no score", extended({ isForwarded: true }), { forwardingScore: undefined }],
+  [
+    "a forward inside an ephemeral wrapper",
+    ephemeral(extended({ isForwarded: true, forwardingScore: 2 })),
+    { forwardingScore: 2 },
+  ],
+  ["a plain message", extended({ mentionedJid: [BOT] }), undefined],
+  [
+    "a message quoting a forward",
+    extended({ quotedMessage: extended({ isForwarded: true }) }),
+    undefined,
+  ],
+  ["no message", undefined, undefined],
+])("extracts forwarding facts from %s", (_label, message, expected) => {
+  expect(extractForwardedInfo(message)).toEqual(expected);
 });
