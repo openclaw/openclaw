@@ -23,9 +23,11 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { pathExists } from "../infra/fs-safe.js";
 import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -315,7 +317,13 @@ async function needsCheckoutUpdater(): Promise<boolean> {
     return true;
   }
   const trial = await readTrial(prefix);
-  return trial?.phase === "pending" || legacyPendingTrialSchema.safeParse(trial).success;
+  if (trial?.phase !== "pending") {
+    return legacyPendingTrialSchema.safeParse(trial).success;
+  }
+  const selected = readPackageReleaseSlotSync(gitReleaseSlot(prefix));
+  return (
+    !selected || !(await pathExists(path.join(selected.releaseRoot, "src/update/check-release.ts")))
+  );
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {

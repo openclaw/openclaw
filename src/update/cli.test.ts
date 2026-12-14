@@ -232,18 +232,31 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
-it("keeps ordinary managed SHA pins subject to Gateway campaign admission", async () => {
-  const release = path.join(resolvePrefix(), "releases/selected/openclaw");
-  await fs.mkdir(path.dirname(release), { recursive: true });
-  await fs.rename(root, release);
-  await switchLink(release);
-  const sha = "b".repeat(40);
-  await expect(
-    runReleaseUpdateCli({ json: true, restart: true, runningRoot: release, sha }),
-  ).rejects.toThrow("refused for the test");
-  expect(sent).toMatchObject([{ target: { upstreamSha: sha } }]);
-  expect(prepared).toEqual([]);
-});
+it.each([false, true])(
+  "keeps managed SHA pins subject to Gateway campaign admission (pending: %s)",
+  async (pending) => {
+    const release = path.join(resolvePrefix(), "releases/selected/openclaw");
+    await fs.mkdir(path.dirname(release), { recursive: true });
+    await fs.rename(root, release);
+    await fs.mkdir(path.join(release, "src/update"), { recursive: true });
+    await fs.writeFile(path.join(release, "src/update/check-release.ts"), "");
+    await switchLink(release);
+    if (pending) {
+      await createTrialPending({
+        runId: "pending",
+        target: "releases/new/openclaw",
+        previous: await fs.readlink(path.join(resolvePrefix(), "openclaw")),
+        version: VERSION,
+      });
+    }
+    const sha = "b".repeat(40);
+    await expect(
+      runReleaseUpdateCli({ json: true, restart: true, runningRoot: release, sha }),
+    ).rejects.toThrow("refused for the test");
+    expect(sent).toMatchObject([{ target: { upstreamSha: sha } }]);
+    expect(prepared).toEqual([]);
+  },
+);
 
 it("keeps a replacement SHA local when an older Gateway still serves", async () => {
   await createTrialPending({

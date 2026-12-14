@@ -158,6 +158,7 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
 
 export function resolveServiceEntrypoint(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  options?: { followRelease?: boolean },
 ): string | undefined {
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
   if (entrypointIndex === undefined) {
@@ -168,6 +169,9 @@ export function resolveServiceEntrypoint(
     return undefined;
   }
   if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
+    if (options?.followRelease === false) {
+      return entrypoint;
+    }
     return (
       resolveGitReleaseEntrypointForLauncher(entrypoint) ??
       resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??

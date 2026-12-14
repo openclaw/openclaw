@@ -713,16 +713,21 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["first install", "reinstall", "foreign launcher"])(
+  it.each(["first install", "reinstall", "foreign launcher", "nested foreign launcher"])(
     "refuses blocked forwarding on %s",
     async (mode) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       vi.stubEnv("HOME", root);
-      const selected = mode === "first install" ? undefined : await selectedRelease();
+      const selected =
+        mode === "first install"
+          ? undefined
+          : await selectedRelease(
+              mode === "nested foreign launcher" ? "lib/node_modules/openclaw" : "openclaw",
+            );
       const { checkout } = selected ?? (await repository(false, ">=1", true));
       const marker = path.join(checkout, ".git", "openclaw-launcher");
       const other = path.join(root, "other-launcher.mjs");
-      if (mode === "foreign launcher") {
+      if (mode.endsWith("foreign launcher")) {
         await fs.writeFile(other, "");
         await fs.writeFile(marker, other);
         vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
@@ -747,7 +752,7 @@ describe("preparing the selected Git release", () => {
         sha: selected?.targetSha,
         node,
       });
-      if (mode === "foreign launcher") {
+      if (mode.endsWith("foreign launcher")) {
         expect(await fs.readFile(marker, "utf8")).toBe(other);
       }
       expect(result.status).toBe("failed");
@@ -757,6 +762,27 @@ describe("preparing the selected Git release", () => {
       ).toContain("openclaw-launcher");
     },
   );
+
+  it("accepts a checkout marker naming the same launcher through a state alias", async () => {
+    const { prefix, checkout, targetSha } = await selectedRelease();
+    const alias = path.join(root, "install-alias");
+    await fs.symlink(prefix, alias, "junction");
+    await fs.writeFile(path.join(prefix, "openclaw-launcher.mjs"), "");
+    await fs.writeFile(
+      path.join(checkout, ".git/openclaw-launcher"),
+      path.join(alias, "openclaw-launcher.mjs"),
+    );
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: targetSha,
+      node,
+    });
+    expect(result.status).toBe("pending");
+  });
 
   it("refuses a local SHA pin when a different foreground checkout owns the state", async () => {
     const { checkout, source, servingSha } = await selectedRelease();

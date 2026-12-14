@@ -51,7 +51,11 @@ import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
-import { attachLauncher, markForwarding } from "./attach-launcher.js";
+import {
+  attachLauncher,
+  markForwarding,
+  markServiceCheckoutForwarding,
+} from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
@@ -697,8 +701,12 @@ export async function prepareUpdate(params: {
             env,
             warn: (message) => warnings.push(message),
           });
-      if (!fallback && target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix);
+      if (target.kind === "git" && target.checkout !== runningRoot) {
+        if (fallback) {
+          await markServiceCheckoutForwarding(target.checkout, launcher, prefix, env);
+        } else {
+          await markForwarding(target.checkout, launcher, prefix);
+        }
       }
       if (warnings.length > 0) {
         await recordStep({
