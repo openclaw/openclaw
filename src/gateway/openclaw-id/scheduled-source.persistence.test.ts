@@ -154,7 +154,9 @@ it("requires the owner to review paused work before replacing a removed device",
         await update({ enabled: false });
         const saved = await read();
         expect(saved.enabled).toBe(false);
-        await expect(update({ enabled: true })).rejects.toThrow(/edit.*save/i);
+        await expect(update({ enabled: true })).rejects.toThrow(
+          /^This automation is still paused.*Choose Edit on this device.*Save changes and Resume/,
+        );
         expect(await read()).toEqual(saved);
         await update({ payload });
         expect((await read()).operatorSource).toEqual(active.operatorSource);

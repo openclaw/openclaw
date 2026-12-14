@@ -41,7 +41,6 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
-import { operatorRefusalText } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -454,13 +453,15 @@ export const cronHandlers: GatewayRequestHandlers = {
           );
         }
         expectedRevision ??= resolveCronJobConfigRevision(currentJob);
-        const reviewed =
-          !nextJob.enabled &&
-          !currentJob.pendingOwnerProfileId &&
+        const canReviewHere =
           isDirectGatewayUserClient(client) &&
           client?.internal?.authenticatedControlUi === true &&
           client.internal.openclawIdPrincipal?.authority &&
-          currentJob.ownerProfileId === client.authenticatedUserProfile?.profileId &&
+          currentJob.ownerProfileId === client.authenticatedUserProfile?.profileId;
+        const reviewed =
+          !nextJob.enabled &&
+          !currentJob.pendingOwnerProfileId &&
+          canReviewHere &&
           patch.payload?.kind === "agentTurn" &&
           patch.payload.message !== undefined &&
           candidate.expectedConfigRevision === resolveCronJobConfigRevision(nextJob);
@@ -474,7 +475,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           if (removed && !reviewed) {
             const message = currentJob.pendingOwnerProfileId
               ? "Finish the ownership transfer before authorizing this automation."
-              : operatorRefusalText("automation-review-required", "resume this automation");
+              : canReviewHere
+                ? "This automation is still paused because its sign-in expired. Choose Edit on this device, check the instructions, then Save changes and Resume."
+                : "This automation is still paused because its sign-in expired. The owner needs to review it on an approved device.";
             respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
             return;
           }
