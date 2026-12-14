@@ -146,11 +146,11 @@ inactivity budget. It does not extend a fixed execution deadline or the hook's
 configured timeout. Never report from a timer or an empty loop: that would keep a
 stalled handler alive.
 
-The callback belongs to one hook dispatch. Calls after dispatch settles or the
-run stops do not renew the watchdog. Use optional chaining, such as
-`ctx.reportProgress?.("indexed_batch")`, because the callback is not always
-available. It does not cancel work when a run stops; handlers still own their
-cancellation and shutdown lifecycle.
+The callback belongs to one handler invocation. Calls after that handler returns,
+fails, or times out, or after the run stops, do not renew the watchdog. Use optional
+chaining, such as `ctx.reportProgress?.("indexed_batch")`, because the callback is
+not always available. It does not cancel work when a run stops; handlers still own
+their cancellation and shutdown lifecycle.
 
 `before_model_request` can also screen injected instructions or leaked credentials before
 they reach the provider; see

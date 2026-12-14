@@ -4,6 +4,7 @@ import {
   createDiagnosticEmbeddedRunOwner,
 } from "../logging/diagnostic-run-activity.js";
 import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { runBeforeAgentReplyForTurn } from "./before-agent-reply.js";
 import { initializeGlobalHookRunner, resetGlobalHookRunner } from "./hook-runner-global.js";
 import type { PluginHookAgentContext } from "./hook-types.js";
@@ -108,6 +109,87 @@ describe("runBeforeAgentReplyForTurn semantic progress", () => {
         reason: "semantic_stall",
       });
     } finally {
+      watchdog.close();
+    }
+  });
+
+  it("rejects a timed-out handler's late progress while its sibling is stalled", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const firstGate = createDeferredCore();
+    const secondGate = createDeferredCore();
+    const onProgress = vi.fn();
+    let firstContext: PluginHookAgentContext | undefined;
+    let firstReportProgress: PluginHookAgentContext["reportProgress"];
+    let secondEntered = false;
+    let stoppedReason: string | undefined;
+    const firstWork = firstGate.promise.then(() => {
+      firstReportProgress?.("late:captured");
+      firstContext?.reportProgress?.("late:context");
+    });
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: 0,
+      isCurrent: () => stoppedReason === undefined,
+      readPhase: () => (stoppedReason === undefined ? "active" : "terminal"),
+      requestStop: (effect) => {
+        stoppedReason = effect.reason;
+        return "settled";
+      },
+      expireCleanup: () => "settled",
+    });
+    watchdog.start();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_agent_reply",
+          pluginId: "timed-out-handler",
+          priority: 10,
+          timeoutMs: 5,
+          handler: (_event, ctx) => {
+            firstContext = ctx as PluginHookAgentContext;
+            firstReportProgress = firstContext.reportProgress;
+            return firstWork;
+          },
+        },
+        {
+          hookName: "before_agent_reply",
+          pluginId: "live-sibling",
+          handler: (_event, ctx) => {
+            secondEntered = true;
+            (ctx as PluginHookAgentContext).reportProgress?.("active:sibling");
+            return secondGate.promise.then(() => ({ handled: true }));
+          },
+        },
+      ]),
+    );
+    const dispatch = runBeforeAgentReplyForTurn({
+      runId: "run-handler-timeout",
+      trigger: "cron",
+      watchdog,
+      onProgress,
+      assertCurrent: () => {
+        if (stoppedReason) {
+          throw new Error(`stopped:${stoppedReason}`);
+        }
+      },
+      event: { cleanedBody: "run the scheduled sweep" },
+      context: { runId: "run-handler-timeout", sessionId: "session-handler-timeout" },
+    });
+    const settled = Promise.allSettled([dispatch, firstWork]);
+    try {
+      await vi.advanceTimersByTimeAsync(5);
+      expect(secondEntered).toBe(true);
+      expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
+      await vi.advanceTimersByTimeAsync(350_000 - 5);
+      firstGate.resolve();
+      await firstWork;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(stoppedReason).toBe("semantic_stall");
+      expect(onProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
+    } finally {
+      firstGate.resolve();
+      secondGate.resolve();
+      await settled;
       watchdog.close();
     }
   });
