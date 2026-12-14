@@ -31,6 +31,7 @@ import { claimInboundDedupe } from "./inbound-dedupe.js";
 import { emitMessageReceivedHooks as emitSharedMessageReceivedHooks } from "./message-received-hooks.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 import {
@@ -430,11 +431,14 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             isError: true,
           })
         : false;
-    if (
-      state.turnAdoptionState &&
-      !state.turnAdoptionState.adopted &&
-      !state.inboundDedupeReplayUnsafe
-    ) {
+    const canRetry = state.turnAdoptionState
+      ? !state.turnAdoptionState.adopted
+      : ctx.InboundEventKind === "user_request" &&
+        !explicitCommandTurnCtx &&
+        readReplySourceInput(params.replyOptions)?.sourceAdapter?.signal?.aborted &&
+        !queuedFinal &&
+        state.turnLedger.canAttemptFallback();
+    if (canRetry && !state.inboundDedupeReplayUnsafe) {
       releaseInboundDedupeIfClaimed();
     } else {
       commitInboundDedupeIfClaimed();

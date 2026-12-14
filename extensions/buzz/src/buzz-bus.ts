@@ -266,6 +266,9 @@ export async function startBuzzBus(options: {
   });
   const dispatchQueue = createBuzzReplayDispatchQueue({
     onTaskError: (error) => {
+      if (error instanceof BuzzRoomArchivedError) {
+        return;
+      }
       options.onMessageError?.(error instanceof Error ? error : new Error(String(error)));
     },
   });

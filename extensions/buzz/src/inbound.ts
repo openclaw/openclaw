@@ -246,6 +246,7 @@ export async function handleBuzzInbound(params: {
     replyToId: account.config.replyToMode === "off" ? undefined : (message.threadId ?? message.id),
   };
 
+  let delivered = false;
   const result = await runtime.channel.inbound.dispatch({
     cfg,
     channel: "buzz",
@@ -276,6 +277,7 @@ export async function handleBuzzInbound(params: {
         }
         signal.throwIfAborted();
         await bus.sendText({ ...replyTarget, text });
+        delivered = true;
       },
       onError: (error) => {
         throw error instanceof Error ? error : new Error(String(error));
@@ -305,6 +307,9 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
+    if (!delivered) {
+      signal.throwIfAborted();
+    }
     const remaining = historyMap
       .get(historyKey)
       ?.filter((entry) => !consumedIds.has(entry.messageId));

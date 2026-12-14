@@ -1185,6 +1185,32 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
+  it("retries a source-canceled reply once when dispatch returned without delivery", async () => {
+    setNoAbort();
+    const ctx = buildTestCtx({
+      SessionKey: "agent:main:whatsapp:direct:1",
+      MessageSid: "source-retry",
+      InboundEventKind: "user_request",
+      BodyForAgent: "retry me",
+    });
+    const source = new AbortController();
+    await expect(
+      dispatchReplyFromConfig({
+        ctx,
+        cfg: emptyConfig,
+        dispatcher: createDispatcher(),
+        replyOptions: { abortSignal: source.signal },
+        replyResolver: async () => {
+          source.abort();
+          return undefined;
+        },
+      }),
+    ).resolves.toMatchObject({ queuedFinal: false });
+    const replyResolver = vi.fn(async () => ({ text: "retried" }));
+    await dispatchTwiceWithFreshDispatchers({ ctx, cfg: emptyConfig, replyResolver });
+    expect(replyResolver).toHaveBeenCalledOnce();
+  });
+
   it("releases inbound dedupe when durable ingress aborts before adoption", async () => {
     setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
