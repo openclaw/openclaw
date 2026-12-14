@@ -102,6 +102,8 @@ function compactSilentExecSuccess(
 export function selectCodexStaleBindingDelta(
   messages: readonly AgentMessage[],
   binding: { threadId: string; historyCoveredThrough?: string },
+  /** Whether the caller renders tool payloads; elided results would only take budget. */
+  options: { toolResults: boolean },
 ) {
   const cutoff = Date.parse(binding.historyCoveredThrough ?? "");
   const nativeThreadPrefix = `codex-app-server:${binding.threadId}:`;
@@ -109,7 +111,7 @@ export function selectCodexStaleBindingDelta(
   const missedCallIds = new Set<string>();
   return messages.filter((message) => {
     if (message.role === "toolResult") {
-      return missedCallIds.has(message.toolCallId);
+      return options.toolResults && missedCallIds.has(message.toolCallId);
     }
     if (
       message.role !== "user" &&
