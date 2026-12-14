@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawProtocol
 import Testing
 @testable import OpenClawChatUI
 
@@ -68,5 +69,40 @@ struct ChatRunBlockingFailureTests {
             #expect(status.clearing == .onSend)
             #expect(status.priority < OpenClawChatStatusPriority.reconnecting)
         }
+    }
+
+    @Test func `a chat error that arrives after its lifecycle failure still names the cause`() throws {
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: TestChatTransport(historyResponses: []))
+        viewModel.pendingRuns.insert("r-1")
+        viewModel.handleTransportEvent(.agent(OpenClawAgentEventPayload(
+            runId: "r-1",
+            seq: nil,
+            stream: "lifecycle",
+            ts: 1,
+            data: ["phase": AnyCodable("error")])))
+        #expect(viewModel.pendingRuns.isEmpty)
+        #expect(viewModel.lifecycleFailedLocalRunIDs == ["r-1"])
+
+        let chat = try self.event(#""errorKind":"state_contention","errorMessage":"Session is busy""#)
+        viewModel.handleTransportEvent(.chat(chat))
+        #expect(viewModel.lifecycleFailedLocalRunIDs.isEmpty)
+        #if os(iOS)
+        #expect(viewModel.statusStrip.current?.id == ChatRunBlockingFailure.stripID)
+        #expect(viewModel.errorText == nil)
+        #endif
+    }
+
+    @Test func `another client's chat error is not taken for this client's failed run`() throws {
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: TestChatTransport(historyResponses: []))
+        let chat = try self.event(#""errorKind":"state_contention","errorMessage":"Session is busy""#)
+        viewModel.handleTransportEvent(.chat(chat))
+        #expect(viewModel.lifecycleFailedLocalRunIDs.isEmpty)
+        #if os(iOS)
+        #expect(viewModel.statusStrip.current?.id != ChatRunBlockingFailure.stripID)
+        #endif
     }
 }
