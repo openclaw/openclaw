@@ -26,6 +26,9 @@ struct ChatCompletedWorkDisclosure<Content: View>: View {
                 #endif
             }
             .padding(.top, 8)
+            #if os(iOS)
+            .environment(\.openClawChatReasoningInline, true)
+            #endif
         } label: {
             Text(ChatCompletedWorkSummary.label(work: self.work))
                 #if os(iOS)
