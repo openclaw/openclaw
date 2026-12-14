@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
+import * as ownership from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import { harnessRegistry } from "../agents/model-catalog-fixtures.test-support.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
@@ -168,11 +169,16 @@ it("keeps archived native sessions searchable after catalog replacement", async 
     );
     let nativeModel = "original-native";
     using native = nativeHarness(async () => nativeOwnership(nativeModel, "example"));
+    const reads = vi.spyOn(ownership, "readSessionRuntimeOwnershipAsync");
     using _ = holdForeground();
     using projection = await createTestProjection({
       cfg,
       getModelCatalog: async () => catalogFor(cfg, native, nativeModel),
     });
+    await projection.ensureMaterialized();
+    expect(new Set(reads.mock.calls.map(([query]) => query.sessionKey))).toEqual(
+      new Set([archivedKey]),
+    );
     const respond = vi.fn();
     const list = async (search?: string, archived: boolean | "all" = "all") => {
       respond.mockClear();

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import {
   reconcileSessionWorktreeAvailability,
   sessionWorktreeAvailability,
@@ -50,6 +51,8 @@ import { createSessionRowProjectionTranscriptUpdates } from "./session-row-proje
 import * as rowScope from "./session-row-scope.js";
 import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
+
+const projectionWork = channel("openclaw.session.projection");
 
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
   const inOwnerContext = AsyncLocalStorage.snapshot();
@@ -114,7 +117,13 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         void inOwnerContext(() => catalog.refresh());
       }
     },
-    hasWork: () => needsMaterialization(),
+    hasWork() {
+      const pending = needsMaterialization();
+      if (projectionWork.hasSubscribers) {
+        projectionWork.publish({ pending, dirty: dirty.size, invalidations: epoch });
+      }
+      return pending;
+    },
     refresh: () => refreshBatch(),
     needsYield: () => dirty.size > 0 || topologyDirty,
     idle: () => (catalog.isRefreshing ? yieldSessionListWork() : Promise.resolve()),
