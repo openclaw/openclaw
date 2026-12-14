@@ -449,7 +449,14 @@ describe("createTelegramIngressMonitor", () => {
 
   it.each([
     {
-      name: "private topic",
+      name: "original private topic",
+      updateKind: "message",
+      chat: { id: 1234, type: "private" },
+      topic: { message_thread_id: 42 },
+      laneKey: "telegram:1234:topic:42",
+    },
+    {
+      name: "edited private topic",
       updateKind: "edited_message",
       chat: { id: 1234, type: "private" },
       topic: { message_thread_id: 42 },
@@ -481,7 +488,7 @@ describe("createTelegramIngressMonitor", () => {
           from: { id: 111, is_bot: false, first_name: "Ada" },
           chat: testCase.chat,
           ...testCase.topic,
-          text: "/models@openclaw_bot",
+          text: testCase.updateKind === "message" ? "/models@openclaw_bot" : "/stop@openclaw_bot",
         },
       };
       const eventId = String(update.update_id).padStart(16, "0");
@@ -534,6 +541,22 @@ describe("createTelegramIngressMonitor", () => {
   it.each([
     { name: "private chat", chat: { id: 1234, type: "private" }, topic: {}, lane: "telegram:1234" },
     {
+      name: "read-only edit",
+      chat: { id: 1234, type: "private" },
+      topic: {},
+      lane: "telegram:1234",
+      editText: "/status",
+      legacySuffix: "control",
+    },
+    {
+      name: "side-question edit",
+      chat: { id: 1234, type: "private" },
+      topic: {},
+      lane: "telegram:1234",
+      editText: "/btw what is the time?",
+      legacySuffix: "btw:131",
+    },
+    {
       name: "group with normalized legacy text",
       chat: { id: -1234, type: "group" },
       topic: {},
@@ -562,17 +585,19 @@ describe("createTelegramIngressMonitor", () => {
     },
   ])("replays demoted controls after restart in FIFO order: $name", async (testCase) => {
     await withTempState(async ({ stateDir, queue }) => {
-      const updates = [130, 131, 132].map((updateId) => ({
-        update_id: updateId,
-        message: {
+      const updates = [130, 131, 132].map((updateId) => {
+        const message = {
           message_id: updateId,
           date: 1,
           from: { id: 111, is_bot: false, first_name: "User" },
           chat: testCase.chat,
           ...testCase.topic,
-          text: updateId === 131 ? (testCase.legacyText ?? "stop") : "hello",
-        },
-      }));
+          text: updateId === 131 ? (testCase.editText ?? testCase.legacyText ?? "stop") : "hello",
+        };
+        return testCase.editText && updateId === 131
+          ? { update_id: updateId, edited_message: Object.assign(message, { edit_date: 2 }) }
+          : { update_id: updateId, message };
+      });
       for (const update of updates) {
         await queue.enqueue(
           String(update.update_id).padStart(16, "0"),
@@ -582,7 +607,9 @@ describe("createTelegramIngressMonitor", () => {
           },
           {
             laneKey:
-              update.update_id === 131 ? `telegram:${testCase.chat.id}:control` : testCase.lane,
+              update.update_id === 131
+                ? `telegram:${testCase.chat.id}:${testCase.legacySuffix ?? "control"}`
+                : testCase.lane,
           },
         );
       }

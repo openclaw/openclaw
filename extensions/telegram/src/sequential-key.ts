@@ -156,10 +156,22 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   const chatLane = typeof chatId === "number" ? `telegram:${chatId}` : "telegram";
   const rawText = msg?.text ?? msg?.caption;
   const botUsername = ctx.me?.username;
-  if (isTelegramControlLaneText({ rawText, botUsername })) {
+  const edited = Boolean(
+    ctx.editedMessage ??
+    ctx.editedChannelPost ??
+    update?.edited_message ??
+    update?.edited_channel_post,
+  );
+  const controlLane = edited
+    ? isAbortRequestText(
+        rawText,
+        botUsername ? { botUsername } : { targetedCommandMode: "pre-identity" },
+      )
+    : isTelegramControlLaneText({ rawText, botUsername });
+  if (controlLane) {
     return `${chatLane}:control`;
   }
-  if (isBtwRequestText(rawText, botUsername ? { botUsername } : undefined)) {
+  if (!edited && isBtwRequestText(rawText, botUsername ? { botUsername } : undefined)) {
     const messageId = msg?.message_id;
     return typeof chatId === "number" && typeof messageId === "number"
       ? `${chatLane}:btw:${messageId}`

@@ -236,6 +236,16 @@ describe("telegram ingress supersede policy", () => {
     }
   });
 
+  it.each(["/stop", "/new", "/reset"])(
+    "preserves authorized edited %s supersession",
+    async (text) => {
+      const { message, ...update } = messageUpdate({ text });
+      expect(
+        await shouldSupersede(record("2", { ...update, edited_message: message }), pending()),
+      ).toBe(true);
+    },
+  );
+
   it("keeps identityless targeted aborts pessimistic", async () => {
     const update = candidate("/stop@OtherBot!", OWNER_ID, {
       entities: [{ type: "bot_command", offset: 0, length: "/stop@OtherBot".length }],

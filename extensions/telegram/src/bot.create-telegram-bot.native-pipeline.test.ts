@@ -283,6 +283,85 @@ it.each([
   },
 );
 
+it("keeps same-second queued edits ordered while original status remains responsive", async ({
+  signal,
+}) => {
+  const bot = await configuredBot(openUnstreamed, { commands: { native: true, text: true } });
+  const mediaStarted = createDeferred<void>();
+  const releaseMedia = createDeferred<void>();
+  const controlCompleted = createDeferred<void>();
+  const original = { ...messageBase, message_id: nextTelegramTestMessageId(), text: "OLD" };
+  const busyMedia = { ...messageBase, message_id: nextTelegramTestMessageId(), photo };
+  const status = commandMessage("/status");
+  const updateIds = Array.from({ length: 6 }, () => nextTelegramTestMessageId());
+  const laterEditId = updateIds[4]!;
+  const completed = new Set<number>();
+  const handleUpdate = bot.handleUpdate.bind(bot);
+  bot.handleUpdate = async (...args) => {
+    await handleUpdate(...args);
+    completed.add(args[0].update_id);
+    if (args[0].update_id === updateIds[5]) {
+      controlCompleted.resolve();
+    }
+  };
+  const mediaRuntime = await import("openclaw/plugin-sdk/media-runtime");
+  vi.mocked(mediaRuntime.saveRemoteMedia).mockImplementationOnce(async () => {
+    mediaStarted.resolve();
+    await releaseMedia.promise;
+    return { id: "busy.jpg", path: "/tmp/busy.jpg", size: 4, contentType: "image/jpeg" };
+  });
+  let laterEditCompletedBeforeRead = false;
+  harness.replySpy.mockImplementation(async (ctx, options) => {
+    if (ctx.MessageSid !== String(original.message_id)) {
+      return { text: "CONTROL OR MEDIA READY" };
+    }
+    options?.turnAdoptionLifecycle?.onDeferred?.();
+    await mediaStarted.promise;
+    await controlCompleted.promise;
+    laterEditCompletedBeforeRead = completed.has(laterEditId);
+    try {
+      const text = await options?.turnAdoptionLifecycle?.queuedMessage?.read(
+        new AbortController().signal,
+      );
+      await options?.turnAdoptionLifecycle?.onAdopted();
+      return { text: text ?? "OLD" };
+    } finally {
+      releaseMedia.resolve();
+    }
+  });
+  const release = () => {
+    mediaStarted.resolve();
+    releaseMedia.resolve();
+    controlCompleted.resolve();
+  };
+  signal.addEventListener("abort", release, { once: true });
+  const edit = (text: string) => ({ ...original, text, edit_date: original.date + 1 });
+  try {
+    await admitSpooledUpdates(
+      bot,
+      [
+        { update_id: updateIds[0], message: original },
+        { update_id: updateIds[1], edited_message: edit("CACHED EARLIER") },
+        { update_id: updateIds[2], message: busyMedia },
+      ],
+      async (admit) => {
+        await mediaStarted.promise;
+        await admit({ update_id: updateIds[3], edited_message: edit("PENDING EARLIER") });
+        await admit({ update_id: laterEditId, edited_message: edit("/status") });
+        await admit({ update_id: updateIds[5], message: status });
+      },
+    );
+    expect(
+      apiPayloads("sendMessage"),
+      `later edit cached before read: ${laterEditCompletedBeforeRead}`,
+    ).toContainEqual(expect.objectContaining({ text: "/status" }));
+    expect(completed.has(updateIds[5]!)).toBe(true);
+  } finally {
+    release();
+    signal.removeEventListener("abort", release);
+  }
+});
+
 it("attributes only directly authored Telegram forum requests without changing requester policy", async () => {
   const bot = await configuredBot(
     { groupPolicy: "open", groups: { [groupChat.id]: { requireMention: false } } },

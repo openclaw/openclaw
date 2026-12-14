@@ -44,6 +44,20 @@ describe("getTelegramSequentialKey", () => {
     [messageContext({ text: "/approve exec:def456 allow-once" }), "telegram:123:control"],
     [{ message: forumMessage("/new sync tars") }, "telegram:-100:topic:5907"],
     [messageContext({ text: "/btw what is the time?" }), "telegram:123:btw:1"],
+    [messageContext({ text: "/status" }), "telegram:123:control"],
+    [{ editedMessage: mockMessage({ text: "/status" }) }, "telegram:123"],
+    [{ update: { edited_message: mockMessage({ text: "/status" }) } }, "telegram:123"],
+    [{ editedMessage: mockMessage({ text: "/btw what is the time?" }) }, "telegram:123"],
+    [{ editedMessage: mockMessage({ text: "/stop" }) }, "telegram:123:control"],
+    [{ editedMessage: forumMessage("/reset") }, "telegram:-100:topic:5907"],
+    [{ editedMessage: forumMessage("/status") }, "telegram:-100:topic:5907"],
+    [
+      {
+        me: { username: "openclaw_bot" } as never,
+        editedMessage: forumMessage("/stop@some_other_bot"),
+      },
+      "telegram:-100:topic:5907",
+    ],
     [callback(654, "tga1:p:o:signed-approval"), "telegram:654:approval"],
     [callback(321, "tgq1:ask_0123456789abcdef0123456789abcdef:2"), "telegram:321:question"],
   ])("resolves key %#", (input, expected) => {

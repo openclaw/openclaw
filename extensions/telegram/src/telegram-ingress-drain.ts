@@ -6,6 +6,7 @@ import {
   type ChannelIngressQueue,
   type ChannelIngressQueueRecord,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { isBtwRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -40,7 +41,7 @@ import {
   settleTelegramPollAnswerContext,
 } from "./poll-answer-context.js";
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
-import { getTelegramSequentialKey } from "./sequential-key.js";
+import { getTelegramSequentialKey, isTelegramControlLaneText } from "./sequential-key.js";
 import { normalizeTelegramStateAccountId } from "./state-account-id.js";
 import { isTelegramIngressLegacyControlText } from "./telegram-ingress-legacy-control.js";
 import {
@@ -97,7 +98,7 @@ function getTelegramLegacyLaneReadFilter(laneKey: string) {
   }
   return {
     laneKeyAliases: [baseLaneKey, `${baseLaneKey}:control`],
-    laneKeyPrefixes: [`${baseLaneKey}:topic:`],
+    laneKeyPrefixes: [`${baseLaneKey}:topic:`, `${baseLaneKey}:btw:`],
   };
 }
 
@@ -251,9 +252,19 @@ function canReconcileTelegramLegacyLane(params: {
   }
   const baseLaneKey = `telegram:${chatId}`;
   const controlLaneKey = `${baseLaneKey}:control`;
+  const text = message.text ?? message.caption;
+  const rawText = typeof text === "string" ? text : undefined;
+  const editedCommandLane =
+    (candidate.edited_message !== undefined || candidate.edited_channel_post !== undefined) &&
+    ((params.storedLaneKey === controlLaneKey &&
+      isTelegramControlLaneText({ rawText, botUsername: params.botInfo?.username })) ||
+      (isPositiveSafeInteger(message.message_id) &&
+        params.storedLaneKey === `${baseLaneKey}:btw:${message.message_id}` &&
+        isBtwRequestText(rawText, { botUsername: params.botInfo?.username })));
   if (
     callback === undefined &&
     (params.derivedLaneKey === controlLaneKey ||
+      editedCommandLane ||
       (params.storedLaneKey === controlLaneKey &&
         isTelegramIngressLegacyControlText(message.text ?? message.caption))) &&
     telegramSpooledLaneKey(update, params.botInfo) === params.derivedLaneKey
