@@ -38,6 +38,7 @@ async function observeWorkerSteering(gatewayUrl: string) {
   const peers = new Set<{ upstream: WebSocket; downstream: WebSocket }>();
   const steers: Array<SteerTarget & { text: string }> = [];
   const receipts: Array<SteerTarget & { state: string }> = [];
+  let inferenceStarts = 0;
   const parse = (data: RawData) => {
     try {
       return JSON.parse(rawDataToString(data)) as {
@@ -61,6 +62,9 @@ async function observeWorkerSteering(gatewayUrl: string) {
       if (frame?.type === "req" && frame.method === "worker.turn.steer.receipt" && frame.params) {
         const { runEpoch, runId, steerIdentity, state } = frame.params;
         receipts.push({ runEpoch, runId, steerIdentity, state: String(state) });
+      }
+      if (frame?.type === "req" && frame.method === "worker.inference.start") {
+        inferenceStarts++;
       }
       if (upstream.readyState === WebSocket.OPEN) {
         upstream.send(data);
@@ -119,6 +123,8 @@ async function observeWorkerSteering(gatewayUrl: string) {
       );
     },
     receiptStates: () => receipts.map((receipt) => receipt.state),
+    /** Gateway inference: the worker asked the Gateway for each model call. */
+    inferenceStarts: () => inferenceStarts,
     async close() {
       for (const peer of peers) {
         peer.upstream.terminate();
@@ -171,33 +177,33 @@ const RESULT_FILE = "steer-result.txt";
 // is still held. pair: two automatic steers during the held first model response reach the next
 // request together. cancel: one automatic steer, then Stop for that steer's own run, both during
 // the held first model response.
-// profile: a managed worktree on a profile. folder: an existing paired-device folder pinned to
-// its device, as the Control UI creates it. local: the same turn on the Gateway, for parity.
+// profile: a managed worktree on the native profile, which selects the inference route. folder:
+// an existing paired-device folder pinned to its device, as the Control UI creates it; a device
+// folder uses Gateway inference. local: the same turn on the Gateway, for parity.
 // WORKER_STEER_UI_DIR drives the same flows through the served Control UI and keeps screenshots.
 const UI_DIR = process.env.WORKER_STEER_UI_DIR;
 const SCENARIOS = [
   ["gateway", "auto", "profile"],
   ["worker", "auto", "profile"],
   ["gateway", "auto", "folder"],
-  ["worker", "auto", "folder"],
   ["gateway", "queued", "folder"],
-  ["worker", "queued", "folder"],
+  ["worker", "queued", "profile"],
   ["gateway", "queued", "local"],
   ["gateway", "auto", "local"],
   ["gateway", "stop", "folder"],
-  ["worker", "stop", "folder"],
+  ["worker", "stop", "profile"],
   ["gateway", "stop", "local"],
   ["gateway", "stop-auto", "folder"],
-  ["worker", "stop-auto", "folder"],
+  ["worker", "stop-auto", "profile"],
   ["gateway", "stop-auto", "local"],
   ["gateway", "send", "folder"],
-  ["worker", "send", "folder"],
+  ["worker", "send", "profile"],
   ["gateway", "send", "local"],
   ["gateway", "pair", "folder"],
-  ["worker", "pair", "folder"],
+  ["worker", "pair", "profile"],
   ["gateway", "pair", "local"],
   ["gateway", "cancel", "folder"],
-  ["worker", "cancel", "folder"],
+  ["worker", "cancel", "profile"],
   ["gateway", "cancel", "local"],
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
@@ -830,16 +836,11 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
         if (isStop) {
           // A run that survived Stop would now get its tool call and continue; give it the chance.
           releaseGate();
-          await new Promise((resolve) => {
-            setTimeout(resolve, 3000);
-          });
           // A proven-unused steer starts the next turn; read history once that turn settles.
-          const readmitted = runStarts[1];
-          if (readmitted) {
-            mark("readmitted run");
-            readmittedOutcome = await waitRun(readmitted);
-            await node.waitForWorkersIdle();
-          }
+          const readmitted = await waitFor("readmitted run start", () => runStarts[1]);
+          mark("readmitted run");
+          readmittedOutcome = await waitRun(readmitted);
+          await node.waitForWorkersIdle();
         }
         let uiNonceBubbles: number | undefined;
         if (ui) {
@@ -871,7 +872,13 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             return folder;
           }
           if (placement === "profile") {
-            await settlement.wait(operator!, key, signal, baseManifestRef);
+            // A cancelled correction writes nothing, so its workspace need not change.
+            await settlement.wait(
+              operator!,
+              key,
+              signal,
+              scenario === "cancel" ? undefined : baseManifestRef,
+            );
           }
           const described = (await describe()).session;
           return (described.execCwd ?? described.spawnedCwd)!;
@@ -884,6 +891,8 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           }
           return run === workRunId ? "work" : run === runStarts[1] ? "follow-up" : "other";
         };
+        const route =
+          placement === "local" ? "local" : steering!.inferenceStarts() > 0 ? "gateway" : "worker";
         process.stderr.write(
           `[worker-steer:${inference}:${scenario}:${placement}] ${JSON.stringify({
             finished: (finished as { status?: string }).status,
@@ -919,6 +928,7 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             abortTargeted: isStop ? abortRunId === workRunId : undefined,
             stopByRunId,
             workerReceipts: steering?.receiptStates(),
+            route,
             requester: (requesterFinished as { status?: string } | undefined)?.status,
             sendResult: sendResult
               ? {
@@ -936,6 +946,9 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
             uiNonceBubbles,
           })}\n`,
         );
+        // The route this turn actually took, from the worker's own connection, not its label.
+        expect(route, "selected inference route").toBe(placement === "local" ? "local" : inference);
+        expect(requests.length, "model requests reached the provider").toBeGreaterThan(0);
         expect(
           requests
             .slice(0, requestsBeforeSteer)
