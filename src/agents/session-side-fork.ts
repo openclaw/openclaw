@@ -417,8 +417,12 @@ export async function runSessionSideFork(
           true,
         );
       }
+      const forkAuth = {
+        profileId: runtimeAuthPlan.forwardedAuthProfileId,
+        source: runtimeAuthPlan.forwardedAuthProfileSource,
+      };
       if (!selectedHarness.runSideQuestion) {
-        return await fork();
+        return await fork(forkAuth);
       }
       const resolvedApiKey =
         runtimeAuthPlan.modelRoute?.authRequirement === "api-key" && "auth" in resolvedAttempt
@@ -536,7 +540,7 @@ export async function runSessionSideFork(
           runtimeModel,
           prepareIsolatedSideQuestion: async () => {
             assertSideQuestionCurrent();
-            const result = await (forkResultPromise ??= fork());
+            const result = await (forkResultPromise ??= fork(forkAuth));
             assertSideQuestionCurrent();
             handledByFork = true;
             return { kind: "handled" as const, result };

@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
+import { createPluginMetadataSnapshot } from "../config/plugin-auto-enable.test-helpers.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
+import { AuthStorage } from "./sessions/auth-storage.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
 
 const authSelectionCalls = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 const stopAfterAuthSelection = vi.hoisted(() => new Error("stop after auth selection"));
@@ -26,13 +30,36 @@ const { resolveRuntimeModel } = await import("./session-side-fork-runtime.js");
 
 it("reads the parent session's auth selection without handing over its store", async () => {
   const sessionKey = "agent:main:dashboard:btw-auth";
-  const sessionEntry = {
+  const sessionEntry: SessionEntry = {
     sessionId: "parent",
     updatedAt: 1,
     authProfileOverride: "fixture:subscription",
     authProfileOverrideSource: "auto",
-  } as SessionEntry;
-  const sessionStore = { [sessionKey]: sessionEntry };
+  };
+  const config = {};
+  const preparedModelRuntime = createEmptyPreparedModelRuntimeFixture({
+    agentDir: "/tmp/btw-auth/agent",
+    config,
+    metadataSnapshot: createPluginMetadataSnapshot({
+      config,
+      manifestRegistry: { plugins: [], diagnostics: [] },
+    }),
+    createStores: () => {
+      const authStorage = AuthStorage.inMemory();
+      return {
+        authStorage,
+        modelRegistry: ModelRegistry.create(authStorage, "unused:models.json", {
+          config,
+          modelsJsonContents: null,
+          includePluginCatalogs: false,
+        }),
+      };
+    },
+  });
+  const callerSessionState = {
+    sessionStore: { [sessionKey]: sessionEntry },
+    storePath: "/tmp/btw-auth/sessions.sqlite",
+  };
 
   await expect(
     resolveRuntimeModel({
@@ -42,14 +69,9 @@ it("reads the parent session's auth selection without handing over its store", a
       sessionEntry,
       sessionKey,
       isNewSession: false,
-      preparedModelRuntime: {
-        config: {},
-        agentDir: "/tmp/btw-auth/agent",
-        workspaceDir: "/tmp/btw-auth",
-        createStores: () => ({}),
-      },
-      ...{ sessionStore, storePath: "/tmp/btw-auth/sessions.sqlite" },
-    } as unknown as Parameters<typeof resolveRuntimeModel>[0]),
+      preparedModelRuntime,
+      ...callerSessionState,
+    }),
   ).rejects.toBe(stopAfterAuthSelection);
 
   expect(authSelectionCalls).toHaveLength(1);
