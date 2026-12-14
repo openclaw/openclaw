@@ -122,6 +122,35 @@ struct ChatGatewayTransportTests {
         #expect(requests[3].params["agentId"]?.value as? String == "other")
     }
 
+    @Test func `full message reads the saved reply through the platform session target`() async throws {
+        let recorder = RequestRecorder()
+        let transport: any OpenClawChatTransport = Transport(
+            policy: .scopeBareKeysToSelectedAgent,
+            request: { request in
+                await recorder.append(request)
+                return Data(#"""
+                {"ok":true,"message":{"role":"assistant","__openclaw":{"id":"reply-1"},
+                  "content":[{"type":"text","text":"Full reply END-OF-REPLY"}]}}
+                """#.utf8)
+            })
+
+        let message = try #require(await transport.requestFullMessage(sessionKey: "main", messageID: "reply-1"))
+
+        #expect(message.content.first?.text == "Full reply END-OF-REPLY")
+        let requests = await recorder.requests
+        #expect(requests.map(\.method) == ["chat.message.get"])
+        #expect(requests.first?.params["sessionKey"]?.value as? String == "agent:reviewer:main")
+        #expect(requests.first?.params["messageId"]?.value as? String == "reply-1")
+    }
+
+    @Test func `full message is nil when the Gateway no longer has the reply`() async throws {
+        let transport: any OpenClawChatTransport = Transport(request: { _ in
+            Data(#"{"ok":false,"unavailableReason":"not_found"}"#.utf8)
+        })
+
+        #expect(try await transport.requestFullMessage(sessionKey: "main", messageID: "reply-1") == nil)
+    }
+
     private enum Failure: Error { case unexpectedRequest, retiredRoute }
 
     private actor RequestRecorder {
