@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
@@ -168,6 +169,12 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       return [[name, { fileName: entry.fileName, source }]];
     }),
   );
+  assets.push({
+    outputPath: "scripts/e2e/lib/upgrade-survivor/daemon-runtime-probe-digest.generated.json",
+    contents: JSON.stringify({
+      sha256: createHash("sha256").update(materialized.daemonRuntimeProbe.source).digest("hex"),
+    }),
+  });
   const materializer = buildSync({
     absWorkingDir: rootDir,
     stdin: {

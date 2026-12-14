@@ -133,6 +133,13 @@ describe("listCodexAppServerModels", () => {
     expect(validModelListEntry).not.toHaveProperty("inputModalities");
   });
 
+  it("distinguishes explicitly empty service tiers from missing metadata", () => {
+    const { models } = readModelListResult({
+      data: [validModelListEntry, { ...validModelListEntry, serviceTiers: [] }],
+    });
+    expect(models.map((model) => model.serviceTiers)).toEqual([undefined, []]);
+  });
+
   it("lists app-server models through the typed helper", async () => {
     const harness = modelHarness();
     const listPromise = listCodexAppServerModels({ limit: 12, timeoutMs: 1000 });
@@ -167,7 +174,6 @@ describe("listCodexAppServerModels", () => {
           hidden: false,
           inputModalities: ["text", "image"],
           supportedReasoningEfforts: ["low", "xhigh"],
-          serviceTiers: [],
           defaultReasoningEffort: "medium",
           multiAgentVersion: "v2",
           isDefault: true,

@@ -49,7 +49,7 @@ import {
   createProbeProofConfig,
   probeProofAgentDir,
   writeProbeProofCooldown,
-} from "./repro-cooldown-probe-support.js";
+} from "./repro-cooldown-probe.test-support.js";
 import {
   WorkerRunnerCapacityError,
   WorkerRunnerUnavailableError,
@@ -605,7 +605,6 @@ describe("worker turn launcher failure recovery", () => {
             launcher.executeTurn(runIdentity(runId), { ...turn, ...options }, localResult),
         });
       };
-      // Keep the retry inside the probe interval even during cold worker startup.
       using clock = vi.spyOn(Date, "now");
       clock.mockReturnValue(Date.now());
       await expect(run("probe-offline")).rejects.toThrow();
@@ -1021,8 +1020,6 @@ describe("worker turn launcher failure recovery", () => {
             }
             return {
               ...tunnel,
-              // Keep this proof focused on launch admission; workspace merge behavior has its
-              // own production-boundary coverage and does not need a worker RPC here.
               reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
               quiesceWorkspace: async () => ({
                 assertActive: async () => {},
@@ -1030,7 +1027,6 @@ describe("worker turn launcher failure recovery", () => {
               }),
               launchTurn: async (request) => {
                 if (!nodeDisconnected) {
-                  // Lose the paired, live Gateway WebSocket immediately before launch dispatch.
                   loopbackNode!.disconnect();
                   expect(
                     await loopbackNode!.nodeWorkerSupervisorTransport.getCurrentNode(nodeId),
@@ -1134,9 +1130,7 @@ describe("worker turn launcher failure recovery", () => {
             const requestsBefore = rateLimitRequests + successRequests;
             try {
               await runLocal();
-            } catch {
-              // The loopback 429 reached the provider; preserve the post-dispatch throttle.
-            }
+            } catch {}
             await writeProbeProofCooldown({ root: fx.root, agentId: postAgentId, profileId });
             expect(rateLimitRequests + successRequests).toBeGreaterThan(requestsBefore);
             throw new SessionTranscriptWriterClaimReboundError();

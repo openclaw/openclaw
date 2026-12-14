@@ -2,13 +2,13 @@ import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
-import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
 import {
   NODE_SERVICE_DESCRIPTION,
   NODE_SERVICE_KIND,
   resolveGatewayServiceDescription,
 } from "./constants.js";
 import { readServiceHeapExecArgv, resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
+import { repairLinuxGatewayRuntimePath } from "./linux-gateway-runtime-path.js";
 import { isNodeRuntime } from "./runtime-binary.js";
 import type {
   GatewayServiceCommand,
@@ -16,7 +16,10 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { resolveServiceEntrypointIndex } from "./service-layout.js";
-import { readManagedServiceEnvKeysFromEnvironment } from "./service-managed-env.js";
+import {
+  isProcessLocalServiceEnv,
+  readManagedServiceEnvKeysFromEnvironment,
+} from "./service-managed-env.js";
 import { normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand, type GatewayServiceEnv } from "./service-types.js";
 
@@ -168,7 +171,7 @@ export function auditGatewayInstallPreservation(
     }
     if (
       replacement === value ||
-      isSecretEgressProxyEnv(current.environment ?? {}, key, platform) ||
+      isProcessLocalServiceEnv(current.environment ?? {}, key, platform) ||
       managed.has(upper) ||
       upper === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS" ||
       upper === "OPENCLAW_GATEWAY_PORT" ||
@@ -198,7 +201,9 @@ export function auditGatewayInstallPreservation(
     if (upper === "PATH" && replacement !== undefined) {
       const paths = (text: string) =>
         text.split(":").map((part) => normalizeServicePathEntry(part, platform));
-      const previousPaths = paths(value);
+      const previousPaths = paths(
+        platform === "linux" ? repairLinuxGatewayRuntimePath(value, current, expected) : value,
+      );
       const nextPaths = paths(replacement);
       const previousNode = current.programArguments[0] ?? "";
       const nextNode = expected.programArguments[0] ?? "";

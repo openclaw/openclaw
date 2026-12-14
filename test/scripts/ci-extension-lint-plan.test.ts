@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
@@ -12,16 +12,13 @@ import {
   selectExtensionOxlintStripe,
 } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function workspace(files: Record<string, string> = {}) {
   const cwd = tempDirs.make("extension-lint-");
-  const write = (file: string, contents: string) => {
-    const target = path.join(cwd, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, contents);
-  };
+  const { write } = fixtureFiles(cwd);
   for (const [file, contents] of Object.entries(files)) {
     write(file, contents);
   }

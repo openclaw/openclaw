@@ -12,7 +12,8 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CompactionResult } from "./runtime/index.js";
 
 export const MAX_WARM_TTL_MS = 60 * 60_000;
-const MIN_WARM_TTL_MS = 5 * 60_000;
+/** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
+export const MIN_WARM_TTL_MS = 5 * 60_000;
 
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;
