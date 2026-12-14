@@ -210,9 +210,11 @@ function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
       continue;
     }
   }
+  const sessionIds = new Map<string, string>();
   for (const row of iterateStatement(db, sessionNodeUsageFactsQuery([...ids]))) {
     if (!stored.has(row.session_key)) {
       stored.set(row.session_key, row.facts);
+      sessionIds.set(row.session_key, row.session_id!);
     }
   }
   const entries: OverviewEntries = {
@@ -229,9 +231,7 @@ function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
     },
     sessionId: (key) => {
       const value = stored.get(key)!;
-      return typeof value === "string"
-        ? decodeSessionNodeUsageFacts(value).sessionId
-        : value.sessionId;
+      return typeof value === "string" ? sessionIds.get(key)! : value.sessionId;
     },
   };
   return { entries, history };

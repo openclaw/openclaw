@@ -5,6 +5,7 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionEntryJson from "../config/sessions/session-entry-json.js";
 import { writeUsage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import * as sessionUsageSchema from "../state/openclaw-agent-session-usage-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import { QUARTER_MS } from "./session-cost-usage-quarters.js";
@@ -56,6 +57,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const parse = vi.spyOn(sessionEntryJson, "admitCanonicalSessionEntry");
+    const decodeFacts = vi.spyOn(sessionUsageSchema, "decodeSessionNodeUsageFacts");
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const original = db.prepare.bind(db);
     const visibilityColumns: string[] = [];
@@ -88,6 +90,8 @@ it("decodes only the window's sessions, and only the fields the overview reads",
       expect(visibilityColumns).toEqual(["session_key", "shared", "member"]);
       const decoded = parse.mock.calls.map(([record]) => JSON.stringify(record));
       expect(decoded.length).toBeGreaterThan(0);
+      expect(decodeFacts).toHaveBeenCalledTimes(decoded.length);
+      expect(new Set(decoded).size).toBe(decoded.length);
       for (const json of decoded) {
         expect(json).not.toContain("unread-");
         expect(json).not.toMatch(/idle-/u);
@@ -95,6 +99,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
     } finally {
       prepare.mockRestore();
       parse.mockRestore();
+      decodeFacts.mockRestore();
     }
   });
 });
