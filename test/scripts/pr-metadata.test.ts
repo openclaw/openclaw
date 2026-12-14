@@ -952,7 +952,7 @@ it.each([
 
 it("keeps REST metadata when GraphQL revalidation adds the owner's profile name", () => {
   const owner = { node_id: "U_owner", login: "fork-owner", type: "User" };
-  const repository = {
+  const headRepository = {
     id: 2,
     node_id: "R_head",
     name: "fork-repo",
@@ -963,15 +963,15 @@ it("keeps REST metadata when GraphQL revalidation adds the owner's profile name"
   const result = readPrMetadata({
     failure: "quota",
     failureTarget: "reread",
-    initialPatch: { head: { sha: head, ref: "topic", repo: repository } },
+    initialPatch: { head: { sha: head, ref: "topic", repo: headRepository } },
     graphqlResponses: [
       pullResponse(
         pullFixture({
           headRepository: {
-            id: repository.node_id,
-            name: repository.name,
-            nameWithOwner: repository.full_name,
-            url: repository.html_url,
+            id: headRepository.node_id,
+            name: headRepository.name,
+            nameWithOwner: headRepository.full_name,
+            url: headRepository.html_url,
           },
           headRepositoryOwner: {
             id: owner.node_id,

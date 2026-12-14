@@ -228,23 +228,26 @@ describe("PR publication ownership", () => {
     ["removed", { name: "Profile Name" }, {}],
     ["changed", { name: "Previous Name" }, { name: "Profile Name" }],
     ["cleared", { name: "Profile Name" }, { name: null }],
-  ] as const)("publishes with %s owner profile name without rewriting metadata", (_, before, after) => {
-    const owner = { id: "U_fixture", login: "fixture", is_bot: false };
-    const retained = {
-      ...f.observation,
-      headRepositoryOwner: { ...owner, ...before },
-    };
-    const metadata = JSON.stringify(retained);
-    f.write("pr-meta.json", metadata);
-    f.write(
-      "remote-observation.json",
-      JSON.stringify({ ...retained, headRepositoryOwner: { ...owner, ...after } }),
-    );
-    const hosted = publishedPair();
-    expect(f.read("events")).toBe("graphql\n");
-    expect(f.read("pr-meta.json")).toBe(metadata);
-    expect(f.read("prep.env")).toContain(`PREP_HEAD_SHA=${hosted}\n`);
-  });
+  ] as const)(
+    "publishes with %s owner profile name without rewriting metadata",
+    (_, before, after) => {
+      const owner = { id: "U_fixture", login: "fixture", is_bot: false };
+      const retained = {
+        ...f.observation,
+        headRepositoryOwner: { ...owner, ...before },
+      };
+      const metadata = JSON.stringify(retained);
+      f.write("pr-meta.json", metadata);
+      f.write(
+        "remote-observation.json",
+        JSON.stringify({ ...retained, headRepositoryOwner: { ...owner, ...after } }),
+      );
+      const hosted = publishedPair();
+      expect(f.read("events")).toBe("graphql\n");
+      expect(f.read("pr-meta.json")).toBe(metadata);
+      expect(f.read("prep.env")).toContain(`PREP_HEAD_SHA=${hosted}\n`);
+    },
+  );
 
   it.each([
     { id: "U_replacement" },
