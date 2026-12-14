@@ -906,8 +906,10 @@ describe("preparing the selected Git release", () => {
           .mockRejectedValueOnce(new Error("No receipt"));
         expect(await pinFromCheckout()).toMatchObject({
           status: "failed",
-          nextAction:
-            "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.",
+          origin: {
+            nextAction:
+              "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.",
+          },
         });
         expect(await readTrial()).toBeNull();
         previousOnRetry = await fs.realpath(canonicalSlot);
@@ -920,7 +922,9 @@ describe("preparing the selected Git release", () => {
       }
       if (nested) {
         const record = await pinFromCheckout();
-        expect(record?.phase, [record?.reason, record?.nextAction].join(": ")).toBe("activating");
+        expect(record?.phase, [record?.reason, record?.origin.nextAction].join(": ")).toBe(
+          "activating",
+        );
       } else {
         expect((await prepare()).status).toBe("pending");
       }

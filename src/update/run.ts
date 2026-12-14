@@ -255,8 +255,8 @@ export async function prepareUpdate(params: {
         }
       }
       const canMigrate = !trial && params.sha && !params.firstDevSwitch;
-      const git = resolveTargetKind("git", params.requestedChannel) === "git";
-      const legacyPin = canMigrate && git ? await readNestedGitSlot(prefix) : undefined;
+      const gitTarget = resolveTargetKind("git", params.requestedChannel) === "git";
+      const legacyPin = canMigrate && gitTarget ? await readNestedGitSlot(prefix) : undefined;
       serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
@@ -764,8 +764,8 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const selected = publishedTarget && (await readTrial(prefix))?.target;
-      if (candidateRoot && (!publishedTarget || selected !== publishedTarget)) {
+      const retained = publishedTarget && (await readTrial(prefix))?.target;
+      if (candidateRoot && (!publishedTarget || retained !== publishedTarget)) {
         await discardBuild(candidateRoot);
       }
       if (rollbackRoot && serving) {
