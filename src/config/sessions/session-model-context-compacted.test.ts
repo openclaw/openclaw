@@ -477,5 +477,6 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(unbounded!.navigationRows).toBeGreaterThan(150);
     expect(messages!.navigationRows).toBeLessThan(20);
     expect(seed!.navigationRows).toBeLessThan(20);
+    expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));
