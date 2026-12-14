@@ -34,7 +34,6 @@ function fixture(root = roots.make("compiler-input-snapshot-")) {
   fs.mkdirSync(path.join(root, "node_modules"));
   const link = (target: string, name: string) =>
     fs.symlinkSync(path.join(root, target), path.join(root, name), linkType);
-  // The source alias is visited before the installed alias upgrades this tree.
   link("packages/local", "alias");
   link("packages/local", "node_modules/fixture-package");
   link("packages/local", "packages/local/self");
@@ -334,7 +333,6 @@ it("preloads sibling subtrees while the ordered visitor waits on a deeper direct
         reader.mockRestore();
       }
     })());
-  // Vitest runs these hooks in reverse order, after afterEach: join before removing inputs.
   onTestFinished(finishPreparation);
   try {
     await withinTest(
