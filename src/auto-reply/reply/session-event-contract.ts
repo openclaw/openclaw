@@ -21,7 +21,6 @@ import type {
   CronRunTelemetry,
   CronStoredJob,
 } from "../../cron/types.js";
-import type { GatewayLifecycleRuntime } from "../../gateway/server-instance-runtime.types.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
@@ -90,6 +89,14 @@ export type SessionEventTarget = {
   sessionKey?: string;
 };
 
+type RestartProgressTarget = {
+  channel: string;
+  to: string;
+  accountId?: string;
+  threadId?: string | number;
+  isCurrent: () => boolean;
+};
+
 export type SessionEventOptions = {
   agentId: string;
   sessionKey: string;
@@ -113,7 +120,18 @@ export type SessionEventOptions = {
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   restartReplyToId?: string;
-  restartProgress?: Pick<GatewayLifecycleRuntime, "startTyping" | "sendNotice">;
+  restartProgress?: {
+    startTyping?: (
+      params: RestartProgressTarget & { agentId: string; runId: string },
+    ) => () => void;
+    sendNotice: (
+      params: RestartProgressTarget & {
+        replyToId?: string;
+        text: string;
+        idempotencyKey: string;
+      },
+    ) => Promise<unknown>;
+  };
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
