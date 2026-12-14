@@ -239,7 +239,6 @@ it("retains the selected execution context", async () => {
           const { pid, threadId } = files.json(name + ".json");
           const cpuFiles = profiles.filter((file) => file.startsWith(`CPU.${pid}.${threadId}.`));
           const heapFiles = profiles.filter((file) => file.startsWith(`Heap.${pid}.${threadId}.`));
-          // Repeated files share one sampler unless Vitest actually creates another worker.
           expect(cpuFiles, result.output).toHaveLength(1);
           expect(heapFiles, result.output).toHaveLength(1);
           const cpu = JSON.parse(fs.readFileSync(path.join(outputDir, cpuFiles[0]!), "utf8"));

@@ -100,7 +100,6 @@ ${childScript}`),
       });
     },
   );
-  // Inherited pipes keep an unrecorded, still-starting command observable after wrapper exit.
   wrapper.stdout.resume();
   wrapper.stderr.resume();
   return {
@@ -109,7 +108,6 @@ ${childScript}`),
       await withinTest(fixtureReadyBeforeSettlement(receipts, filename, completion), testSignal);
     },
     async waitForExit() {
-      // Bind the body wait so a stall still reaches the fixture's process cleanup.
       const exit = await withinTest(completion, testSignal);
       if (childError) {
         throw childError;
@@ -117,7 +115,6 @@ ${childScript}`),
       return exit;
     },
     async cleanup(this: void) {
-      // Rescue both the wrapper's helpers and the separate wrapped command group.
       if (wrapper.pid && groupPresent(wrapper)) {
         terminateManagedChild(wrapper, "SIGKILL", { processGroupFallback: "never" });
       }
