@@ -2010,6 +2010,22 @@ describe("release CI summary child correlation", () => {
     ).toThrow("selected child is missing from manifest: NPM Telegram Beta E2E");
   });
 
+  it("keeps historical non-reuse v2 manifests readable without validation inputs", () => {
+    const legacy = rawManifest({});
+    delete (legacy as { validationInputs?: unknown }).validationInputs;
+    const manifest = validateParentManifest(legacy, {
+      runAttempt: 2,
+      runId: "29090000000",
+    });
+
+    expect(manifest.validationInputs).toBeUndefined();
+    expect(manifest.rerunGroup).toBe("all");
+  });
+
+  it("keeps historical QA manifests readable", () => {
+    const manifest = manifestFixture({ rerunGroup: "qa", version: 3, workflowSha: "b".repeat(40) });
+    expect(manifest).toMatchObject({ rerunGroup: "qa", version: 3 });
+  });
   it("binds v3 manifests to their immutable producer workflow SHA", () => {
     const workflowSha = "b".repeat(40);
     const manifest = manifestFixture(
