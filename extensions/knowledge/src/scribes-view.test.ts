@@ -1150,16 +1150,21 @@ it("counts the Memory failure whose prompt is on the previous page", async () =>
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
   const prompt = { ...userText("Import"), idempotencyKey: "knowledge:scribe:memory:memory:first" };
+  const messages = [statusLine("failed", "Store was not writable."), userText("Why?")];
+  const previous: unknown[] = [prompt];
   const { ui, render, calls, scribesTab } = fixture({
     sessions: { [label]: session },
-    history: { memory: [statusLine("failed", "Store was not writable."), userText("Why?")] },
-    olderHistory: { messages: [prompt], olderCursor: "earlier" },
+    history: { memory: messages },
+    olderHistory: { messages: previous, olderCursor: "earlier" },
   });
   const count = await countScribesOn(ui.s.context.host, "main");
   expect((await render()).textContent).toContain("Failing");
   expect(scribesTab.querySelector(".knowledge-tab-count")?.textContent).toBe("1");
   expect(count).toBe(1);
   expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(2);
+  previous.push(messages.shift());
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
+  expect((await render()).textContent).toContain("Store was not writable.");
   prompt.idempotencyKey = "question";
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
 });
@@ -1187,9 +1192,11 @@ it("excludes a completed Memory import from the count when stopped after its rep
   session.startedAt = 3000;
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(1);
   expect(calls.filter(([, params]) => params?.cursor)).toHaveLength(2);
-  Object.assign(session, { startedAt: undefined });
-  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  Object.assign(session, { status: "failed", lastRunId: runId + "-retry" });
   ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  Object.assign(session, { status: "killed", lastRunId: runId, startedAt: undefined });
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
   Object.assign(report, { __openclaw: { runId } });
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);

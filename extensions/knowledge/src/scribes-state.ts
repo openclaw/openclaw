@@ -226,8 +226,13 @@ function memoryImportState(
   }
   const lastWasImport = session.lastRunId?.startsWith(key);
   const setupSent = lastSent(history.messages ?? []) >= 0;
-  if (session.status === "killed" && lastWasImport && (!result || !fromThisTurn)) {
-    return { status: "stopped" };
+  if (
+    lastWasImport &&
+    (!result || !fromThisTurn) &&
+    session.status &&
+    ENDED_WITHOUT_RESULT.has(session.status)
+  ) {
+    return { status: session.status === "killed" ? "stopped" : "failing" };
   }
   if (!result && (session.activeRunIds?.length || lastWasImport === false)) {
     return { status: "available" };
@@ -413,7 +418,7 @@ function selectMemoryReport(
     if (tagged !== undefined || sent === undefined) {
       return tagged;
     }
-    if (lastRun && inLastRun(at) !== false && (lastPrompt === undefined || sent === lastPrompt)) {
+    if (lastRun && sent === lastPrompt && inLastRun(at) !== false) {
       return lastRun.startsWith(key);
     }
     const text = messageText(sent).trim();
@@ -440,7 +445,7 @@ function selectMemoryReport(
     return {
       ...answer,
       state: memoryImportState(session, history),
-      needsOlder: canReadOlder && visible && unconfirmed,
+      needsOlder: canReadOlder && (visible || !unconfirmed),
     };
   }
   const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
