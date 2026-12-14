@@ -6,7 +6,6 @@ import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
-import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
@@ -349,42 +348,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     this.sessionCreation.creatingHarnessUpdate = harnessUpdateSummary !== undefined;
     const signal = this.headerSessionMutationAbortController.signal;
     try {
-      const { createCapturedChatSession, createHarnessUpdateSession } = await retryControlUiImport(
+      const { createCapturedChatSession } = await retryControlUiImport(
         () => import("./chat-pane-session-operations.runtime.ts"),
       );
-      if (harnessUpdateSummary !== undefined) {
-        const access = readCreateAccess();
-        if (!access.allowed) {
-          if (isCurrent()) {
-            setChatError(state, access.reason);
-          }
-          return false;
-        }
-        const selection = resolveChatModelSelectValues({
-          activeSession: selectedChatSessionRow(state),
-          agentDefaultModel: state
-            .readChatAgentsList()
-            ?.agents.find((row) => row.id === createParams.agentId)?.model?.primary,
-          modelOverrides: state.sessions.state.modelOverrides,
-          sessionKey: previousSessionKey,
-          sessionsResult: state.sessionsResult ?? null,
-          chatModelCatalog: state.chatModelCatalog,
-          modelSelectionPolicy: state.chatModelSelectionPolicy,
-        });
-        return await createHarnessUpdateSession(
-          {
-            agentId: createParams.agentId,
-            sourceSessionKey: previousSessionKey,
-            model: selection.currentOverride || selection.defaultModel || undefined,
-            create: sessions.createResult,
-            open: (key) => this.onPaneSessionChange?.(this.paneId, key),
-            signal,
-            isCurrent: () =>
-              isCurrent() && state.sessionKey === previousSessionKey && canCreateChatSession(state),
-          },
-          harnessUpdateSummary,
-        );
-      }
       return await createCapturedChatSession({
         state,
         context,
@@ -393,6 +359,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         expiredIncognito,
         preservesBoard,
         createParams,
+        harnessUpdateSummary,
         readCreateAccess,
         signal,
         isCurrent,
