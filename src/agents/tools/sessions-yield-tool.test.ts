@@ -7,6 +7,12 @@ import {
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
+import {
+  claimSteeredUserInputAcknowledgmentGate,
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../../sessions/reply-operation-steered-input.js";
+import { createRequesterAcknowledgmentGate } from "../openclaw-tools.requester-yield.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { isToolResultError } from "../tool-result-error.js";
 import {
@@ -230,6 +236,96 @@ describe("sessions_yield tool", () => {
     expect(invalid.details).toMatchObject({ status: "error" });
     expect(claimYield).toHaveBeenCalledTimes(2);
     expect(onYield).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("sessions_yield steered user input acknowledgment", () => {
+  function setupSteered() {
+    const operation = {};
+    const claimYield = vi.fn(() => true);
+    const harness = setup({
+      claimYield,
+      claimAcknowledgmentGate: () => claimSteeredUserInputAcknowledgmentGate(operation),
+    });
+    return { ...harness, claimYield, operation };
+  }
+
+  it("asks once for an acknowledgment before yielding over an unanswered steer", async () => {
+    const { onYield, execute, claimYield, operation } = setupSteered();
+    noteReplyOperationSteeredUserInput(operation);
+    noteReplyOperationSteeredUserInput(operation);
+
+    const first = await execute();
+    expect(first.details).toMatchObject({ status: "acknowledgment_required" });
+    expect(isToolResultError(first)).toBe(false);
+    expect(claimYield).not.toHaveBeenCalled();
+    expect(onYield).not.toHaveBeenCalled();
+
+    expect((await execute()).details).toMatchObject({ status: "yielded" });
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("yields at once when the call carries an acknowledgment", async () => {
+    const { onYield, execute, operation } = setupSteered();
+    noteReplyOperationSteeredUserInput(operation);
+
+    expect((await execute({ acknowledgment: "On it." })).details).toMatchObject({
+      status: "yielded",
+      acknowledgment: "On it.",
+    });
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { label: "no steer", steer: false, replyAfter: false, replyBefore: false },
+    { label: "a steer answered after it arrived", steer: true, replyAfter: true },
+  ])("does not ask with $label", async ({ steer, replyAfter }) => {
+    const { onYield, execute, operation } = setupSteered();
+    if (steer) {
+      noteReplyOperationSteeredUserInput(operation);
+    }
+    if (replyAfter) {
+      noteReplyOperationSourceReply(operation);
+    }
+
+    expect((await execute()).details).toMatchObject({ status: "yielded" });
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("still asks when the only reply came before the steer", async () => {
+    const { execute, operation } = setupSteered();
+    noteReplyOperationSourceReply(operation);
+    noteReplyOperationSteeredUserInput(operation);
+
+    expect((await execute()).details).toMatchObject({ status: "acknowledgment_required" });
+  });
+
+  it.each([
+    { label: "a subagent", requesterSessionKey: "agent:main:subagent:worker" },
+    { label: "a cron run", requesterSessionKey: "agent:main:cron:nightly" },
+    { label: "a turn without a run id", requesterSessionKey: "agent:main:main", noRunId: true },
+    {
+      label: "a swarm collector",
+      requesterSessionKey: "agent:main:main",
+      swarmCollector: true,
+    },
+  ])("never gates $label", ({ requesterSessionKey, noRunId, swarmCollector }) => {
+    expect(
+      createRequesterAcknowledgmentGate({
+        requesterSessionKey,
+        requesterTurnRunId: noRunId ? undefined : "run-1",
+        swarmCollector,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("gates an interactive requester turn", () => {
+    expect(
+      createRequesterAcknowledgmentGate({
+        requesterSessionKey: "agent:main:telegram:group:1:topic:1",
+        requesterTurnRunId: "run-1",
+      }),
+    ).toBeTypeOf("function");
   });
 });
 
