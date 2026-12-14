@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { readOwnNestedToolActivity } from "../../src/sessions/nested-tool-activity.ts";
+import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 
 export function parseStressSpawnReceipt(text: string) {
   const invalid = () => new Error("stress subagent spawn did not return an accepted native child");
@@ -175,6 +176,9 @@ export function createTeamStressFanoutReceipts(
   const optionalFrameWitnesses = new Map<string, number[]>();
   const requiredFrameWitnesses = new Set<string>();
   const publicationSessions = new Map<string, string>();
+  const identityFailures = new Set<string>();
+  const rowDecoders = new Map<number, GatewaySessionRowEvents>();
+  let rowBaselineFailed = false;
   const hiddenFrameCandidates = new Map<string, Record<string, unknown>>();
   const bodyProjections = new Map<string, Map<string, number[]>>();
   const bodyFailures = new Map<string, string>();
@@ -201,6 +205,8 @@ export function createTeamStressFanoutReceipts(
     });
   }
   function assertRoundEvents() {
+    if (rowBaselineFailed)
+      throw new Error("incomplete foreground fanout: missing session row baseline");
     for (const key of requiredEventKeys) {
       for (const event of ["session.message", "sessions.changed"]) {
         if (!foregroundEvents.has(JSON.stringify([key, event]))) {
@@ -230,6 +236,17 @@ export function createTeamStressFanoutReceipts(
     },
     observe(client: number, event: string, payload: Record<string, unknown> | undefined) {
       if (sealed) return;
+      let decoder = rowDecoders.get(client);
+      if (!decoder) {
+        decoder = new GatewaySessionRowEvents();
+        rowDecoders.set(client, decoder);
+      }
+      const projected = decoder.project({ event, payload });
+      if (projected.missingBaseline) {
+        rowBaselineFailed = true;
+        return;
+      }
+      payload = isRecord(projected.event.payload) ? projected.event.payload : undefined;
       if (
         (event !== "session.message" && event !== "sessions.changed") ||
         typeof payload?.sessionKey !== "string"
@@ -237,6 +254,24 @@ export function createTeamStressFanoutReceipts(
         return;
       }
       const sessionKey = payload.sessionKey;
+      if (
+        typeof payload.messageId === "string" &&
+        (observingSessions || injectionSessions.has(sessionKey))
+      ) {
+        const identity = messageKey(sessionKey, payload.messageId);
+        const rowId = isRecord(payload.session) ? payload.session.sessionId : undefined;
+        const incarnation = payload.sessionId ?? rowId;
+        const prior = publicationSessions.get(identity);
+        if (
+          (payload.sessionId !== undefined && !nonempty(payload.sessionId)) ||
+          (rowId !== undefined && !nonempty(rowId)) ||
+          (payload.sessionId !== undefined && rowId !== undefined && payload.sessionId !== rowId) ||
+          (nonempty(incarnation) && prior !== undefined && prior !== incarnation)
+        ) {
+          identityFailures.add(identity);
+          if (observingSessions) bodyFailures.set(sessionKey, "conflicting session incarnations");
+        } else if (nonempty(incarnation)) publicationSessions.set(identity, incarnation);
+      }
       if (foregroundKeys.has(sessionKey)) {
         lastWorkloadEventAt = performance.now();
       }
@@ -258,14 +293,6 @@ export function createTeamStressFanoutReceipts(
           payload.ts,
         ]);
         record(receipts, identity, client);
-        const incarnation =
-          payload.sessionId ?? (isRecord(payload.session) ? payload.session.sessionId : undefined);
-        if (typeof payload.messageId === "string" && nonempty(incarnation)) {
-          const prior = publicationSessions.get(identity);
-          if (prior !== undefined && prior !== incarnation)
-            bodyFailures.set(sessionKey, "conflicting session incarnations");
-          else publicationSessions.set(identity, incarnation);
-        }
         if (
           event === "sessions.changed" &&
           payload.phase === "message" &&
@@ -426,6 +453,8 @@ export function createTeamStressFanoutReceipts(
         }
       }
       for (const identity of expectedInjections) {
+        if (identityFailures.has(identity))
+          throw new Error("incomplete chat.inject fanout: conflicting session incarnations");
         const counts = injected.get(identity);
         if (!counts || counts.some((count) => count !== 1)) {
           throw new Error(`incomplete chat.inject fanout ${identity}: ${JSON.stringify(counts)}`);
@@ -437,6 +466,7 @@ export function createTeamStressFanoutReceipts(
       optionalFrameWitnesses.clear();
       requiredFrameWitnesses.clear();
       publicationSessions.clear();
+      identityFailures.clear();
       hiddenFrameCandidates.clear();
       bodyProjections.clear();
       bodyFailures.clear();

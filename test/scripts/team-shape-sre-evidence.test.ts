@@ -29,7 +29,6 @@ import {
   nestedToolActivityContent,
 } from "../../src/sessions/nested-tool-activity.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -1420,7 +1419,6 @@ it("rejects contradictory incarnations with only optional viewers", () => {
 
 it("groups legacy, full-row and delta-row events after the shared decoder", () => {
   const receipts = createTeamStressFanoutReceipts(3, [], { requiresBody: () => true });
-  const decoders = Array.from({ length: 3 }, () => new GatewaySessionRowEvents());
   receipts.trackForeground(["parent"], false);
   for (const revision of [1, 2]) {
     const row = {
@@ -1454,10 +1452,63 @@ it("groups legacy, full-row and delta-row events after the shared decoder", () =
       },
     ];
     payloads.forEach((payload, client) => {
-      const decoded = decoders[client]!.project({ event: "session.message", payload });
-      expect(decoded.missingBaseline).toBe(false);
-      receipts.observe(client, decoded.event.event, decoded.event.payload);
+      receipts.observe(client, "session.message", payload);
     });
   }
   expect(() => receipts.assertComplete()).not.toThrow();
+});
+
+it("rejects envelope/row identity conflicts even with complete delivery", () => {
+  const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
+  receipts.trackForeground(["parent"], false);
+  for (const client of [0, 1])
+    receipts.observe(client, "session.message", {
+      sessionKey: "parent",
+      sessionId: "a",
+      messageId: "one",
+      session: { sessionId: client === 0 ? "a" : "b" },
+      message: { role: "assistant", content: "same" },
+    });
+  expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
+});
+
+it("rejects conflicting incarnations for injection deliveries outside the foreground", () => {
+  const receipts = createTeamStressFanoutReceipts(2, ["churn"]);
+  for (const client of [0, 1])
+    receipts.observe(client, "session.message", {
+      sessionKey: "churn",
+      sessionId: client === 0 ? "a" : "b",
+      messageId: "injected",
+    });
+  receipts.expectInjection("churn", "injected");
+  expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
+});
+
+it("finds conflicting IDs available only in raw compact rows", () => {
+  const receipts = createTeamStressFanoutReceipts(2, [], { requiresBody: () => true });
+  receipts.trackForeground(["parent"], false);
+  const message = { role: "assistant", content: "same" };
+  receipts.observe(0, "session.message", {
+    sessionKey: "parent",
+    sessionId: "a",
+    messageId: "one",
+    session: { key: "parent", sessionId: "a" },
+    message,
+  });
+  const row = { key: "parent", sessionId: "b" };
+  receipts.observe(1, "session.message", {
+    sessionKey: "parent",
+    messageId: "one",
+    session: { key: "parent", version: 1, full: row },
+    sessionFieldRefs: [Object.keys(row).toSorted().indexOf("sessionId")],
+    message,
+  });
+  expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
+});
+
+it.each(["", 0, null])("rejects malformed supplied injection session ID %j", (sessionId) => {
+  const receipts = createTeamStressFanoutReceipts(1, ["churn"]);
+  receipts.observe(0, "session.message", { sessionKey: "churn", sessionId, messageId: "injected" });
+  receipts.expectInjection("churn", "injected");
+  expect(() => receipts.assertComplete()).toThrow("conflicting session incarnations");
 });
