@@ -39,7 +39,7 @@ export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDrea
   DreamingSweepParams & {
     sourceFiles: {
       readText: (file: string) => Promise<string | undefined>;
-      select<T extends ShortTermRecallEntry>(entries: T[], limit?: number): Promise<T[]>;
+      select: (entries: ShortTermRecallEntry[]) => Promise<ShortTermRecallEntry[]>;
     };
     config: TConfig;
     nowMs: number;

@@ -354,11 +354,17 @@ describe("dreaming sweep diary publication", () => {
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
   });
 
-  async function recall(workspaceDir: string, source: string, snippet: string, line = 1) {
+  async function recall(
+    workspaceDir: string,
+    source: string,
+    snippet: string,
+    line = 1,
+    nowMs = NOW_MS,
+  ) {
     await recordShortTermRecalls({
       workspaceDir,
       query: snippet,
-      nowMs: NOW_MS,
+      nowMs,
       results: [
         { path: source, startLine: line, endLine: line, score: 0.9, snippet, source: "memory" },
       ],
@@ -443,6 +449,20 @@ describe("dreaming sweep diary publication", () => {
       }
     },
   );
+
+  it("keeps the valid member of a duplicate recall after skipping its primary note", async () => {
+    const sweep = await createSweep({ empty: true });
+    const source = "2026-03-01.md";
+    const snippet = "Keep the museum reservation under the project account.";
+    await fs.writeFile(path.join(sweep.workspaceDir, source), Buffer.of(0x93));
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory", source), `${snippet}\nOther text\n`);
+    await recall(sweep.workspaceDir, source, snippet, 1, NOW_MS - 1_000);
+    await recall(sweep.workspaceDir, source, snippet, 2);
+    expectHandled(await sweep.run(), "degraded");
+    const report = await sweep.readReport("light");
+    expect(report).toContain(`memory/${source}:1-1`);
+    expect(report).not.toContain(`memory/${source}:2-2`);
+  });
 
   it("skips malformed notes before limits and retries corrected copies", async () => {
     const sweep = await createSweep({ promote: true, inline: true, limit: 1 });

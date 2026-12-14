@@ -112,12 +112,9 @@ export function createDreamingSourceFiles({
     }
     return readText(file, true);
   }
-  async function select<T extends ShortTermRecallEntry>(entries: T[], limit = entries.length) {
-    const selected: T[] = [];
+  async function select(entries: ShortTermRecallEntry[]) {
+    const selected: ShortTermRecallEntry[] = [];
     for (const entry of entries) {
-      if (selected.length >= limit) {
-        break;
-      }
       for (const [index, file] of resolveShortTermSourcePathCandidates(
         workspaceDir,
         entry.path,

@@ -1029,7 +1029,9 @@ export async function prepareLightDreaming(
   params: DreamingPhaseRunParams<LightDreamingConfig>,
 ): Promise<DreamingPhasePreparation> {
   const { nowMs } = params;
-  const recentEntries = await readDreamingPhaseEntries(params, "light");
+  const recentEntries = await params.sourceFiles.select(
+    await readDreamingPhaseEntries(params, "light"),
+  );
   const rankedEntries = dedupeEntries(
     recentEntries.toSorted((a, b) => {
       const byTime = compareStoreTimestampDesc(a.lastRecalledAt, b.lastRecalledAt);
@@ -1045,7 +1047,7 @@ export async function prepareLightDreaming(
     limit: LIGHT_DIARY_HISTORY_LIMIT,
   });
   const entries = prioritizeLightEntriesByDiaryCoverage(rankedEntries, recentDiaryEntries);
-  const capped = await params.sourceFiles.select(entries, params.config.limit);
+  const capped = entries.slice(0, params.config.limit);
   let data: DreamingPhasePreparation["data"];
   if (capped.length > 0) {
     const themes = uniqueStrings(capped.flatMap((e) => e.conceptTags).filter(Boolean));
@@ -1075,7 +1077,7 @@ export async function prepareRemDreaming(
     workspaceDir: params.workspaceDir,
     nowMs,
   });
-  const { select } = params.sourceFiles;
+  const select = (entries: ShortTermRecallEntry[]) => params.sourceFiles.select(entries);
   const stagedEntries = await select(allEntries.filter((entry) => lightKeys.has(entry.key)));
   const entries =
     stagedEntries.length > 0
