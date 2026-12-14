@@ -402,37 +402,69 @@ function buildReplayMessages(entries: SessionEntry[], previousIndex: number, cur
   return buildSessionContext(replay).messages;
 }
 
-// One ACP segment can carry several agent replies: Antigravity answers background-task wake-ups
-// inside the same prompt with extra replies that start with "\n\n" and have no message id, tool or
-// thought between them. A later reply drops the silent token the way the terminal reply contract
-// drops it from a whole reply: a reply that is only NO_REPLY, or one leading "NO_REPLY\n" line
-// (stripMixedSilentReplyTokens). The first reply stays with that contract. While streaming, text
-// that can still become such a control is held back so published text only grows.
-function visibleAcpSegment(raw: string, done: boolean): string {
+const FENCE_LINE = /(?:^|\n) {0,3}(?:```|~~~)/gu;
+
+// One anonymous ACP segment can carry several agent replies: Antigravity answers background-task
+// wake-ups inside the same prompt with extra replies that start with "\n\n" and have no message id,
+// tool or thought between them. A later reply drops the silent token the way the terminal reply
+// contract drops it from a whole reply: a reply that is only NO_REPLY, or one leading "NO_REPLY\n"
+// line (stripMixedSilentReplyTokens). The first reply, fenced code and identified messages stay
+// as sent. While streaming, a reply that can still become such a control is held back so the
+// published text only grows.
+function createAcpSegment(anonymous: boolean) {
   const control = `${SILENT_REPLY_TOKEN}\n`;
-  let boundary = raw.indexOf("\n\n", raw.length - raw.trimStart().length);
-  let visible = boundary < 0 ? raw : raw.slice(0, boundary);
-  while (boundary >= 0) {
-    const next = raw.indexOf("\n\n", boundary + 2);
-    const reply = raw.slice(boundary + 2, next < 0 ? undefined : next);
-    if ((raw.slice(0, boundary).match(/```/gu)?.length ?? 0) % 2 === 1) {
-      visible += `\n\n${reply}`;
-    } else if (
-      next < 0 &&
-      !done &&
-      SILENT_REPLY_TOKEN.startsWith(reply.trimStart().toUpperCase())
-    ) {
-      return visible;
-    } else if (!isSilentReplyText(reply)) {
-      const leading = reply.slice(0, control.length).toUpperCase() === control;
-      visible += `\n\n${leading ? reply.slice(control.length) : reply}`;
-    } else if (next < 0 && !done) {
-      return visible;
+  let raw = "";
+  let completed = "";
+  let open = 0;
+  let first = true;
+  let fenced = false;
+  let scanned = 0;
+  const show = (reply: string, final: boolean): string | undefined => {
+    if (first || fenced) {
+      return first ? reply : `\n\n${reply}`;
     }
-    boundary = next;
-  }
-  // A trailing newline may still become the boundary before a silent reply.
-  return !done && raw.endsWith("\n") ? visible.replace(/\n$/u, "") : visible;
+    if (!final && SILENT_REPLY_TOKEN.startsWith(reply.trimStart().toUpperCase())) {
+      return undefined;
+    }
+    if (isSilentReplyText(reply)) {
+      return final ? "" : undefined;
+    }
+    const leading = reply.slice(0, control.length).toUpperCase() === control;
+    return `\n\n${leading ? reply.slice(control.length) : reply}`;
+  };
+  return {
+    get raw() {
+      return raw;
+    },
+    push(chunk: string) {
+      raw += chunk;
+      while (anonymous) {
+        const from = Math.max(scanned, first ? raw.length - raw.trimStart().length : open);
+        const boundary = raw.indexOf("\n\n", from);
+        if (boundary < 0) {
+          scanned = Math.max(open, raw.length - 1);
+          return;
+        }
+        const reply = raw.slice(open, boundary);
+        completed += show(reply, true) ?? "";
+        fenced = (reply.match(FENCE_LINE)?.length ?? 0) % 2 === 1 ? !fenced : fenced;
+        first = false;
+        open = boundary + 2;
+        scanned = open;
+      }
+    },
+    text(done: boolean) {
+      if (!anonymous) {
+        return raw;
+      }
+      const tail = show(raw.slice(open), done);
+      if (tail === undefined) {
+        return completed;
+      }
+      // A trailing newline may still become the boundary before a silent reply.
+      return !done && raw.endsWith("\n") ? (completed + tail).slice(0, -1) : completed + tail;
+    },
+  };
 }
 
 export async function runAcpHarnessAttempt(params: {
@@ -507,22 +539,23 @@ export async function runAcpHarnessAttempt(params: {
   let staleRetried = false;
   let text = "";
   let publishedLength = 0;
-  let segmentText = "";
+  let segment: ReturnType<typeof createAcpSegment> | undefined;
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
   const joinedText = (done: boolean) => {
-    const visible = visibleAcpSegment(segmentText, done);
+    const visible = segment?.text(done) ?? "";
     return text ? `${text}\n\n${visible}` : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(visibleAcpSegment(segmentText, true))) {
+    const visible = segment?.text(true) ?? "";
+    if (isSilentReplyText(visible)) {
       sawSilentSegment = true;
-    } else if (segmentText.trim()) {
+    } else if (visible.trim()) {
       text = joinedText(true);
     }
-    segmentText = "";
+    segment = undefined;
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
   };
@@ -1330,7 +1363,7 @@ export async function runAcpHarnessAttempt(params: {
               assertActive();
             }
             if (
-              segmentText &&
+              segment?.raw &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
                 : fallbackBoundary)
@@ -1339,13 +1372,15 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            segmentText += event.text;
+            segment ??= createAcpSegment(!event.messageId);
+            segment.push(event.text);
             if (segmentMayBeSilent) {
-              const candidate = segmentText.trimStart();
+              const shown = segment.text(false);
+              const candidate = shown.trimStart();
               segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText) ||
+                isSilentReplyText(shown) ||
                 (mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
             }
             if (!segmentMayBeSilent) {

@@ -1429,15 +1429,23 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         ["NO_REPLY\nNO_REPLY", "NO_REPLY\nNO_REPLY"],
         ["Say\n\nNO_REPLY when idle. ", "Say\n\nNO_REPLY when idle. "],
         ["```\nprint()\n\nNO_REPLY\n```\n", "```\nprint()\n\nNO_REPLY\n```\n"],
-      ] satisfies [string, string][]
-    ).flatMap(([raw, text]) =>
+        ["~~~\nprint()\n\nNO_REPLY\n~~~\n", "~~~\nprint()\n\nNO_REPLY\n~~~\n"],
+        ["NO_REPLY\n\nNO_REPLY", "NO_REPLY", ""],
+      ] satisfies ([string, string] | [string, string, string])[]
+    ).flatMap(([raw, text, visible = text]) =>
       Array.from({ length: raw.length }, (_, split) => ({
         name: `${JSON.stringify(raw)} split at ${split}`,
         events: split ? [chunk(raw.slice(0, split)), chunk(raw.slice(split))] : [chunk(raw)],
         text,
-        visible: text,
+        visible,
       })),
     ),
+    {
+      name: "paragraphs inside one identified message",
+      events: [chunk("Example:\n\nNO_REPLY", "m1"), chunk("\n\nEnd.", "m1")],
+      text: "Example:\n\nNO_REPLY\n\nEnd.",
+      visible: "Example:\n\nNO_REPLY\n\nEnd.",
+    },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
