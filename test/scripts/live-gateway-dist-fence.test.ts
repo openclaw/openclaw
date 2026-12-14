@@ -108,7 +108,6 @@ async function inspectFixtureGateway(
       );
     });
   restoreAfter(read, discover);
-  // Darwin's native binding dispatch is covered in managed-gateway-bindings.test.ts.
   return withMockedPlatform(process.platform === "win32" ? "win32" : "linux", () =>
     resolveLiveManagedGatewayDistFence(root, { env: fixture.env ?? {} }),
   );

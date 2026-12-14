@@ -198,7 +198,6 @@ it.skipIf(process.platform === "win32")(
       ).trim();
       const clock = path.join(root, "now");
       const observed = path.join(root, "started");
-      // Execute the owner's actual sampler; only its clock reading is controlled.
       fs.writeFileSync(
         path.join(root, "python3"),
         `#!${python}\nimport json,pathlib,sys,time\nassert sys.argv[1:4]==['-I','-S','-c']\nprogram=sys.argv[4]\nsys.argv=[sys.argv[0],*sys.argv[5:]]\nwith open(${JSON.stringify(observed)},'a') as output: output.write(json.dumps(sys.argv[1:])+'\\n')\ntime.monotonic=lambda:float(pathlib.Path(${JSON.stringify(clock)}).read_text())\nexec(compile(program,'<native-budget-sampler>','exec'))\n`,
@@ -333,7 +332,6 @@ check('unretired-child',()=>writeReceipt(true,false),()=>writeReceipt(),/resourc
 check('cleanup-expired',()=>{now=budget.cleanupEnd+1;},()=>{now=budget.workEnd+1;},/Native cleanup budget exhausted/);
 check('cleanup-expired-after-overlays',()=>{expireAfterOverlays=true;},()=>{expireAfterOverlays=false;now=budget.workEnd+1;},/Native cleanup budget exhausted/);
 `;
-      // This Node CLI verifier stays on Node when the surrounding suite uses Bun.
       execNodeEvalSync(terminalProgram, options);
       expect(
         fs

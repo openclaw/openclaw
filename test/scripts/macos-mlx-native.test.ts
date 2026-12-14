@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-// Exercise the stdlib driver with fake tools/frames, never models, Swift, or network.
 const program = String.raw`
 import base64, hashlib, importlib.util, io, json, os, re, shutil, signal, stat, struct, sys, tempfile, time, unittest
 from datetime import datetime, timezone

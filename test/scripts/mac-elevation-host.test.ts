@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-// Mac Elevation Host tests protect the unattended launchd and artifact contracts.
 import {
   appendFileSync,
   chmodSync,
@@ -880,7 +879,6 @@ function createArtifactHarness(mac: MacScriptFixture) {
       "printf '%s\\n' '<key>CFBundleShortVersionString</key><string>4.2.0</string>' '<key>CFBundleVersion</key><string>420</string>' '</dict></plist>' >>\"$app/Contents/Info.plist\"",
       'plutil -insert OpenClawBuildTimestamp -string 2026-08-28T00:00:00Z "$app/Contents/Info.plist"',
       'plutil -insert OpenClawRuntimeBuildID -string fixture-build "$app/Contents/Info.plist"',
-      // Emit directly: Bash can block pre-filling a heredoc before its reader starts.
       `builtin printf '%s\\n' ${quoteCliArg(
         [
           "#!/bin/sh",
@@ -1139,8 +1137,6 @@ function createRollbackHarness(
   } = {},
 ) {
   const artifact = createArtifactHarness(mac);
-  // macOS Bash subshell functions report the terminating signal inside an EXIT trap.
-  // Keep real commands for cooperative signal cleanup; SIGKILL has no EXIT cleanup.
   const exercisesSignalCleanup = Boolean(
     options.hupDuringCustody ||
     options.signalDuringCustody ||
@@ -1421,7 +1417,6 @@ function createRollbackHarness(
       "fi",
       "exit 0",
     ),
-    // This shim sends SIGKILL to its actual installer parent.
     Boolean(
       options.killDuringMigrationRestoreBootstrapOnce ||
       options.killAfterMigrationRestoreBootstrapOnce,
