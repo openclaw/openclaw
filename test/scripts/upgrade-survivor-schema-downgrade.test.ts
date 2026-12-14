@@ -115,8 +115,6 @@ describe("schema downgrade pre-listen barrier", () => {
   );
 });
 
-// Offline SQLite metadata fixtures exercise the controller's gate, not Gateway boot
-// or product seeding. Actual reader success remains the genuine-release E2E's job.
 function writeStore(
   file: string,
   role: "global" | "agent",
@@ -172,7 +170,6 @@ function observations(agentVersion = 7, sharedRole: "global" | "agent" = "global
   writeStore(shared, "global", 4, 3);
   writeStore(agent, "agent", 6, null);
   writeStore(lazy, "agent", 6);
-  // Native snapshots with a live-store basename are not additional owners.
   writeStore(join(state, "snapshots", "old", "openclaw.sqlite"), "global", 1);
   const before = inspectFixtureStores(state, join(root, "before-candidate"));
   expect(before).toHaveLength(3);
