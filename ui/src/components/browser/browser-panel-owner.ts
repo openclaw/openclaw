@@ -217,7 +217,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active || host.sessionKey) {
-          control.probe(client, Boolean(panel.login));
+          control.probe(client, Boolean(host.sessionKey && !host.dashboardTarget));
         }
         panel.setState(
           "tabs",

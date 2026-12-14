@@ -2211,6 +2211,27 @@ it("offers sign-in on the resolved host tab after reading the page", async () =>
   expect(preview.content.at(-1)).toMatchObject({
     text: expect.stringMatching(/"action":"text".*"targetId":"canonical"/),
   });
+  for (const useDefault of [false, true]) {
+    if (useDefault) {
+      config.loadConfig.mockReturnValue({ browser: { snapshotDefaults: { mode: "efficient" } } });
+    }
+    client.browserSnapshot.mockResolvedValueOnce({
+      ok: true,
+      format: "ai",
+      targetId: "canonical",
+      url,
+      snapshot: "Sign in",
+    });
+    const controls = await tool.execute("controls", {
+      action: "snapshot",
+      target: "host",
+      targetId: "t1",
+      ...(!useDefault && { mode: "efficient" }),
+    });
+    expect(controls.content.at(-1)).toMatchObject({
+      text: expect.stringMatching(/"action":"text".*"targetId":"canonical"/),
+    });
+  }
   actions.browserPageText.mockResolvedValueOnce({
     ok: true,
     targetId: "canonical",

@@ -926,21 +926,24 @@ it("retires a cancelled sign-in only when its tab disappears", async () => {
   expect(enqueueSessionEvent).toHaveBeenCalledOnce();
 });
 
-it("keeps a sign-in tab open during idle cleanup", async () => {
-  await signInRequest("held");
-  seedVolatileTabActivity([
-    { targetId: "held", lastUsedAt: 1 },
-    { targetId: "idle", lastUsedAt: 1 },
-  ]);
-  const closeTab = vi.fn(async () => {});
-  await sweepTrackedBrowserTabs({
-    now: 100,
-    idleMs: 10,
-    closeTab,
-    sessionFilter: (key) => key === "agent:main:eviction",
-  });
-  expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "idle" }));
-});
+it.each([{ idleMs: 10 }, { maxTabsPerSession: 1 }])(
+  "keeps a sign-in tab open during cleanup with %j",
+  async (limits) => {
+    await signInRequest("held");
+    seedVolatileTabActivity([
+      { targetId: "held", lastUsedAt: 1 },
+      { targetId: "idle", lastUsedAt: 2 },
+    ]);
+    const closeTab = vi.fn(async () => {});
+    await sweepTrackedBrowserTabs({
+      now: 100,
+      ...limits,
+      closeTab,
+      sessionFilter: (key) => key === "agent:main:eviction",
+    });
+    expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "idle" }));
+  },
+);
 
 it("skips the sign-in tab during managed eviction", async () => {
   const { openclaw, closed, cleanup } = setupManagedTabEviction();

@@ -544,6 +544,36 @@ describe("Browser panel streaming", () => {
     expect(controller.activeTargetId).toBe("tab-a");
   });
 
+  it("finds a new request on refresh and dismisses it when another window hands back", async () => {
+    let pending = false;
+    const { controller, host, client } = setup(async ({ path }) =>
+      path === "/control"
+        ? {
+            available: true,
+            controlled: false,
+            byYou: false,
+            login: pending ? { id: "request", tab: otherRoute } : undefined,
+          }
+        : undefined,
+    );
+    host.sessionKey = "agent:main:chat";
+    const listen = vi.fn<typeof client.addEventListener>(() => vi.fn());
+    client.addEventListener = listen;
+    controller.operations.resetRoute(otherRoute);
+    await start(controller);
+    expect(controller.login).toBeNull();
+    pending = true;
+    await controller.refreshAll();
+    await flush();
+    expect(controller.login?.id).toBe("request");
+    const notify = listen.mock.calls.at(-1)![0];
+    notify({ type: "event", event: "plugin.browser.login_ended", payload: "other" });
+    expect(controller.login?.id).toBe("request");
+    notify({ type: "event", event: "plugin.browser.login_ended", payload: "request" });
+    expect(controller.login).toBeNull();
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
   it("clears sign-in on refresh after another window hands back the same open tab", async () => {
     let pending = true;
     const { controller, host } = setup(async (request) =>

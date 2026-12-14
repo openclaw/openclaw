@@ -29,6 +29,7 @@ import {
 import {
   getBrowserStateRuntime,
   browserLoginForSession,
+  settleBrowserLogin,
   getOptionalBrowserStateRuntime,
 } from "./src/browser-runtime-state.js";
 import { createBrowserToolDefinition } from "./src/browser-tool-description.js";
@@ -196,7 +197,7 @@ export const browserSecurityAuditCollectors: OpenClawPluginSecurityAuditCollecto
   },
 ];
 
-function bindBrowserDashboardEvents(
+function bindBrowserGatewayEvents(
   events: OpenClawPluginGatewayEvents,
   onWarn: (message: string) => void,
 ): () => Promise<void> {
@@ -261,7 +262,7 @@ function bindBrowserDashboardEvents(
         }
       });
   };
-  runtime.dashboardEvents = events;
+  runtime.gatewayEvents = events;
   const onBoardChanged: Parameters<typeof events.onSessionsChanged>[0] = (event) => {
     if (!accepting || !isCurrentRuntime() || event.reason !== "board") {
       return;
@@ -288,8 +289,8 @@ function bindBrowserDashboardEvents(
     accepting = false;
     unsubscribe?.();
     unsubscribe = undefined;
-    if (runtime.dashboardEvents === events) {
-      runtime.dashboardEvents = undefined;
+    if (runtime.gatewayEvents === events) {
+      runtime.gatewayEvents = undefined;
     }
     await reconciliation;
     await Promise.allSettled(
@@ -303,7 +304,7 @@ function createLazyBrowserPluginService(
   runtime: ReturnType<typeof initializeBrowserSessionTabStore>,
 ): OpenClawPluginService {
   let handle: LazyPluginServiceHandle | null = null;
-  let stopDashboardEvents: (() => Promise<void>) | undefined;
+  let stopGatewayEvents: (() => Promise<void>) | undefined;
   let stopTabCleanup: (() => Promise<void>) | undefined;
   let accepting = false;
   return {
@@ -317,9 +318,9 @@ function createLazyBrowserPluginService(
       ],
     },
     start: async (ctx) => {
-      await Promise.all([stopTabCleanup?.(), stopDashboardEvents?.()]);
-      stopDashboardEvents = ctx.gatewayEvents
-        ? bindBrowserDashboardEvents(ctx.gatewayEvents, (message) => logger.warn(message))
+      await Promise.all([stopTabCleanup?.(), stopGatewayEvents?.()]);
+      stopGatewayEvents = ctx.gatewayEvents
+        ? bindBrowserGatewayEvents(ctx.gatewayEvents, (message) => logger.warn(message))
         : undefined;
       if (isTruthyEnvValue(process.env[EAGER_BROWSER_CONTROL_SERVICE_ENV]) && !handle) {
         await loadBrowserRegistrationRuntimeModule();
@@ -356,9 +357,9 @@ function createLazyBrowserPluginService(
     stop: async () => {
       accepting = false;
       try {
-        await Promise.all([stopTabCleanup?.(), stopDashboardEvents?.()]);
+        await Promise.all([stopTabCleanup?.(), stopGatewayEvents?.()]);
         stopTabCleanup = undefined;
-        stopDashboardEvents = undefined;
+        stopGatewayEvents = undefined;
         if (!handle) {
           const loadedRuntime = loadBrowserRegistrationRuntimeModule.peek();
           if (!loadedRuntime) {
@@ -412,7 +413,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     if (event.sessionKey && event.reason !== "compaction") {
       const login = browserLoginForSession(event.sessionKey, runtime);
       if (login) {
-        runtime.loginRequests?.set(login.tab.targetId, { cancelled: true, tab: login.tab });
+        settleBrowserLogin(runtime, login, true);
       }
     }
     if (

@@ -113,7 +113,7 @@ function withBrowserTabDetails(
   const url = readStringValue(details.url);
   const protocol = url ? URL.parse(url)?.protocol : undefined;
   const title = readStringValue(details.title);
-  const compactView = details.pageState !== undefined;
+  const compactView = details.pageState !== undefined || details.interactive === true;
   const nextCall =
     canRequestLogin &&
     !details.download &&

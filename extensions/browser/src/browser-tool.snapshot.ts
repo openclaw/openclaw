@@ -268,6 +268,7 @@ export async function executeSnapshotAction(params: {
   const aiMetadata =
     snapshot.format === "ai"
       ? {
+          ...((interactive ?? mode === "efficient") && { interactive: true }),
           labels: snapshot.labels,
           labelsCount: snapshot.labelsCount,
           labelsSkipped: snapshot.labelsSkipped,

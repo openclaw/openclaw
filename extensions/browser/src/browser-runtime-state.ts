@@ -3,6 +3,7 @@ import type {
   PluginStateKeyedStore,
   SessionEntryCurrentCheck,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionBrowserDashboard } from "./browser-dashboard.types.js";
@@ -46,7 +47,7 @@ export type BrowserStateRuntime = {
   loginRequests?: Map<string, BrowserLoginReservation>;
   activeToolTabs?: Map<AbortController, string>;
   dashboardOperations: Map<string, Promise<void>>;
-  dashboardEvents?: OpenClawPluginGatewayEvents;
+  gatewayEvents?: OpenClawPluginGatewayEvents;
   sessionDashboards?: Map<string, SessionBrowserDashboard>;
 };
 
@@ -76,6 +77,27 @@ export function browserLoginForSession(
     }
   }
   return undefined;
+}
+
+export function settleBrowserLogin(
+  runtime: BrowserStateRuntime,
+  login: BrowserLoginRequest,
+  keepHidden: boolean,
+) {
+  const requests = runtime.loginRequests;
+  if (requests?.get(login.tab.targetId) !== login) {
+    return;
+  }
+  if (keepHidden) {
+    requests.set(login.tab.targetId, { cancelled: true, tab: login.tab });
+  } else {
+    requests.delete(login.tab.targetId);
+  }
+  try {
+    runtime.gatewayEvents?.emit("login_ended", login.id, { scope: "operator.admin" });
+  } catch {
+    createSubsystemLogger("browser").warn("Could not dismiss sign-in in other Browser panels.");
+  }
 }
 
 export function assertBrowserSessionTabAuthority(authority: BrowserSessionTabAuthority) {

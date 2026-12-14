@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { callGatewayTool } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import {
   type BrowserLoginReservation,
   browserLoginForTab,
   browserLoginForSession,
+  settleBrowserLogin,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
   getPendingBrowserDashboardRegistrations,
@@ -136,6 +136,7 @@ export async function requestBrowserLogin(params: {
   }
   let opened = true;
   try {
+    const { callGatewayTool } = await import("openclaw/plugin-sdk/agent-harness-runtime");
     await callGatewayTool(
       "ui.command",
       {},
@@ -167,9 +168,8 @@ export async function requestBrowserLogin(params: {
 
 export async function finishBrowserLogin(sessionKey: string, id: string, cancelled: boolean) {
   const runtime = getBrowserStateRuntime();
-  const requests = runtime.loginRequests;
   const login = browserLoginForSession(sessionKey, runtime);
-  if (!requests || !login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
+  if (!login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
     throw new Error("This sign-in request has ended.");
   }
   if (login.sending) {
@@ -193,13 +193,7 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
     if (!accepted.ok) {
       throw new Error(accepted.error);
     }
-    if (requests.get(login.tab.targetId) === login) {
-      if (cancelled && !login.closed) {
-        requests.set(login.tab.targetId, { cancelled: true, tab: login.tab });
-      } else {
-        requests.delete(login.tab.targetId);
-      }
-    }
+    settleBrowserLogin(runtime, login, cancelled && !login.closed);
     void receipt.settled.then((outcome) => {
       if (outcome.status === "failed") {
         logger.warn("Browser sign-in notification failed after acceptance.");
