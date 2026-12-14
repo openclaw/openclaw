@@ -139,6 +139,26 @@ function normalizeCodexTransportFields(params: {
   return { api, baseUrl };
 }
 
+function normalizeConfiguredChatGPTRow(model: ProviderRuntimeModel): ProviderRuntimeModel {
+  if (
+    model.maxTokensSource !== "configured" ||
+    model.api !== "openai-chatgpt-responses" ||
+    !isOpenAICodexBaseUrl(model.baseUrl)
+  ) {
+    return model;
+  }
+  // A configured registry row can have no catalog backing it, or only
+  // partial compat. Supply the provider defaults before the row's fields.
+  const id = normalizeLowercaseStringOrEmpty(model.id);
+  const defaults = OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat;
+  return {
+    ...model,
+    // The runner compares this donor with the already normalized request route.
+    baseUrl: canonicalizeCodexResponsesBaseUrl(model.baseUrl),
+    ...(defaults ? { compat: { ...defaults, ...model.compat } } : {}),
+  };
+}
+
 function normalizeCodexTransport(model: ProviderRuntimeModel): ProviderRuntimeModel {
   const lowerModelId = normalizeLowercaseStringOrEmpty(model.id);
   const canonicalModelId =
@@ -512,23 +532,7 @@ export function buildOpenAICodexProviderHooks(): Required<
   return {
     resolveDynamicModel: (ctx) => {
       const model = resolveCodexForwardCompatModel(ctx);
-      if (
-        model?.maxTokensSource !== "configured" ||
-        model.api !== "openai-chatgpt-responses" ||
-        !isOpenAICodexBaseUrl(model.baseUrl)
-      ) {
-        return model;
-      }
-      // A configured registry row can have no catalog backing it, or only
-      // partial compat. Supply the provider defaults before the row's fields.
-      const id = normalizeLowercaseStringOrEmpty(model.id);
-      const defaults = OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat;
-      return {
-        ...model,
-        // The runner compares this donor with the already normalized request route.
-        baseUrl: canonicalizeCodexResponsesBaseUrl(model.baseUrl),
-        ...(defaults ? { compat: { ...defaults, ...model.compat } } : {}),
-      };
+      return model && normalizeConfiguredChatGPTRow(model);
     },
     preferRuntimeResolvedModel: (ctx) => {
       if (!isOpenAIProvider(ctx.provider)) {
@@ -541,7 +545,12 @@ export function buildOpenAICodexProviderHooks(): Required<
       if (!isOpenAIProvider(ctx.provider)) {
         return undefined;
       }
-      let model = normalizeCodexTransport(ctx.model);
+      // When discovery is skipped, the authored URL survives until this hook.
+      const row =
+        ctx.model.baseUrl === OPENAI_CODEX_RESPONSES_BASE_URL
+          ? ctx.model
+          : normalizeConfiguredChatGPTRow(ctx.model);
+      let model = normalizeCodexTransport(row);
       if (
         !(Array.isArray(model.input) && model.input.includes("image")) &&
         [ctx.modelId, model.name].some(

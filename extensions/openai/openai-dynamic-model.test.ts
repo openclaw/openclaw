@@ -231,7 +231,7 @@ describe("OpenAI dynamic model capabilities", () => {
     { name: "explicit system role", compat: { supportsDeveloperRole: false } },
     {
       name: "the legacy ChatGPT URL",
-      compat: undefined,
+      compat: { supportsDeveloperRole: false },
       baseUrl: "https://chatgpt.com/backend-api",
     },
     {
@@ -259,26 +259,36 @@ describe("OpenAI dynamic model capabilities", () => {
       maxTokensSource: "configured",
       compat,
     };
-    const model = buildOpenAIProvider().resolveDynamicModel?.({
+    const provider = buildOpenAIProvider();
+    const model = provider.resolveDynamicModel?.({
       provider: "openai",
       modelId: id,
       agentRuntimeId: "openclaw",
       providerConfig: { ...route, models: [] },
       modelRegistry: modelRegistry([row]),
     });
-    expect(model).toMatchObject({
-      api: route.api,
-      baseUrl: relay ? route.baseUrl : "https://chatgpt.com/backend-api/codex",
-      maxTokens: 512,
-    });
-    if (relay) {
-      expect(model?.compat).toBeUndefined();
-    } else {
-      expect(model?.compat).toMatchObject({
-        cachesInstructions: false,
-        codeMode: "preferred",
-        ...compat,
+    // With discovery skipped, the configured URL reaches final normalization unchanged.
+    const results = [model];
+    if (baseUrl) {
+      results.push(
+        provider.normalizeResolvedModel?.({ provider: "openai", modelId: id, model: row }) ?? row,
+      );
+    }
+    for (const result of results) {
+      expect(result).toMatchObject({
+        api: route.api,
+        baseUrl: relay ? route.baseUrl : "https://chatgpt.com/backend-api/codex",
+        maxTokens: 512,
       });
+      if (relay) {
+        expect(result?.compat).toBeUndefined();
+      } else {
+        expect(result?.compat).toMatchObject({
+          cachesInstructions: false,
+          codeMode: "preferred",
+          ...compat,
+        });
+      }
     }
   });
 
