@@ -1073,8 +1073,10 @@ export async function runAcpHarnessAttempt(params: {
           reclaimed !== undefined &&
           (reclaimed.priority > priority ||
             (reclaimed.priority === priority &&
-              Buffer.byteLength(reclaimed.text) > replaySize &&
-              (!noticeWanted || wholeTurns(reclaimed.text) > wholeTurns(replay))))
+              (wholeTurns(reclaimed.text) > wholeTurns(replay) ||
+                (!noticeWanted &&
+                  wholeTurns(reclaimed.text) === wholeTurns(replay) &&
+                  Buffer.byteLength(reclaimed.text) > replaySize))))
         ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,

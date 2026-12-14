@@ -3332,6 +3332,39 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(tokens(sent(1)) + IMAGE_BLOCK_TOKENS).toBeLessThanOrEqual(room);
   });
 
+  it("reclaims notice space for a whole recent turn even when the replay gets shorter", async () => {
+    const wide = "文".repeat(15);
+    const messages = [
+      { role: "user", content: `OLDER ${"x".repeat(20_000)}`, timestamp: 10 },
+      { role: "user", content: wide, timestamp: 11 },
+      { role: "assistant", content: [{ type: "text", text: "OK" }], timestamp: 12 },
+    ];
+    const input = makeInput({ contextTokenBudget: 16000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async () => ({ images: [] }),
+    };
+    await runAttempt(makeInput(), missed(messages.slice(2)));
+    const base = tokens(sent());
+    const turn = `\n\n[User]: ${wide}`;
+    const notice =
+      /\n\n\[Earlier conversation omitted to fit the prompt limit\]|\[Earlier conversation omitted to fit the prompt limit\]\n\n/u;
+    let checked = 0;
+    for (let room = base; room <= base + 40; room += 1) {
+      streamMock.consume.mockClear();
+      await runAttempt(input, missed(messages, 16000 - room));
+      const text = sent();
+      if (
+        text.includes("[Assistant]: OK") &&
+        tokens(`${text.replace(notice, "")}${turn}`) <= room
+      ) {
+        checked += 1;
+        expect(text, `room ${room}`).toContain(`[User]: ${wide}`);
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
   it("keeps a recent turn whose rounded per-turn token cost alone exceeds the limit", async () => {
     const messages = [
       { role: "user", content: `OLDER ${"x".repeat(20_000)}`, timestamp: 10 },
