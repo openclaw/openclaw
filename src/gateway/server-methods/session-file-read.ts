@@ -7,7 +7,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import type { SessionFileSandboxWorkspace } from "../session-file-workspace.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
-import type { WorkspaceRoot } from "./workspace-fs.js";
+import { literalHomeRelativePath, type WorkspaceRoot } from "./workspace-fs.js";
 
 export type SessionFileReadBoundary = {
   root?: string;
@@ -110,7 +110,7 @@ export async function resolveSessionFileReadTarget(
   if (isPathInside(boundary.root, absolutePath)) {
     return {
       root: boundary.readRoot ?? boundary.root,
-      path: path.relative(boundary.root, absolutePath),
+      path: literalHomeRelativePath(path.relative(boundary.root, absolutePath)),
       absolutePath,
       outside: false,
     };

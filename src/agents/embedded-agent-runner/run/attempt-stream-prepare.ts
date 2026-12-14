@@ -562,6 +562,7 @@ function prepareStream(
     });
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: canInject,
     steerNow: createPendingSteerToolControl(activeSession, canInject),
     queueMessage,
