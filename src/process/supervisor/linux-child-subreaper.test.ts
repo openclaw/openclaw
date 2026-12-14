@@ -100,7 +100,11 @@ function deniedFixture(options: { others?: number[] } = {}) {
   const running = new Set([4242, ...(options.others ?? [])]);
   proc.children = [...running].join(" ");
   native.inspectChildWaitState.mockImplementation((pid?: number) =>
-    pid === undefined ? { kind: running.size > 0 ? "running" : "none" } : running.has(pid) ? { kind: "running" } : { kind: "none" },
+    pid === undefined
+      ? { kind: running.size > 0 ? "running" : "none" }
+      : running.has(pid)
+        ? { kind: "running" }
+        : { kind: "none" },
   );
   vi.spyOn(process, "kill").mockImplementation((pid) => {
     if (pid === 4242) {
@@ -143,10 +147,12 @@ it("kills other children and finishes once a denied child exits within the budge
 
 it("reports a denied child that outlives the budget instead of waiting for it", async () => {
   const fixture = deniedFixture({ others: [5151] });
-  await expect(drainWithinBudget(fixture.owner, 5000, fixture.sleep, fixture.now)).resolves.toEqual({
-    extinct: false,
-    denied: [4242],
-  });
+  await expect(drainWithinBudget(fixture.owner, 5000, fixture.sleep, fixture.now)).resolves.toEqual(
+    {
+      extinct: false,
+      denied: [4242],
+    },
+  );
   expect(fixture.now()).toBeGreaterThanOrEqual(5000);
   expect(fixture.now()).toBeLessThan(5100);
   expect(process.kill).toHaveBeenCalledWith(5151, "SIGKILL");
