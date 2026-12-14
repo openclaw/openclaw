@@ -126,7 +126,14 @@ final class ChatRewindRefreshTests: XCTestCase {
             transport.emptyPath = true
             let event = try self.change("local")
             if remote {
+                let unsent = OpenClawChatMessage(
+                    role: "user",
+                    content: [.init(type: "text", text: "Unsent")],
+                    timestamp: nil)
+                model.messages = [unsent]
+                model.outboxCommandIDsByMessageID[unsent.id] = "queued"
                 await model.handleTransportEvent(event)?.value
+                XCTAssertEqual(model.messages.map(\.id), [unsent.id])
                 XCTAssertEqual(transport.requests, [.history, .branches])
             } else {
                 transport.failure = .branches
