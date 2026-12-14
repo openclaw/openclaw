@@ -1,4 +1,5 @@
 import type { RetiredAuthProfileCleanupPlan } from "../commands/doctor-auth-legacy-oauth.js";
+import type { DoctorRepairEvidenceSink } from "../commands/doctor-externally-managed-repair.js";
 import type { probeGatewayMemoryStatus } from "../commands/doctor-gateway-health.js";
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
@@ -85,10 +86,12 @@ export type DoctorHealthFlowContext = {
   gatewayStatus?: import("../status/summary.js").StatusSummary;
   gatewayMemoryProbe?: Awaited<ReturnType<typeof probeGatewayMemoryStatus>>;
   postInstallDoctorResult?: UpdatePostInstallDoctorResult;
+  /** Bounded updater display projection; classify raw warnings via recordDoctorHealthWarnings. */
   updateWarnings?: string[];
   healthFindings?: HealthFinding[];
   runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   invalidatePluginMetadataSnapshot?: () => void;
+  repairEvidence?: DoctorRepairEvidenceSink;
 };
 
 export type DoctorHealthCheckContext = HealthCheckContext & {

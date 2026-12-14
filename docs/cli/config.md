@@ -72,7 +72,9 @@ Startup-derived defaults stay runtime-only. Change the config through your
 external deployment system, then let the Gateway reload it or restart the Gateway
 as needed. Runtime state still needs a writable `OPENCLAW_STATE_DIR`.
 If `config get` reports a valid but unset setting in this mode, it points you
-to the deployment source instead of suggesting a CLI write.
+to the deployment source instead of suggesting a CLI write. To repair offline
+runtime state without changing this file or managing the Gateway service, use
+[`doctor --fix --externally-managed --non-interactive`](/cli/doctor/running#externally-managed-repair).
 
 Doctor's `--fix --non-interactive` pass, including the official Docker image's
 startup pass, still repairs writable SQLite, session, and plugin state in this
