@@ -105,6 +105,8 @@ export type SpawnSubagentContext = SpawnedToolContext &
     subagentProfile?: import("../../../plugins/subagent-profile.types.js").RegisteredSubagentProfile;
     /** Separate key used only for completion routing, not sandbox policy. */
     completionOwnerKey?: string;
+    /** Chain ID being assigned to the requester by a first-hop dispatch, to be persisted on acceptance. */
+    plannedRequesterChainId?: string;
     /** Active requester sandbox classification, preserved separately from the durable lineage key.
      * Hidden native spawn derives sandbox admission from this when set, mirroring visible/ACP paths. */
     sandboxed?: boolean;

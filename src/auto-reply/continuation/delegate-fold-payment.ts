@@ -135,6 +135,45 @@ function readEntry(scope: ContinuationChainChargeScope): SessionEntry | undefine
  */
 export const UNNAMED_ROOT_REQUESTER_CHAIN_ID = "__unnamed_root_requester__";
 
+/**
+ * Resolves the durable requester continuation-chain binding at registration time:
+ * - Named `continuationChainId` on the completion owner's entry -> that exact name.
+ * - First-hop dispatch naming this requester (`plannedRequesterChainId`) -> that planned name.
+ * - Older-shaped entry carrying chain history (`continuationChainCount` or `continuationChainStartedAt`)
+ *   without a stored `continuationChainId` -> `undefined` (unknown; never infer unnamed root).
+ * - Present entry with `sessionId` and no prior chain history -> `UNNAMED_ROOT_REQUESTER_CHAIN_ID`.
+ * - Missing entry / missing `sessionId` -> `undefined` (missing historical evidence).
+ */
+export function resolveCompletionRequesterContinuationChainId(
+  entry:
+    | Pick<
+        SessionEntry,
+        | "sessionId"
+        | "continuationChainId"
+        | "continuationChainCount"
+        | "continuationChainStartedAt"
+      >
+    | undefined,
+  plannedRequesterChainId?: string,
+): string | undefined {
+  if (!entry?.sessionId) {
+    return undefined;
+  }
+  if (entry.continuationChainId) {
+    return entry.continuationChainId;
+  }
+  if (plannedRequesterChainId) {
+    return plannedRequesterChainId;
+  }
+  if (
+    entry.continuationChainCount !== undefined ||
+    entry.continuationChainStartedAt !== undefined
+  ) {
+    return undefined;
+  }
+  return UNNAMED_ROOT_REQUESTER_CHAIN_ID;
+}
+
 const REQUESTER_COHORT_PREFIX = "continuation-fold-req-";
 
 function isUnnamedRootRequesterTarget(

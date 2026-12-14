@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../../../auto-reply/continuation/delegate-fold-payment.js";
+import { resolveCompletionRequesterContinuationChainId } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { resolveSpawnRecipientAuthorityBinding } from "../../../auto-reply/continuation/recipient-authority-binding.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { deriveGatewayOperatorAuthorityForDelegation } from "../../../gateway/operator-run-invocation.js";
@@ -211,9 +211,12 @@ export async function resolveSubagentSpawnRequest(
         requesterEntry,
         completionRequesterSessionId: completionEntry?.sessionId,
         completionRequesterLifecycleRevision: completionEntry?.lifecycleRevision,
-        completionRequesterContinuationChainId: completionEntry?.sessionId
-          ? completionEntry.continuationChainId || UNNAMED_ROOT_REQUESTER_CHAIN_ID
-          : undefined,
+        completionRequesterContinuationChainId: resolveCompletionRequesterContinuationChainId(
+          completionEntry,
+          ownership.completionRequesterSessionKey === requesterInternalKey
+            ? ctx.plannedRequesterChainId
+            : undefined,
+        ),
       };
     } catch (error) {
       return rejectSubagentSpawnRequest(

@@ -5,10 +5,15 @@ import type {
   SubagentAdmissionRejection,
   SubagentSessionEffects,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { resolveCompletionRequesterContinuationChainId } from "../../auto-reply/continuation/delegate-fold-payment.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import {
+  parseAgentSessionKey,
   parseRawSessionConversationRef,
   parseThreadSessionSuffix,
 } from "../../sessions/session-key-utils.js";
@@ -251,6 +256,27 @@ export async function registerPluginSubagentRunFromGateway(params: {
   ) {
     return;
   }
+  let requesterSession: SessionEntry | undefined;
+  if (params.requester) {
+    const requesterAgentId = parseAgentSessionKey(params.requester.sessionKey)?.agentId;
+    if (requesterAgentId) {
+      try {
+        const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+          agentId: requesterAgentId,
+        });
+        requesterSession = loadSessionEntry({
+          sessionKey: params.requester.sessionKey,
+          storePath,
+          readConsistency: "latest",
+          hydrateSkillPromptRefs: false,
+        });
+      } catch {
+        requesterSession = undefined;
+      }
+    }
+  }
+  const completionRequesterContinuationChainId =
+    resolveCompletionRequesterContinuationChainId(requesterSession);
   await registerSubagentRun(
     {
       runId: params.runId,
@@ -259,6 +285,17 @@ export async function registerPluginSubagentRunFromGateway(params: {
       sessionEntry,
       controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
+      ...(requesterSession?.sessionId
+        ? {
+            completionRequesterSessionId: requesterSession.sessionId,
+            ...(requesterSession.lifecycleRevision
+              ? { completionRequesterLifecycleRevision: requesterSession.lifecycleRevision }
+              : {}),
+            ...(completionRequesterContinuationChainId
+              ? { completionRequesterContinuationChainId }
+              : {}),
+          }
+        : {}),
       // A global session key carries no agent id, so launch would otherwise resolve the
       // requester from config and record the default agent's identity and store locators,
       // making the wake unreachable from its own agent's Stop. Keep the admitted owner.

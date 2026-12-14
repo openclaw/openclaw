@@ -63,6 +63,7 @@ import {
 import { deriveContinuationDelegateChildSessionKeyFromParent } from "./subagent-continuation-ids.js";
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
 import { resolveContinuationRuntimeConfig } from "./subagents/announce/subagent-announce.runtime.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { getSubagentDepthFromSessionStore } from "./subagents/spawn/subagent-depth.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
 
@@ -290,6 +291,29 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         queuedOriginRunIds: [params.childRunId],
       }
     : {};
+  const originRun = subagentRuns.get(params.childRunId);
+  const originHasFullRequesterBinding = Boolean(
+    originRun?.completionRequesterSessionId &&
+    originRun.completionRequesterLifecycleRevision &&
+    originRun.completionRequesterContinuationChainId,
+  );
+  const originPartialTarget =
+    originRun &&
+    (originRun.completionRequesterSessionId ||
+      originRun.completionRequesterContinuationChainId ||
+      originRun.completionRequesterLifecycleRevision)
+      ? {
+          ...(originRun.completionRequesterSessionId
+            ? { sessionId: originRun.completionRequesterSessionId }
+            : {}),
+          ...(originRun.completionRequesterContinuationChainId
+            ? { chainId: originRun.completionRequesterContinuationChainId }
+            : {}),
+          ...(originRun.completionRequesterLifecycleRevision
+            ? { lifecycleRevision: originRun.completionRequesterLifecycleRevision }
+            : {}),
+        }
+      : undefined;
   const accounting = await prepareSubagentContinuationAccounting({
     enabled: continuationEnabled,
     childSessionKey: params.childSessionKey,
@@ -301,6 +325,8 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     ...(params.childUsageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
     requesterSessionKey: params.targetRequesterSessionKey,
     ...(params.targetRequesterAgentId ? { requesterAgentId: params.targetRequesterAgentId } : {}),
+    ...(originPartialTarget ? { expectedRequesterTarget: originPartialTarget } : {}),
+    ...(originRun && !originHasFullRequesterBinding ? { requesterIdentityUnproven: true } : {}),
     task: params.task,
     queueCutoff: ownQueue,
     cfg: params.cfg,

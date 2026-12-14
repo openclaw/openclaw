@@ -834,13 +834,18 @@ export function pruneOrphanFoldCohortsInDatabase(
   if (!tableExists(db, CONTINUATION_FOLD_COHORTS_TABLE)) {
     return { dropped: [] };
   }
-  // Never silently age-prune `requester-incarnation-unproven` holds: they represent
-  // unresolved debt whose requester incarnation could not be proven and stay durably
-  // visible in `continuation_fold_cohorts` until an explicit operator/maintenance
-  // disposition settles or retires them.
+  // Never silently age-prune unresolved held requester cohorts regardless of which
+  // payer held them (e.g. `requester-incarnation-unproven` or a payment-attempt payer
+  // after target rotation): they represent unresolved debt and stay durably visible
+  // in `continuation_fold_cohorts` until an explicit operator/maintenance disposition
+  // settles or retires them.
   const dropped = listFoldCohortsInDatabase(db, { states: ["held", "paid"] }).filter(
     (cohort) =>
-      !(cohort.state === "held" && cohort.payer === "requester-incarnation-unproven") &&
+      !(
+        cohort.state === "held" &&
+        (cohort.payer === "requester-incarnation-unproven" ||
+          cohort.cohortId.startsWith("continuation-fold-req-"))
+      ) &&
       cohort.updatedAt < input.heldUpdatedBefore &&
       !hasLiveBoundMember(db, cohort.cohortId),
   );

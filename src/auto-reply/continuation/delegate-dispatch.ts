@@ -523,6 +523,7 @@ export async function dispatchToolDelegates(
             {
               agentSessionKey: sessionKey,
               requesterAgentIdOverride: activeDispatch.ownerAgentId,
+              ...(params.persistChainState ? { plannedRequesterChainId: dispatchChainId } : {}),
               ...(delegate.originRunId ? { requesterTurnRunId: delegate.originRunId } : {}),
               agentChannel: ctx.agentChannel,
               agentAccountId: ctx.agentAccountId,

@@ -12,7 +12,10 @@ import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/
 import { initSubagentRegistry } from "../agents/subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
-import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
+import {
+  resolveCompletionRequesterContinuationChainId,
+  UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+} from "../auto-reply/continuation/delegate-fold-payment.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -1110,4 +1113,225 @@ it("never debits an unnamed root replacement or posts old refusal notices to a r
     } finally {
       db.close();
     }
+  }));
+
+it("distinguishes first-hop planned chain, genuine unnamed root, and older-shaped depth-bearing entries without a stored chain", () => {
+  expect(
+    resolveCompletionRequesterContinuationChainId({
+      sessionId: "s-named",
+      continuationChainId: "chain-existing",
+    }),
+  ).toBe("chain-existing");
+  // First-hop dispatch naming the requester before persistence binds to the planned chain.
+  expect(
+    resolveCompletionRequesterContinuationChainId({ sessionId: "s-first-hop" }, "chain-first-hop"),
+  ).toBe("chain-first-hop");
+  // Older-shaped entry with depth=3 and tokens=1000 but no stored chain is UNKNOWN (never unnamed root).
+  expect(
+    resolveCompletionRequesterContinuationChainId({
+      sessionId: "s-legacy",
+      continuationChainCount: 3,
+    }),
+  ).toBeUndefined();
+  // Genuine fresh root with sessionId and no prior chain history is provably unnamed root.
+  expect(resolveCompletionRequesterContinuationChainId({ sessionId: "s-root" })).toBe(
+    UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+  );
+  // Missing sessionId is unknown.
+  expect(resolveCompletionRequesterContinuationChainId(undefined)).toBeUndefined();
+});
+
+it("holds fleet-shaped legacy runs through both ordinary completion and restart recovery, survives day-8 upkeep for any held requester payer, allows new runs, and supports read-only inventory", () =>
+  withState(async () => {
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" }, agents: { defaults: { continuation: { enabled: true } } } });
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync, loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { createSubagentRunRecord } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-test-fixtures.test-helpers.ts")).href);
+         const { subagentRuns } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/registry/subagent-registry-memory.ts")).href);
+         const { coordinateSubagentContinuation } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagent-announce.continuation.runtime.ts")).href);
+         const { loadSessionEntryByKey } = await import(pathToFileURL(path.join(process.cwd(), "src/agents/subagents/announce/subagent-announce-delivery.ts")).href);
+         const { hydrateContinuationCustody, annotateContinuationFoldCohort, listContinuationFoldCohorts } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody/custody-store.ts")).href);
+         const { maintainContinuationCustody, runContinuationCustodyBoot } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
+         const { continuationFoldRequesterCohortId, continuationFoldEventCohortId, UNNAMED_ROOT_REQUESTER_CHAIN_ID } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/delegate-fold-payment.ts")).href);
+
+         await hydrateContinuationCustody();
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+         const reqKey = "agent:main:dashboard:fleet-legacy-req";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: reqKey }, {
+           sessionId: "req-sess-1", lifecycleRevision: "req-rev-1", updatedAt: 1,
+           continuationChainTokens: 1000,
+         });
+         const legacyChildKey = "agent:main:subagent:fleet-legacy-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: legacyChildKey }, {
+           sessionId: "legacy-child-sess", lifecycleRevision: "legacy-child-rev", updatedAt: 1,
+           continuationChainId: "legacy-child-chain", continuationChainCount: 1, continuationChainTokens: 0,
+           inputTokens: 400, outputTokens: 100, totalTokens: 500,
+         });
+
+         // Fleet-shaped legacy run (NO completionRequesterSessionId / Revision / ChainId).
+         const legacyRun = createSubagentRunRecord({
+           runId: "fleet-legacy-run-1",
+           childSessionKey: legacyChildKey,
+           requesterSessionKey: reqKey,
+           requesterAgentId: "main",
+           requesterStorePath: storePath,
+           task: "[continuation:chain-hop:1] fleet-legacy-task",
+           createdAt: Date.now() - 2000,
+           endedAt: Date.now() - 1000,
+           delivery: { status: "pending" },
+           completion: { required: true, usage: { inputTokens: 400, outputTokens: 100 } },
+         });
+         legacyRun.childSessionIdentity = {
+           sessionId: "legacy-child-sess",
+           lifecycleRevision: "legacy-child-rev",
+           continuationChainId: "legacy-child-chain",
+         };
+         subagentRuns.set(legacyRun.runId, legacyRun);
+
+         // Arm A: ordinary completion coordinator MUST hold legacy run (never pay as unnamed root).
+         const cfg = { agents: { defaults: { continuation: { enabled: true } } } };
+         await coordinateSubagentContinuation({
+           cfg,
+           childSessionKey: legacyChildKey,
+           childAgentId: "main",
+           childRunId: legacyRun.runId,
+           childSessionIdentity: legacyRun.childSessionIdentity,
+           childUsageTokens: 500,
+           childRunEndedAt: Date.now() - 1000,
+           followUpActive: false,
+           targetRequesterSessionKey: reqKey,
+           targetRequesterAgentId: "main",
+           task: legacyRun.task,
+           findings: "done",
+           skipAnnounceDelivery: false,
+           loadEntry: (key) => loadSessionEntryByKey(key, "main"),
+           invalidateSessionEntry: () => {},
+         });
+         const reqAfterLegacy = loadSessionEntry({ sessionKey: reqKey, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+
+         // New properly registered run on the SAME requester still works normally (1000 -> 1500).
+         const newChildKey = "agent:main:subagent:new-normal-child";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: newChildKey }, {
+           sessionId: "new-child-sess", lifecycleRevision: "new-child-rev", updatedAt: 2,
+           continuationChainId: "new-child-chain", continuationChainCount: 1, continuationChainTokens: 0,
+           inputTokens: 400, outputTokens: 100, totalTokens: 500,
+         });
+         const newRun = createSubagentRunRecord({
+           runId: "new-normal-run-2",
+           childSessionKey: newChildKey,
+           requesterSessionKey: reqKey,
+           requesterAgentId: "main",
+           requesterStorePath: storePath,
+           completionRequesterSessionId: "req-sess-1",
+           completionRequesterLifecycleRevision: "req-rev-1",
+           completionRequesterContinuationChainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+           task: "[continuation:chain-hop:1] new-normal-task",
+           createdAt: Date.now() - 1500,
+           endedAt: Date.now() - 500,
+           delivery: { status: "pending" },
+           completion: { required: true, usage: { inputTokens: 400, outputTokens: 100 } },
+         });
+         newRun.childSessionIdentity = {
+           sessionId: "new-child-sess",
+           lifecycleRevision: "new-child-rev",
+           continuationChainId: "new-child-chain",
+         };
+         subagentRuns.set(newRun.runId, newRun);
+         await coordinateSubagentContinuation({
+           cfg,
+           childSessionKey: newChildKey,
+           childAgentId: "main",
+           childRunId: newRun.runId,
+           childSessionIdentity: newRun.childSessionIdentity,
+           childUsageTokens: 500,
+           childRunEndedAt: Date.now() - 500,
+           followUpActive: false,
+           targetRequesterSessionKey: reqKey,
+           targetRequesterAgentId: "main",
+           task: newRun.task,
+           findings: "done",
+           skipAnnounceDelivery: false,
+           loadEntry: (key) => loadSessionEntryByKey(key, "main"),
+           invalidateSessionEntry: () => {},
+         });
+         const reqAfterNew = loadSessionEntry({ sessionKey: reqKey, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+
+         // Also seed a payment-attempt-payer held requester cohort (A5 finding 4) with NO live delegate.
+         const attemptChildCohort = continuationFoldEventCohortId("agent:main:subagent:attempt-child", "attempt-run-3");
+         const attemptReqCohort = continuationFoldRequesterCohortId("agent:main:subagent:attempt-child", "attempt-run-3");
+         await annotateContinuationFoldCohort({
+           cohortId: attemptChildCohort,
+           ownerSessionKey: "agent:main:subagent:attempt-child",
+           amount: 500,
+           targetSessionId: "attempt-child-sess",
+           targetChainId: "attempt-chain",
+           targetAgentId: "main",
+           requesterCohort: {
+             cohortId: attemptReqCohort,
+             ownerSessionKey: reqKey,
+             targetSessionId: "orig-rotated-sess",
+             targetChainId: "orig-rotated-chain",
+             targetLifecycleRevision: "orig-rotated-rev",
+             targetAgentId: "main",
+             initialState: "held",
+             initialPayer: "payer-attempt-uuid-42",
+           },
+           records: [],
+           now: Date.now() - 1000,
+         });
+
+         // Advance clock 8 days, run cold boot + upkeep: BOTH held requester cohorts MUST survive.
+         const future = Date.now() + 8 * 24 * 60 * 60 * 1000;
+         await runContinuationCustodyBoot({ armedAt: future, whenSubagentRegistryActivated: async () => {} });
+         await maintainContinuationCustody({ aliveSince: future, now: future });
+
+         // Read-only inventory lists both unresolved held requester items without altering or erasing them.
+         const heldInventory = (await listContinuationFoldCohorts({ states: ["held"] }))
+           .filter((c) => c.ownerSessionKey === reqKey)
+           .map((c) => ({ state: c.state, payer: c.payer, amount: c.amount, targetSessionId: c.targetSessionId ?? null, targetChainId: c.targetChainId ?? null }))
+           .toSorted((a, b) => (a.payer ?? "").localeCompare(b.payer ?? ""));
+
+         console.log("FLEET_AND_PAYER_HOLD=" + JSON.stringify({
+           tokensAfterLegacy: reqAfterLegacy?.continuationChainTokens,
+           receiptsAfterLegacy: reqAfterLegacy?.continuationChainFoldReceipts?.length ?? 0,
+           tokensAfterNew: reqAfterNew?.continuationChainTokens,
+           receiptsAfterNew: reqAfterNew?.continuationChainFoldReceipts?.length ?? 0,
+           heldInventory,
+         }));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const line = out.split("\n").find((l) => l.startsWith("FLEET_AND_PAYER_HOLD="));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!.slice("FLEET_AND_PAYER_HOLD=".length))).toEqual({
+      tokensAfterLegacy: 1000,
+      receiptsAfterLegacy: 0,
+      tokensAfterNew: 1500,
+      receiptsAfterNew: 1,
+      heldInventory: [
+        {
+          state: "held",
+          payer: "payer-attempt-uuid-42",
+          amount: 500,
+          targetSessionId: "orig-rotated-sess",
+          targetChainId: "orig-rotated-chain",
+        },
+        {
+          state: "held",
+          payer: "requester-incarnation-unproven",
+          amount: 500,
+          targetSessionId: null,
+          targetChainId: null,
+        },
+      ],
+    });
   }));
