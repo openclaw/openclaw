@@ -405,9 +405,10 @@ OpenClaw does not append auto-detected providers.
     at most 12 total reference files.
   </Accordion>
   <Accordion title="Google (Gemini Omni Flash)">
-    Uses Gemini Omni Flash through the Interactions API. Supports one local
-    image, used as the starting frame by default (`first_frame`) or as a guide
-    with the `reference_image` role. Other image roles such as `last_frame`,
+    Uses Gemini Omni Flash through the Interactions API and needs a Gemini API
+    key on a paid-tier project. Supports one local image. With the default
+    `first_frame` role, OpenClaw asks Omni to start from the image, but the
+    model decides how to use it; `reference_image` sends it as a guide. Other image roles such as `last_frame`,
     remote image URLs, and video inputs are rejected. Durations run from 3 to 15 seconds. Omni always
     generates audio, so the `audio` toggle is reported as ignored. Retired
     `google/veo-*` models fail before any request is sent. Google stores each

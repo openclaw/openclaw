@@ -382,10 +382,16 @@ The bundled `google` plugin also registers video generation through the shared
 `video_generate` tool.
 
 - Default video model: `google/gemini-omni-1.2-flash` (Gemini Omni Flash through the Interactions API)
-- Modes: text-to-video and image-to-video with one local image. The image is
-  the starting frame by default (`first_frame`) or a style and subject guide
-  with the `reference_image` role. Other roles such as `last_frame`, remote
-  image URLs, and video inputs are rejected.
+- Requires a Gemini API key on a paid-tier project. Google doesn't offer
+  Omni on the free tier ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash));
+  without paid access, choose another video provider.
+- Modes: text-to-video and image-to-video with one local image. With the
+  default `first_frame` role, OpenClaw asks Omni in the prompt to use the image
+  as the starting frame; Google lets the model decide how to use a single
+  image, so the first frame isn't guaranteed to match it. With the
+  `reference_image` role the image is sent without that instruction, as a
+  style and subject guide. Other roles such as `last_frame`, remote image
+  URLs, and video inputs are rejected.
 - Supports `aspectRatio` (`16:9`, `9:16`) and `resolution` (`360P`, `720P`, `1080P`, `4K`)
 - Supported durations: **3 to 15 seconds** (other values snap to the nearest allowed value; Omni defaults to 10 seconds)
 - Videos always include generated audio. The `audio` toggle is reported as ignored.
