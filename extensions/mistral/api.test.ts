@@ -72,7 +72,7 @@ describe("applyMistralModelCompat", () => {
   it("preserves an explicit effort opt-out on a newly bundled hosted model", () => {
     expect(
       applyMistralModelCompat({
-        id: "zai-glm-5-4",
+        id: "zai-glm-5-3-flash",
         compat: { supportsReasoningEffort: false },
       }).compat,
     ).toEqual({ ...transportCompat, supportsReasoningEffort: false });
@@ -100,42 +100,32 @@ describe("applyMistralModelCompat", () => {
     },
   );
 
-  it.each(["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-4"])(
-    "maps %s to low, high or max",
-    (id) => {
-      expect(applyMistralModelCompat({ id })).toMatchObject({
-        compat: {
-          supportsReasoningEffort: true,
-          reasoningEffortMap: {
-            off: "low",
-            minimal: "low",
-            low: "low",
-            medium: "high",
-            high: "high",
-            xhigh: "max",
-            max: "max",
-          },
-        },
-      });
-    },
-  );
-
-  it("maps DeepSeek Flash to the efforts accepted by Mistral", () => {
-    expect(applyMistralModelCompat({ id: "deepseek-v4-1-flash-1017" })).toMatchObject({
+  it.each(["zai-glm-5-3", "zai-glm-5-3-flash"])("maps %s to low, high or max", (id) => {
+    expect(applyMistralModelCompat({ id })).toMatchObject({
       compat: {
         supportsReasoningEffort: true,
         reasoningEffortMap: {
-          off: "none",
+          off: "low",
           minimal: "low",
           low: "low",
           medium: "high",
           high: "high",
-          xhigh: "xhigh",
+          xhigh: "max",
           max: "max",
         },
       },
     });
   });
+
+  it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
+    "sends no effort for %s until its accepted efforts are confirmed",
+    (id) => {
+      expect(normalizedModel({ id, reasoning: true }).compat).toEqual({
+        ...transportCompat,
+        supportsReasoningEffort: false,
+      });
+    },
+  );
 
   it("keeps a configured supportsReasoningEffort opt-in", () => {
     const normalized = normalizedModel({
@@ -152,16 +142,46 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  it("keeps a configured reasoningEffortMap", () => {
-    const reasoningEffortMap = { off: "none", high: "high" };
+  it("fills levels a configured reasoningEffortMap leaves out like the thinking-level clamp", () => {
     const normalized = normalizedModel({
-      id: "mistral-large-latest",
-      compat: { reasoningEffortMap },
+      id: "mistral-future-reasoner",
+      compat: { reasoningEffortMap: { off: "none", low: "low", high: "high" } },
     });
     expect(normalized.compat).toEqual({
       ...transportCompat,
       supportsReasoningEffort: true,
-      reasoningEffortMap,
+      reasoningEffortMap: {
+        off: "none",
+        minimal: "low",
+        low: "low",
+        medium: "high",
+        high: "high",
+        xhigh: "high",
+        max: "high",
+      },
+    });
+  });
+
+  it("layers a partial configured reasoningEffortMap over bundled efforts", () => {
+    const normalized = normalizedModel({
+      id: MISTRAL_SMALL_LATEST_ID,
+      compat: { reasoningEffortMap: { low: "none" } },
+    });
+    expect(normalized.compat).toMatchObject({
+      reasoningEffortMap: { ...bundledReasoningEffortMap, low: "none" },
+    });
+  });
+
+  it("prefers a configured reasoningEffortMap over a row thinkingLevelMap", () => {
+    const normalized = normalizedModel({
+      id: "mistral-future-reasoner",
+      reasoning: true,
+      thinkingLevelMap: { low: "low", medium: "medium" },
+      compat: { reasoningEffortMap: { medium: "high" } },
+    });
+    expect(normalized.compat).toMatchObject({
+      supportsReasoningEffort: true,
+      reasoningEffortMap: { low: "low", medium: "high", high: "high" },
     });
   });
 
@@ -174,7 +194,14 @@ describe("applyMistralModelCompat", () => {
     expect(normalized.compat).toEqual({
       ...transportCompat,
       supportsReasoningEffort: true,
-      reasoningEffortMap: { low: "low", high: "high", max: "max" },
+      reasoningEffortMap: {
+        minimal: "low",
+        low: "low",
+        medium: "high",
+        high: "high",
+        xhigh: "high",
+        max: "max",
+      },
     });
   });
 
@@ -202,7 +229,16 @@ describe("applyMistralModelCompat", () => {
       ...transportCompat,
       supportsReasoningEffort: true,
       adaptiveThinking: true,
-      reasoningEffortMap: { off: "none", high: "high", adaptive: "high" },
+      reasoningEffortMap: {
+        off: "none",
+        minimal: "high",
+        low: "high",
+        medium: "high",
+        high: "high",
+        xhigh: "high",
+        max: "high",
+        adaptive: "high",
+      },
     });
   });
 
@@ -227,16 +263,15 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  it("honors an explicit opt-out on a hosted row", () => {
-    const normalized = normalizedModel({
+  it("honors an explicit opt-out over an authored effort map", () => {
+    const model = {
       id: "zai-glm-5-3",
       reasoning: true,
-      compat: { supportsReasoningEffort: false },
-    });
-    expect(normalized.compat).toEqual({
-      ...transportCompat,
-      supportsReasoningEffort: false,
-    });
+      thinkingLevelMap: { high: "high" },
+      compat: { supportsReasoningEffort: false, reasoningEffortMap: { high: "high" } },
+    };
+    expect(normalizedModel(model).compat).toMatchObject({ supportsReasoningEffort: false });
+    expect(mistralRequestParams(model, "high")).not.toHaveProperty("reasoning_effort");
   });
 
   it("returns the same object when the compat patch is already present", () => {
@@ -292,6 +327,51 @@ describe("mistral reasoning_effort request shape", () => {
       "off",
     );
     expect(params).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("sends a listed effort for a level a configured partial map leaves out", () => {
+    const params = mistralRequestParams(
+      {
+        id: "deepseek-v4-1-flash-1017",
+        reasoning: true,
+        thinkingLevelMap: { off: "none", low: "low", high: "high", max: "max" },
+        compat: { supportsReasoningEffort: true },
+      },
+      "medium",
+    );
+    expect(params).toMatchObject({ reasoning_effort: "high" });
+  });
+
+  it("uses the next listed level up for a gap in an asymmetric map", () => {
+    const params = mistralRequestParams(
+      {
+        id: "mistral-future-reasoner",
+        reasoning: true,
+        compat: { reasoningEffortMap: { minimal: "low", high: "high" } },
+      },
+      "medium",
+    );
+    expect(params).toMatchObject({ reasoning_effort: "high" });
+  });
+
+  it("omits enabled levels for a map that lists only off", () => {
+    const model = {
+      id: "mistral-future-reasoner",
+      reasoning: true,
+      compat: { reasoningEffortMap: { off: "none" } },
+    };
+    expect(normalizedModel(model)).toMatchObject({
+      thinkingLevelMap: {
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+        xhigh: null,
+        max: null,
+      },
+    });
+    expect(mistralRequestParams(model, "high")).not.toHaveProperty("reasoning_effort");
+    expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
   });
 
   it("omits the parameter for a reasoning row without effort metadata", () => {

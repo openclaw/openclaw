@@ -63,19 +63,15 @@ export function resolveMistralReasoningCompat(
   if (compat?.supportsReasoningEffort === false) {
     return { supportsReasoningEffort: false };
   }
-  const authored = readEffortMap(compat?.reasoningEffortMap);
-  if (authored) {
-    return { supportsReasoningEffort: true, reasoningEffortMap: authored };
-  }
   const bundled = model.id === undefined ? undefined : BUNDLED_REASONING_EFFORT_MAPS.get(model.id);
   const rowLevels = readEffortMap(model.thinkingLevelMap);
-  if (rowLevels) {
-    const levels = { ...bundled, ...rowLevels };
-    return {
-      supportsReasoningEffort: true,
-      reasoningEffortMap:
-        compat?.adaptiveThinking === true ? { ...levels, adaptive: ADAPTIVE_EFFORT } : levels,
-    };
+  const authored = readEffortMap(compat?.reasoningEffortMap);
+  if (rowLevels || authored) {
+    const levels: Record<string, string> = { ...bundled, ...rowLevels, ...authored };
+    if (compat?.adaptiveThinking === true && levels.adaptive === undefined) {
+      levels.adaptive = ADAPTIVE_EFFORT;
+    }
+    return { supportsReasoningEffort: true, reasoningEffortMap: levels };
   }
   if (readSupportedReasoningEfforts(compat)) {
     return { supportsReasoningEffort: true };
