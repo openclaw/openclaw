@@ -42,7 +42,9 @@ export function clearAgentDatabaseLeaseVerifications(
       invalidateOpenClawAgentDatabaseValidation(held, "a lease release without a confirmed close");
       revokeSqliteDatabaseAdmissionsForPath(held, { keepFullVerification: owner === "exited" });
       if (owner === "unhealthy-close") {
-        log.warn(`agent database full verification revoked after an unhealthy close: ${held}`);
+        log.warn(
+          `agent database lease released without a confirmed close; admission facts revoked: ${held}`,
+        );
       }
     }
   }

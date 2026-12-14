@@ -87,15 +87,11 @@ that the version phase does not run. Historical rebuilds and ordinary additive
 convergence retain their affected-table FULL checks. The Gateway startup owner
 still runs whole-file verification in a background worker after preparation.
 
-Before ready, the Gateway scans agent database content only for a migration step
-that rewrites existing rows, limited to the relations that step declares. Boot-time
-legacy import planning never runs a whole-file check: a missing, expired, or
-revoked proof never delays readiness and is repaid by the background verifier.
-Explicit `openclaw doctor` keeps its fresh check. A dead owner's lease reclaim
-keeps the completed full verification; only a live owner's lease release without
-a confirmed close revokes it, with a warning. This relies on SQLite's crash consistency: agent connections
-use WAL (rollback journal on network volumes) with `synchronous = NORMAL`, so a
-killed process loses at most uncommitted work and never damages committed pages.
+A dead owner's lease reclaim keeps the completed full verification. Only a live
+owner's lease release without a confirmed close revokes admission facts, with a
+warning. This relies on SQLite's crash consistency: agent connections use WAL
+(rollback journal on network volumes) with `synchronous = NORMAL`, so a killed
+process loses at most uncommitted work and never damages committed pages.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
