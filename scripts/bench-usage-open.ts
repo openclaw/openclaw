@@ -405,11 +405,13 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
   const timeout = Number(values["deadline-ms"]);
   assert(Number.isSafeInteger(matches) && matches > 0 && timeout >= 1_000);
   const truth: UsageTruth = JSON.parse(await readFile(path.join(fixture, "truth.json"), "utf8"));
-  assert.equal(
-    truth.endDate,
-    new Date().toISOString().slice(0, 10),
-    "Fixture must use the default 30-day route range today (UTC)",
-  );
+  if (!values.activity) {
+    assert.equal(
+      truth.endDate,
+      new Date().toISOString().slice(0, 10),
+      "Fixture must use the default 30-day route range today (UTC)",
+    );
+  }
   const sevenDay = {
     startDate: new Date(Date.parse(truth.endDate) - 6 * 86_400_000).toISOString().slice(0, 10),
     cents: 0,
@@ -702,6 +704,8 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
           .trimEnd()
           .split("\n")
           .map((line) => JSON.parse(line));
+        const calendar = Date.parse(`${truth.endDate}T12:00:00Z`);
+        await page.clock.setFixedTime(calendar);
         await page.goto(origin + "/activity");
         for (const [phase, person, days] of [
           ["cold", 0, 30],
@@ -727,7 +731,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
             period ? `[data-value="${days}d"]` : `[data-activity-person="${profiles[person]}"]`,
           );
           await button.waitFor();
-          const dates = periodDates(days, Date.parse(truth.endDate));
+          const dates = periodDates(days, calendar);
           const bills: typeof ledger = ledger.filter(
             (bill) =>
               Number(bill.key.split("-").at(-1)) % profiles.length === person &&

@@ -164,6 +164,19 @@ export const usageHandlers: GatewayRequestHandlers = {
           groupBy: params.groupBy,
         }
       : params;
+    if (activity) {
+      const unsupported = Object.keys(params).find(
+        (key) => key !== "creatorKey" && !Object.hasOwn(p, key),
+      );
+      if (unsupported) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `Activity does not support ${unsupported}`,
+        );
+        return "settled";
+      }
+    }
     const dateRange = resolveUsageDateRangeOrRespond(p, respond);
     if (!dateRange) {
       return "settled";
