@@ -152,6 +152,7 @@ exports and restore them into fresh namespaces for disaster recovery.
 - Without `--to`, default output is a timestamped `.tar.gz` archive in the current working directory. Local timestamped filenames use your machine's local timezone and include the UTC offset. If the current working directory is inside a backed-up source tree, OpenClaw falls back to your home directory for the default archive location. With `--to`, the default archive is temporary; pass `--output` as well to retain a local copy.
 - Existing archive files are never overwritten. Output paths inside the source state/workspace trees are rejected to avoid self-inclusion.
 - `openclaw backup verify <archive>` checks that the archive contains exactly one root manifest, rejects traversal-style archive paths and unsafe symbolic links, confirms every manifest-declared payload exists, and validates the root SQLite snapshot and agent snapshots listed in the manifest or captured durable registry. It rejects sidecars for those snapshots and checks their integrity and database roles, including each agent's identity. For each producer-declared PostgreSQL store, including plugins and retained Matrix roots, it verifies the capture manifest hash, export artifacts, and both captured anchors. Restore then rehydrates each store through its provider. Other files, including ordinary plugin files, remain opaque. `openclaw backup create --verify` runs that validation immediately after writing the archive.
+- The text report from `backup create` shows the compressed archive size and whether archive verification ran. When archive verification runs SQLite snapshot integrity checks, it reports how many SQLite images passed.
 - Full archives include the active config and its required `$include` files, including dependencies outside the state directory. They preserve authored bytes, comments, and environment placeholders; resolved secrets are not written into the config copy. These additional files may contain sensitive data, so protect the archive accordingly.
 - A symlinked active config is supported: full archives preserve the link and separately capture its resolved file and required `$include` files. Changes to the link or captured files during capture fail creation.
 - AppleDouble metadata named `._*.sqlite`, such as `._cron.sqlite`, is excluded from state and agent database roots only when its file signature confirms the format. Real SQLite files and hardlink aliases with these names follow the same ownership rules as other databases.
@@ -967,8 +968,9 @@ three attempts in total. It publishes no archive if it cannot snapshot every new
 observed database or if databases are still appearing on the last attempt.
 
 Other SQLite files under state and configured agent roots, including their
-sidecars, are copied as opaque bytes. Creation reports each filename in
-`warnings` with an `opaque` label. Unmanaged SQLite symbolic links that exceed
+sidecars, are copied as opaque bytes. The text report counts these file entries.
+Use `openclaw backup create --json` to see each filename in `warnings` with an
+`opaque` label. Unmanaged SQLite symbolic links that exceed
 the link-resolution limit (`ELOOP`), including loops, are skipped with a warning
 naming the link. Other links keep their existing handling.
 Verification and restore preserve those bytes without opening, compacting, or
