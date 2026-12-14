@@ -152,9 +152,9 @@ it.skipIf(process.platform === "win32")(
       expect(
         await lock!.run(() => upgradeStateDirectory({ env, log: { info() {}, warn() {} } })),
       ).toEqual({ status: "upgraded" });
-      expect((await detect()).worktrees.hasLegacy).toBe(false);
     } finally {
       await lock?.release();
     }
+    expect((await detect()).worktrees.hasLegacy).toBe(false);
   },
 );
