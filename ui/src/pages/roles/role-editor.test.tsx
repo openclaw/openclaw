@@ -1,4 +1,4 @@
-import { createSignal, flush } from "solid-js";
+import { createMemo, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { registerRolesEnglish } from "../../i18n/locales/en-roles.ts";
@@ -6,14 +6,17 @@ import { SettingsDrafts } from "../../lib/config/settings-drafts.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import type { RoleDefinition } from "./role-catalog.ts";
+import { profilesByRole, readRoleCatalog, type RoleDefinition } from "./role-catalog.ts";
 import { RoleEditor } from "./role-editor.tsx";
-import type { RolesState } from "./use-roles.ts";
+import type { RoleProfile, RolesState } from "./use-roles.ts";
 
 registerEnglishCatalog(registerRolesEnglish);
 
 type Row = { id: string; name?: string; identity?: { name: string } };
 const noop = (): void => {};
+function unexpectedRequest(): never {
+  throw new Error("Editing a role draft must not send a request");
+}
 
 function mountEditor(rows: Row[], selected: RoleDefinition["agents"]) {
   const agentsList = { agents: rows };
@@ -36,19 +39,32 @@ function mountEditor(rows: Row[], selected: RoleDefinition["agents"]) {
   const { container } = mountSolid(() => {
     const [revision, setRevision] = createSignal(0);
     drafts = new SettingsDrafts<RoleDefinition>(() => setRevision((value) => value + 1));
-    const roles = {
+    const profiles = createMemo<readonly RoleProfile[]>(() => []);
+    const roles: RolesState = {
       get drafts() {
         revision();
         return drafts;
       },
+      canAdmin: () => true,
       editable: () => true,
-      people: () => new Map(),
-      catalog: () => ({ defaultRole: null, roles: [], githubMappings: {} }),
+      loading: () => false,
+      loadError: () => null,
+      profiles,
+      people: createMemo(() => profilesByRole(profiles())),
+      peopleLoaded: () => true,
+      peopleError: () => null,
+      selfProfileId: () => null,
+      catalog: createMemo(() => readRoleCatalog(null)),
       state: () => ({ error: null, busy: false, notice: null }),
       busy: () => false,
       clearMessages: noop,
-      patch: async () => false,
-    } as RolesState;
+      resumeAfterReconnect: noop,
+      cancelResume: noop,
+      reload: unexpectedRequest,
+      reloadPeople: unexpectedRequest,
+      patch: unexpectedRequest,
+      assign: unexpectedRequest,
+    };
     return (
       <ApplicationProvider value={context}>
         <RoleEditor
