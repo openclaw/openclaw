@@ -174,24 +174,25 @@ async function readLocalPackageArchive(
   if (!path.isAbsolute(source) || !/\.(?:tgz|tar\.gz)$/iu.test(source)) {
     return null;
   }
-  const stat = await fs.stat(source).catch(() => null);
-  if (!stat?.isFile()) {
-    return null;
-  }
   const archivePath = stagingDir ? path.join(stagingDir, STAGED_ARCHIVE_NAME) : source;
   try {
-    const manifestBytes = await awaitWithinDeadline(async () => {
+    const local = await awaitWithinDeadline(async () => {
+      const stat = await fs.stat(source).catch(() => null);
+      if (!stat?.isFile()) {
+        return null;
+      }
       if (stagingDir) {
         await fs.copyFile(source, archivePath, fs.constants.COPYFILE_FICLONE);
       }
-      return await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
+      const manifestBytes = await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
         maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
       });
+      return { archivePath, manifestBytes };
     }, deadlineMs);
-    if (manifestBytes === ABSOLUTE_DEADLINE_EXPIRED) {
+    if (local === ABSOLUTE_DEADLINE_EXPIRED) {
       throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
     }
-    return { archivePath, manifestBytes };
+    return local;
   } catch {
     if (stagingDir) {
       await fs.rm(archivePath, { force: true });

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -143,6 +144,34 @@ describe("local package archives", () => {
     ).rejects.toThrow("exceeded the update timeout");
     copyFile.mockRestore();
     expect(packNpmSpecToArchive).not.toHaveBeenCalled();
+  });
+
+  it("times out a slow source-file lookup before touching staging", async () => {
+    const archive = await writeArchive("openclaw.tgz", "package", {
+      name: "openclaw",
+      version: "2027.1.2",
+    });
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const stat = vi.spyOn(fs, "stat").mockImplementation(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
+      return {} as Stats;
+    });
+
+    await expect(
+      resolveTarget({
+        kind: "package",
+        channel: "stable",
+        tag: archive,
+        staging,
+        timeoutMs: 50,
+      }),
+    ).rejects.toThrow("exceeded the update timeout");
+    stat.mockRestore();
+    expect(packNpmSpecToArchive).not.toHaveBeenCalled();
+    expect(await fs.readdir(staging)).toEqual([]);
   });
 
   it("takes the version from the staged copy and leaves the original in place", async () => {
