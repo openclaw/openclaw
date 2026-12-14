@@ -117,6 +117,13 @@ export type ChatPageHost = ChatHost &
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
     observerDigest: SessionObserverDigest | null;
+    backgroundWorkflow?: {
+      runId: string;
+      startedAt: number;
+      tools: Record<string, unknown>[];
+      outputTokens?: number | null;
+      stop?: () => void;
+    };
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
     waitingApprovalResolvedIds: Set<string>;

@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -334,6 +335,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   } | null = null;
 
   private parentSessionObservation: {
+    workflow?: { refresh: () => void; stop: () => void };
     retryFailedRead: () => void;
     matchesPane: () => boolean;
     observation: SessionRowObservation | null;
@@ -361,6 +363,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (previous) {
       this.publishParentRow?.();
     }
+    previous?.workflow?.stop();
   }
 
   private synchronizeParentSessionObservation() {
@@ -388,6 +391,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       return;
     }
     const agentId = parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state);
+    const { movedRunId, forkSource, sessionId: copyId } = selected.row ?? {};
     const binding: NonNullable<ChatPaneSessionObservation["parentSessionObservation"]> = {
       retryFailedRead: () => refresh.retryFailedRead(),
       matchesPane: () =>
@@ -395,6 +399,8 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
+        selected.row?.sessionId === copyId &&
+        selected.row?.movedRunId === movedRunId &&
         resolveUiSessionNavigationParentKey(selected.row) === key,
       observation: null,
     };
@@ -416,6 +422,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         }
         this.cacheSessionState();
         this.publishParentRow?.();
+        binding.workflow?.refresh();
         if (
           !notification?.eventPending &&
           binding.observation &&
@@ -438,6 +445,28 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     } else {
       this.cacheSessionState();
       this.publishParentRow?.();
+      if (movedRunId && forkSource && areUiSessionKeysEquivalent(forkSource.sessionKey, key)) {
+        void retryControlUiImport(() => import("./chat-moved-turn.runtime.ts")).then(
+          ({ observeMovedTurn }) => {
+            if (current()) {
+              binding.workflow = observeMovedTurn(
+                this.context,
+                state,
+                forkSource,
+                movedRunId,
+                agentId,
+                current,
+                () => this.observedParentSessionRow(),
+              );
+            }
+          },
+          (error: unknown) => {
+            if (current()) {
+              this.publishHeaderError(error);
+            }
+          },
+        );
+      }
       refresh.refresh();
     }
   }

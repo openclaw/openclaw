@@ -671,7 +671,32 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 12;
+    const fork = record.entry.forkSource;
+    const parent =
+      fork && !record.privateSource && !isIncognitoSessionKey(fork.sessionKey)
+        ? projection
+            .selectEntries({ key: fork.sessionKey })
+            .find(
+              (source) =>
+                source.agentId === record.agentId &&
+                source.storeTarget.storePath === record.storeTarget.storePath &&
+                source.entry.sessionId === fork.sessionId,
+            )
+        : undefined;
+    const route = parent?.entry.$backgroundTurn;
+    const movedRunId =
+      parent &&
+      route &&
+      route.endedAt === undefined &&
+      route.sourceId === parent.entry.sessionId &&
+      route.key === record.key &&
+      route.sessionId === record.entry.sessionId &&
+      route.lifecycleRevision === record.entry.lifecycleRevision &&
+      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
+        ? route.runId
+        : undefined;
+    recipientFacts[12] = movedRunId;
+    recipientFacts.length = 13;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -695,6 +720,9 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (movedRunId) {
+      row.movedRunId = movedRunId;
+    }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);

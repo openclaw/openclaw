@@ -87,6 +87,71 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
   return { pane, state, session, client, request, callbacks, disconnect, reconnect, onDenied };
 }
 
+it("keeps background progress and Stop scoped to the moved run while the copy is busy", async () => {
+  const { observeMovedTurn } = await import("./chat-moved-turn.runtime.ts");
+  const source = { sessionKey: "agent:main:dashboard:original", sessionId: "original" };
+  const row: GatewaySessionRow = {
+    key: source.sessionKey,
+    sessionId: source.sessionId,
+    kind: "direct",
+    activeRunIds: ["moved"],
+    hasActiveRun: true,
+  };
+  const request = vi.fn(async (method: string, _params?: unknown) =>
+    method === "chat.history"
+      ? {
+          sessionId: source.sessionId,
+          inFlightRun: { runId: "moved", startedAt: 123 },
+        }
+      : { aborted: true },
+  );
+  const { pane, state, emitGatewayEvent } = createTestChatPane({
+    client: createTestGatewayClient(request),
+    sessions: createSessionCapabilityFixture({
+      subscribeMessages: async () => ({ key: source.sessionKey, agentId: "main" }),
+      unsubscribeMessages: vi.fn(),
+    }),
+  });
+  state.chatRunId = "foreground";
+  const observer = observeMovedTurn(
+    pane.context,
+    state,
+    source,
+    "moved",
+    "main",
+    () => true,
+    () => row,
+  );
+  onTestFinished(observer.stop);
+  await vi.waitFor(() => expect(state.backgroundWorkflow?.startedAt).toBe(123));
+  const usage = (runId: string, outputTokens: number) =>
+    emitGatewayEvent("agent", {
+      runId,
+      sessionKey: source.sessionKey,
+      seq: 1,
+      stream: "usage",
+      data: { outputTokens },
+    });
+  usage("moved", 24);
+  usage("another", 71);
+  expect(state.backgroundWorkflow?.outputTokens).toBe(24);
+  const stop = state.backgroundWorkflow?.stop;
+  expect(stop).toBeTypeOf("function");
+  stop?.();
+  expect(request).toHaveBeenCalledWith("sessions.abort", {
+    key: source.sessionKey,
+    agentId: "main",
+    runId: "moved",
+  });
+  expect(state.chatRunId).toBe("foreground");
+  request.mockClear();
+  row.activeRunIds = ["replacement"];
+  observer.refresh();
+  stop?.();
+  expect(state.backgroundWorkflow).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+});
+
 describe("chat pane compact intent", () => {
   it("dispatches through the existing command owner only with current admin access", async () => {
     const fixture = createStopFixture(["operator.admin"]);

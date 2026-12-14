@@ -16,11 +16,9 @@ export type BackgroundTurn = {
 };
 
 export function hasBackgroundTurnOwner(entry: SessionEntry) {
-  return Boolean(
-    entry.spawnedBy ||
-      (entry.$backgroundTurn && entry.$backgroundTurn.endedAt === undefined) ||
-      entry.completionOwnerSessionKey,
-  );
+  const route = entry.$backgroundTurn;
+  const running = route && route.endedAt === undefined;
+  return Boolean(entry.spawnedBy || running || entry.completionOwnerSessionKey);
 }
 
 export function findBackgroundableTurn(

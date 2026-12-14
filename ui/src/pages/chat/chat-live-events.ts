@@ -5,7 +5,7 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 
-type LiveEvents = typeof import("./chat-live-events.runtime.ts");
+type LiveEvents = Pick<typeof import("./chat-live-events.runtime.ts"), "handleChatLiveEvent">;
 type PendingEvent = {
   event: GatewayEventFrame;
   isPresented: () => boolean;

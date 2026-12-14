@@ -160,6 +160,7 @@ export type ChatThreadProps = Omit<
     routeLoadingSkeleton?: boolean;
     historyPagination?: ChatHistoryBoundaryProps;
     messages: unknown[];
+    backgroundWorkflow?: import("../chat-state-host.ts").ChatPageHost["backgroundWorkflow"];
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];

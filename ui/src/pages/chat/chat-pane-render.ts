@@ -447,6 +447,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       canAbort: !sessionParticipationBlocked && canAbortRun,
       onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
+      backgroundWorkflow:
+        !catalog && state.backgroundWorkflow?.runId === selectedSession?.movedRunId
+          ? state.backgroundWorkflow
+          : undefined,
       onMoveToBackground,
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
