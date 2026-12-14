@@ -1073,24 +1073,22 @@ it("keeps an untagged Memory result when a question quotes a failure", async () 
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
-it("keeps a successful untagged Memory retry after a later question", async () => {
+it.each(["same", "split"])("keeps the retry after a question on %s pages", async (cut) => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
   const retry = userText(
     setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC")),
   );
+  const previous = [userText("Import from Memory"), statusLine("failed", "First attempt."), retry];
+  const latest = [
+    statusLine("done", "Retry finished."),
+    { ...userText("What changed?"), idempotencyKey: "question" },
+    { role: "assistant", content: "Nothing else." },
+  ];
   const { ui, render } = fixture({
     sessions: { [label]: session },
-    history: {
-      memory: [
-        userText("Import from Memory"),
-        statusLine("failed", "First attempt."),
-        retry,
-        statusLine("done", "Retry finished."),
-        { ...userText("What changed?"), idempotencyKey: "question" },
-        { role: "assistant", content: "Nothing else." },
-      ],
-    },
+    history: { memory: cut === "same" ? [...previous, ...latest] : latest },
+    olderHistory: cut === "same" ? undefined : { messages: previous },
   });
   ui.s.scribe = "memory";
   const card = await render();

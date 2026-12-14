@@ -170,11 +170,11 @@ function parseScribeResult(
     if (result) {
       const prompt = messages[lastSent(messages.slice(0, index))];
       if (!answers || answers(prompt, message)) {
-        return { result, index, prompt };
+        return { result, index, prompt, reply: message };
       }
     }
   }
-  return { result: undefined, index: -1, prompt: undefined };
+  return { result: undefined, index: -1, prompt: undefined, reply: undefined };
 }
 
 const isRunMessage = (sent: unknown) =>
@@ -365,6 +365,32 @@ async function memoryReport(
   history: ScribeHistory,
   visible: boolean,
 ) {
+  const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor));
+  if (!first.needsOlder || !history.olderCursor) {
+    return first;
+  }
+  const older = await readHistory(host, session, agentId, history.olderCursor);
+  if (!older) {
+    return first;
+  }
+  return selectMemoryReport(
+    session,
+    {
+      ...history,
+      olderCursor: older.olderCursor,
+      messages: [...(older.messages ?? []), ...(history.messages ?? [])],
+    },
+    visible,
+    false,
+  );
+}
+
+function selectMemoryReport(
+  session: ScribeSession,
+  history: ScribeHistory,
+  visible: boolean,
+  canReadOlder: boolean,
+) {
   const key = setupIdempotencyKey("memory", session.key, "");
   const messages = history.messages ?? [];
   const turnKey = (message: unknown) => {
@@ -382,7 +408,7 @@ async function memoryReport(
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
   const inLastRun = (at?: number) =>
     at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
-  const isPrompt = (sent: unknown, at?: number, page = history) => {
+  const isPrompt = (sent: unknown, at?: number) => {
     const tagged = isImport(sent);
     if (tagged !== undefined || sent === undefined) {
       return tagged;
@@ -398,21 +424,20 @@ async function memoryReport(
     ) {
       return true;
     }
-    return !page.olderCursor &&
-      sent === page.messages?.find(isUser) &&
-      text === "Import from Memory"
+    return !history.olderCursor && sent === messages.find(isUser) && text === "Import from Memory"
       ? true
       : undefined;
   };
   let unconfirmed = false;
   const answer = parseScribeResult(messages, (sent, reply) => {
-    const belongs = isImport(reply) ?? (sent === undefined || isPrompt(sent, messageTime(reply)));
+    const belongs =
+      isImport(reply) ?? (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
     unconfirmed ||= belongs === undefined;
     return belongs === true;
   });
   const { index, result } = answer;
   if (!result) {
-    return { ...answer, state: memoryImportState(session, history) };
+    return { ...answer, state: memoryImportState(session, history), needsOlder: false };
   }
   const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   const at = messageTime(messages[index]);
@@ -427,29 +452,30 @@ async function memoryReport(
   const current = index > latest && !stoppedRetry && !unconfirmed ? result : undefined;
   const inWindow = inLastRun(at);
   const owner = turnKey(messages[index]);
-  let prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
-  if (answer.prompt === undefined && history.olderCursor) {
-    const fallback = memoryImportState(session, history);
+  const prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
+  if (!owner && !prompt) {
+    const state = memoryImportState(session, history);
     const matched = memoryImportState(session, history, current, inWindow ?? true);
-    const needsPrompt = owner
-      ? visible && session.sessionId && at !== undefined && verifiesSaves(result)
-      : visible || isOn(matched.status) !== isOn(fallback.status);
-    const older = needsPrompt
-      ? await readHistory(host, session, agentId, history.olderCursor)
-      : undefined;
-    const previous = older?.messages ?? [];
-    const candidate = previous[lastSent(previous)];
-    if (older && isPrompt(candidate, at, older)) {
-      prompt = candidate;
-    } else if (!owner) {
-      return { result: undefined, index: -1, prompt: undefined, state: fallback };
-    }
+    const needsOlder = canReadOlder && (visible || isOn(matched.status) !== isOn(state.status));
+    return { ...answer, result: undefined, state, needsOlder };
   }
+  const needsOlder =
+    canReadOlder &&
+    answer.prompt === undefined &&
+    visible &&
+    Boolean(session.sessionId) &&
+    at !== undefined &&
+    verifiesSaves(result);
   const sent = turnKey(prompt);
   const source = owner ?? sent;
   const fromThisTurn = inWindow ?? (source ? source === lastRun : prompt !== undefined);
   const state = memoryImportState(session, history, current, fromThisTurn);
-  return { ...answer, prompt: owner && sent && owner !== sent ? undefined : prompt, state };
+  return {
+    ...answer,
+    prompt: owner && sent && owner !== sent ? undefined : prompt,
+    state,
+    needsOlder,
+  };
 }
 
 const messageTime = (message: unknown) =>
@@ -562,7 +588,7 @@ export async function loadScribes(
           history ? history.sessionKey : session?.key,
           history ? history.sessionId : session?.sessionId,
           history ? history.runAtMs : messageTime(answer.prompt),
-          history ? history.ts : messageTime(messages[answer.index]),
+          history ? history.ts : messageTime(answer.reply),
         );
       }
       if (job?.payload?.message !== undefined) {
