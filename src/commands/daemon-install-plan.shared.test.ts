@@ -1,19 +1,13 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   resolveGatewayProgramArguments,
   resolveNodeProgramArguments,
 } from "../daemon/program-args.js";
-import { createMacosAppCliFixture } from "../daemon/test-helpers/macos-app-cli.js";
-import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
-import { withEnv } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { writeLauncher } from "../update/launcher.js";
-import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonInstallRuntimeInputs,
@@ -204,113 +198,4 @@ describe("resolveDaemonServicePathDirs", () => {
       }),
     ).toEqual(["/opt/homebrew/opt/node/bin", "/Users/testuser/.npm-global/bin"]);
   });
-
-  it.skipIf(process.platform === "win32").each(["default", "work"])(
-    "lets an app-managed %s Gateway child run its own CLI",
-    async (profile) => {
-      const state = path.join(root, `.openclaw${profile === "default" ? "" : `-${profile}`}`);
-      const { packageRoot, active, bin, launcher, shim } = createMacosAppCliFixture(state, profile);
-      const runtimeBin = path.join(root, profile === "work" ? "global-bin " : "global-bin");
-      fs.mkdirSync(runtimeBin);
-      const pinned = path.join(runtimeBin, "node");
-      fs.symlinkSync(resolveTestNodeExecPath(), pinned);
-      const plan = (selectedProfile = profile, selectedEntry = active, wrapperPath?: string) =>
-        buildGatewayInstallPlan({
-          env: { HOME: root, PATH: "/usr/bin:/bin", OPENCLAW_PROFILE: selectedProfile },
-          port: 18789,
-          runtime: "node",
-          runtimePath: pinned,
-          wrapperPath,
-          devMode: false,
-          platform: "darwin",
-          serviceCli: { executable: pinned, entrypoint: selectedEntry },
-        });
-      const { environment } = await plan();
-      expect(environment.PATH?.split(":").slice(0, 2)).toEqual([bin, runtimeBin]);
-      fs.writeFileSync(path.join(runtimeBin, "openclaw"), "#!/bin/sh\necho runtime-sibling\n", {
-        mode: 0o755,
-      });
-      const saved = (await plan()).environment;
-      fs.symlinkSync(pinned, path.join(bin, "node"));
-      withEnv(
-        {
-          ...saved,
-          OPENCLAW_PATH_BOOTSTRAPPED: undefined,
-          OPENCLAW_STATE_DIR: state,
-          TMPDIR: os.tmpdir(),
-        },
-        () => {
-          using platform = vi.spyOn(process, "platform", "get");
-          using execPath = vi.spyOn(process, "execPath", "get");
-          platform.mockReturnValue("darwin");
-          execPath.mockReturnValue(pinned);
-          if (profile === "default") {
-            process.argv = [pinned, entrypoint("independent", true), "gateway"];
-            withEnv({ PATH: saved.PATH, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
-              ensureOpenClawCliOnPath();
-              const child = spawnSync("openclaw", [], { encoding: "utf8" });
-              expect(child.stdout).toBe("runtime-sibling\n");
-            });
-          }
-          process.argv = [pinned, active, "gateway"];
-          ensureOpenClawCliOnPath();
-          expect(spawnSync("openclaw", [], { encoding: "utf8" }).stdout).toBe(profile);
-          expect(spawnSync("which", ["node"], { encoding: "utf8" }).stdout.trim()).toBe(pinned);
-          const script = '#!/bin/sh\ncat "$(dirname "$0")/$1"\n';
-          const dir = path.join(root, "operator ");
-          fs.mkdirSync(dir);
-          const preferred = path.join(dir, "openclaw");
-          fs.writeFileSync(preferred, script, { mode: 0o755 });
-          fs.writeFileSync(path.join(dir, "cli label"), "custom");
-          const PATH = `${dir}:${runtimeBin}:${bin}:/usr/bin:/bin`;
-          withEnv({ PATH, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, () => {
-            ensureOpenClawCliOnPath();
-            const run = () => spawnSync("openclaw", ["cli label"], { encoding: "utf8" }).stdout;
-            expect(run()).toBe("custom");
-            fs.unlinkSync(preferred);
-            expect(run()).toBe("runtime-sibling\n");
-            fs.unlinkSync(path.join(runtimeBin, "openclaw"));
-            expect(run()).toBe(profile);
-          });
-        },
-      );
-      const wrapper = path.join(runtimeBin, "wrapper");
-      fs.writeFileSync(wrapper, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      expect((await plan(profile, active, wrapper)).environment.PATH?.split(":")).not.toContain(
-        bin,
-      );
-      const release = path.join(state, "git-install/releases/build/openclaw");
-      fs.cpSync(packageRoot, release, { recursive: true });
-      fs.symlinkSync("releases/build/openclaw", path.join(state, "git-install/openclaw"));
-      await writeLauncher(path.join(state, "git-install"));
-      expect(
-        (await plan(profile, path.join(release, "openclaw.mjs"))).environment.PATH?.split(":"),
-      ).toContain(bin);
-      process.argv = [pinned, entrypoint("global/lib/node_modules/openclaw", true)];
-      const reinstalled = await buildGatewayInstallPlan({
-        env: { HOME: root, PATH: runtimeBin, OPENCLAW_PROFILE: profile },
-        existingEnvironment: { PATH: `${bin}:${runtimeBin}:/usr/bin:/bin` },
-        port: 18789,
-        runtime: "node",
-        runtimePath: pinned,
-        devMode: false,
-        platform: "darwin",
-      });
-      expect(reinstalled.programArguments).toContain(
-        path.join(state, "git-install/openclaw-launcher.mjs"),
-      );
-      expect(reinstalled.environment.PATH?.split(":")[0]).toBe(bin);
-      expect((await plan("other")).environment.PATH?.split(":")).not.toContain(bin);
-      for (const edited of [
-        shim.replace("if [", "if false && ["),
-        shim.replace("OPENCLAW_SERVICE_MARKER", "OTHER"),
-        shim.replace("OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 ", ""),
-        shim.replace("git-install/openclaw/", "runtime/current/lib/node_modules/openclaw/"),
-        shim.replace("# OpenClaw.app managed CLI (bundled runtime)", "# operator CLI"),
-      ]) {
-        fs.writeFileSync(launcher, edited);
-        expect.soft((await plan()).environment.PATH?.split(":")).not.toContain(bin);
-      }
-    },
-  );
 });

@@ -8,8 +8,10 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
-import * as openclawRoot from "../infra/openclaw-root.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "../commands/test-runtime-config-helpers.js";
+import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import * as exec from "../process/exec.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
 import { writeLauncher } from "../update/launcher.js";
@@ -27,9 +29,9 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { macosAppCliScripts } from "./macos-app-cli.js";
 import * as runtimePaths from "./runtime-paths.js";
 import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
-import { createMacosAppCliFixture } from "./test-helpers/macos-app-cli.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -362,87 +364,67 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     expect(native.launchctl).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "repairs the resident app Gateway PATH on restart and Bun refresh (private env: %s)",
-    async (privateEnv) => {
-      mockPlutil();
-      const { env, label, plistPath } = fixture("resident-bun", {});
-      const prefix = path.join(env.OPENCLAW_STATE_DIR, "git-install");
-      const launcher = await writeLauncher(prefix);
-      const release = path.join(prefix, "releases", "active", "openclaw");
-      await fs.mkdir(release, { recursive: true });
-      await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
-      const { packageRoot, bin } = createMacosAppCliFixture(env.OPENCLAW_STATE_DIR);
-      await fs.cp(packageRoot, release, { recursive: true });
-      await writeFile(path.join(env.HOME, "openclaw"), "#!/bin/sh\necho cwd\n", 0o755);
-      const missing = privateEnv ? ":/usr/bin:/bin" : "/usr/bin:/bin";
-      const definition = {
+  it("keeps release selection and CLI precedence through Bun refresh and restart", async () => {
+    mockPlutil();
+    const { env, label, plistPath } = fixture("resident-bun", {});
+    const prefix = path.join(env.OPENCLAW_STATE_DIR, "git-install");
+    const launcher = await writeLauncher(prefix);
+    const release = path.join(prefix, "releases", "active", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
+    const cli = macosAppCliScripts(env.HOME, "default");
+    const entry = path.join(release, "dist/index.js");
+    await writeFile(entry, "", 0o644);
+    await writeFile(path.join(release, "package.json"), '{"name":"openclaw"}', 0o644);
+    const owner = path.join(release, "openclaw-install-owner.json");
+    await writeFile(owner, MACOS_APP_INSTALL_OWNER_MARKER, 0o644);
+    await fs.mkdir(path.dirname(cli.packageRoot), { recursive: true });
+    await fs.symlink(release, cli.packageRoot, "dir");
+    await writeFile(cli.selected, "echo app", 0o644);
+    await writeFile(cli.serviceBun, '#!/bin/sh\nexec /bin/sh "$@"\n', 0o755);
+    await writeFile(path.join(env.HOME, "bin/openclaw"), cli.script, 0o755);
+    await writeFile(path.join(env.HOME, "openclaw"), "#!/bin/sh\necho cwd\n", 0o755);
+    const save = (PATH: string, runtime: string) =>
+      writePlist(plistPath, {
         label,
         workingDirectory: env.HOME,
-        programArguments: ["/usr/bin/node", launcher, "gateway"],
-        environment: {
-          ...env,
-          OPENCLAW_SERVICE_MARKER: "openclaw",
-          OPENCLAW_SERVICE_KIND: "gateway",
-          PATH: missing,
-          CUSTOM: "retained",
-        },
-      };
-      const writeDefinition = () =>
-        privateEnv
-          ? stageLaunchAgent({ ...definition, env, stdout: new PassThrough() })
-          : writePlist(plistPath, definition);
-      await writeDefinition();
-      await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
-      const restarted = await readLaunchAgentProgramArguments(env);
-      expect(restarted?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
-      const name = privateEnv ? "custom " : "custom";
-      const custom = path.join(env.HOME, name);
-      await writeFile(path.join(custom, "openclaw"), "#!/bin/sh\necho custom\n", 0o755);
-      definition.environment.PATH = `${privateEnv ? name : custom}:/usr/bin:/bin`;
-      await writeDefinition();
-      await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
-      const override = await readLaunchAgentProgramArguments(env);
-      const child = spawnSync("openclaw", [], {
-        cwd: override?.workingDirectory,
-        env: override?.environment ?? {},
-        encoding: "utf8",
+        programArguments: [runtime, launcher, "gateway"],
+        environment: { ...env, OPENCLAW_SERVICE_MARKER: "openclaw", PATH },
       });
-      expect(child.stdout).toBe("custom\n");
-      definition.environment.PATH = missing;
-      await writeDefinition();
-      vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot);
-      await seedCompletedRuntimePinMigration(env);
-      vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
-      const refresh = () =>
-        serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
-      const original = await fs.readFile(launcher);
-      await fs.appendFile(launcher, "\nconsole.log('operator startup');\n");
-      expect(await refresh()).toBe(false);
-      await fs.writeFile(launcher, original);
-      await refresh();
-      const saved = await readLaunchAgentProgramArguments(env);
-      expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
-      expect(saved?.environment?.PATH).toBe(`${bin}:/usr/bin:/bin`);
-      expect(saved?.environment?.CUSTOM).toBe("retained");
-      definition.environment.PATH = `${name}:/usr/bin:/bin`;
-      await writeDefinition();
-      await refresh();
-      expect((await readLaunchAgentProgramArguments(env))?.environment?.PATH).toBe(
-        definition.environment.PATH,
-      );
-      await writePlist(plistPath, {
-        ...definition,
-        environment: { ...definition.environment, PATH: undefined },
-      });
-      await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
-      const defaultPath = (await readLaunchAgentProgramArguments(env))?.environment?.PATH?.split(
-        ":",
-      );
-      expect(defaultPath?.[0]).toBe(bin);
-      expect(defaultPath).toEqual(expect.arrayContaining(["/usr/bin", "/bin"]));
-    },
-  );
+    await save(":/usr/bin:/bin", "/usr/bin/node");
+    await seedCompletedRuntimePinMigration(env);
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    const refresh = () => serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
+    const original = await fs.readFile(launcher);
+    await fs.appendFile(launcher, "\nconsole.log('operator startup');\n");
+    expect(await refresh()).toBe(false);
+    await fs.writeFile(launcher, original);
+    await refresh();
+    const saved = await readLaunchAgentProgramArguments(env);
+    expect(saved?.programArguments).toEqual(["/opt/bun", "--no-install", launcher, "gateway"]);
+    const run = (childEnv = process.env) =>
+      spawnSync("openclaw", [], { cwd: env.HOME, env: childEnv, encoding: "utf8" }).stdout?.trim();
+    expect.soft(run(saved?.environment)).toBe("app");
+
+    const operator = path.join(env.HOME, "operator ");
+    const preferred = path.join(operator, "openclaw");
+    await writeFile(preferred, "#!/bin/sh\necho operator\n", 0o755);
+    const sibling = path.join(path.dirname(cli.serviceBun), "openclaw");
+    await writeFile(sibling, "#!/bin/sh\necho sibling\n", 0o755);
+    await save(`${operator}:/usr/bin:/bin`, cli.serviceBun);
+    await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+    const restarted = await readLaunchAgentProgramArguments(env);
+    mockProcessPlatform("darwin");
+    vi.spyOn(process, "execPath", "get").mockReturnValue(cli.serviceBun);
+    vi.spyOn(process, "argv", "get").mockReturnValue([cli.serviceBun, entry, "gateway"]);
+    const serviceEnv = { ...restarted?.environment, OPENCLAW_PATH_BOOTSTRAPPED: undefined };
+    await withEnvAsync(serviceEnv, async () => {
+      ensureOpenClawCliOnPath();
+      expect(run()).toBe("operator");
+      await fs.unlink(preferred);
+      expect(run()).toBe("sibling");
+    });
+  });
 
   it("switches a stopped Gateway from a removed nvm installation to Bun", async () => {
     mockPlutil();
