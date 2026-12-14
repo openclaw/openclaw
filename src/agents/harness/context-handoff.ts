@@ -132,9 +132,14 @@ export function mayUseSwitchView(
   start = 0,
   end = messages.length,
 ): boolean {
+  let answers: ((message: AgentMessage) => boolean) | undefined;
   for (let index = start; index < end; index++) {
     const replyRoute = messageRoute(messages[index]!);
-    if (replyRoute !== undefined && replyRoute !== route) {
+    if (
+      replyRoute !== undefined &&
+      replyRoute !== route &&
+      (answers ??= createReplayAnswerPredicate(messages))(messages[index]!)
+    ) {
       return true;
     }
   }
@@ -156,9 +161,11 @@ type RecordedRequest = {
   replies: number[];
 };
 
-function recordedRequests(recorded: readonly AgentMessage[]): Map<string, RecordedRequest> {
+function recordedRequests(
+  recorded: readonly AgentMessage[],
+  answers: (message: AgentMessage) => boolean,
+): Map<string, RecordedRequest> {
   const requests = new Map<string, RecordedRequest>();
-  const answers = createReplayAnswerPredicate(recorded);
   let key: string | undefined;
   recorded.forEach((message, index) => {
     if (message.role === "user" && !isSteeredTurnInput(message)) {
@@ -205,11 +212,14 @@ export function replaysWholeHistory(params: {
   );
 }
 
-/** The model that wrote the newest assistant reply, as `provider/model`. */
-function previousHandoffModel(messages: readonly AgentMessage[]): string | undefined {
+/** The model that wrote the newest answer, as `provider/model`. */
+function previousHandoffModel(
+  messages: readonly AgentMessage[],
+  answers: (message: AgentMessage) => boolean,
+): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const route = messageRoute(messages[index]!);
-    if (route) {
+    if (route && answers(messages[index]!)) {
       return route;
     }
   }
@@ -571,8 +581,14 @@ export function selectSwitchView(params: {
     pairedSpan[index]! += pairedSpan[index - 1]!;
   }
   const insidePair = (index: number) => pairedSpan[index]! > 0;
+  // Replay may keep a row that is no answer (a failed attempt's reasoning); recorded replies and
+  // replayed rows count answers alike.
+  const replayedAnswers = createReplayAnswerPredicate(messages);
   const recorded = params.recorded ?? messages;
-  const requests = params.recorded ? recordedRequests(params.recorded) : undefined;
+  const recordedAnswers = params.recorded
+    ? createReplayAnswerPredicate(params.recorded)
+    : replayedAnswers;
+  const requests = params.recorded ? recordedRequests(params.recorded, recordedAnswers) : undefined;
   const turns: ReplayTurn[] = [];
   let answered: string | undefined;
   for (let index = first; index < pendingStart; index++) {
@@ -606,14 +622,17 @@ export function selectSwitchView(params: {
     turn.end = index + 1;
     turn.bytes += replayMessageBytes(message);
     const replyRoute = messageRoute(message);
-    if (replyRoute !== undefined && !turn.recorded) {
+    if (replyRoute !== undefined && !turn.recorded && replayedAnswers(message)) {
       turn.mixed ||= answered !== undefined && answered !== replyRoute;
       answered = replyRoute;
       turn.route = replyRoute;
     }
   }
-  const bytesBetween = (from: number, to: number) =>
-    turns.slice(from, to).reduce((sum, turn) => sum + turn.bytes, 0);
+  const turnBytesBefore = new Float64Array(turns.length + 1);
+  turns.forEach((turn, index) => {
+    turnBytesBefore[index + 1] = turnBytesBefore[index]! + turn.bytes;
+  });
+  const bytesBetween = (from: number, to: number) => turnBytesBefore[to]! - turnBytesBefore[from]!;
   const runs: { start: number; end: number; route?: string }[] = [];
   turns.forEach((turn, index) => {
     const run = runs.at(-1);
@@ -626,11 +645,12 @@ export function selectSwitchView(params: {
   // This route's first and last reply in a turn, from the recorded replies when there are any.
   const routeReplies = (turn: ReplayTurn) => {
     const source = turn.recorded ? recorded : messages;
+    const answers = turn.recorded ? recordedAnswers : replayedAnswers;
     let firstReply = -1;
     let last = -1;
     const visit = (index: number) => {
       const message = source[index];
-      if (message?.role === "assistant" && messageRoute(message) === route) {
+      if (message && messageRoute(message) === route && answers(message)) {
         firstReply = firstReply < 0 ? index : firstReply;
         last = index;
       }
@@ -642,11 +662,34 @@ export function selectSwitchView(params: {
         visit(index);
       }
     }
-    return last < 0 ? undefined : { source, first: firstReply, last };
+    return last < 0 ? undefined : { source, answers, first: firstReply, last };
   };
   const timestampIn = (source: readonly AgentMessage[], index: number) => {
     const value = Reflect.get(source[index]!, "timestamp");
     return typeof value === "number" ? value : undefined;
+  };
+  // The history a cache lifetime is read from, back from a reply: the answers since the last
+  // other route's answer or summary, which ends that read.
+  const lifetimeHistory = ({
+    source,
+    answers,
+    last,
+  }: NonNullable<ReturnType<typeof routeReplies>>) => {
+    const rows: AgentMessage[] = [];
+    for (let index = last; index >= 0; index--) {
+      const message = source[index]!;
+      if (message.role === "assistant" && !answers(message)) {
+        continue;
+      }
+      rows.push(message);
+      if (
+        message.role === "compactionSummary" ||
+        (message.role === "assistant" && `${message.provider}/${message.model}` !== route)
+      ) {
+        break;
+      }
+    }
+    return rows.toReversed();
   };
   // The last reply's cache writes, read through the history up to it, set the lifetime.
   const cacheAliveAt = (run: { start: number; end: number }, startedAt: number | undefined) => {
@@ -655,7 +698,7 @@ export function selectSwitchView(params: {
       replies = routeReplies(turns[index]!);
     }
     const endedAt = replies && timestampIn(replies.source, replies.last);
-    const lifetimeMs = replies && params.cacheLifetimeMs(replies.source.slice(0, replies.last + 1));
+    const lifetimeMs = replies && params.cacheLifetimeMs(lifetimeHistory(replies));
     const gap =
       startedAt === undefined || endedAt === undefined || lifetimeMs === undefined
         ? Number.NaN
@@ -674,14 +717,21 @@ export function selectSwitchView(params: {
     }
     return undefined;
   };
+  // Each earlier run of this route still warm when the next one began, with little missed in
+  // between, extends the history this route has read.
   const anchorOf = (runIndex: number, start: number): number => {
-    const previous = runs.findLastIndex((run, index) => index < runIndex && run.route === route);
-    const startedAt = previous >= 0 ? firstRequestAt(start) : undefined;
-    return previous >= 0 &&
-      bytesBetween(runs[previous]!.end, start) <= maxBytes &&
-      cacheAliveAt(runs[previous]!, startedAt)
-      ? anchorOf(previous, runs[previous]!.start)
-      : start;
+    let anchor = start;
+    for (let index = runIndex - 1; index >= 0; index--) {
+      const run = runs[index]!;
+      if (run.route !== route) {
+        continue;
+      }
+      if (bytesBetween(run.end, anchor) > maxBytes || !cacheAliveAt(run, firstRequestAt(anchor))) {
+        break;
+      }
+      anchor = run.start;
+    }
+    return anchor;
   };
   // Another route's work in the admitted turn (a fallback back to this route) ends this route's
   // run, as a mixed turn does on later requests.
@@ -795,7 +845,7 @@ export function selectSwitchView(params: {
         ...pointerFacts,
         historyTool,
         elided,
-        previousModel: previousHandoffModel(messages.slice(first, historyEnd)),
+        previousModel: previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers),
       },
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.

@@ -7,6 +7,7 @@ import {
 import {
   isReasoningOnlyLengthAssistantTurn,
   isStreamErrorFallbackContent,
+  resolveFailedAssistantReplay,
 } from "../../../packages/ai/src/replay-turn-classification.js";
 import { readOpenAIResponsesItemRecoveryAnchor } from "../../../packages/ai/src/transports/openai-responses-item-recovery.js";
 import { stripInternalMetadataForDisplay } from "../../auto-reply/reply/display-text-sanitize.js";
@@ -284,7 +285,8 @@ function* normalizeReplaySequence<T, B>(
 
 /**
  * Which recorded assistant rows replay counts as answers: rows it keeps, and silent replies it
- * drops only for being silent. A failed attempt counts only for tool calls whose results exist.
+ * drops only for being silent. A failed attempt counts as transport replay classifies it, and
+ * with tool calls only for calls whose results exist.
  */
 export function createReplayAnswerPredicate(
   messages: readonly AgentMessage[],
@@ -295,6 +297,9 @@ export function createReplayAnswerPredicate(
       return false;
     }
     const failed = message.stopReason === "error" || message.stopReason === "aborted";
+    if (failed && resolveFailedAssistantReplay(message, { pairingAware: true }) === "drop") {
+      return false;
+    }
     const normalized = normalizeReplayMessage(message);
     if (!normalized || normalized.role !== "assistant") {
       return (

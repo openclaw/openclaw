@@ -834,6 +834,27 @@ it("judges a warm return by the replies a request recorded, silent ones included
   expect(decide(false)).toBe(false);
 });
 
+it("reads each warm return's cache lifetime from the replies since the other model's", () => {
+  // Hundreds of short alternating turns, every return within the cache lifetime.
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 400 }, (_, index) => exchange(index % 2 ? B : A, index, 10)).flat(),
+  ];
+  let read = 0;
+  replaysWholeHistory({
+    messages: history,
+    route: A,
+    maxBytes: 2_000,
+    now: clock,
+    cacheLifetimeMs: (messages) => {
+      read += messages.length;
+      return lifetime(messages);
+    },
+  });
+  expect(read).toBeGreaterThan(0);
+  expect(read).toBeLessThan(4 * history.length);
+});
+
 it("keeps a fallback that ended silent the route that answered it", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   const request = Object.assign(userTurn("Read the file."), { idempotencyKey: "read:user" });

@@ -1059,9 +1059,14 @@ it.each(["legacy", "none"] as const)(
   },
 );
 
-it.each(["legacy", "none"] as const)(
-  "keeps a view after another model's attempt failed before answering (%s engine)",
-  async (engine) => {
+it.each([
+  { engine: "legacy", output: "none" },
+  { engine: "none", output: "none" },
+  { engine: "legacy", output: "thinking" },
+  { engine: "none", output: "thinking" },
+] as const)(
+  "keeps a view after another model's attempt failed before answering ($engine engine, $output output)",
+  async ({ engine, output }) => {
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
     clearPromptCacheObservations("parent-session");
     const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
@@ -1092,26 +1097,89 @@ it.each(["legacy", "none"] as const)(
         answer(other, `answer ${turn} ${"a".repeat(2_000)}`),
       );
     }
-    transcript.push(ask("switched", "Now you", 100), answer(current, "on it"));
-    // The other model is tried first and fails before any output; this one answers instead.
+    transcript.push(ask("switched", "Now you", 100));
+    const sent = [await prepareSanitizedTurn(engine, transcript, "switched:user")];
+    transcript.push(answer(current, "on it"));
+    // The other model is tried first and fails before any answer; this one answers instead.
     const failed = Object.assign(createAssistantOutput(other), {
-      content: [],
+      content:
+        output === "thinking"
+          ? [{ type: "thinking" as const, thinking: "Planning the next step." }]
+          : [],
       stopReason: "error" as const,
       errorMessage: "overloaded",
     });
     transcript.push(ask("retry", "Keep going", 101), failed);
-    const sent = [await prepareSanitizedTurn(engine, transcript, "retry:user")];
     try {
       expect(() => observe(sent[0]!)).not.toThrow();
+      // The failed attempt is no answer: the fallback continues this model's view, as do later
+      // requests.
+      sent.push(await prepareSanitizedTurn(engine, transcript, "retry:user"));
       transcript.push(answer(current, "kept going"), ask("next", "And next", 102));
       sent.push(await prepareSanitizedTurn(engine, transcript));
-      expect(() => observe(sent[1]!)).not.toThrow();
-      expect(sent[1]!.slice(0, sent[0]!.length)).toEqual(sent[0]);
-      expect(JSON.stringify(sent[1]![0])).toContain("[OpenClaw context handoff]");
+      for (const index of [1, 2]) {
+        expect(() => observe(sent[index]!)).not.toThrow();
+        expect(JSON.stringify(sent[index]![0])).toBe(JSON.stringify(sent[0]![0]));
+      }
     } finally {
       vi.unstubAllEnvs();
       clearPromptCacheObservations("parent-session");
     }
+  },
+);
+
+it.each(["legacy", "none"] as const)(
+  "reads a returning model's cache tier past another model's failed attempt (%s engine)",
+  async (engine) => {
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const third = { ...anthropicModel, id: "claude-haiku-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const minute = 60_000;
+    const start = Date.now();
+    const answer = (writer: typeof other, text: string, at: number) =>
+      Object.assign(createAssistantOutput(writer), {
+        content: [{ type: "text", text }],
+        timestamp: at,
+      });
+    const ask = (key: string, content: string, at: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp: at,
+    });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", start - 60 * minute)];
+    for (let turn = 0; turn < 40; turn++) {
+      const at = start - 59 * minute + turn;
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, at),
+        answer(current, `answer ${turn} ${"a".repeat(2_000)}`, at),
+      );
+    }
+    // This model's last write was a one hour tier.
+    const written = transcript.at(-1)!;
+    Object.assign(written, {
+      usage: { ...Reflect.get(written, "usage"), cacheWrite5m: 0, cacheWrite1h: 1_000 },
+    });
+    // Another model was tried first and failed empty; this one answered from its cache.
+    const failed = Object.assign(createAssistantOutput(other), {
+      content: [],
+      stopReason: "error" as const,
+      errorMessage: "overloaded",
+      timestamp: start - 30 * minute,
+    });
+    transcript.push(
+      ask("retry", "Keep going", start - 30 * minute),
+      failed,
+      answer(current, "kept going", start - 30 * minute),
+      // A third model answered one request, then this one is back within its hour.
+      ask("away", "Quick question", start - 29 * minute),
+      answer(third, "Quick answer", start - 29 * minute),
+      ask("back", "Back again", start),
+    );
+    const sent = await prepareSanitizedTurn(engine, transcript);
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+    expect(texts.some((text) => text.includes("answer 0 "))).toBe(true);
   },
 );
 
