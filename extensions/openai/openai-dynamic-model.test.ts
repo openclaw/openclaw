@@ -227,6 +227,16 @@ describe("OpenAI dynamic model capabilities", () => {
 
   it.each([
     { name: "no catalog", compat: undefined },
+    {
+      name: "reasoning disabled",
+      modelId: "gpt-6.3-astra",
+      compat: { supportsReasoningEffort: false },
+    },
+    {
+      name: "a resolved thinking profile",
+      modelId: "gpt-6.3-astra",
+      compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] },
+    },
     { name: "an explicit cache policy", compat: { cachesInstructions: true } },
     { name: "explicit system role", compat: { supportsDeveloperRole: false } },
     {
@@ -244,8 +254,8 @@ describe("OpenAI dynamic model capabilities", () => {
       baseUrl: "https://relay.example/backend-api",
       relay: true,
     },
-  ])("scopes ChatGPT defaults for configured rows with $name", ({ compat, baseUrl, relay }) => {
-    const id = "gpt-6.2-astra";
+  ])("scopes ChatGPT defaults with $name", ({ compat, baseUrl, relay, modelId }) => {
+    const id = modelId ?? "gpt-6.2-astra";
     const route = {
       api: "openai-chatgpt-responses",
       baseUrl: baseUrl ?? "https://chatgpt.com/backend-api/codex",
@@ -278,7 +288,9 @@ describe("OpenAI dynamic model capabilities", () => {
       provider: "openai",
       modelId: id,
       config: {
-        models: { providers: { openai: { api: route.api, baseUrl: providerUrl, models: [row] } } },
+        models: {
+          providers: { openai: { api: route.api, baseUrl: providerUrl, models: [row] } },
+        },
       },
       model: row,
     });
@@ -291,9 +303,9 @@ describe("OpenAI dynamic model capabilities", () => {
       if (relay) {
         expect(result?.compat).toBeUndefined();
       } else {
-        expect(result?.compat).toMatchObject({
+        expect(result?.compat).toStrictEqual({
           cachesInstructions: false,
-          codeMode: "preferred",
+          ...(id === "gpt-6.2-astra" ? { codeMode: "preferred" } : {}),
           ...compat,
         });
       }

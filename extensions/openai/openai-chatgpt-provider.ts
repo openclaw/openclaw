@@ -147,11 +147,19 @@ function normalizeConfiguredChatGPTRow(model: ProviderRuntimeModel): ProviderRun
     return model;
   }
   const id = normalizeLowercaseStringOrEmpty(model.id);
-  const defaults = OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat;
+  const { cachesInstructions, codeMode } =
+    OPENAI_MANIFEST_MODELS.find((entry) => entry.id === id)?.compat ?? {};
+  const normalized = { ...model, baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL };
+  if (cachesInstructions === undefined && codeMode === undefined) {
+    return normalized;
+  }
   return {
-    ...model,
-    baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
-    ...(defaults ? { compat: { ...defaults, ...model.compat } } : {}),
+    ...normalized,
+    compat: {
+      ...(cachesInstructions !== undefined ? { cachesInstructions } : {}),
+      ...(codeMode !== undefined ? { codeMode } : {}),
+      ...model.compat,
+    },
   };
 }
 
