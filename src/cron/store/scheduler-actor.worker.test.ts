@@ -788,6 +788,36 @@ it.each([
   expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
 });
 
+it("shifts repeated idle-only retries off a five-minute busy cycle", () => {
+  const dueAt = now + 1_000;
+  const scheduler = singleJobScheduler("idle-retry", dueAt, {
+    idleOnly: true,
+    payload: { kind: "agentTurn", message: "Wait for quiet" },
+    state: { nextRunAtMs: dueAt, lastRunStatus: "ok", consecutiveErrors: 0 },
+  });
+  scheduler.start();
+  using random = vi.spyOn(Math, "random");
+  let atMs = dueAt;
+  for (const delay of [30_000, 60_000, 120_000, 240_000, 300_000, 270_000, 255_000]) {
+    const launch = scheduler.tick(atMs, atMs - now).launches[0];
+    expect(launch).toBeDefined();
+    random.mockReturnValue(delay === 255_000 ? 0.25 : 0.5);
+    finishRun(scheduler.storeKey, launch!, atMs, {
+      status: "skipped",
+      completionStatus: "failed",
+      admissionDeferred: true,
+      admissionDeferredReason: "busy",
+      executionStarted: false,
+    });
+    expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
+    atMs += delay;
+    expect(scheduler.job("idle-retry").state).toMatchObject({
+      nextRunAtMs: dueAt,
+      admissionDeferred: { retryAtMs: atMs },
+    });
+  }
+});
+
 it("backs off one deferred occurrence through restart and runs it once when admission clears", async () => {
   const dueAt = now + 1_000;
   const scheduler = singleJobScheduler("waiting", dueAt, {

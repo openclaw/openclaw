@@ -14,7 +14,10 @@ import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
-import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
+import {
+  isRecurringTimeSchedule,
+  recomputeSingleJobForMaintenance,
+} from "../service/jobs-scheduling.js";
 import { acceptsCronScriptPayload } from "../service/jobs.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
@@ -133,8 +136,16 @@ export function finalizeCronRunsInWorker(
                 ) {
                   const previous = currentJob.state.admissionDeferred;
                   const attempts = (previous?.attempts ?? 0) + 1;
-                  const backoffDeadline =
-                    completed.endedAt + Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4));
+                  const jitterBusyRetry =
+                    attempts > 5 &&
+                    !completed.request &&
+                    currentJob.idleOnly &&
+                    completed.admissionDeferredReason === "busy" &&
+                    isRecurringTimeSchedule(currentJob.schedule);
+                  const delayMs = jitterBusyRetry
+                    ? 240_000 + Math.floor(Math.random() * 60_000)
+                    : Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4));
+                  const backoffDeadline = completed.endedAt + delayMs;
                   const windowOpening =
                     currentJob.schedule.kind === "at" &&
                     completed.admissionDeferredReason === "active-hours"
