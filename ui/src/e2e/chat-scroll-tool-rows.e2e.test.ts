@@ -291,7 +291,7 @@ suite.define(() => {
             }
           }
         }
-        await waitForTranscriptScrollIdle(thread);
+        await page.waitForTimeout(750);
         const result = await page.evaluate(() => {
           const state = (
             window as unknown as { scrollSamples: { active: boolean; samples: Sample[] } }
