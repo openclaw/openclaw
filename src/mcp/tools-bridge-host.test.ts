@@ -1,13 +1,8 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { clearRuntimeConfigSnapshot } from "../config/config.js";
+import { expect, it, onTestFinished } from "vitest";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV } from "./agent-session-env.js";
 import { createToolsBridgeHost } from "./tools-bridge-host.js";
-
-afterEach(() => vi.unstubAllEnvs());
 
 type Minted = ReturnType<ReturnType<typeof createToolsBridgeHost>["mint"]>;
 
@@ -64,18 +59,11 @@ function listTools(minted: Minted, env: Record<string, string> = {}) {
 }
 
 it("serves each session's tools from the host by token, never from client claims", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-tools-bridge-test-"));
-  onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
-  const configPath = path.join(dir, "openclaw.json");
-  await fs.writeFile(
-    configPath,
-    JSON.stringify({
-      gateway: { port: 9 },
-      plugins: { enabled: false },
-      agents: { entries: { work: { tools: { deny: ["cron"] } } } },
-    }),
-  );
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  setRuntimeConfigSnapshot({
+    gateway: { port: 9 },
+    plugins: { enabled: false },
+    agents: { entries: { work: { tools: { deny: ["cron"] } } } },
+  });
   onTestFinished(clearRuntimeConfigSnapshot);
 
   const host = createToolsBridgeHost();

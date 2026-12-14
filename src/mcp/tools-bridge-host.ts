@@ -98,7 +98,6 @@ export function createToolsBridgeHost(): ToolsBridgeHost {
         return;
       }
       socket.once("close", release);
-      server.onclose = release;
       await server.connect(new StdioServerTransport(socket, socket));
       socket.resume();
     } catch (error) {

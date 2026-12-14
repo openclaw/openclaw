@@ -506,14 +506,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             ];
             return [
               ...servers,
-              ...bridges.map(([name, server]): AcpxMcpServer => ({
-                name,
-                ...this.toolsBridge.mint({
+              ...bridges.map(([name, server]): AcpxMcpServer => {
+                const { command, args, env } = this.toolsBridge.mint({
                   server,
                   agentId: target.agentId,
                   sessionKey: target.sessionKey,
-                }),
-              })),
+                });
+                return { name, command, args, env };
+              }),
             ];
           },
           processLifecycle: {

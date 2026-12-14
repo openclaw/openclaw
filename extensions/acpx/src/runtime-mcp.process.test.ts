@@ -121,6 +121,15 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
           }
           if (!bridge && !catalog) {
             expect(new Set(received.flatMap(bridgeTokens)).size).toBe(4);
+            received.forEach((servers, index) => {
+              const owners = bridgeTokens(servers).map((token) =>
+                JSON.parse(Buffer.from(token.split(".")[0]!, "base64url").toString("utf8")),
+              );
+              expect(owners).toEqual([
+                ["plugin-tools", handles[index]!.agentId, expect.stringContaining("shared")],
+                ["openclaw-tools", handles[index]!.agentId, expect.stringContaining("shared")],
+              ]);
+            });
           }
         };
         await verify();
