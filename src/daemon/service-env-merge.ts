@@ -59,13 +59,14 @@ function projectWindowsServiceEnv(
 }
 
 export function mergeGatewayServiceEnv(
-  baseEnv: GatewayServiceEnv,
+  env: GatewayServiceEnv,
   command: GatewayServiceCommandConfig | null,
   target?: SystemdServiceReadTarget,
 ): GatewayServiceEnv {
-  if (target?.scope === "system" && !resolveGatewayProfileSuffix(baseEnv.OPENCLAW_PROFILE)) {
-    baseEnv = { ...baseEnv, OPENCLAW_SYSTEMD_UNIT: target.unitName };
-  }
+  const baseEnv =
+    target?.scope === "system" && !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
+      ? { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName }
+      : env;
   const windows = process.platform === "win32";
   if (!command || command.foreignServiceAccount !== undefined) {
     return baseEnv;
