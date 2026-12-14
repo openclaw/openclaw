@@ -310,7 +310,7 @@ extension OpenClawChatViewModel {
         return Task {
             await self.refreshHistoryAfterRun(historyRequest: context)
             guard self.isCurrentSession(context.session) else { return }
-            await self.refreshSessionBranches(confirmingBranchChange: true)
+            await self.finishRewindRefresh(context)
         }
     }
 

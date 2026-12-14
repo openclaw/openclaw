@@ -166,6 +166,7 @@ final class ChatRewindRefreshTests: XCTestCase {
         XCTAssertEqual(transport.targets, ["target", "older"])
         XCTAssertEqual(model.messages.last?.rawText, "remote")
         XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "remote")
+        XCTAssertEqual(transport.requests.filter { $0 == .branches }.count, 2)
     }
 
     func testForegroundReadCannotConfirmFailedRewind() async throws {
@@ -174,9 +175,12 @@ final class ChatRewindRefreshTests: XCTestCase {
         defer { model.detachTransport() }
         let remote = try self.change("other")
         transport.revision = "other"
+        let older = OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "older")
+        transport.rejectTarget = "older"
         transport.beforeRewind = { [weak model] in
             model?.handleTransportEvent(remote)
             await model?.resumeFromForeground().value
+            await model?.rewindToMessage(older)
         }
         transport.failure = .rewind
         await model.rewindToMessage(self.target)

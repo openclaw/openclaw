@@ -640,7 +640,6 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         let rewind = self.pendingRewind ?? PendingRewind()
         rewind.inFlight += 1
-        if let applied = self.appliedRewindRevision { rewind.revisions.remove(applied) }
         self.pendingRewind = rewind
         #endif
         do {
@@ -671,7 +670,7 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
-            await self.refreshSessionBranches(confirmingBranchChange: true)
+            await self.finishRewindRefresh(historyRequest)
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
@@ -698,6 +697,19 @@ extension OpenClawChatViewModel {
             rewind.inFlight -= 1
             if self.historyCursorGeneration != generation { rewind.revisions.formUnion(revisions) }
         }
+        #endif
+    }
+
+    func finishRewindRefresh(_ request: HistoryRequest) async {
+        #if os(iOS)
+        guard request.cursorGeneration == self.historyCursorGeneration else { return }
+        let rewind = self.pendingRewind
+        let revision = self.appliedRewindRevision
+        if await self.refreshSessionBranches(confirmingBranchChange: true), let revision {
+            rewind?.revisions.remove(revision)
+        }
+        #else
+        await self.refreshSessionBranches(confirmingBranchChange: true)
         #endif
     }
 
