@@ -39,8 +39,8 @@ it("checks readable rows with bounded concurrency and preserves source order", a
   const unavailable = { ...rows[8]!, unavailable: "facts unavailable" };
   rows[8] = unavailable;
   const releases = rows.map(() => createDeferred<boolean>());
-  const firstWave = createDeferred<void>();
-  const laterRow = createDeferred<void>();
+  const firstWave = createDeferred();
+  const laterRow = createDeferred();
   const started: number[] = [];
   let active = 0;
   let peak = 0;
