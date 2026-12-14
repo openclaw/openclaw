@@ -1,4 +1,3 @@
-// Shared auth rotation uses the real config writer and managed publication owner.
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -122,7 +121,6 @@ describe("gateway shared auth rotation", () => {
       deviceIdentity: null,
       scopes: ["operator.admin"],
       ...options,
-      // Each connection presents only its declared credential, never a cached fallback.
       hostDeps: {
         loadDeviceAuthToken: () => null,
         storeDeviceAuthToken: () => {},

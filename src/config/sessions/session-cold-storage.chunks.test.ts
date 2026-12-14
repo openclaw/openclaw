@@ -255,7 +255,6 @@ it("restores multi-chunk history archived by the maintenance worker", async () =
   const roundtrip = await createSessionColdStorageFixture(
     state.statePath("maintenance-roundtrip.sqlite"),
   );
-  // Cross the worker's 16 MiB sequence window with shared, highly compressible input.
   const payload = "a".repeat(1024 * 1024);
   await replaceTranscriptEvents(
     roundtrip.scope,
@@ -288,7 +287,7 @@ it("restores multi-chunk history archived by the maintenance worker", async () =
 it.each(["restore", "maintenance"] as const)(
   "recovers partial cold navigation and FTS cleanup through %s",
   async (recovery) => {
-    await archive(); // Simulate losing the process after the atomic flip, before its sweep.
+    await archive();
     const remaining = () =>
       fixture
         .database()
@@ -345,7 +344,6 @@ it.each(["restore", "maintenance"] as const)(
     );
     expect(navigation.sweep?.rows).toBe(3);
     if (recovery === "maintenance") {
-      // Recovery must discover leftover bodies even after every FTS row was swept.
       while (remaining() !== 0) {
         sweep();
       }
@@ -421,7 +419,6 @@ it("keeps the archive cold when a checksummed chunk fails its final metadata che
   expect((await archive()).archivedTranscripts).toBe(1);
   const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
   const chunks = readSessionColdChunks(fixture.database(), descriptor);
-  // Keep the manifest internally consistent but disagree with the decoded final chunk.
   const last = chunks.at(-1)!;
   last.raw_bytes++;
   const hash = hashSessionColdChunks(chunks);
@@ -474,7 +471,6 @@ it.each(["retained", "legacy"])(
     await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
     const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
     if (layout === "legacy") {
-      // Published pre-navigation archives have no hot navigation or derived projection.
       fixture
         .database()
         .prepare("DELETE FROM transcript_events WHERE session_id=?")
@@ -559,6 +555,24 @@ it.each(["missing", "corrupt"])(
   },
 );
 
+it("rolls back pending chunk writes when the snapshot parent cannot be embedded", async () => {
+  await archive();
+  const database = fixture.database();
+  database.exec(
+    "CREATE TRIGGER refuse_parent BEFORE UPDATE OF storage ON session_transcript_cold_archives BEGIN SELECT RAISE(ABORT, 'refused parent'); END",
+  );
+  await expect(
+    embedSessionColdArchivesInSnapshot({ database, sourceStorePath: fixture.scope.storePath }),
+  ).rejects.toThrow("refused parent");
+  expect(
+    database
+      .prepare(
+        "SELECT count(*) AS n FROM session_transcript_cold_archive_chunks WHERE archive_blob IS NOT NULL",
+      )
+      .get()?.n,
+  ).toBe(0);
+});
+
 it("embeds every chunk for a self-contained backup and re-externalizes it", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
   const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
@@ -583,7 +597,6 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
     await fs.unlink(resolveSessionColdArchivePath(fixture.scope.storePath, chunk.archive_name));
   }
   const plan = restorationPlan(descriptor);
-  // All original files are absent: successful verification depends on the embedded child blobs.
   await prepareSessionColdRestoreInWorker(plan);
   const decompress = vi.spyOn(zlib, "zstdDecompressSync");
   try {
@@ -595,7 +608,6 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
   } finally {
     decompress.mockRestore();
   }
-  // Publication leaves child blobs for bounded, recoverable cleanup.
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
@@ -710,7 +722,7 @@ it("admits an interactive entry patch between cold FTS sweep transactions", asyn
     }
     const result = await originalWrite(...args);
     if (args[2] === "session.cold.sweep" && ++sweeps === 1) {
-      expect(remaining()).toBe(600); // Navigation yields before search cleanup starts.
+      expect(remaining()).toBe(600);
       await applySessionEntryOperation(fixture.scope, {
         kind: "fields",
         patch: { label: "interactive between sweeps" },

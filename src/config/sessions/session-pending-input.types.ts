@@ -23,12 +23,10 @@ export type SessionPendingInputPage = {
   nextBefore?: number;
 };
 export type SessionPendingInputRow = Selectable<SessionPendingInputs>;
-/** Durable actor residency retains custody facts, not accepted-message or origin payloads. */
 export type SessionPendingInputCustodyRow = Omit<
   SessionPendingInputRow,
   "message_json" | "origin_source_json"
 >;
-/** Transported facts do not grant custody; the host retains and checks the exact live owner. */
 export type SessionPendingInputWorkerFacts = {
   agentId?: string;
   databaseAgentId?: string;
@@ -36,7 +34,6 @@ export type SessionPendingInputWorkerFacts = {
   transcriptInputId: string;
   sessionId: string;
   sessionKey: string;
-  /** Native cache locator; may be the process-held incognito sentinel. */
   databasePath: string;
   idempotencyKey: string;
   lifecycleGeneration: string;
@@ -55,6 +52,10 @@ export type SessionPendingInputAppend = {
   inputId: string;
   message: PersistedUserTurnMessage;
   alreadyPromoted: boolean;
+  requesterSettleRecovery?: {
+    runId: string;
+    originSourceJson: string;
+  };
   mentionInvitations?: readonly SessionMentionInvitation[];
   sourceInputIds?: readonly string[];
   stageRelocation?: (destinationInputId: string) => void;

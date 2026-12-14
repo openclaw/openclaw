@@ -1,4 +1,3 @@
-/** Applies secrets migration plans across config files, auth stores, and env files. */
 import fs from "node:fs";
 import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -21,8 +20,17 @@ import {
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
-import { coerceSecretRef, type SecretProviderConfig } from "../config/types.secrets.js";
+import {
+  collectEnvSecretRefIds,
+  copyConfigResolutionFactsThroughRewrite,
+} from "../config/resolution-facts.js";
+import {
+  coerceSecretRef,
+  resolveSecretInputRef,
+  type SecretProviderConfig,
+} from "../config/types.secrets.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import {
   findPluginConfigEntry,
   hasPluginConfigId,
@@ -41,11 +49,13 @@ import {
   resolveValidatedPlanTarget,
 } from "./plan.js";
 import { listKnownSecretEnvVarNames } from "./provider-env-vars.js";
+import { resolveSecretProviderIntegrationConfig } from "./provider-integrations.js";
 import { resolveSecretRefValue } from "./resolve.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 import { assertExpectedResolvedSecretValue } from "./secret-value.js";
 import { isNonEmptyString, isRecord } from "./shared.js";
-import { listSecretsDotEnvPaths, parseEnvAssignmentValue } from "./storage-scan.js";
+import { listSecretsDotEnvPaths } from "./storage-paths.js";
+import { parseEnvAssignmentValue } from "./storage-scan.js";
 
 type FileSnapshot = {
   existed: boolean;
@@ -69,7 +79,6 @@ type MutableAuthProfileStore = Record<string, unknown> & {
   profiles: Record<string, unknown>;
 };
 
-/** Result summary for a secrets apply dry-run or write run. */
 export type SecretsApplyResult = {
   mode: "dry-run" | "write";
   changed: boolean;
@@ -157,8 +166,6 @@ function applyProviderPlanMutations(params: {
     if (providerConfig.source !== "exec" || !("pluginIntegration" in providerConfig)) {
       continue;
     }
-    // Plugin-managed exec providers fail closed unless the owner is active.
-    // A secrets plan that upserts one must also make that owner resolvable.
     const pluginId = normalizePluginConfigId(providerConfig.pluginIntegration.pluginId);
     params.config.plugins ??= {};
     if (params.config.plugins.enabled === false) {
@@ -301,7 +308,6 @@ async function projectPlanState(params: {
           continue;
         }
         if (profile.kind === "api_key" || profile.kind === "token") {
-          // Provider migration does not select a replacement for every agent/account.
           if (coerceSecretRef(profile.refValue, nextConfig.secrets?.defaults) === null) {
             if (isNonEmptyString(profile.value)) {
               warnings.push(
@@ -334,7 +340,62 @@ async function projectPlanState(params: {
 
   const envRawByPath = new Map<string, string>();
   if (options.scrubEnv && scrubbedValues.size > 0) {
+    copyConfigResolutionFactsThroughRewrite(snapshot.config, nextConfig);
+    const retainedEnvKeys = collectEnvSecretRefIds(nextConfig);
+    const effectiveAuthStoreTargets = [
+      ...listAuthProfileStoreTargets(nextConfig, stateDir, params.env).filter(
+        (target) => !authStores.has(target.path),
+      ),
+      ...Array.from(authStores.values(), ({ target }) => target),
+    ];
+    for (const target of effectiveAuthStoreTargets) {
+      const projected = authStores.get(target.path);
+      if (!projected && !fs.existsSync(target.path)) {
+        continue;
+      }
+      const { store } = projected ?? loadProjectedAuthStore(target);
+      for (const profile of iterateAuthProfileCredentials(store.profiles)) {
+        if (profile.kind === "oauth") {
+          continue;
+        }
+        const { ref } = resolveSecretInputRef({
+          value: profile.value,
+          refValue: profile.refValue,
+          defaults: nextConfig.secrets?.defaults,
+        });
+        if (ref?.source === "env") {
+          retainedEnvKeys.add(ref.id);
+        }
+      }
+    }
+    let manifestRegistry: ReturnType<typeof loadPluginManifestRegistryCore> | undefined;
+    for (const [providerAlias, provider] of Object.entries(nextConfig.secrets?.providers ?? {})) {
+      if (provider.source !== "exec") {
+        continue;
+      }
+      const resolved =
+        "pluginIntegration" in provider
+          ? resolveSecretProviderIntegrationConfig({
+              manifestRegistry: (manifestRegistry ??= loadPluginManifestRegistryCore({
+                config: nextConfig,
+                env: params.env,
+              })),
+              providerAlias,
+              providerConfig: provider,
+              config: nextConfig,
+              env: params.env,
+            })
+          : { ok: true as const, providerConfig: provider };
+      if (resolved.ok) {
+        for (const key of resolved.providerConfig.passEnv ?? []) {
+          retainedEnvKeys.add(key);
+        }
+      }
+    }
     const knownSecretEnvVars = new Set(listKnownSecretEnvVarNames());
+    for (const key of retainedEnvKeys) {
+      knownSecretEnvVars.delete(key);
+    }
     for (const envPath of listSecretsDotEnvPaths({ configPath, stateDir })) {
       if (!fs.existsSync(envPath)) {
         continue;
@@ -343,7 +404,6 @@ async function projectPlanState(params: {
       const current = bytes.toString("utf8");
       const scrubbed = scrubEnvRaw(current, scrubbedValues, knownSecretEnvVars);
       if (scrubbed !== current) {
-        // No-op inspections may tolerate legacy bytes; rewrites must not replace them.
         decodeUtf8Input(bytes, `File ${envPath}`);
         envRawByPath.set(envPath, scrubbed);
         changedFiles.add(envPath);
@@ -391,9 +451,6 @@ async function projectPlanState(params: {
     await prepareSecretsRuntimeSnapshot({
       config: nextConfig,
       env,
-      // Dry-run preflight only needs auth-store materialization when this plan
-      // actually touches auth-profile state. Write mode keeps the stricter
-      // whole-runtime check.
       includeAuthStoreRefs: write || authStores.size > 0,
       loadAuthStore: (agentDir?: string) => {
         const storePath = resolveUserPath(
@@ -425,7 +482,6 @@ async function projectPlanState(params: {
     warnings,
     refsChecked,
     skippedExecRefs,
-    // Dry-run without exec consent intentionally skips full runtime preflight.
     resolvabilityComplete: write || allowExecInDryRun || skippedExecRefs === 0,
   };
 }
@@ -571,7 +627,6 @@ function restoreFileSnapshot(
   writeTextFileAtomic(pathname, snapshot.content, snapshot.mode || 0o600, env);
 }
 
-/** Applies a normalized secrets plan, or reports file/auth-store changes in dry-run mode. */
 export async function runSecretsApply(params: {
   plan: SecretsApplyPlan;
   env?: NodeJS.ProcessEnv;
@@ -658,8 +713,6 @@ export async function runSecretsApply(params: {
           agentDir: target.kind === "agent" ? target.agentDir : undefined,
           ...(target.kind === "shared" ? { stateDir: target.stateDir } : {}),
         });
-        // Persisted rows commit before runtime publication. Record their exact
-        // ownership first so a publication failure can still roll them back.
         snapshot.owned = committed.owned;
         if (!committed.publishRuntimeSnapshots()) {
           throw new Error(`auth profile runtime publication failed for ${target.path}`);
@@ -667,14 +720,10 @@ export async function runSecretsApply(params: {
       }
     }
   } catch (err) {
-    // Apply can touch multiple files; restore captured snapshots so partial writes do not leave
-    // config/auth/env stores out of sync when a later write fails.
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {
         restoreFileSnapshot(pathname, snapshot, env);
-      } catch {
-        // Best effort only; preserve original error.
-      }
+      } catch {}
     }
     for (const snapshot of authStoreSnapshots) {
       if (!snapshot.owned) {
@@ -687,9 +736,7 @@ export async function runSecretsApply(params: {
           snapshot.target.kind === "agent" ? snapshot.target.agentDir : undefined,
           snapshot.target.kind === "shared" ? { stateDir: snapshot.target.stateDir } : {},
         );
-      } catch {
-        // Best effort only; preserve original error.
-      }
+      } catch {}
     }
     throw new Error(`Secrets apply failed: ${String(err)}`, { cause: err });
   }

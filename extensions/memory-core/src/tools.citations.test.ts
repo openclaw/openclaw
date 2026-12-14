@@ -147,7 +147,6 @@ describe("memory tools", () => {
       });
 
       await vi.dynamicImportSettled();
-      // The lazy producer has enqueued its write; join it before reading durable state.
       await withMemoryWorkspacePreparation(workspaceDir, async () => {
         const store = await shortTermPromotionTesting.readRecallStore(
           workspaceDir,

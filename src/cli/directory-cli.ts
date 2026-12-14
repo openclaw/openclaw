@@ -58,7 +58,6 @@ function formatDirectoryScope(channelId: string, accountId: string): string {
   return `channel ${channel}, account ${account}`;
 }
 
-/** Register directory lookup commands and shared channel/account resolution. */
 export function registerDirectoryCli(program: Command) {
   const directory = program
     .command("directory")
@@ -115,15 +114,12 @@ export function registerDirectoryCli(program: Command) {
         })
       : null;
     if (resolvedExplicit?.configChanged || autoEnabled.changes.length > 0) {
-      // Commit install records and enablement before directory calls consume the new runtime.
       await commitConfigWithPendingPluginInstalls({
         sourceConfig: resolvedExplicit?.cfg ?? sourceConfig,
         baseHash: writeSnapshot.snapshot.hash,
         writeOptions: writeSnapshot.writeOptions,
       });
     }
-    // Config writes refresh the active runtime snapshot. Directory execution must use that
-    // prepared view, never the authored config that was just persisted.
     const runtimeConfig = await captureRuntimeConfigAsyncReader()();
     const selection = explicitChannel
       ? {

@@ -1,4 +1,3 @@
-// Delivery checks run at drained workload checkpoints, independently of timing windows.
 export function createTeamStressFanoutReceipts(clientCount: number, injectionKeys: string[]) {
   const foregroundKeys = new Set<string>();
   const requiredEventKeys = new Set<string>();
@@ -27,10 +26,7 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
   }
   return {
     trackForeground(keys: string[], requireEvents = true) {
-      // Start after all clients subscribe; setup can publish before that boundary.
       observingSessions = true;
-      // Native child events may precede acceptance. Give their already-recorded
-      // receipts the same settling window when the spawn names its session.
       lastWorkloadEventAt = performance.now();
       for (const key of keys) {
         foregroundKeys.add(key);
@@ -51,14 +47,12 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
         lastWorkloadEventAt = performance.now();
       }
       if (observingSessions) {
-        // Native child publications can precede the spawn response naming the session.
         let receipts = sessionReceipts.get(sessionKey);
         if (!receipts) {
           receipts = new Map();
           sessionReceipts.set(sessionKey, receipts);
         }
         foregroundEvents.add(JSON.stringify([sessionKey, event]));
-        // These publisher-owned fields survive recipient-specific row/body projection.
         record(
           receipts,
           JSON.stringify([
@@ -85,7 +79,6 @@ export function createTeamStressFanoutReceipts(clientCount: number, injectionKey
       }
     },
     expectInjection(sessionKey: string, messageId: string) {
-      // Publication can arrive before chat.inject returns its committed message ID.
       expectedInjections.add(messageKey(sessionKey, messageId));
       lastWorkloadEventAt = performance.now();
     },

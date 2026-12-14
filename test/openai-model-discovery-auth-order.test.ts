@@ -160,7 +160,6 @@ beforeEach(async () => {
   state = await createOpenClawTestState({ prefix: "catalog-auth-order-", agentEnv: "main" });
   agentDir = state.agentDir();
   discovery.providers = [];
-  // Keep capability discovery at the mocked refresh boundary, not the full runtime.
   vi.spyOn(providerRuntime, "resolveProviderOAuthRefreshCapabilityWithPlugin").mockResolvedValue({
     status: "available",
   });
@@ -313,7 +312,6 @@ describe("Provider model discovery auth preparation", () => {
       const outcomes: ProviderCatalogOutcome[] = [];
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input);
-        // ChatGPT listing reads the newest Codex version first; it is not a catalog request.
         if (url.hostname === "registry.npmjs.org") {
           return Response.json({ version: "0.169.0" });
         }
@@ -606,7 +604,6 @@ describe("Provider model discovery auth preparation", () => {
           } else {
             refreshResult.reject(new Error("synthetic OAuth refresh failure"));
           }
-          // Join the real refresh owner so late credential persistence and I/O are observable.
           const completedPreparation = await Promise.allSettled(
             preparation.mock.results.map((result) => result.value),
           );

@@ -4,10 +4,8 @@ import { parseEnvTemplateSecretRef } from "./types.secrets.js";
 
 const ENV_VAR_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 
-// Bare references and defaults both treat an empty environment value as missing.
 const DEFAULT_VALUE_OPERATOR = ":-";
 
-/** Error thrown when a config value references a missing or empty environment variable. */
 export class MissingEnvVarError extends Error {
   constructor(
     public readonly varName: string,
@@ -18,22 +16,18 @@ export class MissingEnvVarError extends Error {
   }
 }
 
-/** One recognized `${VAR}` / `${VAR:-fallback}` placeholder, without its position. */
 export type EnvTemplateToken = {
   kind: "escaped" | "substitution";
   name: string;
-  /** Authored fallback text, or `undefined` for a bare reference. `""` is a real empty fallback. */
   defaultValue?: string;
 };
 
-/** Rebuilds the authored placeholder text for a parsed token. */
 export function renderEnvTemplateToken(token: EnvTemplateToken): string {
   return token.defaultValue === undefined
     ? `\${${token.name}}`
     : `\${${token.name}${DEFAULT_VALUE_OPERATOR}${token.defaultValue}}`;
 }
 
-/** Shares the substitution grammar with write-back preservation, in authoring order. */
 export function scanEnvTemplateTokens(value: string): EnvTemplateToken[] {
   return Array.from(iterateEnvTemplateTokens(value), (token) => ({
     kind: token.kind,
@@ -46,7 +40,6 @@ function* iterateEnvTemplateTokens(
   value: string,
 ): Generator<EnvTemplateToken & { start: number; end: number }> {
   for (let index = value.indexOf("$"); index !== -1; index = value.indexOf("$", index + 1)) {
-    // Parse escaped placeholders first so "$${VAR}" never resolves from env.
     const escaped = value[index + 1] === "$" && value[index + 2] === "{";
     if (!escaped && value[index + 1] !== "{") {
       continue;
@@ -61,7 +54,6 @@ function* iterateEnvTemplateTokens(
     const name = operatorIndex === -1 ? body : body.slice(0, operatorIndex);
     const defaultValue =
       operatorIndex === -1 ? undefined : body.slice(operatorIndex + DEFAULT_VALUE_OPERATOR.length);
-    // Nested fallbacks stay literal; their inner references are scanned independently.
     if (
       !ENV_VAR_NAME_PATTERN.test(name) ||
       defaultValue?.includes("$") ||
@@ -74,18 +66,14 @@ function* iterateEnvTemplateTokens(
   }
 }
 
-/** Missing environment variable warning emitted when substitution is configured to continue. */
 export type EnvSubstitutionWarning = {
   varName: string;
   configPath: string;
 };
 
 type SubstituteOptions = {
-  /** When set, missing vars call this instead of throwing and the original placeholder is preserved. */
   onMissing?: (warning: EnvSubstitutionWarning) => void;
-  /** Records exact env SecretRef shorthand that substitution did not materialize. */
   onPendingEnvSecretRef?: (id: string, configPath: string) => void;
-  /** Records the source of an exact env SecretRef shorthand that substitution materialized. */
   onResolvedEnvSecretRef?: (id: string, configPath: string) => void;
 };
 
@@ -115,7 +103,6 @@ function substituteString(
     const envValue = env[token.name];
     if (envValue === undefined || envValue === "") {
       if (token.defaultValue !== undefined) {
-        // An authored fallback resolves the reference without a missing or pending signal.
         chunks.push(token.defaultValue);
         continue;
       }
@@ -124,7 +111,6 @@ function substituteString(
         if (authoredRef?.id === token.name) {
           opts.onPendingEnvSecretRef?.(token.name, configPath);
         }
-        // Preserve the original placeholder so the value is visibly unresolved.
         chunks.push(renderEnvTemplateToken(token));
         continue;
       }
@@ -140,7 +126,6 @@ function substituteString(
   return chunks.join("");
 }
 
-/** Detects unescaped `${VAR}` references without treating escaped `$${VAR}` as references. */
 export function containsEnvVarReference(value: string): boolean {
   for (const token of iterateEnvTemplateTokens(value)) {
     if (token.kind === "substitution") {
@@ -150,14 +135,11 @@ export function containsEnvVarReference(value: string): boolean {
   return false;
 }
 
-/** Resolve config string templates, preserving unresolved text when onMissing is supplied. */
 export function resolveConfigEnvVars(
   value: unknown,
   env: NodeJS.ProcessEnv = process.env,
   opts?: SubstituteOptions,
 ): unknown {
-  // Resume one parent at a time so callbacks retain recursive depth-first order
-  // without consuming the engine stack for deeply nested replacement values.
   const pending: Array<() => boolean> = [];
   const visit = (current: unknown, currentPath: string): unknown => {
     if (typeof current === "string") {

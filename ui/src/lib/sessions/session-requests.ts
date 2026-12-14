@@ -15,15 +15,10 @@ import type {
   SessionResetOptions,
 } from "./session-types.ts";
 
-/** Gateway rosters omit recency so Chat and Settings agree, and carry the shared
- *  sidebar page size: a roster smaller than the store empties whole categories
- *  whose newest session falls outside the page, so the remainder is reachable
- *  through the list's Load more control rather than lost. */
 export const DEFAULT_SESSION_LIST_QUERY = {
   limit: SIDEBAR_SESSION_ROSTER_LIMIT,
 } as const satisfies SessionListOptions;
 
-/** User-facing session pickers (command palette, section editor) list the same sessions. */
 export const SESSION_SEARCH_SCOPE = {
   includeGlobal: false,
   includeUnknown: false,
@@ -47,8 +42,6 @@ export function dashboardSessionListQuery(agentId?: string | null): SessionListO
   };
 }
 
-/** Starting page size for the Sessions page's explicit, user-editable limit
- *  field, kept separate from the roster page so tuning one never moves the other. */
 export const SESSIONS_PAGE_DEFAULT_LIMIT = 50;
 
 export function buildSessionRequestParams(
@@ -159,7 +152,8 @@ export function sessionListRequestKey(
 }
 
 export function sessionListQueryKey(options: SessionListOptions): string {
-  return sessionListRequestKey(normalizeManagedSessionListQuery(options));
+  const key = sessionListRequestKey(normalizeManagedSessionListQuery(options));
+  return options.backgroundOnly ? `background:${key}` : key;
 }
 
 export async function requestSessionList(
@@ -170,14 +164,11 @@ export async function requestSessionList(
   return requestSessionListParams(client, buildSessionListParams(options), isCurrent);
 }
 
-// Keep raw wire rows separate from locally reconciled/optimistic presentation.
-// Gateway publication identities retire them; eviction or a new client simply reads full rows.
 const sessionWireRows = new WeakMap<
   SessionRequestClient,
   Map<string, { revision: string; sessions: SessionsListResult["sessions"] }>
 >();
 
-/** Earliest valid cutoff of any page, measured against the latest actual Gateway sample. */
 export type SessionWindowExpiry = { at: number; sampledAt: number };
 
 export async function requestSessionListParams(
@@ -261,8 +252,6 @@ export async function requestSessionListWindow(
   if (!pageSize || !params.limit || params.limit <= pageSize) {
     return window(await read(params));
   }
-  // The Gateway enriches only a bounded prefix per response. Page the requested
-  // window here so initial loads and retained-window refreshes keep the same fields.
   let result: SessionsListResult | null = null;
   let offset = params.offset ?? 0;
   for (let remaining = params.limit; remaining > 0; remaining -= pageSize) {
@@ -288,8 +277,6 @@ export async function requestSessionListWindow(
     offset = nextOffset;
   }
   if (result && earliestExpiry !== Infinity) {
-    // A crossed cutoff is evidence for one prefix repair, not a valid deadline
-    // on the last page. Never stamp an earlier page's time onto newer rows.
     result = {
       ...result,
       ts: sampledAt,

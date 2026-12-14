@@ -54,7 +54,6 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
   runExec: mocks.runExec,
   runUtf8CommandWithTimeout: async ([command, ...args]: string[], options: unknown) => ({
     ...(await mocks.runExec(command, args, options).catch((error: unknown) => {
-      // This caller fixture has no native child; the rejection belongs to its command adapter.
       throw recordCommandProcessFailure(error, { code: 1, cleanup: "normal", termination: "exit" });
     })),
     code: 0,
@@ -64,8 +63,6 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
     termination: "exit",
   }),
 }));
-// Native binding/settlement has real-process coverage. This caller suite keeps
-// both process transports inert while exercising its synthetic one-shot fence.
 vi.mock("./update-command-doctor-child.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-doctor-child.js")>()),
   inspectUpdateDoctorChildSupport: async () => ({
@@ -97,8 +94,6 @@ vi.mock("../../infra/update-candidate-state.sizes.js", async (importOriginal) =>
   ...(await importOriginal<typeof import("../../infra/update-candidate-state.sizes.js")>()),
   readUpdateStateDatabaseSizes: mocks.sizes,
 }));
-// Package effects and process dispatch are inert. Resume, config preparation,
-// plugin lease, retirement ledger, fresh Doctor and readiness remain real owners.
 vi.mock("./update-command-plugins.js", () => ({ updatePluginsAfterCoreUpdate: mocks.plugins }));
 vi.mock("./update-command-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-runtime.js")>()),
@@ -132,7 +127,6 @@ beforeEach(async () => {
       OPENCLAW_UPDATE_POST_CORE_INSTALL_RECORDS_PATH: undefined,
       OPENCLAW_UPDATE_POST_CORE_SOURCE_CONFIG_PATH: undefined,
       OPENCLAW_UPDATE_POST_CORE_REQUESTED_CHANNEL: undefined,
-      // Current parents forward the start time; avoid the legacy parent ps probe.
       OPENCLAW_UPDATE_POST_CORE_STARTED_AT_MS: String(Date.now()),
       OPENCLAW_COMPATIBILITY_HOST_VERSION: undefined,
     },
@@ -356,13 +350,9 @@ describe("unproved Doctor authority callers", () => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_RESULT_PATH", resultPath);
     const databasePath = openOpenClawStateDatabase({ env: state.env }).path;
-    // The deferred-migration write retains a worker connection. The synchronous
-    // close only starts its retirement, whose final checkpoint then races the
-    // raw downgrade and the read-only inspections below.
     await closeOpenClawStateDatabaseAsync();
     const prior = new DatabaseSync(databasePath);
     try {
-      // Downgrade as the only connection, or refuse before inspecting.
       prior.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
       removePreparedWorkerOwnershipColumns(prior);
       prior.exec(
@@ -573,8 +563,6 @@ describe("unproved Doctor authority callers", () => {
             expect(args[1]?.doctorLint).toBeUndefined();
           } else {
             expect(getUpdateRun(run.runId)?.steps).toContainEqual(lintStep);
-            // Legacy resume prepares migrations before producing plugins, then
-            // completion handles the recorded deferred retirement.
             expect(dispatched).toEqual(["repair", "repair", "validate", "readiness"]);
           }
           expect(getUpdateRun(run.runId)?.status).toBe("running");
@@ -649,7 +637,6 @@ describe("unproved Doctor authority callers", () => {
         ...(owner === "parent"
           ? {
               opts: { run: { runId: run.runId, env, executorFence: firstRefusal() } },
-              // A caller's admitted run takes precedence over the standalone hint too.
               runId: unrelated.runId,
             }
           : { runId: run.runId }),
@@ -679,8 +666,6 @@ describe("unproved Doctor authority callers", () => {
         step: "finalize:doctor:model-retirement",
         status: "skipped",
       });
-      // The modern child publishes plugin work without starting Doctor. Exercise
-      // deferred retirement through the real parent that consumes that result.
       vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_RESULT_PATH", state.statePath("post-core-result.json"));
       await state.writeJson("handoff.json", { completionOwner: "parent" });
       if (boundary === "first-refusal") {
@@ -695,7 +680,6 @@ describe("unproved Doctor authority callers", () => {
       const handoff = vi
         .spyOn(postCore, "continuePostCoreUpdateInFreshProcess")
         .mockImplementationOnce(async (params) => {
-          // The transport correlates its child; the admitted parent keeps its run in opts.
           await withUpdateEnv({ OPENCLAW_UPDATE_RUN_ID: run.runId }, () =>
             resumePostCoreUpdate(params),
           );

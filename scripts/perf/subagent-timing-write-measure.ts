@@ -1,17 +1,3 @@
-/**
- * Subagent timing owner workload; synthetic state only, no Gateway or production access.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-timing-write-measure.ts \
- *   --label candidate --iterations 250 --state-dir .local/timing/candidate-1
- * Alternate base/candidate arms; add --allocations for a separate sampling pass.
- * --owner-dir <sparse-overlay> selects the baseline helper at its repository-relative
- * path while unchanged dependencies remain in this checkout; hash the selected source.
- * Each simulated minute completes four active subagents, repeats their timing,
- * and replays four already completed subagents among 10,000 idle/active sessions.
- * The eight active rows carry 40 skill/tool records. Default: 3,000 owner calls.
- * Accept identical final digests, fewer sessions-class requests and lower main-thread
- * CPU/allocation. This measures a declared owner workload, not production frequency,
- * actual channel/cron/Control UI traffic, or whole-Gateway latency and memory.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

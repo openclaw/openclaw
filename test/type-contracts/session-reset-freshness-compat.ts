@@ -7,7 +7,6 @@ import type {
 type ReleasedFreshness = typeof resolveSessionEntryResetFreshness;
 type AsyncFreshness = typeof resolveSessionEntryResetFreshnessAsync;
 
-// Retains the released synchronous session reset freshness contract.
 expectTypeOf<ReleasedFreshness>().toBeCallableWith({
   agentId: "main",
   storePath: "/synthetic/sessions.sqlite",

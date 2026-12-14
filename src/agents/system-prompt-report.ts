@@ -1,9 +1,3 @@
-/**
- * System prompt report builder.
- *
- * Session metadata uses this report to account for prompt size, bootstrap file
- * injection, skills, and tool schema footprint without storing raw prompt text.
- */
 import {
   splitSystemPromptCacheBoundary,
   SYSTEM_PROMPT_CACHE_BOUNDARY,
@@ -21,8 +15,6 @@ type PromptReportTool = { name: string; parameters: unknown; description?: strin
 
 type ToolReportEntry = SessionSystemPromptReport["tools"]["entries"][number];
 
-// Finalization rebuilds tool objects, while Code Mode updates retained descriptions.
-// Cache only the summary digest, with bounded key size and entry count.
 const toolSummaryHashCache = new Map<string, string>();
 const MAX_TOOL_SUMMARY_HASHES = 512;
 const MAX_CACHED_TOOL_SUMMARY_CHARS = 4_096;
@@ -32,9 +24,6 @@ const toolSchemaStatsCache = new WeakMap<
 >();
 
 function parseSkillBlocks(skillsPrompt: string): Array<{ name: string; blockChars: number }> {
-  // Compact catalogs (`skills_read` sessions) render one `- "<JSON name>"[: description]` line per
-  // skill, with decoded descriptions that may quote XML. XML catalogs keep descriptions escaped on
-  // their tag line, so no XML line starts with `- "`: the line shape selects the parser.
   const compactEntries = Array.from(
     skillsPrompt.matchAll(/^- ("(?:[^"\\\n]|\\.)*").*$/gmu),
     ([line, quoted = '""']) => {
@@ -52,7 +41,6 @@ function parseSkillBlocks(skillsPrompt: string): Array<{ name: string; blockChar
       nameStart < 0
         ? "(unknown)"
         : block.slice(nameStart + 6, block.indexOf("<", nameStart + 6)).trim() || "(unknown)";
-    // Flatten a name-sized string before slicing so captures cannot retain the whole catalog.
     return { name: ` ${name}`.slice(1), blockChars: block.length };
   });
 }
@@ -80,8 +68,6 @@ function buildToolSchemaStats(
     propertiesCount:
       properties && typeof properties === "object" ? Object.keys(properties).length : null,
   };
-  // Tool parameter objects are reused across runs; cache their stable size/hash
-  // so report generation stays cheap during frequent prompt rebuilds.
   toolSchemaStatsCache.set(parameters, stats);
   return stats;
 }
@@ -135,8 +121,6 @@ function buildDeferredToolsReport(
   const entries = catalogEntries
     .filter((entry) => !entry.directVisible)
     .map((entry) => {
-      // Remote/client schemas may be lazy hostile objects. Only their owner's
-      // detached JSON publication can supply a size without traversing them.
       const published = getPublishedRuntimeToolInputSchema(entry.parameters);
       const schemaChars =
         published?.json.length ??
@@ -156,7 +140,6 @@ function buildDeferredToolsReport(
 }
 
 function measureRenderedProjectContextChars(systemPrompt: string): number {
-  // Project Context ends before the run-scoped capability and catalog instructions.
   const startMarker = "\n# Project Context\n";
   const start = systemPrompt.indexOf(startMarker);
   if (start === -1) {
@@ -171,11 +154,7 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   if (!input) {
     return "";
   }
-  // The renderer places the catalog after this boundary. Workspace examples and
-  // provider headings in the stable prefix are not the rendered Skills section.
   const prompt = splitSystemPromptCacheBoundary(systemPrompt)?.dynamicSuffix ?? systemPrompt;
-  // Callers may pass the stored XML catalog; `skills_read` sessions render a compact form,
-  // names only when `skills_search` is usable.
   for (const catalog of new Set([
     input,
     compactCatalogForSkillRead(input, false),
@@ -185,8 +164,6 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
       const sectionStart = heading.index + heading[0].length;
       const catalogStart = prompt.indexOf(catalog, sectionStart);
       const nextSection = prompt.indexOf("\n#", sectionStart);
-      // Match the whole known catalog, allowing headings inside its descriptions,
-      // only when it starts in the rendered Skills section.
       if (catalogStart >= 0 && (nextSection < 0 || catalogStart < nextSection)) {
         return catalog;
       }
@@ -195,7 +172,6 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   return "";
 }
 
-/** Builds the stored report for a rendered system prompt and its inputs. */
 export function buildSystemPromptReport(params: {
   source: SessionSystemPromptReport["source"];
   generatedAt: number;

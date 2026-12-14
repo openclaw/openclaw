@@ -10,7 +10,6 @@ const fixture = useLocalStateOwnerFixture();
 
 it("captures archive databases beside a running Gateway while other captures stay offline-only", async () => {
   await fixture.startOwner();
-  // The fixture owner shares this process; the CLI under test holds no hosted Gateway root.
   vi.spyOn(stateOwner, "hasActiveGatewayStateOwner").mockReturnValue(false);
   const config: OpenClawConfig = {
     database: { engine: "postgres", postgres: { connection: "postgresql://127.0.0.1:1/unused" } },
@@ -20,7 +19,6 @@ it("captures archive databases beside a running Gateway while other captures sta
     "archive",
     async () => {
       expect(getScopedDatabaseEngineSelection()).toBe(selection);
-      // Store captures inside the archive join its scope instead of asking for custody again.
       return runOfflineDatabaseBackup("store", async (store) => store.config);
     },
     { config, selection },

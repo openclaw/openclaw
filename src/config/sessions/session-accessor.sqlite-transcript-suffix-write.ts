@@ -20,7 +20,6 @@ import {
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
-/** Replaces an exact transcript suffix synchronously and rotates its cursor generation. */
 export function replaceTranscriptSuffixEventsSync(
   scope: SessionTranscriptWriteScope,
   expectedEvents: readonly TranscriptEvent[],

@@ -1,9 +1,3 @@
-/**
- * The admitted-occurrence contract shared by the cron service and every
- * executor. `admitScheduledOccurrence` in `execution-context-admission.ts`
- * creates occurrences; this module stays free of runtime dependencies so cron
- * core can import it.
- */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
@@ -21,15 +15,11 @@ import type { CronParentUnavailable } from "./types.js";
 export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
     telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
-    /** The requester's role, read at admission; it caps the run's system Gateway calls. */
     requesterCeiling?: ScheduledRequesterCeiling;
-    /** Throws when the parent incarnation or the admitted run is no longer current. */
     assertCurrent: () => void;
-    /** Owner-only effects retain the same occurrence and run lifetime fence. */
     assertOwnerCurrent?: () => void;
   }>;
 
-/** Run-specific facts an executor supplies when its run is admitted. */
 type ScheduledOccurrenceRun = {
   cfg: OpenClawConfig;
   agentId: string;
@@ -37,41 +27,29 @@ type ScheduledOccurrenceRun = {
   runSessionKey: string;
   executionSessionDelivery?: DeliveryContext;
   toolsAllow?: readonly string[];
-  /** Restored operator source authority, when the occurrence carries one. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type MintedScheduledExecution = Readonly<{
   result: ScheduledExecutionContextResult;
-  /** Binds the context to the admitted run; the admission owner reads it through `current`. */
   bind: (run: OperationalRunInstanceRef, assertAdmitted: () => void) => void;
   current: () => ScheduledExecutionContext | undefined;
   release: () => void;
 }>;
 
-/** One admitted occurrence. Every scheduled agent run mints its context from it. */
 export type ScheduledOccurrence = Readonly<{
-  /** Set when the exact parent is removed or archived, or its bound worktree is gone. */
   pause?: CronParentUnavailable;
-  /** A child run's parent row, read once by the admission. */
   childParent?: Readonly<{
-    /** Set when the parent row persists a workspace binding; it selects the child's workspace. */
     binding?: Readonly<{ sessionKey: string; entry: SessionEntry }>;
-    /** Set when the parent row requires a sandbox. */
     sandbox?: "required";
-    /** Fails once the parent is reset or removed, or the occurrence settles. */
     assertCurrent: () => void;
-    /** Set with `binding`; aborts once the parent is reset or removed. */
     signal?: AbortSignal;
   }>;
   admitRequester: (agentId: string) => Promise<void>;
-  /** Admit current ownership when this trigger or payload starts, then fix its run facts. */
   mint: (run: ScheduledOccurrenceRun) => Promise<MintedScheduledExecution>;
-  /** Releases the parent generation; the occurrence owner calls it once the occurrence settles. */
   release: () => void;
 }>;
 
-/** A run whose context could not be built. */
 export function failedScheduledExecution(error: string): MintedScheduledExecution {
   return {
     result: { status: "fail", error },
@@ -81,7 +59,6 @@ export function failedScheduledExecution(error: string): MintedScheduledExecutio
   };
 }
 
-/** An occurrence whose admission could not run; every run it mints is a `fail` result. */
 export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrence {
   return {
     admitRequester: async () => {
@@ -92,7 +69,6 @@ export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrenc
   };
 }
 
-/** The single notice a paused job sends; names the parent and the repair. */
 export function buildScheduledParentPauseNotice(params: {
   job: { id: string; name?: string };
   pause: CronParentUnavailable;

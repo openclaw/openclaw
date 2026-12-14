@@ -6,15 +6,11 @@ import type {
   MemoryWorkspaceWatchRequest,
 } from "../../packages/memory-host-sdk/src/host/workspace-files.js";
 
-/** Client for the packaged, same-version Memory file worker, independent of its transport. */
 export function createWorkspaceMemoryFileClient(options: {
   workspaceDir: string;
-  /** POSIX workspace path on the remote host. */
   remoteWorkspaceDir: string;
   signal: AbortSignal;
-  /** Recheck supplied caller authority at dispatch; reject incomplete replies. */
   request: (request: string, signal: AbortSignal, assertCurrent?: () => void) => Promise<string>;
-  /** Deliver one JSON line, stream reply lines, and close the remote worker on abort. */
   subscribe: (
     request: string,
     onLine: (line: string) => void,
@@ -158,7 +154,6 @@ export function createWorkspaceMemoryFileClient(options: {
     async watch(request, onChange, signal) {
       const active = AbortSignal.any([options.signal, signal]);
       active.throwIfAborted();
-      // Do not forward an entire search config: embedding credentials stay on Gateway.
       const mapped: MemoryWorkspaceWatchRequest = {
         agentId: request.agentId,
         settings: {

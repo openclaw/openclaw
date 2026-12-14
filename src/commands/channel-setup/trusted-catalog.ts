@@ -1,4 +1,3 @@
-// Trusted channel catalog helpers that hide unenabled workspace-shadowed entries.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import {
@@ -139,7 +138,6 @@ function resolveRejectedCatalogLookup(
   return lookup;
 }
 
-/** Resolve a catalog entry, falling back to non-workspace metadata when workspace entry is untrusted. */
 export function getTrustedChannelPluginCatalogEntry(
   channelId: string,
   params: TrustedChannelCatalogOptions,
@@ -190,21 +188,18 @@ function listChannelPluginCatalogEntriesWithTrustedFallback(
   });
 }
 
-/** List trusted catalog entries, dropping untrusted workspace-only shadows. */
 export function listTrustedChannelPluginCatalogEntries(
   params: TrustedChannelCatalogOptions,
 ): ChannelPluginCatalogEntry[] {
   return listChannelPluginCatalogEntriesWithTrustedFallback(params, () => []);
 }
 
-/** List setup discovery entries, preserving untrusted workspace-only entries for install prompts. */
 export function listSetupDiscoveryChannelPluginCatalogEntries(
   params: TrustedChannelCatalogOptions,
 ): ChannelPluginCatalogEntry[] {
   return listChannelPluginCatalogEntriesWithTrustedFallback(params, (entry) => [entry]);
 }
 
-/** Resolve a channel id or alias in trusted catalog order. */
 export function resolveTrustedChannelCatalogInput(
   raw: string,
   params: TrustedChannelCatalogOptions,

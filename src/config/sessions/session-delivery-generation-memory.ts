@@ -12,7 +12,6 @@ import {
   type SessionGenerationEntry,
 } from "./session-delivery-generation.types.js";
 
-/** Actor close owns revocation; every transport effect still reads current owner-held policy. */
 export async function prepareMemorySessionGeneration(
   source: CapturedSessionActorStorageOwner,
   input: LeaseFacts,

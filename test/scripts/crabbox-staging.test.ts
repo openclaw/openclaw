@@ -97,7 +97,6 @@ async function withFixture(scenario: (context: ReturnType<typeof createFixture>)
       throw failure;
     }
   })();
-  // Vitest must join cleanup even after the timed-out body has resumed its finally blocks.
   onTestFinished(async () => {
     await completion.catch(() => {});
   });
@@ -366,7 +365,6 @@ process.kill(process.pid,'SIGKILL');`,
       Promise.race([
         receipt ? fixtureReceipts.waitFor(path, "ready") : phase(path),
         operation.then(() => {
-          // The fixture records readiness before replying; receipt delivery can lag settlement.
           expect(existsSync(path), "fixture never reached its synchronization point: " + path).toBe(
             true,
           );
@@ -692,7 +690,6 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
     "recovers disposal interrupted after removing the %s while protecting replacements",
     async (phase) =>
       withFixture(async (f) => {
-        // Keep both directories live initially so a replacement cannot reuse the original inode.
         const replacement = join(f.root, "replacement-directory");
         mkdirSync(replacement, { mode: 0o700 });
         writeFileSync(join(replacement, "sentinel"), "preserve replacement bytes");
@@ -896,8 +893,6 @@ console.log(JSON.stringify(stage));`);
           f.staging,
           basename(victim.root).replace(victim.receipt.id, "disposal-" + victim.receipt.id),
         );
-        // Preserve the actual empty inode at removal, then let the real allocator
-        // reuse it. Receipts and generation IDs still come from production code.
         const interrupted = await f.program(
           `createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('disposal was not interrupted');`,
           `const remove=fs.rmdirSync;fs.rmdirSync=(path,...args)=>{if(path===${JSON.stringify(slot)}){fs.renameSync(path,${JSON.stringify(saved)});process.kill(process.pid,'SIGKILL');}return remove(path,...args);};`,

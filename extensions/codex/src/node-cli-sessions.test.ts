@@ -469,7 +469,6 @@ it("cancels running resume and releases its reservation", async ({ signal }) => 
     signal: controller.signal,
     sendNodeEvent: async () => undefined,
   });
-  // Receipts and command settlement are unordered; the file is written before either.
   const readyAfterSettlement = result.then(
     async () => expect(await fs.readFile(ready, "utf8")).toBe("ready"),
     async (error: unknown) => {

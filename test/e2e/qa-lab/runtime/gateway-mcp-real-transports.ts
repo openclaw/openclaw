@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
-// QA Lab producer proves Gateway and MCP scenarios across real process and protocol boundaries.
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";

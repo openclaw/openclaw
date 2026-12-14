@@ -326,7 +326,6 @@ await completion;
         runner.kill("SIGTERM");
 
         await expect(withinTest(closed, signal)).resolves.toEqual([null, "SIGTERM"]);
-        // runChecks reraises only after joining group shutdown; zombies are already terminal.
         expect(!isProcessAlive(childPid) || isProcessZombie(childPid)).toBe(true);
       } finally {
         killRecordedChild(childPid, childPidPath);

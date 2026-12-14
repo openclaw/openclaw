@@ -1,14 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-measure.ts --iterations 2000
- * Add --base-file <saved-provisioned-files.ts>; alternate base/candidate timing arms.
- * Real copy owner, provisioning inspection and parent-path checks; 256 ignored files.
- * Synthetic Git, stat and copy adapters isolate JS orchestration and exact V8
- * allocation. Native Git, filesystem I/O, worker IPC, capacity admission and Gateway
- * latency are excluded; measure those separately through a native dev Gateway.
- * Acceptance: identical copied paths, mode-preservation and authority checks, zero unused
- * size-estimation stats during copying, less allocation/CPU without a material tail
- * regression. Natural GC only; process RSS/heap and host load are context.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -145,10 +134,7 @@ adapter(
 for (const [relative, exports] of [
   ["../../infra/file-descriptor.ts", "writeFileWindowFully"],
   ["./registry-read.ts", "getRegistryWorktreeProvisionedChunk"],
-  [
-    "./capacity.runtime.ts",
-    "estimateCheckoutObjectBytes estimateCheckoutTransitionBytes measureDirectoryTreeBytes",
-  ],
+  ["./capacity.runtime.ts", "estimateCheckoutObjectBytes estimateCheckoutTransitionBytes"],
   [
     "./eviction.runtime.ts",
     "classifyWorktreeEvictions prepareWorktreeEvictionRepositories purgeWorktreeCheckout readWorktreeSourceDependencies",

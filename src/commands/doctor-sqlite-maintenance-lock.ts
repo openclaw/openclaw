@@ -1,4 +1,3 @@
-/** Serializes offline SQLite maintenance against the Gateway state owner. */
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
@@ -68,12 +67,9 @@ async function assertMaintenancePathsOwnedByStateDir(
       }
     }
   }
-  // Reconciliation can await durable publication. Recheck every path afterward under the
-  // same state lock; repairing a recorded alias never permits maintenance of other aliases.
   assertDoctorSqliteMaintenancePathsNotAliased(operation, protectedPaths, [stateDir]);
 }
 
-/** Reject file aliases on mutation paths and symbolic aliases on observed paths. */
 export function assertDoctorSqliteMaintenancePathsNotAliased(
   operation: string,
   protectedPaths: readonly string[],
@@ -95,7 +91,6 @@ export function assertDoctorSqliteMaintenancePathsNotAliased(
   for (const observedPath of new Set(
     observations?.paths.map((candidate) => path.resolve(candidate)),
   )) {
-    // Observations must not replace the roots protecting selected mutation paths.
     if (!mutationPaths.has(observedPath)) {
       inspectMaintenancePath(operation, observedPath, observationRoots);
     }
@@ -154,7 +149,6 @@ export function isDestructiveDoctorSessionSqliteMode(mode: DoctorSessionSqliteMo
   return mode === "import" || mode === "compact" || mode === "restore" || mode === "recover";
 }
 
-/** Run one destructive doctor operation while excluding Gateway startup and peer maintenance. */
 export async function withDoctorSqliteMaintenanceLock<T>(params: {
   env?: NodeJS.ProcessEnv;
   operation: string;

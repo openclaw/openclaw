@@ -12,7 +12,6 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 
-/** Seed foreign provenance in fixtures that do not own a worker broker. */
 export function seedAgentProvenance(
   agentId: string,
   provenance: { createdVia: AgentCreatedVia; creatorAgentId?: string },
@@ -33,7 +32,6 @@ export function seedAgentProvenance(
   );
 }
 
-/** Inspect persisted fixture state without creating a missing database or provenance table. */
 export function readAgentProvenance(
   agentId: string,
   options: OpenClawStateDatabaseOptions = {},

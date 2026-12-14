@@ -80,7 +80,6 @@ export function buildOpenAIRealtimeTranscriptionProvider(
     defaultModel: OPENAI_REALTIME_TRANSCRIPTION_DEFAULT_MODEL,
     autoSelectOrder: 10,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ cfg, providerConfig }) =>
       Boolean(
         normalizeProviderConfig(providerConfig).apiKey ||
@@ -161,7 +160,6 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       };
 
       const closeIfDrained = (transport: RealtimeTranscriptionWebSocketTransport) => {
-        // All committed items are tracked until settlement, as are partial-only items.
         if (closing && !finalCommit && !lastVadBoundary && trackedItemIds.size === 0) {
           transport.closeNow();
         }
@@ -172,8 +170,6 @@ export function buildOpenAIRealtimeTranscriptionProvider(
         try {
           config.onError?.(error);
         } catch {
-          // The provider terminal owns this outcome; observer failures must not
-          // re-enter shared error dispatch or duplicate the terminal callback.
         } finally {
           transport.closeNow();
         }
@@ -220,15 +216,11 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           return false;
         }
         trackedItemIds.delete(itemId);
-        // Predecessor satisfaction belongs to each active item. Recording it here
-        // prevents terminal-history saturation from invalidating admitted state.
         for (const [candidateId, previousItemId] of committedItems) {
           if (previousItemId === itemId) {
             committedItems.set(candidateId, null);
           }
         }
-        // Never evict terminal identities within a connection generation. Closing
-        // at the bound preserves first-terminal precedence without unbounded state.
         settledItemIds.add(itemId);
         settledItemIdBytes += itemIdBytes;
         return true;
@@ -337,7 +329,6 @@ export function buildOpenAIRealtimeTranscriptionProvider(
             if (!settleItem(itemId, transport)) {
               return false;
             }
-            // Deliver the transcript now, but accept its first commit acknowledgment on stop.
             if (finalCommit && itemId !== lastVadBoundary?.itemId) {
               finalCommit.earlyTranscriptItemId = itemId;
             }
@@ -410,7 +401,6 @@ export function buildOpenAIRealtimeTranscriptionProvider(
         },
         onClose: (transport) => {
           closing = true;
-          // Server VAD owns stopped audio before its ack; shorter manual commits are rejected.
           const ownedAudioBytes = Math.max(
             committedAudioBytes,
             lastVadBoundary?.audioEndBytes ?? 0,
@@ -435,8 +425,6 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           closeIfDrained(transport);
         },
         onOpen: (transport: RealtimeTranscriptionWebSocketTransport) => {
-          // A reconnect starts a new provider session. Retaining outstanding item
-          // state would splice pre-disconnect deltas into the first new turn.
           resetTranscriptionState();
           transport.sendJson({
             type: "session.update",

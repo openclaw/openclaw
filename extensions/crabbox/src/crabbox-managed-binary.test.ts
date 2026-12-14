@@ -393,8 +393,6 @@ describe("managed Crabbox", () => {
     );
     const cancelled = test.ensure({ signal: controller.signal });
     const cancelledResult = expect(cancelled).rejects.toThrow("caller stopped");
-    // Candidate probes happen before acquisition admission. Cancel only after
-    // this caller joins the held download and subscribes to abandonment.
     await cancellationReady.promise;
     controller.abort(new Error("caller stopped"));
     try {
@@ -519,7 +517,6 @@ describe("managed Crabbox", () => {
         if (url.endsWith("/checksums.txt")) {
           return download(test.checksums);
         }
-        // Retain the SDK's real deadline behavior while replacing only the HTTP transport.
         const deadline = buildTimeoutAbortSignal({ signal, timeoutMs });
         let timer: ReturnType<typeof setTimeout> | undefined;
         let offset = 0;

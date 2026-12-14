@@ -160,7 +160,6 @@ it.each(["idle target", "missing", "different", "different account", "attach ses
           timeoutSeconds: 0,
         }),
     );
-    // Mail carries no requester authority: another requester's steer joins the running turn.
     const joins = identity !== "idle target" && identity !== "missing";
     expect(result.details).toMatchObject({
       status: "accepted",
@@ -182,9 +181,7 @@ it.each([
   ["steer", true, false, true, false, false],
   ["steer", false, true, false, false, false],
   [undefined, false, false, false, true, false],
-  // A parent's default send must still reach its busy child's current run.
   [undefined, false, false, false, true, true],
-  // A peer's default send (no timeoutSeconds) does not wait, so it joins the busy run too.
   [undefined, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s",
@@ -227,7 +224,6 @@ it.each([
     const prompt = session.prompt("wait for another session");
     const pending: Promise<unknown>[] = [prompt];
     try {
-      // Dispatch can await transport initialization; synchronize on provider entry.
       await Promise.race([initialResponseStarted.promise, prompt]);
       expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
       const queueMessage = vi.fn(
@@ -287,8 +283,6 @@ it.each([
         }),
       );
       pending.push(send);
-      // The receipt returns at acceptance, with no time passing, while the
-      // receiver still holds the input for its next model boundary.
       const result = await send;
       expect(session.pendingMessageCount).toBe(1);
       expect(userEntries(scope, dir)).toHaveLength(1);
@@ -337,7 +331,6 @@ it.each([
       }
     } finally {
       vi.useRealTimers();
-      // Release even a late provider callback, then join work before fixture teardown.
       closing = true;
       held.release();
       await session.abort();

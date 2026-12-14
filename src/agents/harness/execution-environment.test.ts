@@ -36,6 +36,23 @@ const account: PolicyParams = {
   },
 };
 
+it("requires remote execution support even when tool calls are mediated", () => {
+  const restriction = resolveAgentHarnessSessionExecutionRestriction({
+    harness: {
+      id: "fixture-cli",
+      label: "Fixture CLI",
+      executionEnvironment: "host-only",
+      conversationToolPolicySupport: "exact",
+      toolExecutionMediated: true,
+    },
+    cfg: { tools: { profile: "full" } },
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    entry: { execHost: "node" },
+  });
+  expect(restriction).toMatchObject({ reason: "remote-execution" });
+});
+
 it.each([
   ["conversation deny", { config: denyExec }, "conversation", true, []],
   ["narrow allowlist", { config: { tools: { allow: ["message"] } } }, "conversation", true, []],
@@ -129,7 +146,6 @@ it.each([true, false])(
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
-  // A stored spawn receipt is not current owner authority.
   ["a subagent with only an owner spawn receipt", { spawnedBySenderIsOwner: true }, false, false],
   ["an explicit Full Access chat", { permissionMode: "full", sandboxMode: "off" }, false, true],
   ["an owner chat with explicit workspace mode", { permissionMode: "workspace" }, true, "refused"],
@@ -166,8 +182,7 @@ it.each([
       await expect(preflight).rejects.toThrow("requires Full access");
       return;
     }
-    await expect(preflight).resolves.toBe(expected);
-    // Admission (chat.send) classifies the stored chat with the same owner rule.
+    await expect(preflight).resolves.toMatchObject({ consented: expected });
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness,
       cfg: config,

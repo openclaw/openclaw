@@ -19,7 +19,6 @@ import { bindPluginCacheRoot, getPluginCacheRoot } from "./plugin-cache.js";
 
 const DEFAULT_PLUGIN_METADATA_MAX_BYTES = 16 * 1024 * 1024;
 
-// Metadata generations need type/identity facts, not Node's full filesystem objects.
 class CachedFileType {
   readonly mode: number;
 
@@ -149,7 +148,6 @@ function resolveRealpath(targetPath: string): string {
       const parent = path.dirname(targetPath);
       const stat = pluginCacheLstatSync(targetPath);
       if (parent !== targetPath && stat && !stat.isSymbolicLink()) {
-        // Metadata shares ancestor facts until invalidation; actual opens validate independently.
         const realParent = pluginCacheRealpathSync(parent);
         if (realParent) {
           return path.join(realParent, path.basename(targetPath));
@@ -159,7 +157,6 @@ function resolveRealpath(targetPath: string): string {
       return targetPath;
     }
   }
-  // The JavaScript resolver supports paths that the native resolver may reject.
   return fs.realpathSync(targetPath);
 }
 
@@ -177,7 +174,6 @@ export function pluginCacheRealpathSync(targetPath: string, native = false): str
   return facts[key];
 }
 
-/** A trusted owner that changes permissions replaces its own observed stat. */
 export function refreshPluginCacheStat(targetPath: string): PluginStatFacts | null {
   pathFacts(targetPath).stat = undefined;
   return pluginCacheStatSync(targetPath);
@@ -205,7 +201,6 @@ export function pluginCacheStatSync(
   return facts.stat;
 }
 
-/** Final symlink checks must retain lstat facts separately from followed target stats. */
 export function pluginCacheLstatSync(targetPath: string): PluginStatFacts | null {
   const facts = pathFacts(targetPath);
   if (facts.lstat === undefined) {
@@ -239,7 +234,6 @@ export function readPluginCacheDirectory(targetPath: string): PluginDirectoryEnt
   return root.directory.entries;
 }
 
-/** Discovery validation is immutable metadata; actual imports validate their own file identity. */
 export function checkPluginCacheEntry(params: {
   rootDir: string;
   relativePath: string;
@@ -273,8 +267,6 @@ export function checkPluginCacheEntry(params: {
       checked = { ok: false, reason: "validation", error };
     }
   } else {
-    // A junction at the admitted root is trusted. Only replace the root spelling
-    // when Windows supplied a child through a different (for example 8.3) alias.
     const opened = openPluginRootFileSync({
       filePath: absolutePath,
       rootPath: params.rootDir,
@@ -288,7 +280,6 @@ export function checkPluginCacheEntry(params: {
       fs.closeSync(opened.fd);
       root = bindPluginCacheRoot(params.rootDir, opened.rootRealPath);
       Object.assign(pathFacts(opened.path), { exists: true, stat: new CachedStat(opened.stat) });
-      // Safe-open already resolved this path natively. Windows admission can rebase root aliases.
       if (process.platform !== "win32") {
         pathFacts(opened.path).nativeRealpath = opened.path;
       }
@@ -302,13 +293,11 @@ export function checkPluginCacheEntry(params: {
   return checked;
 }
 
-/** Reads metadata once under its original boundary policy, including absence and invalid files. */
 export function readPluginCacheFile(params: {
   rootDir: string;
   relativePath: string;
   rejectHardlinks: boolean;
   rootRealPath?: string;
-  /** null preserves the uncapped bundle JSON contract; ordinary metadata stays bounded. */
   maxBytes?: number | null;
 }): PluginFileCacheEntry {
   let root = getPluginCacheRoot(params.rootDir);
@@ -316,8 +305,6 @@ export function readPluginCacheFile(params: {
     params.maxBytes === null ? undefined : (params.maxBytes ?? DEFAULT_PLUGIN_METADATA_MAX_BYTES);
   const key = entryKey(params.relativePath, params.rejectHardlinks);
   let cached = root.files.get(key) ?? root.files.get(JSON.stringify([key, maxBytes]));
-  // A successful strict check also satisfies the bundled/raw-reader policy;
-  // its failures never stand in for a more permissive read.
   if (!cached && !params.rejectHardlinks) {
     const strict = root.files.get(entryKey(params.relativePath, true));
     cached = strict?.ok ? strict : undefined;
@@ -389,8 +376,6 @@ export function readPluginCacheFile(params: {
       fs.closeSync(opened.fd);
     }
   }
-  // fs-safe can report size rejection as a generic validation failure. Only successful
-  // bytes satisfy other limits; failures retain the policy under which they were checked.
   if (!entry.ok) {
     materializeErrorStack(entry.failure.error);
   }
@@ -398,7 +383,6 @@ export function readPluginCacheFile(params: {
   return entry;
 }
 
-/** Catalog files retain the regular-file policy, which rejects final symlinks but allows hardlinks. */
 function readPluginCacheRegularFile(params: {
   filePath: string;
   maxBytes?: number;
@@ -411,7 +395,6 @@ function readPluginCacheRegularFile(params: {
   const key = JSON.stringify(["regular", filename]);
   const limitKey = JSON.stringify(["regular", filename, params.maxBytes]);
   let entry = root.files.get(key) ?? root.files.get(limitKey);
-  // Absence is shared across reader policies; successful reads still require each policy's checks.
   if (!entry && pathFacts(absolutePath).exists === false) {
     entry = { ok: false, failure: { ok: false, reason: "path" } };
     root.files.set(key, entry);
@@ -428,7 +411,6 @@ function readPluginCacheRegularFile(params: {
     } catch (error) {
       materializeErrorStack(error);
       entry = { ok: false, failure: { ok: false, reason: "io", error } };
-      // A size rejection cannot stand in for an uncapped reader's policy.
       root.files.set(
         error instanceof FsSafeError && error.code === "too-large" ? limitKey : key,
         entry,

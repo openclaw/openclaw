@@ -7,11 +7,6 @@ import {
   type SessionStopRequest,
 } from "../../sessions/session-controller.stop.js";
 
-/**
- * Stops a run that holds a session's execution through its session-controller attachment,
- * however it started (chat, restart resume, cron, goal continuation, HTTP). Exact `chat.abort`
- * and `sessions.abort` both select such a run by its own run id and stop it here.
- */
 export async function stopEmbeddedSessionRun(params: {
   embeddedRun: ActiveEmbeddedRunOwner;
   cfg: OpenClawConfig;
@@ -21,7 +16,6 @@ export async function stopEmbeddedSessionRun(params: {
   assertCurrent: () => void;
   hookContext: SessionStopRequest["hookContext"];
   afterParent?: () => void;
-  /** Records the cancellation before the caller responds (aborted runs only). */
   persist: (owner: ActiveEmbeddedRunOwner) => Promise<void>;
 }): Promise<{
   aborted: boolean;

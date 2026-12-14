@@ -5,7 +5,6 @@ import {
   type WorkerTurnExecutionIdentityCapability,
 } from "./placement-turn-claim-events.js";
 
-/** Credential delivery retains the exact request owner through renewal and response publication. */
 export async function refreshWorkerGitHubBinding(params: {
   identity: WorkerConnectionIdentity;
   generation?: number;
@@ -34,7 +33,6 @@ export async function refreshWorkerGitHubBinding(params: {
     assertCurrent();
     return {
       ok: true as const,
-      // A terminal ACK can land while renewal is in flight or before its response is consumed.
       get result() {
         return params.isTerminal() ? undefined : result;
       },

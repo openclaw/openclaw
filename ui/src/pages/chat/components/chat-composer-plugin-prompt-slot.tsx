@@ -6,7 +6,6 @@ const ComposerPluginPrompt = lazy(() => import("./chat-composer-plugin-prompt.ts
   export: "ComposerPluginPrompt",
 });
 
-/** Keep plugin metadata and branding off the composer boot path until an eligible @id exists. */
 export function ComposerPluginPromptSlot(props: {
   text: string;
   mentions?: readonly HumanMention[];

@@ -12,7 +12,6 @@ import {
   packFuturePluginFixture,
 } from "../update-first-hop-package-fixtures.mjs";
 
-// Preserve the selected source and schemas; only advance the synthetic build cohort.
 export function firstHopCandidateVersion(sourceVersion, baselineVersion) {
   const comparison = compareReleaseVersions(sourceVersion, baselineVersion);
   if (comparison === null) {
