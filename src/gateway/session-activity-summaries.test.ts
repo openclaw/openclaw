@@ -138,9 +138,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       entry: read(session),
       watermark: readSessionTranscriptWatermark(session),
     });
-  const createService = () =>
+  const createService = (scheduler = createTestGatewayScheduler()) =>
     createSessionActivitySummaries({
-      scheduler: createTestGatewayScheduler(),
+      scheduler,
       getConfig: () => cfg,
       resolveGatewayContext: () => ({
         ...sessionSharingTestContext(vi.fn(), cfg),
@@ -1152,6 +1152,55 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       notifyLlmRequestActivity(signal, false);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(signal.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("yields one busy slot only after another recap has waited for it", async () => {
+    await messages(1);
+    const second = makeConversation("agent:main:second", "second");
+    const third = makeConversation("agent:main:third", "third");
+    for (const other of [second, third]) {
+      await seedConversation(other.scope, "Summarize");
+    }
+    await service.dispose();
+    service = createService(createTestGatewayScheduler("fake-timers"));
+    const firstCall = holdCompletion();
+    const secondCall = holdCompletion();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
+    try {
+      await firstCall.start();
+      await secondCall.start(second.target);
+      const pair = complete.mock.calls.map(([call]) => call.abortSignal!);
+      const advance = async (minutes: number) => {
+        for (let tick = 0; tick < minutes * 4; tick++) {
+          await vi.advanceTimersByTimeAsync(15_000);
+          if (pair.some((signal) => signal.aborted)) {
+            break;
+          }
+          for (const signal of pair) {
+            notifyLlmRequestActivity(signal, true);
+          }
+        }
+      };
+      await advance(60);
+      expect(pair.every((signal) => !signal.aborted)).toBe(true);
+      const queuedAt = performance.now();
+      await ensureRecap(third.target);
+      await advance(14);
+      await ensureRecap(third.target);
+      await advance(46);
+      expect(performance.now() - queuedAt).toBe(15 * 60_000);
+      expect(pair.map((signal) => signal.aborted)).toEqual([true, false]);
+      expect(complete).toHaveBeenCalledTimes(2);
+      await awaitPublication(
+        () => firstCall.completion.resolve(result("Late")),
+        () => view(third.scope)?.state === "current",
+      );
+      expect(complete).toHaveBeenCalledTimes(3);
+      expect(complete.mock.calls[2]![0].sessionKey).toBe(third.target.key);
+      expect(read()?.activitySummary).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

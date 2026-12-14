@@ -81,6 +81,8 @@ const MAX_RETRIES = 3;
 const RETRY_BACKOFF = { initialMs: 30_000, maxMs: RETRY_MS, factor: 2, jitter: 0.2 };
 const MAX_CALLS_PER_HOUR = 40;
 const HOUR_MS = 3_600_000;
+const MAX_RUNNING = 2;
+const MAX_QUEUE_WAIT_MS = 15 * 60_000;
 const MODEL_IDLE_TIMEOUT_MS = 20_000;
 const MAX_MODEL_IDLE_TIMEOUT_MS = 120_000;
 const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
@@ -140,6 +142,8 @@ export function createSessionActivitySummaries(deps: {
   const states = new Map<string, Tracked>();
   const queue: Tracked[] = [];
   const running = new Set<Promise<void>>();
+  const modelCalls = new Set<AbortController>();
+  let blocked: { waiter: Tracked; until: number } | undefined;
   const admissions = new Set<Promise<unknown>>();
   const modelBackoffs = new Map<string, { until: number; failures: number }>();
   let pumpJob: GatewayScheduledJob | undefined;
@@ -453,6 +457,10 @@ export function createSessionActivitySummaries(deps: {
               return undefined;
             }
             state.calls += 1;
+            modelCalls.add(controller);
+            if (modelCalls.size === MAX_RUNNING && queue.length) {
+              pump();
+            }
             const result = await defaultCompleteModel({
               ...prepared,
               operatorAuthority: admission.operatorAuthority,
@@ -488,6 +496,8 @@ export function createSessionActivitySummaries(deps: {
             throw new Error("Activity recap returned no visible text");
           }
         } finally {
+          modelCalls.delete(controller);
+          blocked = undefined;
           unsubscribe();
           clearTimeout(timer);
         }
@@ -599,7 +609,11 @@ export function createSessionActivitySummaries(deps: {
     if (disposed || deps.scheduler.signal.aborted) {
       return;
     }
-    while (running.size < 2 && queue.length) {
+    while (queue.length) {
+      const full = running.size >= MAX_RUNNING;
+      if (full && modelCalls.size < MAX_RUNNING) {
+        return;
+      }
       let earliest = Infinity;
       let route: ReturnType<typeof prepareRoute> | undefined;
       const index = queue.findIndex((candidate) => {
@@ -612,7 +626,23 @@ export function createSessionActivitySummaries(deps: {
         earliest = Math.min(earliest, readyAt);
         return readyAt <= now();
       });
-      if (index < 0) {
+      const next = queue[index];
+      if (next && (!route?.ref || !current(next))) {
+        queue.splice(index, 1);
+        publish(next, "unavailable");
+        continue;
+      }
+      const waiter = full ? next : undefined;
+      if (blocked?.waiter !== waiter) {
+        blocked = waiter ? { waiter, until: now() + MAX_QUEUE_WAIT_MS } : undefined;
+      }
+      if (blocked && blocked.until <= now()) {
+        const oldest = modelCalls.values().next().value;
+        oldest?.abort(new ActivitySummaryCancelledError("unavailable"));
+        return;
+      }
+      if (!next || !route || blocked) {
+        earliest = blocked?.until ?? earliest;
         if (Number.isFinite(earliest)) {
           pumpJob = runInDetachedAsyncContext(() =>
             deps.scheduler.schedule({
@@ -620,6 +650,9 @@ export function createSessionActivitySummaries(deps: {
               atMs: earliest,
               run: async () => {
                 pump();
+                if (full) {
+                  return;
+                }
                 while (running.size > 0) {
                   await Promise.all(running);
                 }
@@ -630,9 +663,6 @@ export function createSessionActivitySummaries(deps: {
         return;
       }
       const state = queue.splice(index, 1)[0]!;
-      if (!route || !current(state)) {
-        continue;
-      }
       const selected = route;
       const work = trackAsyncWork(() => inPublishedSessionUtilityScope(() => run(state, selected)))
         .catch((error: unknown) => {
