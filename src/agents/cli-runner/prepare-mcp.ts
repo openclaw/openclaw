@@ -227,12 +227,13 @@ export function prepareCliMcpGrant(
   const mediatedReadAllowed = options.tools.some((tool) => toolPolicyNames(tool).includes("read"));
   const nativeReadAllowed =
     nativeAuthorityAllowed &&
-    (run.cliToolAvailability === undefined ||
-      (projectNativeToolAuthority?.(run.cliToolAvailability.native).includes("read") ?? false));
+    (run.cliToolAvailability === undefined || run.cliToolAvailability.native.length > 0);
   const admittedReadAllowed =
     run.disableTools !== true && (nativeReadAllowed || mediatedReadAllowed);
   const grantContext =
-    options.context === undefined ? undefined : { ...options.context, admittedReadAllowed };
+    options.context === undefined || admittedReadAllowed
+      ? options.context
+      : { ...options.context, admittedReadAllowed: false };
   return {
     exclusiveTools,
     projectNativeToolAuthority,

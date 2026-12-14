@@ -33,7 +33,10 @@ import {
   resolveSessionToolListingClientCaps,
 } from "./openclaw-tools.client-caps.js";
 import { finalizeOpenClawTools } from "./openclaw-tools.finalize.js";
-import { resolveCapturedOpenClawToolsFsPolicy } from "./openclaw-tools.fs-policy.js";
+import {
+  resolveCapturedOpenClawMediaToolsFsPolicy,
+  resolveCapturedOpenClawToolsFsPolicy,
+} from "./openclaw-tools.fs-policy.js";
 import { createHostedGatewayTools } from "./openclaw-tools.gateway.js";
 import {
   resolveImageToolFactoryAvailable,
@@ -288,6 +291,11 @@ function* createOpenClawToolsSteps(
       toolDenylist: options?.pluginToolDenylist,
       preparedModelRuntime: options?.preparedModelRuntime,
     });
+  const mediaFsPolicy =
+    options.fsPolicy ??
+    (options.mediaHostReadAllowed === true
+      ? resolveCapturedOpenClawMediaToolsFsPolicy(options, sessionAgentId)
+      : resolveCapturedOpenClawToolsFsPolicy(options, sessionAgentId));
   const trimmedRunSessionKey = options?.runSessionKey?.trim();
   const requesterSessionKey = trimmedRunSessionKey || options?.agentSessionKey;
   const scheduledTargets = options?.scheduledToolTargets;
@@ -309,6 +317,7 @@ function* createOpenClawToolsSteps(
           agentId: sessionAgentId,
           workspaceDir,
           sandbox,
+          fsPolicy: mediaFsPolicy,
         })
       : null;
   options?.recordToolPrepStage?.("openclaw-tools:image-tool");
@@ -321,6 +330,7 @@ function* createOpenClawToolsSteps(
     requesterOrigin: widgetDeliveryContext,
     workspaceDir,
     sandbox,
+    fsPolicy: mediaFsPolicy,
   };
   const imageGenerateTool = optionalMediaTools.imageGenerate
     ? createImageGenerateTool(mediaGenerationToolOptions, prepared.mediaTools ? true : undefined)
@@ -341,6 +351,7 @@ function* createOpenClawToolsSteps(
           agentId: sessionAgentId,
           workspaceDir,
           sandbox,
+          fsPolicy: mediaFsPolicy,
           activeModel:
             options?.modelProvider && options.modelId
               ? {

@@ -224,21 +224,21 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
   );
 });
 
-it.each<[string, Tools | undefined, { name: string }[], boolean]>([
+it.each<[string, Tools | undefined, { name: string }[], boolean | undefined]>([
   [
     "an explicit run without read",
     { native: [], openClaw: ["view_image"] },
     [{ name: "view_image" }],
     false,
   ],
-  ["an ordinary catalog", undefined, [{ name: "view_image" }], true],
+  ["an ordinary catalog", undefined, [{ name: "view_image" }], undefined],
   [
     "a mediated read tool",
     { native: [], openClaw: ["view_image", "read"] },
     [{ name: "view_image" }, { name: "read" }],
-    true,
+    undefined,
   ],
-  ["a native read tool", { native: ["Read"], openClaw: [] }, [], true],
+  ["a native read tool", { native: ["Read"], openClaw: [] }, [], undefined],
 ])("derives the admitted read decision for %s", (_label, cliToolAvailability, tools, expected) => {
   const { mcpGrant } = prepareCliMcpGrant(
     { ...ordinary.params, cliToolAvailability },
@@ -289,7 +289,7 @@ it("keeps an ordinary catalog readable without native tool projection", () => {
       projectNativeToolAuthority: undefined,
     },
   );
-  expect(mcpGrant?.context.admittedReadAllowed).toBe(true);
+  expect(mcpGrant?.context.admittedReadAllowed).toBeUndefined();
 });
 
 it("withholds admitted read when native authority is not allowed", () => {

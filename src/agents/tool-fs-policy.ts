@@ -42,12 +42,14 @@ export function resolveToolFsConfig(params: { cfg?: OpenClawConfig; agentId?: st
   };
 }
 
-export function resolveOpenClawToolsFsPolicy(params: {
+type OpenClawToolsFsPolicyParams = {
   cfg?: OpenClawConfig;
   agentId?: string;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   attachmentReadRoot?: string;
-}): ToolFsPolicy {
+};
+
+function resolveOpenClawToolsFsPolicyValues(params: OpenClawToolsFsPolicyParams): ToolFsPolicy {
   const workspaceOnly = params.sessionPermissionPolicy
     ? resolveSessionPermissionCoreToolPolicy(params.sessionPermissionPolicy).workspaceOnly
     : resolveEffectiveToolFsWorkspaceOnly(params);
@@ -56,6 +58,19 @@ export function resolveOpenClawToolsFsPolicy(params: {
     ...(params.sessionPermissionPolicy ? { root: params.sessionPermissionPolicy.root } : {}),
     ...(params.attachmentReadRoot ? { readOnlyRoots: [params.attachmentReadRoot] } : {}),
   };
+}
+
+export function resolveOpenClawToolsFsPolicy(
+  params: OpenClawToolsFsPolicyParams,
+): ToolFsPolicy | undefined {
+  const policy = resolveOpenClawToolsFsPolicyValues(params);
+  return policy.workspaceOnly ? policy : undefined;
+}
+
+export function resolveOpenClawMediaToolsFsPolicy(
+  params: OpenClawToolsFsPolicyParams,
+): ToolFsPolicy {
+  return resolveOpenClawToolsFsPolicyValues(params);
 }
 
 export function resolveEffectiveToolFsWorkspaceOnly(params: {
