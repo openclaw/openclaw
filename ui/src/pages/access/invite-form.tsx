@@ -1,5 +1,6 @@
 import { createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { roleText } from "./access-text.ts";
 import { createInviteLinkState } from "./invite-link.ts";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
@@ -270,7 +271,7 @@ export function InviteForm(props: {
                   when={made.publication === "ready" && props.isCurrent(made)}
                   fallback={
                     <div class="ocid-access__link">
-                      <div class="ocid-access__actions">
+                      <div class="ocid-access__actions" ref={elementRef(link.restoreOnRemoval)}>
                         <button
                           ref={(element) => (inviteAction = element)}
                           type="button"
@@ -287,7 +288,7 @@ export function InviteForm(props: {
                   }
                 >
                   <div class="ocid-access__link">
-                    <div class="ocid-access__link-copy">
+                    <div class="ocid-access__link-copy" ref={elementRef(link.restoreOnRemoval)}>
                       <code class="ocid-access__url" title={made.url}>
                         {made.url}
                       </code>

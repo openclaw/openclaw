@@ -1,7 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { InvitePublication } from "./types.ts";
 
-export type PeopleErrorAction = "load" | "update" | "approve" | { retryInvite: InvitePublication };
+export type PeopleErrorAction =
+  | "load"
+  | "loadAfterInvite"
+  | "update"
+  | "approve"
+  | { retryInvite: InvitePublication };
 
 export type PeopleError = {
   message: string;
@@ -139,11 +144,13 @@ export function peopleError(
     };
   }
   const fallback =
-    action === "load"
-      ? "Could not load people. Refresh this page to try again."
-      : action === "approve"
-        ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
-        : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
+    action === "loadAfterInvite"
+      ? "Could not update the list of people."
+      : action === "load"
+        ? "Could not load people. Refresh this page to try again."
+        : action === "approve"
+          ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
+          : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
   const message =
     code && Object.hasOwn(MESSAGES, code)
       ? MESSAGES[code]!

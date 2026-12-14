@@ -126,7 +126,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       });
     } catch (failure) {
       if (isCurrent()) {
-        motion.update(() => setReadError(peopleError(failure, "load", host.redact)));
+        const action = latest(error)?.target === "invite" ? "loadAfterInvite" : "load";
+        motion.update(() => setReadError(peopleError(failure, action, host.redact)));
       }
     }
   };

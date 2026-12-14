@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import type { CreatedInvite } from "./invites.ts";
 import { INVITE_EXPIRED, INVITE_USED, type PeopleError } from "./people-error.ts";
@@ -38,11 +38,11 @@ export function createInviteLinkState(
     const made = invite();
     return made && !ended() ? Math.max(0, remaining(made)) : undefined;
   });
-  createEffect(ended, (reason) => {
-    if (reason && document.activeElement === document.body) {
+  const restoreOnRemoval = (element: HTMLElement) => () => {
+    if (element.contains(document.activeElement) && ended()) {
       fallbackFocus()?.focus();
     }
-  });
+  };
   const canUse = () => {
     const made = invite();
     if (!made || ended()) {
@@ -54,5 +54,5 @@ export function createInviteLinkState(
     }
     return true;
   };
-  return { ended, canUse };
+  return { ended, canUse, restoreOnRemoval };
 }

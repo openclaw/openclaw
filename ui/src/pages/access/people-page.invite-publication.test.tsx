@@ -193,7 +193,12 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   const original = request.getMockImplementation()!;
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
+  let failRefresh = false;
   request.mockImplementation(async (method, params) => {
+    if (method === "openclawId.people" && failRefresh) {
+      failRefresh = false;
+      throw new Error("People unavailable");
+    }
     if (method !== "openclawId.authority") {
       return original(method, params);
     }
@@ -202,6 +207,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
       throw pending();
     }
     if (++retries === 1) {
+      failRefresh = true;
       throw Object.assign(new Error("Timed out"), { code: "CLIENT_TIMEOUT" });
     }
     return { status: retries === 2 ? "pending" : "ready" };
@@ -229,9 +235,14 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
   expect(message()).toMatch(/saved.*this page.*select Retry.*same link/i);
   expect(message()).not.toMatch(/refresh|reconnect/i);
+  const readAlert = () => container.querySelector(".ocid-access > [role=alert]");
+  expect(readAlert()?.querySelector("code")?.textContent).toBe("People unavailable");
+  expect(readAlert()?.querySelector("p")?.textContent).toMatch(/people/i);
+  expect(readAlert()?.querySelector("p")?.textContent).not.toMatch(/refresh|reload|reconnect/i);
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(3));
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  expect(readAlert()).toBeNull();
   expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   button(container, "Retry")!.click();

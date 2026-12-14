@@ -5,6 +5,7 @@ import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/i
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { createInviteLinkState } from "../../pages/access/invite-link.ts";
@@ -130,8 +131,8 @@ export function showMentionInviteDialog(params: {
         }
         setBusy(false);
         onSettled(() => {
-          if (retryButton && document.activeElement === document.body) {
-            (completionButton ?? (retryButton.isConnected ? retryButton : closeButton))?.focus();
+          if (document.activeElement === document.body && (retryButton || inviteLink.ended())) {
+            (completionButton ?? (retryButton?.isConnected ? retryButton : closeButton))?.focus();
           }
         });
       };
@@ -287,7 +288,10 @@ export function showMentionInviteDialog(params: {
                     {t("chat.mentions.inviteCreated", { email: made().invite.email })}
                   </p>
                   <Show when={made().invite.publication === "ready" && !inviteLink.ended()}>
-                    <div class="ocid-access__link-copy">
+                    <div
+                      class="ocid-access__link-copy"
+                      ref={elementRef(inviteLink.restoreOnRemoval)}
+                    >
                       <code class="ocid-access__url" title={made().invite.url}>
                         {made().invite.url}
                       </code>
@@ -328,7 +332,10 @@ export function showMentionInviteDialog(params: {
                       <button
                         type="button"
                         class="btn primary"
-                        ref={(element) => (retryButton = element)}
+                        ref={[
+                          (element) => (retryButton = element),
+                          elementRef(inviteLink.restoreOnRemoval),
+                        ]}
                         aria-label={t("chat.mentions.inviteRetry", { email: made().invite.email })}
                         disabled={busy()}
                         aria-busy={latest(busy) ? "true" : undefined}
