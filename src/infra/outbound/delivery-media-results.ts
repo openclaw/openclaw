@@ -55,8 +55,6 @@ export function resolveMediaReceipt(params: {
   ) {
     return undefined;
   }
-  const mixedTargets = placement.targets.length > 1;
-  const mixedThreads = placement.threads.length > 1;
   const reports = new Map<string, MessageReceiptSourceResult[]>();
   for (const result of [...progress, ...(receipt.raw ?? []), ...(receipt.sourceResults ?? [])]) {
     const id = result.messageId;
@@ -102,7 +100,10 @@ export function resolveMediaReceipt(params: {
       : local;
   };
   const captionPages = pages.length ? pages.map(observe) : undefined;
-  if ((!mixedTargets && !mixedThreads) || (accepted === 1 && !pages.length)) {
+  if (
+    (!placement.targets.length && !placement.threads.length) ||
+    (accepted === 1 && !pages.length)
+  ) {
     return { media: Array.from({ length: accepted }, () => placement), captionPages };
   }
   const files = receipt.parts.filter((part) => part.kind === "media");

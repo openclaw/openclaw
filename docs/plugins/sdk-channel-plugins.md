@@ -1101,8 +1101,10 @@ Record each accepted message in `receipt.parts`.
   Leave unknown fields unset. A missing destination doesn't establish where a
   part arrived.
 
-When a group spans rooms or threads, OpenClaw excludes an accepted file
-from selective retry if it can't identify the file or establish its destination.
+When a receipt reports rooms or threads, OpenClaw checks each accepted file
+separately. If the file's identity or destination is unknown, OpenClaw excludes
+it from automatic retry. A caption page or another file can't establish where
+the file arrived, even if the receipt names only one room.
 For example, if the receipt places the file here and its separate caption
 elsewhere, only the caption needs a retry. This also applies to a single
 `sendMedia` request that returns a compound receipt before a later file fails,
