@@ -87,6 +87,14 @@ setup/connect coverage, not MXC/AppContainer containment proof.
 
 ## Docker release-path chunks
 
+When Package Acceptance tests the same tarball in the same Release Checks run,
+it owns typed onboarding, Doctor install switching, skill installation, update
+channel switching, root-managed VPS upgrades, authenticated Gateway restart, and
+plugin-bound slash-command routing. The Docker release-path matrix runs only
+the remaining lanes. Focused `live-e2e` runs and separate Package Acceptance
+package overrides keep their full Docker selection. Published-upgrade survivor
+remains in both stages because their baseline and scenario selections can differ.
+
 The Docker release-path stage runs these chunks when `live_suite_filter` is
 empty:
 

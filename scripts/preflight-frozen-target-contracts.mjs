@@ -227,6 +227,7 @@ async function planWorkflowAdmission(input) {
       "liveModelProviders",
       "includeLiveSuites",
       "includeReleasePathSuites",
+      "sharedPackageAcceptance",
       "includeOpenWebUI",
       "includeRepoE2e",
       "prepareOnly",
@@ -380,6 +381,7 @@ async function planWorkflowAdmission(input) {
         add({
           includeLiveSuites: false,
           includeReleasePathSuites: true,
+          sharedPackageAcceptance: groups.shared_package_acceptance,
           includeOpenWebUI: options.releaseProfile !== "beta",
           dockerLanes: "",
         });

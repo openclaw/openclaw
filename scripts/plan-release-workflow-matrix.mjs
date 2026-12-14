@@ -1,12 +1,21 @@
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parseLaneSelection } from "./lib/docker-e2e-plan.mts";
-import { allReleasePathLanes } from "./lib/docker-e2e-scenarios.mts";
+import { allReleasePathLanes, releasePathChunkLanes } from "./lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "./lib/plugin-prerelease-test-plan.mts";
 import { parseUpgradeSurvivorBaselineSpecs } from "./lib/upgrade-survivor-policy.mjs";
 import { planTargetedDockerLaneGroups } from "./plan-targeted-docker-lane-groups.mjs";
 
 export const RELEASE_PACKAGE_ACCEPTANCE_LANES =
   "release-typed-onboarding doctor-switch update-channel-switch skill-install update-corrupt-plugin upgrade-survivor update-first-hop-compat published-upgrade-survivor root-managed-vps-upgrade update-restart-auth plugins-offline plugin-update plugin-binding-command-escape";
+const SHARED_PACKAGE_ACCEPTANCE_LANES = new Set([
+  "release-typed-onboarding",
+  "doctor-switch",
+  "update-channel-switch",
+  "skill-install",
+  "root-managed-vps-upgrade",
+  "update-restart-auth",
+  "plugin-binding-command-escape",
+]);
 const QUALIFIED_PACKAGE_SMOKE_LANES =
   "npm-onboard-channel-agent published-upgrade-survivor plugins-offline plugin-update";
 
@@ -335,6 +344,12 @@ export function createReleaseCheckSelection(options = {}) {
   };
   return {
     ...result,
+    shared_package_acceptance:
+      result.docker_required &&
+      result.package_acceptance_scheduled &&
+      selected("package") &&
+      !options.packageOverride &&
+      !options.acceptanceOverride,
     package_acceptance_lanes: selected("qualified-package")
       ? QUALIFIED_PACKAGE_SMOKE_LANES
       : RELEASE_PACKAGE_ACCEPTANCE_LANES,
@@ -431,7 +446,7 @@ export function createReleaseSourceSelection(options = {}) {
         profile: "release-path",
         releaseProfile,
         chunk: row.chunk_id,
-        ...(row.docker_lanes ? { lanes: parseLaneSelection(row.docker_lanes) } : {}),
+        ...(row.docker_lanes ? { lanes: parseLaneSelection(row.docker_lanes).toSorted() } : {}),
         includeOpenWebUI,
         baselines: row.published_upgrade_survivor_baselines ?? baselines,
         scenarios,
@@ -519,6 +534,7 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
         options.liveSuiteFilter === entry.suite_group),
   );
   const baselines = parseUpgradeSurvivorBaselineSpecs(options.upgradeSurvivorBaselines);
+  const acceptanceLanes = new Set(parseLaneSelection(RELEASE_PACKAGE_ACCEPTANCE_LANES));
   const dockerChunks = DOCKER_E2E_CHUNKS.flatMap((entry) => {
     if (entry.chunk_id !== "package-update-migrations" || baselines.length < 2) {
       return [entry];
@@ -542,6 +558,20 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
       );
     }
     return shards;
+  }).flatMap((entry) => {
+    if (!isEnabled(options.sharedPackageAcceptance) || !profileIncludes(entry, releaseProfile)) {
+      return [entry];
+    }
+    const lanes = entry.docker_lanes
+      ? parseLaneSelection(entry.docker_lanes)
+      : releasePathChunkLanes(entry.chunk_id, { releaseProfile }).map(({ name }) => name);
+    const remaining = lanes.filter(
+      (lane) => !SHARED_PACKAGE_ACCEPTANCE_LANES.has(lane) || !acceptanceLanes.has(lane),
+    );
+    if (remaining.length === lanes.length) {
+      return [entry];
+    }
+    return remaining.length > 0 ? [{ ...entry, docker_lanes: remaining.join(" ") }] : [];
   });
 
   return {
@@ -612,6 +642,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     dockerLanes: process.env.DOCKER_LANES,
     includeLiveSuites: process.env.INCLUDE_LIVE_SUITES,
     includeReleasePathSuites: process.env.INCLUDE_RELEASE_PATH_SUITES,
+    sharedPackageAcceptance: process.env.SHARED_PACKAGE_ACCEPTANCE,
     liveModelProviders: process.env.LIVE_MODEL_PROVIDERS,
     liveSuiteFilter: process.env.LIVE_SUITE_FILTER,
     liveModelsOnly: process.env.LIVE_MODELS_ONLY,

@@ -12370,6 +12370,36 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     },
   );
 
+  it.each([
+    { group: "all", options: {}, shared: true },
+    { group: "live-e2e", options: {}, shared: false },
+    { group: "package", options: {}, shared: false },
+    { group: "all", options: { releasePackageSpec: "openclaw@2026.12.1" }, shared: false },
+    {
+      group: "all",
+      options: { packageAcceptancePackageSpec: "openclaw@2026.12.1" },
+      shared: false,
+    },
+  ])(
+    "writes shared Package Acceptance routing for $group (shared=$shared)",
+    ({ group, options, shared }) => {
+      const { result, outputPath } = runReleaseChecksInputValidation(
+        "stable",
+        "false",
+        group,
+        "false",
+        "",
+        options,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(outputPath, "utf8")).toContain(`shared_package_acceptance=${shared}\n`);
+      expect(workflowJob(RELEASE_CHECKS_WORKFLOW, "docker_e2e_release_checks").with).toMatchObject({
+        shared_package_acceptance:
+          "${{ needs.resolve_target.outputs.shared_package_acceptance == 'true' }}",
+      });
+    },
+  );
+
   it("schedules only the selected QA-live lane for a QA-group filter", () => {
     const { outputPath, result } = runReleaseChecksInputValidation(
       "beta",
