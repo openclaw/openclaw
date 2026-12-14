@@ -284,10 +284,11 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       );
     }
   }
-  await spawnCommand(
-    [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
-    { env: scope, stdin: "ignore", stdout: "inherit", stderr: "inherit" },
-  );
+  const runDoctor = () =>
+    spawnCommand(
+      [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
+      { env: scope, stdin: "ignore", stdout: "inherit", stderr: "inherit" },
+    );
   const startup = command?.startupEntryPaths;
   const noOtherBindings = async () => {
     if (!(await hasOtherWindowsServiceBindings(invokingEnv, taskName, startup))) {
@@ -297,6 +298,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     return false;
   };
   if (!command) {
+    await runDoctor();
     return (
       (await isScheduledTaskDefinitionAbsent({
         taskName,
@@ -365,6 +367,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       return false;
     }
   }
+  await runDoctor();
   const reportCheckout = () => {
     if (disabled) {
       defaultRuntime.log(

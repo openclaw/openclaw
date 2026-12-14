@@ -679,11 +679,21 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       await writeLauncher(content.replace(logTarget, logPath));
       await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(/Gateway log path/iu);
     }
-    await writeLauncher(withState(state + path.sep));
+    await writeLauncher(content);
+    const log = vi.spyOn(defaultRuntime, "log");
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(path.dirname(runtimePath)));
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/disabled.*PATH.*retry/iu));
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await fs.unlink(runtimePath);
+    await fs.link(installerNode, runtimePath);
+    await fs.writeFile(doctorProof + ".fail", "");
+    await writeLauncher(withState(state + path.sep));
+    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
     expect(JSON.parse(await fs.readFile(doctorProof, "utf8"))).toMatchObject({ state, config });
     await writeLauncher(content);
-    await fs.writeFile(doctorProof + ".fail", "");
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
     expect
       .soft(JSON.parse(await fs.readFile(doctorProof, "utf8")))
@@ -691,14 +701,6 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(doctorProof + ".fail");
-    const log = vi.spyOn(defaultRuntime, "log");
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining(path.dirname(runtimePath)));
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/disabled.*PATH.*retry/iu));
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
-    await fs.unlink(runtimePath);
-    await fs.link(installerNode, runtimePath);
     candidate = path.join(root, "Claw!Lab");
     await writePackageRoot(candidate, "2.0.0");
     await fs.copyFile(path.join(checkout, "openclaw.mjs"), path.join(candidate, "openclaw.mjs"));
