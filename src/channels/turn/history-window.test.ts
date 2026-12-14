@@ -48,6 +48,11 @@ describe("createChannelHistoryWindow", () => {
         messageId: "m1b",
       },
     });
+    history.edit(edit);
+    history.edit({ ...edit, historyKey: "room-2", body: "another room" });
+    history.edit({ ...edit, scope: "other", body: "another scope" });
+    history.edit({ ...edit, senderId: "bob", body: "another sender" });
+    history.edit({ ...edit, messageId: "unknown", body: "not pending" });
     await history.recordWithMedia({
       historyKey: "room-1",
       limit: 3,
@@ -64,11 +69,6 @@ describe("createChannelHistoryWindow", () => {
       ],
     });
 
-    history.edit(edit);
-    history.edit({ ...edit, historyKey: "room-2", body: "another room" });
-    history.edit({ ...edit, scope: "other", body: "another scope" });
-    history.edit({ ...edit, senderId: "bob", body: "another sender" });
-    history.edit({ ...edit, messageId: "unknown", body: "not pending" });
     expect(
       history.buildPendingContext({
         historyKey: "room-1",
