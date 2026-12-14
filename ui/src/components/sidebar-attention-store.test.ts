@@ -294,11 +294,10 @@ describe("sidebar attention source publication", () => {
           profiles: broken.map((name) => ({
             profileId: `openai:${name}`,
             email: `${name}@example.test`,
-            type: "oauth",
-            status: name === "work" ? "expired" : "ok",
+            type: name === "work" ? "oauth" : "api_key",
+            status: name === "work" ? "expired" : "static",
             reasonCode: name === "work" ? "refresh_failed" : undefined,
-            cooldownReason: name === "studio" ? "auth_permanent" : undefined,
-            cooldownUntil: name === "studio" ? Date.now() + 60_000 : undefined,
+            reconnectRequired: name === "studio" ? true : undefined,
           })),
         },
       ],
@@ -322,7 +321,8 @@ describe("sidebar attention source publication", () => {
     await settleRefresh();
     expect(store.entries).toMatchObject([
       {
-        detail: expect.stringContaining("studio@example.test"),
+        meta: { status: "API key needs attention", context: "studio@example.test" },
+        inlineAction: { label: "Update API key" },
         action: {
           kind: "navigate",
           routeId: "model-providers",

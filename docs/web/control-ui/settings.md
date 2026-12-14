@@ -75,7 +75,7 @@ To set one agent's utility model, open **Settings → Agents → Overview → Mo
 
 **Models → More settings → Subagent model** sets `agents.defaults.subagents.model`, the model for subagents and for sessions that agents start. **Not set** clears it: a child of the same agent then keeps the model of the session that started it, and a child started under another agent uses that agent's own model. To set it for one agent, open **Settings → Agents → Overview → More settings → Subagent model**. That choice applies to children that run as that agent, and **Inherit default** removes it. A saved fallback chain is kept as written for every choice. A model named in the request still takes priority, and ACP runtime spawns follow their own rule; see [sub-agent defaults](/tools/subagents/tool-reference).
 
-When a model sign-in stops working, **Notifications** shows one alert per account. Select it to sign in again. Your personal default opens in **Profile**. Administrators can reconnect shared accounts in **Models**. Dismissing an alert hides it in this browser until the account works again. Automatic renewals stay quiet.
+When a model account stops working, **Notifications** shows one alert per account. Select it to sign in again or update an API key. Your personal default opens in **Profile**. Administrators can reconnect shared accounts in **Models**. Dismiss hides only that alert in this browser. A retry deadline does not bring it back. Automatic renewals stay quiet.
 
 Other account alerts offer **Sign in**, **Update API key**, or **Review account** in **Models**.
 

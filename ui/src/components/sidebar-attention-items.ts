@@ -1,5 +1,4 @@
-import { hasPermanentSignInFailure } from "../../../src/shared/failure-causes.js";
-import type { ModelAuthStatusResult } from "../api/types.ts";
+import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../api/types.ts";
 import { routeSearch } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
@@ -15,6 +14,17 @@ registerSidebarAttentionEnglish();
 
 const ALERT_QUESTION_MAX_LENGTH = 1_000;
 
+function accountRecovery(type?: ModelAuthStatusProfile["type"]) {
+  switch (type) {
+    case "oauth":
+      return { status: t("attention.signInRequired"), label: t("attention.signIn") };
+    case "api_key":
+      return { status: t("attention.apiKeyRequired"), label: t("attention.updateApiKey") };
+    default:
+      return { status: t("attention.authExpired"), label: t("attention.reconnect") };
+  }
+}
+
 export function buildSidebarAttentionEntries(params: {
   modelAuthStatus: ModelAuthStatusResult | null;
   modelAuthAgentId?: string | null;
@@ -27,9 +37,10 @@ export function buildSidebarAttentionEntries(params: {
     label: string,
     account: string | undefined,
     signature: string,
+    type: ModelAuthStatusProfile["type"],
     personal: boolean,
   ) => {
-    const status = t("attention.signInRequired");
+    const { status, label: actionLabel } = accountRecovery(type);
     entries.push({
       type: "attention",
       category: "system",
@@ -52,7 +63,7 @@ export function buildSidebarAttentionEntries(params: {
       },
       ...(!personal && {
         inlineAction: {
-          label: t("attention.signIn"),
+          label: actionLabel,
           routeId: "model-providers" as const,
           agentId: params.modelAuthAgentId ?? null,
         },
@@ -65,6 +76,7 @@ export function buildSidebarAttentionEntries(params: {
       personal.displayName,
       personal.account,
       JSON.stringify([personal.provider, personal.linkedAt]),
+      personal.type,
       true,
     );
   }
@@ -85,7 +97,7 @@ export function buildSidebarAttentionEntries(params: {
       if (
         !profile.externallyManaged &&
         profile.source !== "external" &&
-        (hasPermanentSignInFailure(profile) ||
+        (profile.reconnectRequired ||
           (profile.status === "expired" && !isOAuthRefreshPending(profile)))
       ) {
         reconnect(
@@ -93,6 +105,7 @@ export function buildSidebarAttentionEntries(params: {
           provider.displayName,
           profile.email || profile.displayName || profile.profileId,
           `${signature}\n${profile.profileId}`,
+          profile.type,
           false,
         );
         reconnectShown = true;
@@ -111,13 +124,7 @@ export function buildSidebarAttentionEntries(params: {
     const profile =
       failed && profiles.every((candidate) => candidate.type === failed.type) ? failed : undefined;
     const scope = profile?.profileId ?? params.modelAuthAgentId?.trim();
-    const status = t(
-      profile?.type === "oauth"
-        ? "attention.signInRequired"
-        : profile?.type === "api_key"
-          ? "attention.apiKeyRequired"
-          : "attention.authExpired",
-    );
+    const { status, label: actionLabel } = accountRecovery(profile?.type);
     const expiredAt = provider.expiry?.at;
     const arrivedAtMs =
       expiredAt !== undefined && expiredAt <= params.now
@@ -144,13 +151,7 @@ export function buildSidebarAttentionEntries(params: {
       },
       arrivedAtMs,
       inlineAction: {
-        label: t(
-          profile?.type === "oauth"
-            ? "attention.signIn"
-            : profile?.type === "api_key"
-              ? "attention.updateApiKey"
-              : "attention.reconnect",
-        ),
+        label: actionLabel,
         routeId: "model-providers",
         agentId: params.modelAuthAgentId ?? null,
       },

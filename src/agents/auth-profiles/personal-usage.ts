@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
-import { hasPermanentSignInFailure } from "../../shared/failure-causes.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { personalSignInChanges } from "./personal-store.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type { AuthProfileStore } from "./types.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
+import { hasPermanentSignInFailure } from "./usage-state.js";
 
 export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profileId: string) {
   assertPersonalAuthProfileRuntime();

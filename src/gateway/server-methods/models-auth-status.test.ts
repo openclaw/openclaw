@@ -442,7 +442,9 @@ describe("models.authStatus", () => {
           refreshExpiresAt: 1_800_000_000_000,
         }),
       },
-      usageStats: { "openai:default": { lastUsed: 42 } },
+      usageStats: {
+        "openai:default": { lastUsed: 42, disabledUntil: 43, disabledReason: "auth_permanent" },
+      },
     });
     mocks.buildAuthHealthSummary.mockReturnValue(createOpenAiCodexOauthHealthSummary());
 
@@ -454,11 +456,18 @@ describe("models.authStatus", () => {
       email: "owner@example.com",
       displayName: "Work account",
       lastUsedAt: 42,
+      reconnectRequired: true,
       refreshExpiresAt: 1_800_000_000_000,
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    for (const field of ["email", "displayName", "lastUsedAt", "refreshExpiresAt"]) {
+    for (const field of [
+      "email",
+      "displayName",
+      "lastUsedAt",
+      "refreshExpiresAt",
+      "reconnectRequired",
+    ]) {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);

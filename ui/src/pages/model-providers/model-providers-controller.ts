@@ -348,6 +348,12 @@ export function createModelProviders(
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
+        const { search, hash } = context.router.getState().location;
+        const query = new URLSearchParams(search);
+        if (query.get("connect") === "1" && query.has("provider")) {
+          query.delete("connect");
+          context.replace("model-providers", { search: `?${query}`, hash });
+        }
       }
       if (pendingCredentialInvalidation && !loginBusy) {
         void refresh("replacement");

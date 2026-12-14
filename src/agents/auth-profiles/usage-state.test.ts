@@ -7,6 +7,7 @@ import type { ProfileUsageStats as Stats } from "./types.js";
 import { computeNextProfileUsageStats } from "./usage-failure-state.js";
 import {
   clearExpiredCooldowns,
+  hasPermanentSignInFailure,
   resetAuthProfileFailureState,
   getSoonestCooldownExpiry,
   getStoredRateLimitReset,
@@ -330,6 +331,20 @@ it.each([
   const store = makeStore(structuredClone(usageStats));
   expect(clearExpiredCooldowns(store, now)).toBe(false);
   expect(store.usageStats).toEqual(usageStats);
+});
+
+it("allows retries without treating a permanent rejection as a successful sign-in", () => {
+  const store = makeStore({
+    "openai:api-key": { disabledUntil: now, disabledReason: "auth_permanent" },
+    "openai:default": { cooldownUntil: now, cooldownReason: "auth_permanent" },
+  });
+  clearExpiredCooldowns(store, now);
+  for (const profileId of ["openai:api-key", "openai:default"]) {
+    const stats = store.usageStats![profileId]!;
+    expect(isProfileInCooldown(store, profileId, now)).toBe(false);
+    expect(hasPermanentSignInFailure(stats)).toBe(true);
+    expect(hasPermanentSignInFailure(resetAuthProfileFailureState(stats))).toBe(false);
+  }
 });
 
 const clearedCooldown = {

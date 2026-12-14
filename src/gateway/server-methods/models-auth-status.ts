@@ -29,6 +29,7 @@ import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profile
 import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-read.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
+  hasPermanentSignInFailure,
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
@@ -650,6 +651,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ...(recoveryHint ? { recoveryHint } : {}),
             };
             if (includeProfileIdentity) {
+              if (hasPermanentSignInFailure(usageStats)) {
+                profile.reconnectRequired = true;
+              }
               const credential = store.profiles[prof.profileId];
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
@@ -785,6 +789,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               displayName: provider.label,
               account: credential.email || credential.displayName,
               linkedAt: link.updatedAt,
+              type: credential.type,
             });
           } else if (expiresAt !== undefined && expiresAt > now) {
             result.personalExpiryAt = Math.min(result.personalExpiryAt ?? Infinity, expiresAt);

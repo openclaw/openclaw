@@ -75,7 +75,7 @@ export function createModelProviderLogin(options: {
   const wizard = createWizardLogin({
     getClient: () => options.getScope().context.gateway.snapshot.client,
     getAgentId: () => options.getScope().agentId,
-    onClose: closeLogin,
+    onClose: () => reset(),
     onPresentationChange: () => presentationReady?.(),
     onAnswer: (value, includeValue) => void run(() => runner.answer(value, includeValue)),
     onBackgroundCompletion: (completion) => run(() => Promise.resolve(completion), true),
@@ -290,17 +290,6 @@ export function createModelProviderLogin(options: {
     inventoryRequest = undefined;
   }
 
-  function closeLogin(): void {
-    reset();
-    const { context } = options.getScope();
-    const { search, hash } = context.router.getState().location;
-    const params = new URLSearchParams(search);
-    if (params.get("connect") === "1" && params.has("provider")) {
-      params.delete("connect");
-      context.replace("model-providers", { search: `?${params}`, hash });
-    }
-  }
-
   function reset(): void {
     presentation.reset();
     generation += 1;
@@ -403,7 +392,7 @@ export function createModelProviderLogin(options: {
           : provider?.choices.some((choice) => choice.requiresSetup)
             ? t("modelProviders.login.nativeDescription")
             : t("modelProviders.login.description"),
-      onClose: closeLogin,
+      onClose: () => reset(),
       onQuery: (value: string) => {
         setQuery(value);
       },

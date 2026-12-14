@@ -23,6 +23,7 @@ export type ModelAuthStatusProfile = Pick<
   nameManagedByConfig?: true;
   email?: string;
   lastUsedAt?: number;
+  reconnectRequired?: true;
   cooldownUntil?: number;
   cooldownReason?: string;
   cooldownClassification?: string;
@@ -85,6 +86,7 @@ export type ModelAuthStatusResult = {
     displayName: string;
     account?: string;
     linkedAt: number;
+    type: ModelAuthStatusProfile["type"];
   }[];
   personalExpiryAt?: number;
   usageRefreshAt?: number;

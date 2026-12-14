@@ -7,7 +7,6 @@ import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-o
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { hasPermanentSignInFailure } from "../../shared/failure-causes.js";
 import { createChangeListeners } from "../../shared/listeners.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
@@ -32,6 +31,7 @@ import type {
   OAuthCredential,
   UserModelAuthProfile,
 } from "./types.js";
+import { hasPermanentSignInFailure } from "./usage-state.js";
 
 export const personalSignInChanges = createChangeListeners();
 
