@@ -6,7 +6,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import type { AgentHarness } from "./types.js";
 
-/** Prepare consent with setup; only the setup owner's successful commit persists it. */
+export function nativeRuntimeConsentTitle(label: string): string {
+  return `Use ${label}’s native permissions?`;
+}
+
+export function nativeRuntimeConsentDescription(label: string, agentName: string): string {
+  return `${label} will run on the Gateway host under its own permissions. OpenClaw’s optional native tool and sandbox restrictions, including workspace-only restrictions, will not be enforced for this harness. OpenClaw-hosted tools keep their own policy checks.\n\nRemember this choice for ${agentName}. New chats using ${label} will use Full access with sandbox off, and your scheduled automations on ${agentName} can use it unless they limit their tools.`;
+}
+
 export async function requestNativeRuntimeConsent(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -25,7 +32,7 @@ export async function requestNativeRuntimeConsent(params: {
   }
   const agentName = config.agents?.entries?.[agentId]?.name ?? agentId;
   await prompter.select({
-    message: `Use ${harness.label}’s native permissions?\n\n${harness.label} will run on the Gateway host under its own permissions. OpenClaw’s optional native tool and sandbox restrictions, including workspace-only restrictions, will not be enforced for this harness. OpenClaw-hosted tools keep their own policy checks.\n\nRemember this choice for ${agentName}. New chats using ${harness.label} will use Full access with sandbox off.`,
+    message: `${nativeRuntimeConsentTitle(harness.label)}\n\n${nativeRuntimeConsentDescription(harness.label, agentName)}`,
     options: [{ value: "continue", label: "Continue" }],
   });
   params.assertCurrent?.();

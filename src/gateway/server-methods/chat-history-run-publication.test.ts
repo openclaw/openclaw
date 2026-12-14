@@ -74,7 +74,6 @@ it.for(["chat.history", "artifacts.list"] as const)(
         getRuntimeConfig: () => cfg,
         readChatStartupProjection: async () => undefined,
       });
-      // Hold the page read: request-start access is prepared, presentation has not run yet.
       const pageRead = createDeferred();
       const releasePage = createDeferred();
       if (method === "chat.history") {
@@ -124,7 +123,6 @@ it.for(["chat.history", "artifacts.list"] as const)(
           awaitGateBeforeSettlement(pageRead.promise, history, "history did not read its page"),
           signal,
         );
-        // A finishing run rewrites lifecycle fields; who may read the session is unchanged.
         write = applySessionEntryExactReplacements({
           agentId: scope.agentId,
           storePath: openOpenClawAgentDatabase({ agentId: scope.agentId }).path,

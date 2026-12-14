@@ -24,12 +24,9 @@ export type TerminalPanelSessionTab = TerminalPanelTab &
     controller: GhosttyTerminalController;
     shell: string;
     host: HTMLDivElement;
-    /** Unsent presentation data follows this session through a native handoff. */
     stagedInput?: TerminalStagedInput;
     pendingOpen?: TerminalPanelOpenAction;
-    /** Retires only the queued intent that booted this placeholder. */
     cancelPendingIntent?: () => void;
-    /** Why an in-flight open/attach must not adopt this disposed terminal. */
     cancelled?: "close" | "lifecycle";
   };
 
@@ -37,7 +34,6 @@ export type TerminalRouteTarget = { sessionId: string } | { catalog: CatalogSess
 
 export type TerminalInputs = {
   gatewayConnected: boolean;
-  /** Native mobile presentation supplied by the chat host, never pane width. */
   mobile: boolean;
   client: TerminalGatewayClient | null;
   agentId: string | null;
@@ -77,7 +73,6 @@ export function resolveTerminalPanelOwnerSessionKey(
   return !catalog && key && !parseCatalogSessionKey(key) ? key : undefined;
 }
 
-/** Explicit terminal work retained until it either runs or reports a visible failure. */
 export type TerminalPanelAction =
   | { kind: "restore"; agentId: string | null }
   | { kind: "open"; agentId: string | null }
@@ -122,7 +117,6 @@ export function shellBasename(shell: string): string {
 export function forceTerminalRender(controller: GhosttyTerminalController): void {
   const term = controller.terminal;
   if (term.renderer && term.wasmTerm) {
-    // An omitted opacity defaults to 1; repaint without inventing a visible scrollbar.
     term.renderer.render(term.wasmTerm, true, term.viewportY, term, 0);
   }
 }

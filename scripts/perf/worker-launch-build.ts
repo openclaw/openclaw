@@ -1,6 +1,3 @@
-// Build only the portable worker and its owned subprocesses for worker-launch.perf.test.ts.
-// OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 \
-// node --import ./scripts/tsx.mjs scripts/perf/worker-launch-build.ts /absolute/bundle/root
 import assert from "node:assert/strict";
 import { cp, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";

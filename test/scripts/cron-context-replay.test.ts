@@ -10,7 +10,6 @@ import { decodeGatewayOperatorRecoverySource } from "../../src/gateway/operator-
 vi.mock("../../src/cron/isolated-agent/model-selection.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../src/cron/isolated-agent/model-selection.js")>();
-  // The published catalog owner needs a running Gateway; selection itself stays real.
   return {
     ...actual,
     resolveCronModelSelectionOwner: async (params: { cfg: OpenClawConfig; agentId: string }) => ({

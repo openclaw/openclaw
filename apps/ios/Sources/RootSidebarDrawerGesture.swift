@@ -2,8 +2,6 @@ import OpenClawChatUI
 import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 
-/// Root chat supports dragging from the conversation. Other root screens open
-/// from the leading edge only, and pushed screens keep their back gesture.
 struct SidebarDrawerGesturePolicy: Equatable {
     enum OpeningRegion: Equatable {
         case disabled
@@ -167,10 +165,9 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard self.intent == .open, self.policy.openingRegion == .content else { return true }
-            // Keep the composer and horizontally scrolling chat content in control of their own drags.
             var view = touch.view
             while let candidate = view, candidate !== gestureRecognizer.view {
-                if candidate is UITextView { return false }
+                if candidate is UITextView || candidate is UISegmentedControl { return false }
                 if let scrollView = candidate as? UIScrollView,
                    scrollView.isScrollEnabled,
                    scrollView.alwaysBounceHorizontal || scrollView.contentSize.width > scrollView.bounds.width + 1

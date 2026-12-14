@@ -38,7 +38,6 @@ export function resolveMcpEventsConfig(value: unknown): McpEventsConfig {
   return { callbackBaseUrl, maxPendingEvents };
 }
 
-/** DNS/public-address preflight is not a reachability claim or permission to expose the Gateway. */
 export async function preflightCallbackBaseUrl(
   baseUrl: string,
   signal: AbortSignal,

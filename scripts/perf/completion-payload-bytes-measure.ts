@@ -1,11 +1,3 @@
-/**
- * Prepared Anthropic simple completion with 40 messages and diagnostic byte capture.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/completion-payload-bytes-measure.ts
- *   --mode timing|allocation --iterations 2000 [--baseline-dir /absolute/source-overlay]
- * Run alternating base/candidate arms; compare untraced CPU separately from allocation.
- * Acceptance: identical wire bytes, one request serialization, lower B/request and CPU/request.
- * This isolates request construction/diagnostics; it does not measure Gateway latency.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session, type HeapProfiler } from "node:inspector/promises";

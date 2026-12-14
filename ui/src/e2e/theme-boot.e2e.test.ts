@@ -50,7 +50,6 @@ declare global {
   }
 }
 
-// Observe the real document and retain transient frames that a settled DOM assertion misses.
 const themeFrameObserver = `
 window.themeBootFrames = [];
 function sampleThemeFrame() {
@@ -76,7 +75,6 @@ async function assertThemeFrames(
   const { frames, stable, surfaces } = await page.evaluate(() => {
     const root = document.documentElement;
     const style = getComputedStyle(root);
-    // Serialize canvas tokens through the browser to compare computed colors.
     const sample = document.createElement("span");
     sample.style.display = "none";
     document.body.append(sample);
@@ -216,7 +214,6 @@ async function checkStartup({
         } else {
           await page.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
         }
-        // Observe pre-module paint before app boot can repair it.
         await page.waitForFunction(() => window.themeBootFrames.length >= 2);
         releaseAppScripts();
         if (saved) {
@@ -372,7 +369,6 @@ suite.define(() => {
             { width: 900, height: 450 },
           ]) {
             await page.setViewportSize(viewport);
-            // Discard frames from the intentional palette switch.
             await page.evaluate(() => {
               window.themeBootFrames = [];
             });
@@ -416,7 +412,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         await ready(page);
-        // With no seeded mirror, Rosé proves this tab has applied the resolved profile.
         await page.waitForFunction(
           () =>
             document.documentElement.dataset.theme === "rose" &&
@@ -451,11 +446,9 @@ suite.define(() => {
             "users.prefs.get": profileResponse,
           },
         });
-        // Keep the observed tab foreground so background rAF throttling cannot hide a flash.
         await page.bringToFront();
         await pendingPage.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
         await pendingGateway.waitForRequest("users.prefs.get");
-        // This native event must come from the sibling's nonappearance reconciliation.
         await page.waitForFunction(() => window.themeSiblingStorageObserved, undefined, {
           polling: 25,
         });

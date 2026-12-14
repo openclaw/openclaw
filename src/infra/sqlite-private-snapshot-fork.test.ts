@@ -87,7 +87,6 @@ it("preserves committed WAL rows in a separately writable image", async () => {
     seed.exec(
       "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE entries(value TEXT); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO entries VALUES('committed in WAL');",
     );
-    // No native connection owns the copied source; only its captured family is lent.
     for (const suffix of ["", "-wal"]) {
       fs.copyFileSync(seedPath + suffix, image.source + suffix);
     }
@@ -129,7 +128,6 @@ it.each([
 );
 
 it("forks after a root reader's native open bumps only the WAL's ctime", async () => {
-  // Same-mode chmod stands in for the fchown SQLite issues on every open as root.
   fs.chmodSync(`${image.source}-wal`, fs.statSync(`${image.source}-wal`).mode);
   expect(fs.existsSync(`${await image.fork()}-wal`)).toBe(true);
 });

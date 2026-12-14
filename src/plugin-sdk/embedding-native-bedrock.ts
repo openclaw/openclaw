@@ -49,7 +49,6 @@ export function stripInferenceProfilePrefix(modelId: string): string {
   return modelId.replace(/^(?:us|eu|ap|apac|au|jp|global)\./, "");
 }
 
-/** Resolve spec, stripping throughput suffixes like `:2:8k` or `:0:512`. */
 export function resolveBedrockEmbeddingSpec(modelId: string): BedrockEmbeddingSpec | undefined {
   const bare = stripInferenceProfilePrefix(modelId);
   if (Object.hasOwn(MODELS, bare)) {

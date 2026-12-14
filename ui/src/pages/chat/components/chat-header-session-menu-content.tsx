@@ -300,7 +300,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   });
   const separator = (id: string) =>
     content(id, <div class="session-menu__separator" role="separator" />);
-  // Replacing a divider can move adjacent branches and close their native popovers.
   const paletteDivider = separator("palette-divider");
   const boardDivider = separator("board-divider");
   const viewDivider = separator("view-divider");
@@ -623,7 +622,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         (candidate) => candidate.id === value.slice("layout:".length),
       );
       if (action && action.kind !== "status" && !action.disabled) {
-        // Restore the pane trigger before an action can remove its menu and pane.
         event.preventDefault();
         close();
         void action.onActivate();

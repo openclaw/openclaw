@@ -40,8 +40,6 @@ vi.mock("./verified-inference.js", async (importOriginal) => {
     resolveSystemAgentVerifiedInferenceRoute: (
       ...args: Parameters<typeof actual.resolveSystemAgentVerifiedInferenceRoute>
     ) => {
-      // Ordinary runner cases share one immutable verified fixture. Distinct
-      // bindings still use the real resolver for route and apply-boundary drift.
       if (args[0] === inferenceMocks.sharedVerifiedInference) {
         return Promise.resolve(args[0].execution);
       }

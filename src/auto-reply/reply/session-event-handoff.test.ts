@@ -64,10 +64,8 @@ import {
 } from "./session-event-handoff.js";
 import { prepareSessionEventTargetForHost as prepareTarget } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
-// These cases stop before turn admission. Unexpected dispatch is a failure,
-// never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
-  vi.fn(() => {
+  vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
   }),
 );
@@ -206,6 +204,21 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.for(["busy", "aborted"] as const)(
+    "reports a final dispatch refusal before event execution (%s)",
+    async (refusal, { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const dispatchResult = {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+        sessionEventFinalDispatchRefusal: refusal,
+      };
+      dispatch.mockResolvedValueOnce(dispatchResult);
+      const receipt = enqueueCompletion(target);
+      await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
+    },
+  );
+
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },
   }) => {
@@ -252,7 +265,6 @@ describe("session event target custody", () => {
       }
       const forwards = kind === "replaced" || kind === "readmission";
       if (forwards) {
-        // Key-following and the original recovery owner both continue through normal admission.
         dispatch.mockImplementationOnce(() => {
           throw new Error("stop at retained admission");
         });
@@ -351,7 +363,6 @@ describe("session event target custody", () => {
         target: { sessionId: targetSessionId, generation: "captured-generation" },
         assertCurrent: () => {},
       });
-      // Session admission compares an existing target's stamp with the owner's required sandbox.
       expect(ctx.SessionCreation).toEqual({
         via: "cron",
         actor,
@@ -398,7 +409,6 @@ describe("session event target custody", () => {
       env: captured.env,
     });
     setRuntimeConfigSnapshot({ ...cfg, session: { store: replacement.storePath } });
-    // A cron run admits the event only while its executor still owns the run.
     const runScope = {
       sessionKey: runKey,
       sessionId: target.sessionId,
@@ -499,7 +509,6 @@ describe("session event target custody", () => {
     const originalLstat = fsSync.lstatSync;
     using platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     void platform;
-    // Windows short directory aliases aren't symlinks; the fixture shares real DB/WAL files.
     using lstat = vi
       .spyOn(fsSync, "lstatSync")
       .mockImplementation((pathname, options) =>
@@ -508,7 +517,6 @@ describe("session event target custody", () => {
     void lstat;
     using reader = interceptReadOwner((owner) => ({
       ...owner,
-      // Transfer the historical spelling but preserve native facts and guards.
       selectedStore: owner.selectedStore && { ...owner.selectedStore, physicalPath: storePath },
     }));
     const target = await captureTarget("main", sessionKey, { env: state.env });
@@ -674,7 +682,6 @@ describe("session event target custody", () => {
       capture("457"),
     ]);
     expect(combineSessionEventTargetsForHost([owner, sameOwner])).toBeDefined();
-    // Owners share a source label, but each authority rechecks only its own requester.
     for (const other of [guest, otherOwner]) {
       expect(() => combineSessionEventTargetsForHost([owner, other])).toThrow(
         "requester authority",
@@ -695,7 +702,6 @@ describe("session event target custody", () => {
   ] as const)(
     "routes %s's event turns to the chat only when the user sees that session",
     async ([, childKey, spawn, bound, deliver], { state: { env }, onTestFinished }) => {
-      // A hidden subagent reports through its completion handoff; its exec wake must not post too.
       if (bound) {
         const adapter = {
           channel: "telegram",
@@ -782,7 +788,6 @@ describe("session event target custody", () => {
       settings: { permissionMode: "full" },
       toolsAllow: ["read", "exec"],
     });
-    // The independently owned producer outlives its creating tool invocation.
     expect(() => assertTargetCurrent(target)).not.toThrow();
     producerActive = false;
     expect(() => assertTargetCurrent(target)).toThrow("Background producer retired");

@@ -1,11 +1,9 @@
 import { tabEligibility } from "./tab-eligibility.js";
 
 function frameDocumentUrl(frame) {
-  // CDP splits the fragment from its URL; Chrome tabs expose the complete URL.
   return `${frame.url}${frame.urlFragment ?? ""}`;
 }
 
-/** Commanded document provenance never owns tab deletion or URL restoration. */
 export function createTabDocumentProvenance({ access }) {
   const documents = new Map();
   const lifetimes = new Map();
@@ -47,8 +45,6 @@ export function createTabDocumentProvenance({ access }) {
   }
 
   async function navigateTab(tabId, epoch, params, isAttached, isConnectionCurrent, sendCommand) {
-    // Only the authenticated command owner calls this with native callbacks.
-    // The caller's frame id is a constraint, never root-frame evidence.
     const attachmentEpoch = isAttached();
     const attachment = lifecycle(tabId).attachment;
     const current = () =>
@@ -132,9 +128,7 @@ export function createTabDocumentProvenance({ access }) {
       } else {
         try {
           document.navigation.observe(event, send);
-        } catch {
-          // Revocation discards queued native events; it never reauthorizes them.
-        }
+        } catch {}
         return;
       }
     }
@@ -143,7 +137,6 @@ export function createTabDocumentProvenance({ access }) {
 
   function resolveTabSnapshot(tabId, tab) {
     const rootUrl = lifetimes.get(tabId)?.rootUrl;
-    // Chrome's tab metadata can lag the native root commit, including in fresh reads.
     return tab?.id === tabId &&
       tab.url === "about:blank" &&
       typeof rootUrl === "string" &&
@@ -186,9 +179,6 @@ export function createTabDocumentProvenance({ access }) {
   };
 }
 
-// A blank navigation can commit before Page.navigate returns its loader id.
-// Retain only bounded native events until the command and root commit agree;
-// revocation discards them without replay or URL restoration.
 const MAX_PENDING_EVENTS = 128;
 const MAX_PENDING_BYTES = 256 * 1024;
 

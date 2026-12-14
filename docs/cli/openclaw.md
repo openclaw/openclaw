@@ -48,6 +48,8 @@ Use `status` for the detailed inventory: config path, docs/source paths, local C
 
 OpenClaw uses the same reference discovery as regular agents: in a Git checkout it points at local `docs/` and the source tree; in an npm install it uses bundled docs and links to [https://github.com/openclaw/openclaw](https://github.com/openclaw/openclaw), with guidance to check source when docs are not enough.
 
+The npm package includes the plugin inventory and reference pages with authored guidance. The documentation site has the full set of generated plugin references. [Plugin inventory](/plugins/plugin-inventory)
+
 ## Explain an error without a model
 
 In the OpenClaw TUI, type `explain error:` followed by the error message. If you

@@ -1,10 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/prometheus-family-budget-measure.ts output.json [store.ts]
- * Frozen observed family counts plus current families and 121 reader operations.
- * Synthetic labels only. Pass a saved store module for interleaved baseline/A/A runs.
- * Accept zero drops with unchanged total cap; report cold admission separately
- * from 100 warm recording passes. This measures the store owner, not Gateway I/O.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";

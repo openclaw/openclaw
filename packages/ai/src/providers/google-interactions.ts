@@ -1,8 +1,3 @@
-/**
- * Gemini Interactions API adapter and lifecycle for OpenClaw.
- * POST /v1beta/interactions
- */
-
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import {
   asOptionalRecord,
@@ -26,9 +21,10 @@ import {
   parseTerminalToolCallArguments,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
-import { streamFragmentError } from "../transports/transport-utils.js";
+import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
 import type {
   Model,
+  ModelRequestHeaders,
   SimpleStreamOptions,
   StreamFunction,
   TextContent,
@@ -90,8 +86,6 @@ function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInterac
   );
 }
 
-// Google prices Priority at 1.8x and Flex at 0.5x the Standard rate in its per-model
-// tables. Priority can be downgraded to Standard, which x-gemini-service-tier reports.
 function applyGoogleServiceTierPricing(
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number },
   tier: string | undefined,
@@ -107,7 +101,44 @@ function applyGoogleServiceTierPricing(
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
 }
 
-function readPlanErrorCode(
+function normalizeGoogleInteractionsBaseUrl(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return /^https:\/\/generativelanguage\.googleapis\.com$/i.test(normalized)
+    ? "https://generativelanguage.googleapis.com/v1beta"
+    : normalized;
+}
+
+export function buildGooglePerUserQuotaRequest(params: {
+  baseUrl: string;
+  accessToken: string;
+  headers: ModelRequestHeaders;
+  userAgent: string | null;
+}): { url: string; headers: ModelRequestHeaders } {
+  const { headers } = params;
+  for (const name of Object.keys(headers)) {
+    if (
+      [
+        "x-goog-api-key",
+        "x-goog-user-project",
+        "dpop",
+        "authorization",
+        "content-type",
+        "user-agent",
+      ].includes(name.toLowerCase())
+    ) {
+      delete headers[name];
+    }
+  }
+  headers.Authorization = `Bearer ${params.accessToken}`;
+  headers["Content-Type"] = "application/json";
+  headers["User-Agent"] = params.userAgent;
+  return {
+    url: `${normalizeGoogleInteractionsBaseUrl(params.baseUrl)}/interactions:createPerUserQuota`,
+    headers,
+  };
+}
+
+export function readGooglePlanErrorCode(
   errorText: string,
   status: number,
   modelId: string,
@@ -115,7 +146,21 @@ function readPlanErrorCode(
   | "google_plan_not_on_plan"
   | "google_plan_region_unsupported"
   | "google_plan_allowance_exhausted"
+  | "google_plan_unavailable"
+  | "google_plan_permission_propagating"
   | undefined {
+  if (status === 503 || status === 504) {
+    return "google_plan_unavailable";
+  }
+  if (
+    status === 403 &&
+    /\bpropagation of the new permission may take a few minutes\b/i.test(errorText) &&
+    !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
+      errorText,
+    )
+  ) {
+    return "google_plan_permission_propagating";
+  }
   if (status !== 400 && status !== 429) {
     return undefined;
   }
@@ -259,15 +304,9 @@ export const streamGoogleInteractions: StreamFunction<
         },
       );
 
-      let baseUrl = (model.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
-        .trim()
-        .replace(/\/+$/, "");
-      if (/^https:\/\/generativelanguage\.googleapis\.com$/i.test(baseUrl)) {
-        baseUrl = "https://generativelanguage.googleapis.com/v1beta";
-      }
-      const url = options?.perUserQuota
-        ? `${baseUrl}/interactions:createPerUserQuota`
-        : `${baseUrl}/interactions?alt=sse`;
+      const baseUrl = normalizeGoogleInteractionsBaseUrl(
+        model.baseUrl || "https://generativelanguage.googleapis.com/v1beta",
+      );
 
       const googleClientHeaders = resolveGoogleApiClientHeaders({
         baseUrl,
@@ -283,25 +322,15 @@ export const streamGoogleInteractions: StreamFunction<
         ...model.headers,
         ...options?.headers,
       }) ?? { "Content-Type": "application/json", "x-goog-api-key": apiKey };
-      if (options?.perUserQuota) {
-        for (const name of Object.keys(headers)) {
-          if (
-            [
-              "x-goog-api-key",
-              "x-goog-user-project",
-              "dpop",
-              "authorization",
-              "content-type",
-              "user-agent",
-            ].includes(name.toLowerCase())
-          ) {
-            delete headers[name];
-          }
-        }
-        headers.Authorization = `Bearer ${apiKey}`;
-        headers["Content-Type"] = "application/json";
-        headers["User-Agent"] = googleClientHeaders["User-Agent"] ?? null;
-      }
+      const request = options?.perUserQuota
+        ? buildGooglePerUserQuotaRequest({
+            baseUrl,
+            accessToken: apiKey,
+            headers,
+            userAgent: googleClientHeaders["User-Agent"] ?? null,
+          })
+        : { url: `${baseUrl}/interactions?alt=sse`, headers };
+      const { url } = request;
 
       logGoogleInteractionsDebug("request", {
         method: "POST",
@@ -319,7 +348,7 @@ export const streamGoogleInteractions: StreamFunction<
       });
       const response = await guardedFetch(url, {
         method: "POST",
-        headers: omitNullRequestHeaders(headers),
+        headers: omitNullRequestHeaders(request.headers),
         body: finalJson ? await finalJson(JSON.stringify(body)) : JSON.stringify(body),
         signal: options?.signal,
       });
@@ -331,12 +360,13 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText =
+          (await readProviderErrorSnippet(response, "Google Interactions API")) ?? "";
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
         const planErrorCode = options?.perUserQuota
-          ? readPlanErrorCode(errorText, response.status, model.id)
+          ? readGooglePlanErrorCode(errorText, response.status, model.id)
           : undefined;
         throw Object.assign(
           new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`),
@@ -480,7 +510,6 @@ export const streamGoogleInteractions: StreamFunction<
 
       let sawCompletion = false;
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
-        // Preserve the existing newline-terminated final event at EOF.
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
         }
@@ -623,8 +652,6 @@ export const streamGoogleInteractions: StreamFunction<
           const measured =
             typeof usage.total_input_tokens === "number" &&
             typeof usage.total_output_tokens === "number";
-          // `total_input_tokens` is the measured prompt, cached tokens included; tool-use
-          // prompt tokens are prompt too.
           const contextPromptTokens = promptTokens + toolUseTokens;
           output.usage = {
             usageReport: { state: measured ? "available" : "unavailable" },
@@ -633,8 +660,6 @@ export const streamGoogleInteractions: StreamFunction<
             cacheRead,
             cacheWrite: 0,
             cacheTelemetry: { state: "available" },
-            // Only the completed interaction's own usage measures the whole request; a step's
-            // usage carried forward does not.
             contextUsage:
               interactionUsage && measured && promptTokens > 0
                 ? {
@@ -665,7 +690,6 @@ export const streamGoogleInteractions: StreamFunction<
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            // failed, cancelled, budget_exceeded, and any status Google adds later.
             throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }
@@ -708,7 +732,6 @@ export const streamGoogleInteractions: StreamFunction<
       failTransportStream({ stream, output, signal: options?.signal, error: failure });
     } finally {
       if (reader) {
-        // Track cleanup without delaying terminal delivery or replacing the original failure.
         const cancellation = reader.cancel().catch(() => undefined);
         reader.releaseLock();
         getAiTransportHost().observePendingProviderWork?.(cancellation);
@@ -729,7 +752,6 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   }
 
   const base = buildBaseOptions(model, options, apiKey);
-  // Google-specific call options are not part of the shared base projection.
   const record = asRecord(options);
   const toolChoice = normalizeGoogleInteractionsToolChoice(record.toolChoice);
   const videoMetadata = record.videoMetadata ?? record.video_metadata;

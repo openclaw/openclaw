@@ -1,9 +1,6 @@
-// Browser-safe subset of dotenv v17's parser contract; the package entrypoint
-// also imports Node-only config/decryption helpers that cannot ship in Control UI.
 const DOTENV_ASSIGNMENT_RE =
   /^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gmu;
 
-/** Parse dotenv assignments, including quoted multi-line values, without Node built-ins. */
 export function parseSecretStoreDotEnvText(raw: string): Record<string, string> {
   const entries: Record<string, string> = {};
   const normalized = raw.replace(/\r\n?/gu, "\n");

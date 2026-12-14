@@ -1,6 +1,3 @@
-// Leaf contract for chat.send acknowledgment shapes.
-// Kept import-free of chat-page modules so lifecycle and history layers
-// can consume ack types without forming import cycles.
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -51,8 +48,6 @@ export function normalizeChatSendAck(payload: unknown, fallbackRunId: string): C
 
 export type TerminalFailureChatSendAck = ChatSendAck & { status: "timeout" | "error" };
 
-// ChatSendAck's status is a union field, not a discriminant across object
-// types; callers need this predicate to narrow the whole ack object.
 export function isTerminalFailureChatSendAck(
   ack: ChatSendAck | null,
 ): ack is TerminalFailureChatSendAck {

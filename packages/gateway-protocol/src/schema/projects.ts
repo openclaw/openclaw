@@ -65,7 +65,6 @@ export const ProjectRecentSchema = Type.Union([
   ProjectRecentRepositorySchema,
 ]);
 
-/** One gateway-visible checkout for an observed repository project. */
 export const ProjectCheckoutSchema = closedObject({
   runnerId: Type.String({
     minLength: 1,
@@ -77,7 +76,6 @@ export const ProjectCheckoutSchema = closedObject({
   }),
 });
 
-/** Repository identity derived from visible checkout and session state. */
 export const ProjectSummarySchema = closedObject({
   name: NonEmptyString,
   originUrl: Type.Optional(
@@ -98,7 +96,6 @@ export const ProjectsCheckoutOptionsParamsSchema = closedObject({
   agentId: NonEmptyString,
 });
 
-/** Advisory selection facts; sessions.create revalidates authority and the checkout. */
 export const ProjectsCheckoutOptionsResultSchema = closedObject({
   current: Type.Boolean(),
   worktree: Type.Boolean(),

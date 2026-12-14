@@ -1,11 +1,3 @@
-/**
- * Owner benchmark, not a whole-Gateway load test. Run on each revision:
- * node --import ./scripts/tsx.mjs scripts/perf/ingress-blocked-lanes.ts
- * Use --allocation for a separate sampled-allocation pass; --iterations defaults to 3000.
- * Counterbalance base/candidate launches. CPU runs have no inspector attached.
- * Synthetic queue snapshots model 64 active, 64 foreign-claimed and 64 delayed lanes.
- * Database reads are fixed fixtures so the measured work belongs to the drain owner.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

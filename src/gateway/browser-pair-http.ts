@@ -1,4 +1,3 @@
-// Public device-code pairing for browsers that hold no Gateway credential yet.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -36,8 +35,6 @@ const BROWSER_PAIR_MAX_METADATA_CHARS = 256;
 const BROWSER_PAIR_COLLECT_MIN_INTERVAL_MS = 1_000;
 const BROWSER_PAIR_COLLECT_THROTTLE_MAX_ENTRIES = 1_024;
 
-// A valid waiting browser never spends the failure budget, so its polls are paced
-// here instead: repeats inside the interval answer without queueing on the pairing lock.
 const lastCollectAtMs = new Map<string, number>();
 
 type BrowserPairBody = {
@@ -63,7 +60,6 @@ function parseBody(value: unknown): BrowserPairBody | null {
   return { deviceId, publicKey, signature, requestId };
 }
 
-/** Prove the caller holds the device key it names; returns the canonical public key. */
 function verifyBrowserPairProof(action: BrowserPairAction, body: BrowserPairBody): string | null {
   const publicKey = normalizeDevicePublicKeyBase64Url(body.publicKey);
   if (!publicKey || deriveDeviceIdFromPublicKey(publicKey) !== body.deviceId) {
@@ -77,16 +73,11 @@ function verifyBrowserPairProof(action: BrowserPairAction, body: BrowserPairBody
   return verifyDeviceSignature(publicKey, payload, body.signature) ? publicKey : null;
 }
 
-/**
- * The approval command, so a host running several Gateways reaches the issuer: a named profile
- * rides in the code (`work:ABCD-EFGH`) and the CLI selects it before loading config.
- */
 export function buildBrowserPairCommand(
   code: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const displayCode = formatBrowserPairCode(code, normalizeProfileName(env.OPENCLAW_PROFILE));
-  // The code carries the profile, so only a container hint is left to add.
   return formatCliCommand(`openclaw pair ${displayCode}`, { ...env, OPENCLAW_PROFILE: undefined });
 }
 
@@ -94,7 +85,6 @@ function boundedMetadata(value: string | undefined): string | undefined {
   return value?.trim().slice(0, BROWSER_PAIR_MAX_METADATA_CHARS) || undefined;
 }
 
-/** Handle the core-owned browser pairing namespace before hooks, plugins, and the SPA. */
 export async function handleBrowserPairHttpRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -110,8 +100,6 @@ export async function handleBrowserPairHttpRequest(params: {
     sendJson(res, 405, { error: "method_not_allowed" });
     return true;
   }
-  // Keeps other sites from filing requests from a browser that can reach this Gateway.
-  // A CSRF gate, not a network boundary: host approval and the key proof own authority.
   const origin = resolveAcceptedBrowserOrigin({ req, cfg: params.config });
   if (!origin) {
     sendJson(res, 403, { error: "origin_not_allowed" });
@@ -154,7 +142,6 @@ export async function handleBrowserPairHttpRequest(params: {
           });
           return;
         }
-        // Every filed request spends budget: rows are bounded per Gateway, not per source.
         rateLimiter?.recordFailure(clientIp, scope);
         const started = await startBrowserPairRequest({
           context,
@@ -180,10 +167,8 @@ export async function handleBrowserPairHttpRequest(params: {
 
       const requestId = body.requestId ?? "";
       const now = Date.now();
-      // Keyed by caller too: only the proven holder of this request may read its answer.
       const throttleKey = `${body.deviceId}:${requestId}`;
       if (action === "cancel") {
-        // Missing requests are idempotent, so every cancellation spends public-route budget.
         rateLimiter?.recordFailure(clientIp, scope);
         const cancelled = await cancelBrowserPairRequest({
           context,

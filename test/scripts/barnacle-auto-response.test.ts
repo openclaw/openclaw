@@ -465,8 +465,6 @@ describe("barnacle-auto-response", () => {
     );
     const run = () =>
       runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
-    // A 404 does not confirm our write: fresh admission stops on the changed
-    // live label set. A new invocation can safely observe that missing label.
     await expect(run()).rejects.toThrow("Barnacle target changed during response admission");
     expectNoActions(calls, ["createComment", "update"]);
     await run();

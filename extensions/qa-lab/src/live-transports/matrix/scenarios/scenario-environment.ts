@@ -90,8 +90,6 @@ function createMatrixQaConfigPatch(
       return MATRIX_QA_PATCH_UNCHANGED;
     }
     if (!isRecord(after)) {
-      // Gateway validates exact array intent below parent tombstones, so walk
-      // removed objects while admitting only Matrix QA-owned array leaves.
       if (after === null && isRecord(before)) {
         for (const key of Object.keys(before)) {
           if (MATRIX_QA_PATCH_BLOCKED_KEYS.has(key)) {
@@ -195,9 +193,7 @@ export async function waitForMatrixAccountReady(params: {
       ) {
         return;
       }
-    } catch {
-      // Retry until the scenario-specific readiness deadline.
-    }
+    } catch {}
     await sleep(
       params.fixedPolling?.intervalMs ?? Math.min(500, Math.max(0, deadline - Date.now())),
     );
@@ -230,9 +226,7 @@ async function waitForGatewayConfigApplied(params: {
       ) {
         return;
       }
-    } catch {
-      // A restart may temporarily disconnect the control client; retry until the deadline.
-    }
+    } catch {}
     await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
   }
   throw new Error(
@@ -287,8 +281,6 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
       throw new Error("Matrix QA scenario requires config.get config");
     }
     baselineConfig ??= structuredClone(configSnapshot.config);
-    // Fold fixture restoration into the next flow's existing, separately bounded
-    // config apply. A standalone flow simply disposes its Gateway and config.
     const currentConfig = groupsBeforeE2eeIsolation
       ? structuredClone(configSnapshot.config)
       : configSnapshot.config;
@@ -333,17 +325,12 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
     if (!patchResult.hash) {
       throw new Error("Matrix QA config patch returned no persisted hash");
     }
-    // A changed or no-op write can observe persisted config before an earlier
-    // reload installs that revision. Do not run against the previous snapshot.
     await waitForGatewayConfigApplied({
       deadline: preparationDeadline,
       expectedHash: patchResult.hash,
       gateway: input.gateway,
     });
     await waitForMatrixAccountReady({
-      // Use the owner's effective paths: desired tokens differ from redacted
-      // snapshots even when unchanged, while real token rotations redact alike.
-      // Actual Matrix changes must still advance the channel generation.
       afterStartAt:
         matrixConfigChanged && patchResult.noop !== true
           ? (accountStartAtBeforePatch ?? patchStartedAt - 1)
@@ -353,9 +340,6 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
       gateway: input.gateway,
     });
     groupsBeforeE2eeIsolation = undefined;
-    // Scenario actors must prime after each config/reload boundary. Reusing an
-    // observer across channel restarts can retain an in-flight timeline cursor
-    // and consume the next scenario's first preview before its predicate exists.
     resetObserverState();
 
     const waitGatewayAccountReady: MatrixQaScenarioContext["waitGatewayAccountReady"] = (
@@ -479,8 +463,6 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
     if (input.config.matrixRequireCanary === true && !canary) {
       canary = await runMatrixQaCanary({
         ...scenarioContext,
-        // The scenario timeout can intentionally be a short no-reply window.
-        // A live model round trip needs its own bounded preparation budget.
         timeoutMs: Math.max(input.timeoutMs, MATRIX_QA_PREPARATION_TIMEOUT_MS),
       });
     }

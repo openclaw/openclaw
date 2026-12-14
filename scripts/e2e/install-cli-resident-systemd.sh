@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on a disposable Linux VM as a fresh openclaw-e2e user with a systemd user bus.
+
 set -euo pipefail
 
 driver="${1:?expected a published release with the resident updater}"

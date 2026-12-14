@@ -76,7 +76,6 @@ async function personPage(page: Page, scenario: Parameters<typeof installMockGat
 }
 
 const welcomeText = "@josh invited you, @Sam.";
-/** The restricted role Visitor Access grants: session scopes, no people directory. */
 const guestWelcome = {
   operatorScopes: ["operator.sessions.write"],
   presenceUsers: [
@@ -135,7 +134,6 @@ async function alignMentions(page: Page, viewport: { scale: number; font: string
     references.evaluateAll((elements) =>
       elements.map((element) => {
         const avatar = element.querySelector(".markdown-person-reference__avatar")!;
-        // A Range uses font ascent/descent, but avatars align to the capitals.
         const capProbe = document.createElement("span");
         capProbe.style.cssText = "display:inline-block;width:0;height:1cap;vertical-align:baseline";
         avatar.after(capProbe);

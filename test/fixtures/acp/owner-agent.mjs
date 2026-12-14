@@ -12,14 +12,17 @@ import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprot
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
 const loadSession = !process.argv.slice(3).includes("--no-session-load");
+const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -96,7 +99,12 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession, sessionCapabilities: { close: {} } },
+    agentCapabilities: {
+      loadSession,
+      sessionCapabilities: { close: {} },
+      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
+      ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+    },
     authMethods: [],
   }))
   .onRequest(methods.agent.session.new, async ({ params: { cwd, mcpServers } }) => {
@@ -121,6 +129,12 @@ agent()
   .onRequest(methods.agent.session.load, async ({ params: { sessionId, mcpServers } }) => {
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
     state.loadedMcpServers = mcpServers;
+    if (forgetConfigOnLoad) {
+      Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });
+      if (modelControls) {
+        Object.assign(state, { currentModelId: "initial", effort: "high" });
+      }
+    }
     sessions.set(sessionId, state);
     return describe(state);
   })
@@ -128,7 +142,9 @@ agent()
     if (holdModeControl && modeId === "review") {
       await holdControl("mode-control", modeId);
     }
-    sessions.get(sessionId).mode = modeId;
+    const state = sessions.get(sessionId);
+    state.mode = modeId;
+    state.controlsAfterLoad?.push(`mode:${modeId}`);
     await save(sessionId);
     return {};
   })
@@ -136,6 +152,7 @@ agent()
     methods.agent.session.setConfigOption,
     async ({ params: { sessionId, configId, value } }) => {
       const state = sessions.get(sessionId);
+      state.controlsAfterLoad?.push(`${configId}:${value}`);
       if (modelControls && configId === "model") {
         if (value !== "initial" && value !== "selected") {
           throw new Error("unknown model");
@@ -208,5 +225,9 @@ agent()
     await fs.rm(file(sessionId), { force: true });
     return {};
   })
-  .onNotification(methods.agent.session.cancel, () => {})
+  .onNotification(methods.agent.session.cancel, () => {
+    if (holdPromptReply) {
+      receipts?.sendReceipt(path.join(directory, "cancelled"), "received");
+    }
+  })
   .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));

@@ -39,7 +39,6 @@ type UsageChartRange = { startDate: string; endDate: string; complete: boolean }
 
 type ChartSeries = { id: string; label: string; color: string; values: number[] };
 
-/** Token types keep the colors the per-turn chart and breakdown use. */
 const TOKEN_TYPE_COLORS = {
   output: "var(--accent)",
   input: "var(--ok)",
@@ -47,14 +46,12 @@ const TOKEN_TYPE_COLORS = {
   cacheRead: "var(--info)",
 } as const;
 
-/** One precision for every tick, fine enough to tell the half tick from zero. */
 function formatAxisCost(value: number, scale: number): string {
   const digits =
     scale >= 10 ? 0 : scale > 0 ? Math.min(8, Math.max(2, Math.ceil(-Math.log10(scale / 2)))) : 2;
   return formatUsd(value, digits);
 }
 
-/** Rounds an axis maximum up to 1, 2 or 5 times a power of ten. */
 function niceCeiling(value: number): number {
   if (value <= 0) {
     return 0;
@@ -63,7 +60,6 @@ function niceCeiling(value: number): number {
   return ([1, 2, 5, 10].find((factor) => factor * step >= value * (1 - 1e-9)) ?? 10) * step;
 }
 
-/** Daily totals as columns stacked by total, token type or provider; a click filters days. */
 export function DailyChartCompact(props: {
   dailyEntries: CostDailyEntry[];
   selectedDays: string[];
@@ -75,16 +71,11 @@ export function DailyChartCompact(props: {
 }) {
   const providerDisplayLabel = useProviderDisplayLabel();
   const calendar = createMemo((): { days: CostDailyEntry[]; pending: Set<string> } => {
-    /**
-     * Every calendar day of the range, so columns never move as a report fills in. Missing days are
-     * known zero only once the report is complete; before that they are drawn as pending.
-     */
     const daily = props.dailyEntries;
     const range = props.range;
     const start = Date.parse(range.startDate);
     const end = Date.parse(range.endDate);
     const count = (end - start) / 86_400_000 + 1;
-    // Keep long historical ranges bounded instead of creating decades of empty columns.
     if (!Number.isInteger(count) || count < 1 || count > 366) {
       return { days: daily.toSorted((a, b) => a.date.localeCompare(b.date)), pending: new Set() };
     }
@@ -132,7 +123,6 @@ export function DailyChartCompact(props: {
           }),
         }))
         .filter((entry) => entry.values.some((value) => value > 0));
-      // Usage without per-model rows still counts toward the day, as "Other".
       const other = daily.map((day, index) => {
         const total = dayTotal(day);
         const rest = total - providers.reduce((sum, entry) => sum + (entry.values[index] ?? 0), 0);
@@ -172,9 +162,7 @@ export function DailyChartCompact(props: {
     }));
   });
   const selected = createMemo(() => new Set(props.selectedDays));
-  // An object, not the index alone: index 0 must still read as hovering.
   const [hover, setHover] = createSignal<{ index: number } | null>(null);
-  // The narrowest phones have room for five date labels, not seven.
   const narrow = createMediaQuery("(max-width: 360px)");
   const labelEvery = createMemo(() => Math.max(1, Math.ceil(dates().length / (narrow() ? 5 : 7))));
   const dimmed = (index: number) => {
@@ -193,7 +181,6 @@ export function DailyChartCompact(props: {
   };
   const tipPosition = (index: number) => {
     const share = (index + 0.5) / Math.max(1, dates().length);
-    // Keep the readout inside the plot near either edge.
     return {
       left: `${share * 100}%`,
       transform: `translateX(${share < 0.15 ? "-10%" : share > 0.85 ? "-90%" : "-50%"})`,
@@ -244,7 +231,6 @@ export function DailyChartCompact(props: {
                       onFocus={() => setHover({ index })}
                       onBlur={() => setHover(null)}
                       onKeyDown={(event: KeyboardEvent) => {
-                        // Shift+Space and Shift+Enter extend the range like Shift-click.
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
                           props.onSelectDay(date(), event.shiftKey, dates());

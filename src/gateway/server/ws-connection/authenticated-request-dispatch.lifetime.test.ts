@@ -134,7 +134,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
     vi.spyOn(performance, "now").mockImplementation(() => now);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { listProjectedSessions } = await import("../../session-utils-list.js");
-    // A store whose first read never completes, as before the projection first publishes.
     const entered = createDeferredCore();
     let reads = 0;
     const projection = {
@@ -167,7 +166,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
     const client = createOperatorWsClient();
     const heldIds = ["held-0", "held-1", "held-2", "held-3"];
     try {
-      // Four snapshot subscriptions fill the preparation slots; the catalog read waits for one.
       for (const id of heldIds) {
         void harness.dispatcher.dispatch(
           requestFrame(id, "sessions.subscribe", { limit: 100 }),
@@ -180,7 +178,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
       await entered.promise;
       now += 10_000;
       await vi.advanceTimersByTimeAsync(10_000);
-      // Past the start deadline, a catalog read still parked behind pinned slots times out.
       now += 30_000;
       await vi.advanceTimersByTimeAsync(30_000);
       const next = await catalog;
@@ -235,7 +232,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
       const finished = createDeferredCore();
       const initialRoot = path.join(os.tmpdir(), "dispatch-lifetime", "fixture");
       const restoredRoot = path.join(os.tmpdir(), "dispatch-lifetime", "restored");
-      // Exercise late path selection without opening a store or changing process selectors.
       const selection = { OPENCLAW_STATE_DIR: initialRoot };
       let selectedRoot: string | undefined;
       let dispatched = false;
@@ -252,8 +248,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
       };
       mockDispatchStage(stage, gate.wait, handleGatewayRequest);
       if (stage === "profile authorization") {
-        // This admin auxiliary request has no session target or personal-caller policy.
-        // Keep the real router/profile fence without loading those unrelated runtimes.
         vi.doMock("../../session-sharing.js", async () => {
           const { SessionMutationAuthorizationChangedError } =
             await import("../../session-mutation-authorization-error.js");

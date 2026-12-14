@@ -88,7 +88,6 @@ export function lastUserText(body: Record<string, unknown>): string {
                 : [],
             )
             .join("\n");
-    // Runtime carriers can quote child tasks after the actual source input.
     const text = stripInternalRuntimeContext(content);
     if (
       /PROVENANCE_(?:SOURCE|TARGET|INCUMBENT|BOOTSTRAP)_|Agent-to-agent (?:announce|reply) step[.:]/.test(
