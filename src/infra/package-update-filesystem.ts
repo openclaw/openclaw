@@ -172,6 +172,20 @@ export async function backupNpmPackageRoot(
   );
 }
 
+export async function renameStagedNpmPackageRoot(
+  source: string,
+  destination: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  if (platform !== "win32") {
+    await fs.rename(source, destination);
+    return;
+  }
+  await renamePackageRootWithWindowsRetries(source, destination, () => {}, {
+    operation: "staging",
+  });
+}
+
 async function renamePackageRootWithWindowsRetries(
   source: string,
   destination: string,

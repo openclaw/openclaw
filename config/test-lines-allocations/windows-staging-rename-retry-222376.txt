@@ -1,0 +1,2 @@
+72
+# Windows staging rename retry (#222376): regression test proving preparePackage retries the staged npm-prefix rename once when win32 fs.rename throws a transient EPERM, using real npm install plus platform flip and a single injected failure.
