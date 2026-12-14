@@ -9,6 +9,27 @@ import { getCodexAppServerTurnRouter, type CodexThreadRouteReservation } from ".
 
 type RouteHandlers = Parameters<CodexThreadRouteReservation["activate"]>[0];
 
+function isResponseActivity(method: string, params: JsonObject): boolean {
+  if (method === "item/started" || method === "item/completed") {
+    return readCodexNotificationItem(params)?.type !== "userMessage";
+  }
+  if (method === "rawResponseItem/completed") {
+    const item = params.item;
+    return !(
+      isJsonObject(item) &&
+      item.type === "message" &&
+      (item.role === "user" || item.role === "developer" || item.role === "system")
+    );
+  }
+  return (
+    method.startsWith("item/") ||
+    method.startsWith("hook/") ||
+    method === "rawResponse/completed" ||
+    method === "turn/plan/updated" ||
+    method === "turn/diff/updated"
+  );
+}
+
 export class CodexEphemeralTurn {
   readonly route: CodexThreadRouteReservation;
   private readonly completion = createDeferred<void>();
@@ -16,6 +37,7 @@ export class CodexEphemeralTurn {
   private readonly items = new Map<string, CodexThreadItem>();
   private readonly assistantItems = new Map<string, string>();
   private assistantText = "";
+  private responseActivity = false;
   private turn: CodexTurn | undefined;
   private error: JsonObject | undefined;
 
@@ -34,6 +56,7 @@ export class CodexEphemeralTurn {
       onNotification: async (notification, scope) => {
         const params = isJsonObject(notification.params) ? notification.params : undefined;
         if (params && scope.turnId) {
+          this.responseActivity ||= isResponseActivity(notification.method, params);
           if (notification.method === "item/completed" && options.textMode === "all") {
             const item = readCodexNotificationItem(params);
             if (item) {
@@ -151,6 +174,10 @@ export class CodexEphemeralTurn {
     return {
       turn: this.turn,
       error: this.error,
+      responseActivity:
+        this.responseActivity ||
+        turn.items.some((item) => item.type !== "userMessage") ||
+        Boolean(this.turn?.items.some((item) => item.type !== "userMessage")),
       items: [...items.values()],
       text: text.trim(),
       usage: this.usage.usage,

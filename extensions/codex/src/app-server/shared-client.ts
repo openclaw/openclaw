@@ -52,7 +52,6 @@ import { ownCodexInferenceClient } from "./inference-routing.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import {
   isManagedCodexDesktopCommand,
-  isPinnedCodexPackageNativeCommand,
   assertInstalledCodexAppServerVersion,
   INSTALLED_CODEX_START_TIMEOUT_MS,
   readInstalledCodexAppServerStatus,
@@ -758,18 +757,15 @@ async function startInitializedCodexAppServerClientOnce(
       startOptions.transport === "stdio" &&
       startOptions.homeScope === "user" &&
       isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]);
-    const pinnedNative =
-      configuredNativeSubscription && isPinnedCodexPackageNativeCommand(startOptions.command);
-    const verifyLauncher =
-      configuredNativeSubscription && !pinnedNative
-        ? await waitForStartup(async () =>
-            (await codexStartup.loadRuntimeArtifact()).capturePinnedCodexLauncherForStartup({
-              startOptions,
-              spawnIdentity: resolveCodexAppServerSpawnIdentity(startOptions),
-              signal: abandonSignal,
-            }),
-          )
-        : undefined;
+    const verifyLauncher = configuredNativeSubscription
+      ? await waitForStartup(async () =>
+          (await codexStartup.loadRuntimeArtifact()).capturePinnedCodexLauncherForStartup({
+            startOptions,
+            spawnIdentity: resolveCodexAppServerSpawnIdentity(startOptions),
+            signal: abandonSignal,
+          }),
+        )
+      : undefined;
     assertStartupCurrent();
     let starting: Promise<CodexAppServerClient> | undefined;
     let client: CodexAppServerClient;
@@ -906,9 +902,7 @@ async function startInitializedCodexAppServerClientOnce(
           nativeSubscription:
             params.nativeSubscription &&
             client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
-            (ownsInference ||
-              (pinnedNative && isPinnedCodexPackageNativeCommand(startOptions.command)) ||
-              pinnedLauncher)
+            (ownsInference || pinnedLauncher)
               ? params.nativeSubscription
               : undefined,
           startOptions,

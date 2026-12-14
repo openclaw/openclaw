@@ -5,7 +5,9 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerRuntimeIdentity } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config.js";
+import { setManagedCodexPluginRoot } from "./managed-binary.js";
 import {
+  capturePinnedCodexLauncherForStartup,
   captureCodexAppServerRuntimeArtifactBeforeStart as captureArtifact,
   finalizeCodexAppServerRuntimeArtifact as finalizeArtifact,
   validateCodexAppServerRuntimeArtifact as validateArtifact,
@@ -468,6 +470,98 @@ it("binds the Windows npm shim, Node entrypoint, native binary, and adjacent hos
     await expect(validateArtifact(binding)).resolves.toBe(true);
   }
 });
+
+it.each([
+  "equivalent",
+  "different launcher",
+  "different native",
+  "changed resource",
+  "changed shim",
+  "changed entrypoint",
+  "direct native",
+] as const)(
+  "checks Windows npm resolver readiness with a separate pinned package: %s",
+  async (selection) => {
+    const registered = makeRoot();
+    const separate = makeRoot();
+    const triple = process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const entry = "node_modules/@openai/codex/bin/codex.js";
+    const vendor = `node_modules/@openai/codex-win32-${process.arch}/vendor/${triple}`;
+    for (const root of [registered, separate]) {
+      await writeFixtureFiles({
+        [path.join(root, "node_modules/@openai/codex/package.json")]: JSON.stringify({
+          name: "@openai/codex",
+          bin: { codex: "bin/codex.js" },
+        }),
+        [path.join(root, entry)]:
+          root === separate && selection === "different launcher"
+            ? "other fixture"
+            : "fixture launcher",
+        [path.join(root, vendor, "../..", "package.json")]: JSON.stringify({
+          name: `@openai/codex-win32-${process.arch}`,
+        }),
+        [path.join(root, vendor, "codex-package.json")]: "{}",
+        [path.join(root, vendor, "bin/codex.exe")]:
+          root === separate && selection === "different native"
+            ? "other fixture"
+            : "fixture native",
+        [path.join(root, vendor, "resource")]: "fixture resource",
+      });
+    }
+    const shim = path.join(separate, "codex.cmd");
+    await writeFixtureFiles({
+      [shim]: [
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        "CALL :find_dp0",
+        'IF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe") ELSE (SET "_prog=node")',
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+        "",
+      ].join("\r\n"),
+    });
+    overrideProperty(process, "platform", "win32");
+    const options = startOptions(
+      selection === "direct native" ? path.join(separate, vendor, "bin/codex.exe") : shim,
+      { env: { NODE_OPTIONS: "" } },
+    );
+    setManagedCodexPluginRoot(registered);
+    try {
+      const verify = await capturePinnedCodexLauncherForStartup({
+        startOptions: options,
+        spawnIdentity: spawnIdentity(options),
+      });
+      if (selection === "different native" || selection === "different launcher") {
+        expect(verify).toBeUndefined();
+      } else {
+        expect(verify).toBeTypeOf("function");
+        if (
+          selection === "changed resource" ||
+          selection === "changed shim" ||
+          selection === "changed entrypoint"
+        ) {
+          await fs.appendFile(
+            selection === "changed shim"
+              ? shim
+              : selection === "changed entrypoint"
+                ? path.join(separate, entry)
+                : path.join(separate, vendor, "resource"),
+            " ",
+          );
+        }
+        await expect(verify!(runtimeIdentity)).resolves.toBe(
+          selection === "equivalent" || selection === "direct native",
+        );
+      }
+    } finally {
+      setManagedCodexPluginRoot(undefined);
+    }
+  },
+);
 
 it("rejects malformed and oversized server-minted ids without filesystem access", async () => {
   for (const id of ["codex-app-server:v1:wrong", `codex-app-server:v1:${"a".repeat(32 * 1024)}`]) {

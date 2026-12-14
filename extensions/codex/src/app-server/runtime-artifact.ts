@@ -11,7 +11,7 @@ import type { CodexAppServerClient, CodexAppServerRuntimeIdentity } from "./clie
 import type { CodexAppServerStartOptions } from "./config.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import {
-  isPinnedCodexPackageNativeCommand,
+  resolveCodexNpmPayload,
   resolveManagedCodexPackageEntrypoint,
   resolvePackagedCodexNativeCommand,
 } from "./managed-binary.js";
@@ -325,6 +325,7 @@ function attestNodeOptions(value: string): NodeOptionsAttestationResult {
 async function hashSelectedArtifactFiles(
   descriptor: CodexRuntimeFilesystemDescriptor,
   signal?: AbortSignal,
+  pinned?: { files: Map<string, string>; packageRoot: string },
 ): Promise<string> {
   throwIfAborted(signal);
   if ((await fs.realpath(descriptor.commandPath)) !== descriptor.commandRealPath) {
@@ -341,6 +342,7 @@ async function hashSelectedArtifactFiles(
   const allFiles = [
     descriptor.commandRealPath,
     ...descriptor.invocationPaths,
+    ...(pinned?.files.keys() ?? []),
     descriptor.nativePath,
     ...(descriptor.codeModeHostPath ? [descriptor.codeModeHostPath] : []),
   ];
@@ -367,22 +369,45 @@ async function hashSelectedArtifactFiles(
     .filter((filePath) => !packageRoot || !isPathInside(packageRoot, filePath))
     .toSorted(compareArtifactNames);
   const budget: ArtifactHashBudget = { fileCount: 0, totalBytes: 0n };
+  const referenceBudget: ArtifactHashBudget = { fileCount: 0, totalBytes: 0n };
+  const readFile = async (filePath: string, reference?: string) => {
+    const file = await readRegularFileFingerprint({ filePath, budget, signal });
+    if (
+      reference &&
+      reference !== filePath &&
+      (await readRegularFileFingerprint({ filePath: reference, budget: referenceBudget, signal }))
+        .contentHash !== file.contentHash
+    ) {
+      throw new Error("Codex runtime does not match its pinned package");
+    }
+    return file;
+  };
   const hash = createHash("sha256");
   hash.update("codex-runtime-files-v1\0");
   for (const filePath of externalFiles) {
-    const file = await readRegularFileFingerprint({ filePath, budget, signal });
+    const file = await readFile(filePath, pinned?.files.get(filePath));
     hash.update(JSON.stringify(["file", filePath, file.mode, file.size, file.contentHash]));
     hash.update("\n");
   }
   if (packageRoot) {
     const beforeFiles = await listPackageFiles({ rootPath: packageRoot, signal });
+    if (pinned && pinned.packageRoot !== packageRoot) {
+      const reference = await listPackageFiles({ rootPath: pinned.packageRoot, signal });
+      if (
+        reference.files.length !== beforeFiles.files.length ||
+        reference.files.some((file, i) => file !== beforeFiles.files[i]) ||
+        Boolean(reference.standaloneLink) !== Boolean(beforeFiles.standaloneLink)
+      ) {
+        throw new Error("Codex runtime package differs from its pinned file list");
+      }
+    }
     if (beforeFiles.standaloneLink) {
       hash.update(JSON.stringify(["package-symlink", "codex", "bin/codex"]));
       hash.update("\n");
     }
     for (const relativePath of beforeFiles.files) {
       const filePath = path.join(packageRoot, ...relativePath.split("/"));
-      const file = await readRegularFileFingerprint({ filePath, budget, signal });
+      const file = await readFile(filePath, pinned && path.join(pinned.packageRoot, relativePath));
       hash.update(
         JSON.stringify(["package", relativePath, file.mode, file.size, file.contentHash]),
       );
@@ -528,11 +553,14 @@ function isMissingPathError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-async function captureFilesystemDescriptor(params: {
-  startOptions: CodexAppServerStartOptions;
-  spawnIdentity: Readonly<CodexAppServerSpawnIdentity>;
-  signal?: AbortSignal;
-}): Promise<CodexRuntimeFilesystemDescriptor> {
+async function captureFilesystemDescriptor(
+  params: {
+    startOptions: CodexAppServerStartOptions;
+    spawnIdentity: Readonly<CodexAppServerSpawnIdentity>;
+    signal?: AbortSignal;
+  },
+  pinnedStartup = false,
+) {
   throwIfAborted(params.signal);
   if (params.startOptions.transport !== "stdio") {
     throw new Error(
@@ -545,18 +573,33 @@ async function captureFilesystemDescriptor(params: {
     );
   }
   const env = resolveCodexAppServerSpawnEnv(params.startOptions);
-  assertSafeNodeOptions(env);
+  if (!pinnedStartup) {
+    assertSafeNodeOptions(env);
+  }
   const invocation = resolveCodexAppServerSpawnInvocation(params.startOptions, env);
   const spawnCwd = path.resolve(params.startOptions.cwd ?? process.cwd());
   const commandPath = await resolveCommandPath(params.startOptions.command, env, spawnCwd);
   const commandRealPath = await fs.realpath(commandPath);
+  const nativeOnly =
+    pinnedStartup &&
+    invocation.resolution === "direct" &&
+    path.basename(path.dirname(commandRealPath)) === "bin" &&
+    !(await readShebang(commandRealPath));
+  if (pinnedStartup && !nativeOnly) {
+    assertSafeNodeOptions(env);
+  }
+  const entrypoint =
+    invocation.resolution === "node-entrypoint"
+      ? await fs.realpath(path.resolve(spawnCwd, invocation.argv[0]!))
+      : commandRealPath;
+  const payload = pinnedStartup && !nativeOnly ? resolveCodexNpmPayload(entrypoint) : undefined;
   let nativeCommand = params.spawnIdentity.nativeCommand;
   let invocationPaths: string[];
   if (process.platform === "win32" || invocation.resolution === "node-entrypoint") {
-    const entrypoint = invocation.resolution === "node-entrypoint" ? invocation.argv[0] : undefined;
-    if (entrypoint && !nativeCommand) {
-      const entrypointPath = await resolveCommandPath(entrypoint, env, spawnCwd);
-      nativeCommand = resolvePackagedCodexNativeCommand(await fs.realpath(entrypointPath));
+    if (invocation.resolution === "node-entrypoint") {
+      nativeCommand ??= pinnedStartup
+        ? payload?.native
+        : resolvePackagedCodexNativeCommand(entrypoint);
     }
     if (invocation.resolution === "node-entrypoint" && !nativeCommand) {
       throw new Error(
@@ -566,7 +609,7 @@ async function captureFilesystemDescriptor(params: {
     const invocationCandidates = [
       commandRealPath,
       invocation.command,
-      ...(entrypoint ? [entrypoint] : []),
+      ...(invocation.resolution === "node-entrypoint" ? [entrypoint] : []),
     ];
     invocationPaths = [];
     for (const candidate of invocationCandidates) {
@@ -574,7 +617,9 @@ async function captureFilesystemDescriptor(params: {
       invocationPaths.push(await fs.realpath(resolved));
     }
   } else {
-    nativeCommand ??= resolvePackagedCodexNativeCommand(commandRealPath);
+    nativeCommand ??= pinnedStartup
+      ? payload?.native
+      : resolvePackagedCodexNativeCommand(commandRealPath);
     invocationPaths = await resolvePosixInvocationPaths({
       commandRealPath,
       env,
@@ -613,7 +658,7 @@ async function captureFilesystemDescriptor(params: {
       : {}),
   };
   validateFilesystemDescriptorShape(descriptor);
-  return descriptor;
+  return { descriptor, env, invocation, entrypoint, nativeOnly, payload, spawnCwd };
 }
 
 function isBoundedPath(value: unknown): value is string {
@@ -762,7 +807,7 @@ export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
   if (params.startOptions.transport !== "stdio") {
     return captureCodexConfiguredConnection(params.startOptions);
   }
-  const descriptor = await captureFilesystemDescriptor(params);
+  const { descriptor } = await captureFilesystemDescriptor(params);
   const contentFingerprint = await hashSelectedArtifactFiles(descriptor, params.signal);
   return { kind: "local-executable", descriptor, contentFingerprint };
 }
@@ -770,41 +815,95 @@ export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
 export async function capturePinnedCodexLauncherForStartup(
   params: Parameters<typeof captureCodexAppServerRuntimeArtifactBeforeStart>[0],
 ) {
-  const launcher = resolveManagedCodexPackageEntrypoint();
-  if (!launcher) {
-    return undefined;
-  }
+  const capture = async () => {
+    const registered = resolveManagedCodexPackageEntrypoint();
+    const reference = registered && resolveCodexNpmPayload(registered);
+    if (!registered || !reference) {
+      return undefined;
+    }
+    const { descriptor, env, invocation, entrypoint, nativeOnly, payload, spawnCwd } =
+      await captureFilesystemDescriptor(params, true);
+    const root = descriptor.packageRoot;
+    const pinnedRoot = await fs.realpath(reference.root);
+    if (
+      !root ||
+      path.relative(root, descriptor.nativePath) !==
+        path.relative(reference.root, reference.native) ||
+      path.basename(root) !== path.basename(pinnedRoot)
+    ) {
+      return undefined;
+    }
+    const files = new Map<string, string>();
+    if (nativeOnly) {
+      if (
+        (process.platform === "win32" && !path.isAbsolute(invocation.command)) ||
+        descriptor.commandRealPath !== descriptor.nativePath ||
+        descriptor.invocationPaths.length !== 1
+      ) {
+        return undefined;
+      }
+      files.set(path.resolve(root, "../..", "package.json"), reference.manifest);
+    } else {
+      if (
+        !payload ||
+        (await fs.realpath(payload.root)) !== root ||
+        (await fs.realpath(payload.native)) !== descriptor.nativePath
+      ) {
+        return undefined;
+      }
+      const interpreter = await fs.realpath(process.execPath);
+      const trusted = new Set([entrypoint, interpreter]);
+      if (invocation.resolution === "node-entrypoint") {
+        if ((await fs.realpath(invocation.command)) !== interpreter) {
+          return undefined;
+        }
+        trusted.add(descriptor.commandRealPath);
+      } else if (invocation.resolution === "direct" && process.platform !== "win32") {
+        trusted.add(await fs.realpath("/usr/bin/env"));
+      } else {
+        return undefined;
+      }
+      if (
+        !descriptor.invocationPaths.includes(interpreter) ||
+        !descriptor.invocationPaths.every((file) => trusted.has(file))
+      ) {
+        return undefined;
+      }
+      files.set(entrypoint, registered);
+      files.set(
+        path.resolve(entrypoint, "../..", "package.json"),
+        path.resolve(registered, "../..", "package.json"),
+      );
+      files.set(payload.manifest, reference.manifest);
+    }
+    const fingerprint = await hashSelectedArtifactFiles(descriptor, params.signal, {
+      files,
+      packageRoot: pinnedRoot,
+    });
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          registered,
+          reference,
+          pinnedRoot,
+          descriptor,
+          spawnCwd,
+          invocation,
+          env,
+          [...files],
+          fingerprint,
+        ]),
+      )
+      .digest("hex");
+  };
   try {
-    const descriptor = await captureFilesystemDescriptor(params);
-    if (
-      descriptor.commandRealPath !== (await fs.realpath(launcher)) ||
-      !isPinnedCodexPackageNativeCommand(descriptor.nativePath)
-    ) {
+    const before = await capture();
+    if (!before) {
       return undefined;
     }
-    const interpreter = await fs.realpath(process.execPath);
-    const trusted = new Set([descriptor.commandRealPath, interpreter]);
-    if (process.platform !== "win32") {
-      trusted.add(await fs.realpath("/usr/bin/env"));
-    }
-    if (
-      !descriptor.invocationPaths.includes(interpreter) ||
-      !descriptor.invocationPaths.every((file) => trusted.has(file))
-    ) {
-      return undefined;
-    }
-    const before = {
-      kind: "local-executable" as const,
-      descriptor,
-      contentFingerprint: await hashSelectedArtifactFiles(descriptor, params.signal),
-    };
     return async (runtimeIdentity: CodexAppServerRuntimeIdentity | undefined) => {
       try {
-        await finalizeCodexAppServerRuntimeArtifact({ ...params, before, runtimeIdentity });
-        return (
-          resolveManagedCodexPackageEntrypoint() === launcher &&
-          isPinnedCodexPackageNativeCommand(descriptor.nativePath)
-        );
+        return Boolean(runtimeIdentity?.serverVersion?.trim()) && (await capture()) === before;
       } catch {
         throwIfAborted(params.signal);
         return false;
@@ -827,7 +926,7 @@ export async function finalizeCodexAppServerRuntimeArtifact(params: {
   if (params.before.kind === "configured-connection") {
     return finalizeCodexConfiguredConnection({ ...params, before: params.before });
   }
-  const afterDescriptor = await captureFilesystemDescriptor(params);
+  const { descriptor: afterDescriptor } = await captureFilesystemDescriptor(params);
   const afterContentFingerprint = await hashSelectedArtifactFiles(afterDescriptor, params.signal);
   if (
     JSON.stringify(afterDescriptor) !== JSON.stringify(params.before.descriptor) ||

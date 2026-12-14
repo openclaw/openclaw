@@ -90,6 +90,40 @@ const createParams = (
   assertNativeInferenceAllowedWithoutRelay: vi.fn(),
 });
 
+const streamedFixtures = {
+  "item start": {
+    method: "item/started",
+    params: {
+      startedAtMs: 1,
+      item: { type: "plan", id: "item", text: "", startedAtMs: 1, completedAtMs: null },
+    },
+  },
+  "reasoning delta": {
+    method: "item/reasoning/summaryTextDelta",
+    params: { itemId: "item", summaryIndex: 0, delta: "Planning" },
+  },
+  "plan delta": { method: "item/plan/delta", params: { itemId: "item", delta: "Plant seeds" } },
+  "whitespace delta": { method: "item/agentMessage/delta", params: { itemId: "item", delta: " " } },
+  "other turn": {
+    method: "item/plan/delta",
+    params: { turnId: "different-turn", itemId: "item", delta: "Other plan" },
+  },
+  "user item": {
+    method: "item/started",
+    params: {
+      startedAtMs: 1,
+      item: {
+        id: "input",
+        type: "userMessage",
+        clientId: null,
+        content: [],
+        startedAtMs: 1,
+        completedAtMs: null,
+      },
+    },
+  },
+} as const;
+
 function createNativeBoundary(
   accountType = "chatgpt",
   respectSystemProxy = false,
@@ -104,6 +138,7 @@ function createNativeBoundary(
     reportedMember?: (attempt: number, notified: boolean) => string | null | undefined;
     onStarted?: () => Promise<void>;
     onSchemaRejection?: () => void;
+    streamed?: keyof typeof streamedFixtures;
     schemaFailure?: "terminal" | "output" | "read error" | "wire model";
     sample?: (
       thread: Record<string, unknown> | undefined,
@@ -229,6 +264,29 @@ function createNativeBoundary(
         if (scenario.schemaFailure === "terminal" || scenario.schemaFailure === "output") {
           const error = { message, codexErrorInfo: "other", additionalDetails: null };
           respond(turnStartResult("turn-schema"));
+          if (scenario.streamed === "user item") {
+            for (const role of ["developer", "user"]) {
+              send({
+                method: "rawResponseItem/completed",
+                params: {
+                  threadId: "thread-finalizer",
+                  turnId: "turn-schema",
+                  item: {
+                    type: "message",
+                    role,
+                    content: [{ type: "input_text", text: "Garden plan" }],
+                  },
+                },
+              });
+            }
+          }
+          if (scenario.streamed) {
+            const { method, params } = streamedFixtures[scenario.streamed];
+            send({
+              method,
+              params: { threadId: "thread-finalizer", turnId: "turn-schema", ...params },
+            });
+          }
           send({
             method: "error",
             params: {
@@ -246,6 +304,7 @@ function createNativeBoundary(
                 turn: {
                   ...turnStartResult("turn-schema", "failed").turn,
                   error,
+                  itemsView: scenario.schemaFailure === "output" ? "summary" : "notLoaded",
                   items:
                     scenario.schemaFailure === "output"
                       ? [{ id: "partial", type: "agentMessage", text: "partial answer" }]
@@ -515,6 +574,8 @@ describe("isolated completion account and daemon ownership", () => {
     ...(process.platform === "win32"
       ? []
       : ([
+          ["npm separate launcher", "model/list", "ready"],
+          ["npm changed launcher", "model/list", "ready"],
           ["npm symlink", "model/list", "ready"],
           ["npm other interpreter", "model/list", "ready"],
           ["npm removed", "model/list", "ready"],
@@ -539,7 +600,21 @@ describe("isolated completion account and daemon ownership", () => {
         }
         vi.stubEnv("NODE_OPTIONS", undefined);
         pluginConfig.appServer.command = launcher;
-        if (source === "npm symlink" || source === "npm removed") {
+        if (source === "npm separate launcher" || source === "npm changed launcher") {
+          const local = path.join(root, "node_modules", "@openai", "codex");
+          const original = path.dirname(path.dirname(launcher));
+          await fs.mkdir(path.dirname(local), { recursive: true });
+          await fs.cp(original, local, { recursive: true });
+          const platformPackage = `codex-${process.platform}-${process.arch}`;
+          await fs.symlink(
+            path.join(path.dirname(original), platformPackage),
+            path.join(path.dirname(local), platformPackage),
+            "dir",
+          );
+          const link = path.join(root, "codex");
+          await fs.symlink(path.join(local, "bin", "codex.js"), link);
+          pluginConfig.appServer.command = "codex";
+        } else if (source === "npm symlink" || source === "npm removed") {
           const link = path.join(root, "codex");
           await fs.symlink(launcher, link);
           pluginConfig.appServer.command = "codex";
@@ -558,7 +633,11 @@ describe("isolated completion account and daemon ownership", () => {
         undefined,
         {
           onStarted:
-            source === "npm removed" ? () => fs.unlink(path.join(root, "codex")) : undefined,
+            source === "npm changed launcher"
+              ? () => fs.appendFile(path.join(root, "codex"), "\n")
+              : source === "npm removed"
+                ? () => fs.unlink(path.join(root, "codex"))
+                : undefined,
           reportedHome: home,
           notification: { at, state },
           reportedMember: (_attempt, notified) =>
@@ -582,8 +661,9 @@ describe("isolated completion account and daemon ownership", () => {
             : { appServer: { homeScope: "user" } },
       });
       const allowed =
-        !["unverified", "npm other interpreter", "npm removed"].includes(source) &&
-        state === "ready";
+        !["unverified", "npm other interpreter", "npm removed", "npm changed launcher"].includes(
+          source,
+        ) && state === "ready";
       if (allowed) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
@@ -936,6 +1016,8 @@ describe("isolated completion account and daemon ownership", () => {
       "wrong-target alias",
       "other socket",
       "custom private no-limit",
+      "protected no-workspace retry",
+      "protected no-workspace changed member",
       "native alias via linked parent",
       "protected alias beneath shared ancestor",
       "raw socket beneath shared ancestor",
@@ -960,7 +1042,9 @@ describe("isolated completion account and daemon ownership", () => {
       if (dir !== actualDir) {
         await fs.symlink(actualDir, dir, "dir");
       }
+      const noWorkspace = selection.startsWith("protected no-workspace");
       const customAlias =
+        noWorkspace ||
         selection === "custom native alias" ||
         selection === "custom sticky alias" ||
         selection === "custom replaceable alias" ||
@@ -1004,12 +1088,23 @@ describe("isolated completion account and daemon ownership", () => {
         await fs.symlink(endpoint, socket);
       }
       vi.stubEnv("CODEX_HOME", home);
+      let member = "native-member";
       const boundary = createNativeBoundary("chatgpt", false, undefined, {
+        reportedMember: () => member,
+        onSchemaRejection: () => {
+          if (selection === "protected no-workspace changed member") {
+            member = "other-member";
+          }
+        },
+        ...(noWorkspace
+          ? { retry: "no workspace" as const, schemaFailure: "terminal" as const }
+          : {}),
         reportedHome: selection === "other home" ? path.join(home, "other") : home,
       });
       const pending = runCodexIsolatedCompletion(
         {
           ...createParams(home),
+          ...(noWorkspace ? { outputSchema: { type: "object" } } : {}),
           ...(selection === "other socket" || selection === "default raw preferred"
             ? { streamParamsMode: "preferred" as const, streamParams: { maxTokens: 300 } }
             : {}),
@@ -1025,7 +1120,12 @@ describe("isolated completion account and daemon ownership", () => {
           },
         },
       );
-      if (
+      if (selection === "protected no-workspace changed member") {
+        await expect(pending).rejects.toThrow("account changed");
+        expect(readStart(boundary)).toMatchObject({ transport: "unix", url: `unix://${endpoint}` });
+        expect(boundary.calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+      } else if (
+        selection === "protected no-workspace retry" ||
         selection === "local" ||
         selection === "native alias" ||
         selection === "custom native alias" ||
@@ -1038,6 +1138,17 @@ describe("isolated completion account and daemon ownership", () => {
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
         });
         expect(readStart(boundary)).toMatchObject({ transport: "unix", url: `unix://${endpoint}` });
+        if (selection === "protected no-workspace retry") {
+          expect(boundary.calls.filter(({ method }) => method === "initialize")).toHaveLength(1);
+          const turns = boundary.calls.filter(({ method }) => method === "turn/start");
+          expect(turns.map(({ params }) => params?.outputSchema)).toEqual([
+            { type: "object" },
+            undefined,
+          ]);
+          expect(turns[1]?.params?.input).toContainEqual(
+            expect.objectContaining({ text: expect.stringContaining("Return one valid JSON") }),
+          );
+        }
       } else {
         await expect(pending).rejects.toThrow(
           /local user-home control socket|account and endpoint/u,
@@ -1128,6 +1239,12 @@ describe("isolated completion account and daemon ownership", () => {
     ["direct", null],
     ["relay", null],
     ["terminal", null],
+    ["user item", null],
+    ["other turn", null],
+    ["item start", /invalid_json_schema/u],
+    ["reasoning delta", /invalid_json_schema/u],
+    ["plan delta", /invalid_json_schema/u],
+    ["whitespace delta", /invalid_json_schema/u],
     ["output", /invalid_json_schema/u],
     ["read error", /workspace discovery unavailable/u],
     ["wire model", /model selection changed/u],
@@ -1150,11 +1267,15 @@ describe("isolated completion account and daemon ownership", () => {
         const boundary = createNativeBoundary("chatgpt", route !== "relay", undefined, {
           retry: "no workspace",
           reportedHome: home,
-          schemaFailure:
-            route === "terminal" ||
-            route === "output" ||
-            route === "read error" ||
-            route === "wire model"
+          streamed: Object.hasOwn(streamedFixtures, route)
+            ? (route as keyof typeof streamedFixtures)
+            : undefined,
+          schemaFailure: Object.hasOwn(streamedFixtures, route)
+            ? "terminal"
+            : route === "terminal" ||
+                route === "output" ||
+                route === "read error" ||
+                route === "wire model"
               ? route
               : undefined,
           reportedMember: () => member,

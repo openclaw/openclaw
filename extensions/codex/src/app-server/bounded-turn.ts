@@ -169,6 +169,7 @@ export async function runBoundedCodexAppServerTurn(
     pluginConfig: params.options.pluginConfig,
     managedCommandOrder: params.isolation === "private-stdio" ? "package-first" : undefined,
   });
+  let verifiedNoLimitSocket: string | undefined;
   if (typeof params.inferenceRoute === "object" && appServer.start.transport === "unix") {
     const start = appServer.start;
     const home = resolveCodexAppServerUserHomeDir(start.env ?? process.env);
@@ -190,10 +191,14 @@ export async function runBoundedCodexAppServerTurn(
       throw new Error("Codex did not confirm the local user-home control socket.");
     }
     appServer.start = { ...start, codexHome: home, url: `unix://${endpoint}` };
+    if (verifiedNoLimits) {
+      verifiedNoLimitSocket = appServer.start.url;
+    }
   }
   if (params.isolation === "configured-transport") {
     return await runBoundedCodexAppServerTurnInWorkspace(params, appServer, {
       cwd: params.agentDir?.trim() || process.cwd(),
+      verifiedNoLimitSocket,
     });
   }
   if (appServer.start.transport !== "stdio") {
@@ -307,7 +312,7 @@ async function resolveUserOwnedCodexControlSocket(
 async function runBoundedCodexAppServerTurnInWorkspace(
   params: CodexBoundedTurnParams,
   appServer: ReturnType<typeof resolveCodexAppServerRuntimeOptions>,
-  workspace: { codexHome?: string; cwd: string },
+  workspace: { codexHome?: string; cwd: string; verifiedNoLimitSocket?: string },
   timing?: { deadline: number; timeoutMs: number; retry?: CodexBoundedRetrySelection },
 ): Promise<CodexBoundedTurnResult> {
   const totalTimeoutMs = timing?.timeoutMs ?? resolveTimerTimeoutMs(params.timeoutMs, 100, 100);
@@ -463,7 +468,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   let account: CodexGetAccountResponse | undefined;
   let assertRelayCurrent: (() => void) | undefined;
   let retry: CodexBoundedRetrySelection | undefined;
-  let retainedTurnFailedWithoutEffects = false;
+  let responseActivity = false;
+  let retainedTurnFailed = false;
   let relayExposed = false;
   const assertRouteCurrent = (allowPendingReadiness = false) => {
     abortController.signal.throwIfAborted();
@@ -667,10 +673,15 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       startOptions.homeScope === "user" &&
       subscription?.subscriptionBaseUrl === NATIVE_SUBSCRIPTION_ENDPOINT &&
       (params.outputSchema || previous?.nativeHome);
+    const accountRead = { revision: -1 };
     if (assertUnrelayed || checkNativeRetry) {
       assertRouteCurrent(true);
       assertUnrelayed?.();
-      account ??= await client.request("account/read", { refreshToken: false }, requestOptions);
+      account ??= await client.request(
+        "account/read",
+        { refreshToken: false },
+        { ...requestOptions, catalogRevisionAtSettlement: accountRead },
+      );
     }
     if (previous?.account && !isDeepStrictEqual(account, previous.account)) {
       throw new Error("Codex account changed during the isolated retry.");
@@ -679,7 +690,13 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     const sameClientWithoutWorkspace =
       routing === null &&
       subscription?.preparedNoLimits &&
-      (retained || (admitted && isDeepStrictEqual(account, admitted)));
+      (retained ||
+        (admitted && isDeepStrictEqual(account, admitted)) ||
+        (assertUnrelayed &&
+          workspace.verifiedNoLimitSocket &&
+          startOptions.url === workspace.verifiedNoLimitSocket &&
+          revision === accountRead.revision &&
+          revision === client.getModelCatalogRevision()));
     const nativeHome =
       checkNativeRetry &&
       account?.account?.type === "chatgpt" &&
@@ -913,11 +930,9 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         abortError: () =>
           resolveCodexBoundedTurnAbortError(abortController.signal, params.taskLabel, timeoutError),
       });
+      responseActivity = result.responseActivity;
       if (result.error || result.turn?.status === "failed") {
-        retainedTurnFailedWithoutEffects =
-          result.turn?.status === "failed" &&
-          !result.text &&
-          result.items.every((item) => item.type === "userMessage");
+        retainedTurnFailed = result.turn?.status === "failed";
         const notification = result.error
           ? readCodexErrorNotification(result.error)?.error
           : undefined;
@@ -984,7 +999,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     if (
       !params.outputSchema ||
       (params.inferenceRoute && !retry) ||
-      (retry?.retained && activeTurnId && !retainedTurnFailedWithoutEffects) ||
+      responseActivity ||
+      (retry?.retained && activeTurnId && !retainedTurnFailed) ||
       (params.inferenceRoute &&
         !activeTurnId &&
         !(error instanceof CodexAppServerRpcError && error.method === "turn/start")) ||

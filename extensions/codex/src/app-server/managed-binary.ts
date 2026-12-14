@@ -394,11 +394,6 @@ export function resolveManagedCodexNativeCommand(
   return resolvePackageNativeCommand(command, platform, options);
 }
 
-export function isPinnedCodexPackageNativeCommand(command: string): boolean {
-  const launcher = resolveManagedCodexPackageEntrypoint();
-  return Boolean(launcher && command === resolvePackageNativeCommand(launcher, process.platform));
-}
-
 function resolvePackageNativeCommand(
   command: string,
   platform: NodeJS.Platform,
@@ -431,16 +426,48 @@ function resolvePackageNativeCommand(
   return pathExists(candidate) ? candidate : undefined;
 }
 
+function npmLauncherRoot(entrypoint: string): string | undefined {
+  const root = path.dirname(path.dirname(entrypoint));
+  return path.basename(root) === "codex" &&
+    path.basename(path.dirname(root)) === "@openai" &&
+    path.relative(root, entrypoint) === path.join("bin", "codex.js")
+    ? root
+    : undefined;
+}
+
 export function resolvePackagedCodexNativeCommand(entrypoint: string): string | undefined {
-  const packageRoot = path.dirname(path.dirname(entrypoint));
+  return npmLauncherRoot(entrypoint) ? resolveManagedCodexNativeCommand(entrypoint) : undefined;
+}
+
+export function resolveCodexNpmPayload(entrypoint: string) {
   if (
-    path.basename(packageRoot) !== "codex" ||
-    path.basename(path.dirname(packageRoot)) !== "@openai" ||
-    path.relative(packageRoot, entrypoint) !== path.join("bin", "codex.js")
+    !npmLauncherRoot(entrypoint) ||
+    existsSync(path.join(path.dirname(entrypoint), "package.json"))
   ) {
     return undefined;
   }
-  return resolveManagedCodexNativeCommand(entrypoint);
+  const target = `${process.platform === "android" ? "linux" : process.platform}-${process.arch}`;
+  const triple = NATIVE_TARGET_TRIPLES.get(target);
+  if (!triple) {
+    return undefined;
+  }
+  const name = `@openai/codex-${target}`;
+  // codex-cli/bin/codex.js resolves this manifest relative to the actual entrypoint.
+  const manifest = createRequire(entrypoint).resolve(`${name}/package.json`);
+  for (let dir = path.dirname(entrypoint); ; dir = path.dirname(dir)) {
+    const dependency = path.join(dir, "node_modules", name);
+    if (path.basename(dir) !== "node_modules" && existsSync(dependency)) {
+      if (realpathSync(path.join(dependency, "package.json")) !== manifest) {
+        return undefined;
+      }
+      const root = path.join(path.dirname(manifest), "vendor", triple);
+      const native = path.join(root, "bin", process.platform === "win32" ? "codex.exe" : "codex");
+      return { native, manifest, root };
+    }
+    if (dir === path.dirname(dir)) {
+      return undefined;
+    }
+  }
 }
 
 export function isManagedCodexDesktopCommand(
