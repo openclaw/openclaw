@@ -222,20 +222,21 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       entry.payload.broadcast?.channel_id;
     return channelId && entry.post.user_id ? `mattermost:${account.accountId}:${channelId}` : null;
   };
-  const handlePost = createMattermostPostHandler(monitor, async (post, payload) => {
+  const handlePost = createMattermostPostHandler(monitor, (post, payload) => {
     const key = buildDebounceKey({ post, payload });
-    if (key) {
-      if (!debouncer.flushMatching) {
-        throw new Error("Mattermost edits require matching inbound flush support");
-      }
-      await debouncer.flushMatching(
-        key,
-        (pending) =>
-          pending.post.id === post.id &&
-          pending.post.user_id === post.user_id &&
-          normalizeOptionalString(pending.post.root_id) === normalizeOptionalString(post.root_id),
-      );
+    if (!key) {
+      return undefined;
     }
+    if (!debouncer.prepareFlushMatching) {
+      throw new Error("Mattermost edits require matching inbound flush support");
+    }
+    return debouncer.prepareFlushMatching(
+      key,
+      (pending) =>
+        pending.post.id === post.id &&
+        pending.post.user_id === post.user_id &&
+        normalizeOptionalString(pending.post.root_id) === normalizeOptionalString(post.root_id),
+    );
   });
   const debouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),

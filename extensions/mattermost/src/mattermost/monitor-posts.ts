@@ -55,10 +55,10 @@ import { hasMattermostThreadParticipationWithPersistence } from "./thread-partic
 
 export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
-  beforeHistoryEdit?: (
+  prepareHistoryEdit?: (
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
-  ) => Promise<void>,
+  ) => (() => Promise<void>) | undefined,
 ) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
@@ -104,6 +104,11 @@ export function createMattermostPostHandler(
       return;
     }
 
+    const isEdit = payload.event === "post_edited";
+    if (isEdit && (!historyLimit || typeof post.message !== "string" || post.delete_at)) {
+      return;
+    }
+    const flushOriginal = isEdit ? prepareHistoryEdit?.(post, payload) : undefined;
     const eventPlan = await buildMattermostEventPlan(monitor, {
       channelId,
       senderId,
@@ -140,8 +145,8 @@ export function createMattermostPostHandler(
       normalizeOptionalString(payload.data?.sender_name) ??
       normalizeOptionalString((await resolveUserInfo(senderId))?.username) ??
       senderId;
-    if (payload.event === "post_edited") {
-      if (kind === "direct" || typeof post.message !== "string" || post.delete_at) {
+    if (isEdit) {
+      if (kind === "direct") {
         return;
       }
       const access = await resolveMattermostMonitorInboundAccess({
@@ -169,7 +174,7 @@ export function createMattermostPostHandler(
       ) {
         return;
       }
-      await beforeHistoryEdit?.(post, payload);
+      await flushOriginal?.();
       history.edit({
         historyKey: thread.sessionKey,
         senderId,

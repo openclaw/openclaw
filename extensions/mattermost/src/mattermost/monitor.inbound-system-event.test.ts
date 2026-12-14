@@ -309,7 +309,7 @@ function installRuntime(
               await params.onFlush([entry], createTestInboundDebounceFlush).completion;
             },
             flushKey: async () => {},
-            flushMatching: async () => {},
+            prepareFlushMatching: () => async () => {},
             cancelKey: () => false,
             drain: async () => {},
           })),
@@ -694,11 +694,34 @@ describe("mattermost inbound user posts", () => {
     expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
-  it.each(["missing-text", "direct", "denied"])(
+  it("retries an edit when the original fails during channel lookup", async () => {
+    const lookup = Promise.withResolvers<typeof publicChannel>();
+    const failure = new Error("channel temporarily unavailable");
+    mockState.resolveChannelInfo.mockReturnValueOnce(lookup.promise).mockRejectedValueOnce(failure);
+    installRuntime(testConfig, undefined, { inboundDebounceMs: 1000, createInboundDebouncer });
+    const provider = await openMonitor();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await emitMattermostChannelPost(provider.socket, { id: "note", message: "Sunday" });
+      const edit = mattermostPostEvent({ id: "note", message: "Monday" });
+      await provider.socket.emitMessage({ ...edit, event: "post_edited" });
+      const received = mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
+      await vi.advanceTimersByTimeAsync(1000);
+      lookup.resolve(publicChannel);
+      await expect(received).rejects.toBe(failure);
+    } finally {
+      lookup.resolve(publicChannel);
+      await provider.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["missing-text", "direct", "denied", "history-disabled"])(
     "keeps a pending batch intact when an edit is ignored: %s",
     async (reason) => {
       const config = mattermostConfig(
         {
+          historyLimit: reason === "history-disabled" ? 0 : undefined,
           groupPolicy: "allowlist",
           groupAllowFrom: ["alice"],
           dangerouslyAllowNameMatching: true,

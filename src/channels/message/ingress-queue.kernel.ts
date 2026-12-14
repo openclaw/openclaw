@@ -162,21 +162,29 @@ export function enqueueChannelIngressInDatabase(
   const claimOwnerId = input.events.length === 1 ? input.idleClaimOwnerId : undefined;
   const claimAt = claimOwnerId ? transitionNow() : undefined;
   let lastReceivedAt = -Infinity;
-  if (claimOwnerId || input.events.some((event) => event.preserveOrder)) {
-    for (const status of ["pending", "claimed"] as const) {
-      const latest = executeSqliteQueryTakeFirstSync(
-        db,
-        getQueue(db)
-          .selectFrom("channel_ingress_events")
-          .select("received_at")
-          .where("queue_name", "=", input.queueName)
-          .where("status", "=", status)
-          .orderBy("received_at", "desc")
-          .limit(1),
-      );
-      if (latest) {
-        lastReceivedAt = Math.max(lastReceivedAt, latest.received_at);
+  const preserveOrder = input.events.some((event) => event.preserveOrder);
+  if (claimOwnerId || preserveOrder) {
+    const queue = getQueue(db)
+      .selectFrom("channel_ingress_events")
+      .select("received_at")
+      .where("queue_name", "=", input.queueName)
+      .limit(1);
+    if (preserveOrder) {
+      for (const status of ["pending", "claimed"] as const) {
+        const latest = executeSqliteQueryTakeFirstSync(
+          db,
+          queue.where("status", "=", status).orderBy("received_at", "desc"),
+        );
+        if (latest) {
+          lastReceivedAt = Math.max(lastReceivedAt, latest.received_at);
+        }
       }
+    } else {
+      const unsettled = executeSqliteQueryTakeFirstSync(
+        db,
+        queue.where("status", "in", ["pending", "claimed"]),
+      );
+      lastReceivedAt = unsettled?.received_at ?? -Infinity;
     }
   }
   const freshClaim =
@@ -190,11 +198,12 @@ export function enqueueChannelIngressInDatabase(
   const firstById = new Map<string, (typeof input.events)[number]>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
-      const receivedAt = event.preserveOrder
-        ? Math.max(event.receivedAt, lastReceivedAt + 1)
-        : event.receivedAt;
-      firstById.set(event.id, { ...event, receivedAt });
-      lastReceivedAt = Math.max(lastReceivedAt, receivedAt);
+      if (event.preserveOrder) {
+        lastReceivedAt = Math.max(event.receivedAt, lastReceivedAt + 1);
+        firstById.set(event.id, { ...event, receivedAt: lastReceivedAt });
+      } else {
+        firstById.set(event.id, event);
+      }
     }
   }
   const unique = [...firstById.values()];

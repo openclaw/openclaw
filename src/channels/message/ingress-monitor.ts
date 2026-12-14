@@ -29,6 +29,7 @@ import type {
 import {
   DEFAULT_INGRESS_RETRY_DEAD_LETTER_MIN_AGE_MS,
   DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS,
+  rememberIngressReceipt,
 } from "./ingress-retry-policy.js";
 import { ChannelIngressUnavailableError } from "./ingress-unavailable.js";
 
@@ -48,6 +49,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
 ) {
   const monitorOwner = createIngressMonitorOwner(params);
   const { options, now, getQueue, getCustodyQueue, isPluginQuiesced, reportError } = monitorOwner;
+  const preserveOrder = options.preserveAdmissionOrder && options.drain.orderBy !== "id";
   const waitForDeliveryIdleBeforeRepump = options.waitForDeliveryIdleBeforeRepump ?? false;
   const shutdown = new AbortController();
   const drainAbortSignal = params.abortSignal
@@ -567,15 +569,23 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     assertAdmissionOpen("durable");
     const receipt = {
       receivedAt: admitOptions?.receivedAt ?? now(),
-      preserveOrder: admitOptions?.receivedAt === undefined && options.drain.orderBy !== "id",
+      ...(preserveOrder && admitOptions?.receivedAt === undefined ? { preserveOrder: true } : {}),
     };
     let needsDrain = false;
     const admission = admissionTail.then(() =>
       withAdmissionClaimLock(() =>
         work({
           receipt,
-          onDurablyAdmitted: (alreadyClaimed) => {
+          onDurablyAdmitted: (alreadyClaimed, record) => {
             needsDrain ||= !alreadyClaimed;
+            if (receipt.preserveOrder && record && record.receivedAt !== receipt.receivedAt) {
+              rememberIngressReceipt(
+                getCustodyQueue(),
+                record.id,
+                receipt.receivedAt,
+                record.receivedAt,
+              );
+            }
           },
         }),
       ),

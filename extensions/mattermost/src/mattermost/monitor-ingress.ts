@@ -137,6 +137,7 @@ export function createMattermostIngressMonitor(options: {
           accountId: options.accountId,
         })),
     inspect: inspectMattermostIngressEvent,
+    preserveAdmissionOrder: true,
     payload: {
       version: MATTERMOST_INGRESS_PAYLOAD_VERSION,
       serialize: (rawEvent, { receivedAt }) => ({ receivedAt, rawEvent }),

@@ -118,6 +118,22 @@ describe("createInboundDebouncer", () => {
     await tick(50, calls, [["note"], ["first", "second"]]);
   });
 
+  it("keeps the public admission void even on a handled failure", async () => {
+    const admissions: Promise<void>[] = [];
+    const debouncer = keyedDebouncer({
+      onFlush: (_, createFlush) => {
+        const flush = createFlush({
+          lifecycle: { onFailed: async () => {} },
+          dispatch: async (turn) => turn.onFailed?.(new Error("session read failed")),
+        });
+        admissions.push(flush.admission);
+        return flush;
+      },
+    });
+    await debouncer.enqueue({ key: "room", id: "note" });
+    await expect(Promise.all(admissions)).resolves.toEqual([undefined]);
+  });
+
   it.each(["buffered", "in-flight", "handled-failure"])(
     "does not admit an edit after its %s original fails",
     async (mode) => {

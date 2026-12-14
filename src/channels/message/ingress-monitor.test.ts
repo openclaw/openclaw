@@ -178,11 +178,39 @@ describe("channel ingress monitor", () => {
     });
   });
 
+  it("keeps mixed receipt times in order and ages retries from actual admission", async () => {
+    await withQueue(async (queue) => {
+      let now = 100;
+      const delivered: string[] = [];
+      const monitor = createMonitor(
+        queue,
+        (raw) => {
+          delivered.push(raw.id);
+          if (raw.id === "third") {
+            throw new Error("retryable");
+          }
+        },
+        { now: () => now, retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 1 } },
+      );
+      const event = (id: string) => ({ id, lane: "a", text: id });
+      await monitor.admitBatch([event("first"), event("second")]);
+      await monitor.admit(event("third"));
+      await monitor.admit(event("later"), { receivedAt: 101 });
+      now = 101;
+      monitor.start();
+      await monitor.waitForIdle();
+      await monitor.stop();
+      expect(delivered).toEqual(["first", "second", "third", "later"]);
+      expect(await queue.listFailed?.()).toMatchObject([{ id: "third", receivedAt: 100 }]);
+    });
+  });
+
   it("recovers tied admissions in append order after a batch acknowledgment fails", async () => {
     await withQueue(async (queue) => {
       const now = () => 100;
       const monitor = createMonitor(queue, vi.fn(), {
         now,
+        preserveAdmissionOrder: true,
         onDurableAdmission: () => {
           throw new Error("lost acknowledgment");
         },
@@ -201,7 +229,7 @@ describe("channel ingress monitor", () => {
         (raw) => {
           delivered.push(raw.id);
         },
-        { now },
+        { now, preserveAdmissionOrder: true },
       );
       await restarted.admit({ id: "ask", lane: "a", text: "When?" });
       restarted.start();

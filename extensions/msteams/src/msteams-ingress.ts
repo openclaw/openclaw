@@ -146,6 +146,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
   >({
     queue,
     inspect: (activity) => inspectMSTeamsIngressActivity(activity),
+    preserveAdmissionOrder: true,
     payload: {
       version: MSTEAMS_INGRESS_VERSION,
       serialize: (activity, { receivedAt }) => ({
