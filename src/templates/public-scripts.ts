@@ -97,6 +97,11 @@ export async function separatePublicTemplateScripts(
     if (purpose === "publish" && !text) {
       throw new Error("Only text scripts can be shared in a Template.");
     }
+    if (purpose === "publish" && !marker && !scriptPath.test(target)) {
+      throw new Error(
+        `Keep the script extension in the destination name for ${target} or start the file with an interpreter line (#!).`,
+      );
+    }
     const destination = TEMPLATE_SCRIPTS + "/" + target;
     if (destination === source && !owned(source)) {
       return true;
