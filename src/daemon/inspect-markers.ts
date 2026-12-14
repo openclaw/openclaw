@@ -74,8 +74,8 @@ export function classifyGatewayCommand(
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
-    if (index === 0) {
-      result = typeof job === "object" ? { marker: null } : job;
+    if (index === 0 || (typeof job === "object" && job.marker)) {
+      result = job;
     }
   }
   return result;

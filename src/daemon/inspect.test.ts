@@ -333,7 +333,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     "/usr/bin/node -C development --import /opt/bootstrap.mjs ./openclaw/dist/entry.js --profile rescue gateway run\n" +
       legacyMetadata,
   );
-  await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
+  await writeCommand(
+    "clawdbot-gateway",
+    "/bin/sh -c 'clawdbot gateway status || exec clawdbot gateway run'",
+  );
   await writeCommand("help", "node ./gone/clawdbot/dist/entry.js gateway --help");
   await writeCommand("shell-status", "/bin/sh -c 'clawdbot gateway status || exit 1'");
   await write(path.join(home, "current/openclaw/package.json"), "{");
