@@ -4,6 +4,7 @@ import {
   type AgentMessage,
   type ContextEngineProjection,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -16,6 +17,7 @@ import {
 } from "./attempt-context.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
+  CodexContextAttachmentError,
   isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
 } from "./context-engine-projection.js";
@@ -85,7 +87,14 @@ export async function prepareCodexContextEngineHistory(params: {
   >;
   historyTokenBudget?: number;
   /** A switch or fallback into Codex: the bounded history it seeds instead of the host seed. */
-  switchHistory?: (messages: AgentMessage[], maxBytes?: number) => AgentMessage[] | undefined;
+  switchHistory?: (
+    messages: AgentMessage[],
+    maxBytes?: number,
+  ) => { messages: AgentMessage[]; record?: ContextHandoffRecord } | undefined;
+  /** Records the switch view the delivered history carries; undefined when it carries none. */
+  recordSwitch?: (record: ContextHandoffRecord | undefined) => void;
+  /** Rows recorded outside the reused native thread since its last covered turn. */
+  missedHistory?: (messages: AgentMessage[]) => AgentMessage[] | undefined;
   baseDeveloperInstructions: string;
   assertCurrent: () => void;
 }) {
@@ -142,29 +151,64 @@ export async function prepareCodexContextEngineHistory(params: {
       tokenBudget: params.historyTokenBudget,
       prepareFileContext: projectionParams.prepareFileContext,
     });
+  // A switch view is delivered only when the renderer fits it, restored media included, within
+  // 4 chars per remaining history token; otherwise the caller keeps its own bounded history.
+  const buildSwitchSeed = async (seedMessages: AgentMessage[]) => {
+    const view = params.switchHistory?.(
+      seedMessages,
+      params.historyTokenBudget === undefined ? undefined : params.historyTokenBudget * 4,
+    );
+    if (!view) {
+      return undefined;
+    }
+    try {
+      const items = await buildSeed(view.messages);
+      params.recordSwitch?.(view.record);
+      return items;
+    } catch (error) {
+      if (error instanceof CodexContextAttachmentError) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
   const historyBootstrapItems = !configured
     ? undefined
     : prepareSeed
       ? async (assertSeedCurrent: () => void) => {
-          const seed =
-            // Selected history is delivered within 4 chars per remaining history token.
-            params.switchHistory?.(
-              messages,
-              params.historyTokenBudget === undefined ? undefined : params.historyTokenBudget * 4,
-            ) ??
-            (
-              await prepareSeed({
-                assertCurrent: assertSeedCurrent,
-                signal: params.runtimeParams.abortSignal,
-                tokenBudget: params.historyTokenBudget,
-              })
-            ).filter(includeMessage);
+          params.recordSwitch?.(undefined);
+          const switched = await buildSwitchSeed(messages);
+          const items =
+            switched ??
+            (await buildSeed(
+              (
+                await prepareSeed({
+                  assertCurrent: assertSeedCurrent,
+                  signal: params.runtimeParams.abortSignal,
+                  tokenBudget: params.historyTokenBudget,
+                })
+              ).filter(includeMessage),
+            ));
           assertSeedCurrent();
-          return buildSeed(seed);
+          return items;
         }
       : await buildSeed(messages);
-  const historyDeltaItems =
-    configured && selection?.prefixLength !== undefined && !projectionDecision.project
+  // A reused thread under the host seed gets the rows it missed, as a switch view when they
+  // do not fit whole; rows that cannot fit at all leave the thread as it was.
+  params.recordSwitch?.(undefined);
+  const missed =
+    configured && prepareSeed && !params.hasContinuation
+      ? params.missedHistory?.(messages)
+      : undefined;
+  const historyDeltaItems = missed?.length
+    ? ((await buildSwitchSeed(missed)) ??
+      (await buildSeed(missed).catch((error: unknown) => {
+        if (error instanceof CodexContextAttachmentError) {
+          return undefined;
+        }
+        throw error;
+      })))
+    : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;
   assertCurrent();

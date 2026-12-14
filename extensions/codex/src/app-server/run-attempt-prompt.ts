@@ -191,11 +191,11 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged. The
   // turn's reply records the view, so the run's later fresh threads keep it.
   let contextHandoff: ContextHandoffRecord | undefined;
-  const switchHistory = (messages: AgentMessage[], maxBytes?: number) => {
+  const selectSwitchView = (messages: AgentMessage[], maxBytes?: number) => {
     if (params.continuation || params.pluginRuntimeRefreshMessages) {
       return undefined;
     }
-    const view = selectNativeSwitchHistory({
+    return selectNativeSwitchHistory({
       messages: messages.filter(
         (message) =>
           !currentUserTurnIdempotencyKey ||
@@ -209,6 +209,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       config: params.config,
       ...(maxBytes !== undefined && { maxBytes }),
     });
+  };
+  const switchHistory = (messages: AgentMessage[]) => {
+    const view = selectSwitchView(messages);
     contextHandoff = view?.record;
     return view?.messages;
   };
@@ -297,6 +300,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       if (!assembled) {
         throw new Error("context engine assemble returned no result");
       }
+      const reusedThreadId = decisionStartupBinding?.threadId;
       const history = await prepareCodexContextEngineHistory({
         assembled,
         runtimeParams,
@@ -316,7 +320,19 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           imageHistory,
         },
         historyTokenBudget: historyBudget?.tokenBudget,
-        switchHistory,
+        switchHistory: selectSwitchView,
+        recordSwitch: (record) => {
+          contextHandoff = record;
+        },
+        // A custom context engine owns what a reused thread receives.
+        missedHistory:
+          (activeContextEngine?.info.id ?? "legacy") === "legacy" && reusedThreadId
+            ? (messages) =>
+                selectCodexStaleBindingDelta(messages, {
+                  threadId: reusedThreadId,
+                  historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
+                })
+            : undefined,
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });
