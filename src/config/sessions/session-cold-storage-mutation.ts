@@ -125,6 +125,21 @@ export async function runColdMutation(
           assertCurrent?.(operation);
         };
         const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
+        if (plan.kind === "cold-maintain") {
+          await withSqliteSessionPageReclamation(
+            plan.databaseOptions,
+            (reclaimPages) =>
+              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
+                reclaimPages,
+                maxPages: 64 * 512,
+                assertCurrent: assertAllowed,
+              }),
+            assertAllowed,
+            source,
+            signal,
+          );
+          return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
+        }
         const [completed] = await withSqliteReclamationAuthorization(
           commitGate,
           retained?.found ? retained.database.db : plan.databaseOptions.path,
@@ -220,20 +235,7 @@ export async function runColdMutation(
             [plan.candidate.session_key],
           );
         }
-        if (plan.kind === "cold-maintain") {
-          await withSqliteSessionPageReclamation(
-            plan.databaseOptions,
-            (reclaimPages) =>
-              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
-                reclaimPages,
-                maxPages: 64 * 512,
-                assertCurrent: assertAllowed,
-              }),
-            assertAllowed,
-            source,
-            signal,
-          );
-        } else if (
+        if (
           completed.result.restored &&
           completed.result.sessionKey !== undefined &&
           (executionClaim || (retained?.found && retained.claim.isCurrent()))
