@@ -49,6 +49,7 @@ export async function persistUpdatedJob(params: {
   state: CronServiceState;
   previousJob: CronStoredJob;
   nextJob: CronStoredJob;
+  editorProfileId?: string;
   source: ReturnType<typeof captureCronJobMutationSource>;
   mutationMethod: "cron.add" | "cron.update";
   commitGuard?: () => void;
@@ -146,6 +147,9 @@ export async function persistUpdatedJob(params: {
               (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
+        const runProfileId = oldSource?.snapshot.profileId ?? previousJob.ownerProfileId;
+        const sameEditor =
+          !params.editorProfileId || !runProfileId || params.editorProfileId === runProfileId;
         const sameDirectOperator =
           committedJob.operatorSource?.directGatewayCapture &&
           newSource &&
@@ -160,7 +164,7 @@ export async function persistUpdatedJob(params: {
         const sameTask =
           runningOnce &&
           !ownerChanged &&
-          (!scheduleChanged || cadenceEdit) &&
+          (!scheduleChanged || (cadenceEdit && sameEditor)) &&
           (sameDirectOperator || isDeepStrictEqual(oldSource, newSource)) &&
           resolveCronJobRunRevision({
             ...committedJob,

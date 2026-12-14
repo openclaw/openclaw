@@ -393,6 +393,7 @@ async function updateLoadedJob(params: {
     state,
     previousJob,
     nextJob,
+    editorProfileId: opts?.editorProfileId,
     source,
     commitGuard: opts?.commitGuard,
     streamAuthority: opts,

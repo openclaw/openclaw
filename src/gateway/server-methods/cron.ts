@@ -206,6 +206,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     let needsOwnerConsent = false;
     let keepExecutionSource = false;
+    let editorProfileId =
+      callerScope?.personalProfileId ??
+      client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
+      client?.authenticatedUserProfile?.profileId;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
@@ -499,6 +503,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           },
           cfg,
         );
+        editorProfileId ??= operatorCapture.operatorSource?.snapshot.profileId;
         processSource = operatorCapture.streamOperatorSource;
         if (takingOwnership) {
           if (
@@ -552,6 +557,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       operatorCapture?.operatorSource !== undefined &&
       operatorCapture.operatorSource !== currentJob.operatorSource?.source;
     const updateOptions: CronUpdateOptions = {
+      editorProfileId,
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),

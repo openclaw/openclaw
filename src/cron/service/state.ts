@@ -624,6 +624,7 @@ export type CronUpdateOptions = Pick<
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
   operatorSourceCaptured?: true;
+  editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;

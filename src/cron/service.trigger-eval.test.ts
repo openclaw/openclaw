@@ -662,6 +662,8 @@ describe("cron trigger evaluation", () => {
   it.each([
     { client: "cli", profile: "owner", schedule: editedCron, armed: false },
     { client: "browser", profile: "owner", schedule: editedCron, armed: false },
+    { client: "retained", profile: "owner", schedule: editedCron, armed: false },
+    { client: "retained", profile: "other", schedule: editedCron, armed: true },
     { client: "cli", profile: "other", schedule: editedCron, armed: true },
     { client: "cli", profile: "other", schedule: undefined, armed: true },
     { client: "inherited", profile: "owner", schedule: editedCron, armed: true },
@@ -692,11 +694,13 @@ describe("cron trigger evaluation", () => {
     );
     const { h, jobId } = pending;
     const current = h.cron.getJob(jobId)!;
+    const retained = client === "retained";
     await h.cron.update(jobId, schedule ? { schedule } : { enabled: true }, {
+      editorProfileId: retained ? profile : undefined,
       directGatewayCapture: direct ? true : undefined,
       operatorSource: {
         ...operatorSource,
-        sourceRunId: "save",
+        sourceRunId: retained ? "create" : "save",
         snapshot: direct
           ? operatorRecoverySnapshotFixture(profile, "browser", { sourceIngress: "control-ui" })
           : snapshot,
@@ -708,8 +712,8 @@ describe("cron trigger evaluation", () => {
     });
     await finishWatcherRun({ ...pending, recover: false });
     const saved = h.cron.getJob(jobId)!;
-    expect(saved.operatorSource?.source.sourceRunId).toBe("save");
-    expect(saved.operatorSource?.source.snapshot.profileId).toBe(profile);
+    expect(saved.operatorSource?.source.sourceRunId).toBe(retained ? "create" : "save");
+    expect(saved.operatorSource?.source.snapshot.profileId).toBe(retained ? "owner" : profile);
     expect(saved.enabled).toBe(armed);
     expect(saved.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
   });
