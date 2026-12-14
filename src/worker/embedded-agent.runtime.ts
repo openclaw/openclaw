@@ -14,6 +14,10 @@ import type { ExecToolDefaults } from "../agents/bash-tools.exec-types.js";
 import { readCodeModeSkill } from "../agents/code-mode-skills.js";
 import { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
 import { createNativeModelOwnedRuntimeModel } from "../agents/defaults.js";
+import {
+  hasCompletedMessagingToolDeliveryEvidence,
+  hasVisibleCommittedMessagingToolDeliveryEvidence,
+} from "../agents/embedded-agent-runner/delivery-evidence.js";
 import { classifyAssistantTurn } from "../agents/embedded-agent-runner/run/incomplete-turn-classification.js";
 import {
   buildOutputLimitNoticeText,
@@ -21,11 +25,16 @@ import {
   isEmptyLengthStop,
   needsReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
+  isSettledTurnCutOffByLengthLimit,
   resolveSettledToolTerminalContinuation,
 } from "../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
-import { resolveIncompleteTurnPayloadText } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
+import {
+  OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+  resolveIncompleteTurnPayloadText,
+} from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
+import { isTruncatedPartialReply } from "../agents/embedded-agent-runner/run/terminal-notices.js";
 import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";
 import { recordModelFallbackStop } from "../agents/failover-error.js";
 import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
@@ -33,6 +42,12 @@ import { EmptySettledTurnFinalizationError } from "../agents/harness/settled-tur
 import { assertSettledTurnFinalizationResult } from "../agents/harness/settled-turn-finalization-result.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { projectRuntimeContextFragments } from "../agents/internal-runtime-context.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+  resolveReplyCompletion,
+} from "../agents/reply-completion.js";
+import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import { buildExecutionHostRuntimeFacts } from "../agents/runtime-execution-facts.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { AuthStorage } from "../agents/sessions/auth-storage.core.js";
@@ -73,7 +88,14 @@ import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "./transcript-message
 import { createWorkerGatewayToolProxies } from "./worker-gateway-tools.js";
 import { createWorkerLocalMcpTool, type WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { createWorkerPlacementTools, WORKER_TOOL_CONFIG } from "./worker-placement-tools.js";
+import type {
+  WorkerCutoffOutcome,
+  WorkerMissingAnswer,
+  WorkerToolFailureEvidence,
+  WorkerTurnTerminalEvidence,
+} from "./worker-process-protocol.js";
 import { logWorkerStartupPhase } from "./worker-startup-timing.js";
+import { projectWorkerToolFailureEvidence } from "./worker-tool-failure-evidence.js";
 
 function toWorkerAgentError(value: unknown, fallback: string): Error {
   return value instanceof Error ? value : new Error(fallback, { cause: value });
@@ -116,8 +138,10 @@ type RunWorkerEmbeddedTurnParams = Omit<
   admitTurn?: (
     event: Omit<WorkerTurnAdmissionParams, "runEpoch">,
     onWritten: () => void,
-  ) => Promise<boolean>;
+  ) => Promise<false | { replyExpectation?: ReplyExpectation }>;
   steering?: WorkerTurnSteeringSource;
+  /** Receives the terminal facts the Gateway presents with its shared notices. */
+  onTerminalEvidence?: (evidence: WorkerTurnTerminalEvidence) => void;
 };
 
 export async function prepareWorkerEmbeddedTurn(
@@ -321,7 +345,9 @@ export async function runWorkerEmbeddedTurn(
       }
     }
     params.signal?.throwIfAborted();
-    let turnAdmission = Promise.resolve(true);
+    let turnAdmission: Promise<false | { replyExpectation?: ReplyExpectation }> = Promise.resolve(
+      {},
+    );
     if (params.admitTurn) {
       const history = toWorkerInferenceContext({
         messages: convertToLlm(session.agent.state.messages),
@@ -577,6 +603,9 @@ export async function runWorkerEmbeddedTurn(
     params.signal?.addEventListener("abort", abortTurn, { once: true });
 
     let runFailure: Error | undefined;
+    let cutoffOutcome: WorkerCutoffOutcome | undefined;
+    let toolFailure: WorkerToolFailureEvidence | undefined;
+    let missingAnswer: WorkerMissingAnswer | undefined;
     try {
       const fragments = params.runtimeContext
         ? [
@@ -645,22 +674,34 @@ export async function runWorkerEmbeddedTurn(
           attempt = readAttempt();
         }
         const answer = classifyAssistantTurn({ attempt, payloadCount: 0 });
+        const replyDeliveryState = completion.getSourceReplyDeliveryState() ?? "missing";
+        const silenceRequiresResult =
+          inputAllowed.replyExpectation !== undefined &&
+          replyDeliveryState === "missing" &&
+          resolveReplyCompletion(inputAllowed.replyExpectation, "silent").outcome === "missing";
         const payloadCount = answer.visibleText || answer.hasMedia ? 1 : 0;
-        const continuation = resolveSettledToolTerminalContinuation({
-          provider: model.provider,
-          modelId: model.id,
-          modelApi: model.api,
-          terminalReplyExpectation: "result-required",
-          replyDeliveryState: completion.getSourceReplyDeliveryState() ?? "missing",
-          aborted: false,
-          timedOut: false,
-          attempt,
-          allowEmptyStopContinuation: !answer.silent,
-          payloadCount,
-        });
+        // Like the local run owner, an optional reply gets no settled-tool finalization.
+        const continuation =
+          inputAllowed.replyExpectation === "optional"
+            ? null
+            : resolveSettledToolTerminalContinuation({
+                provider: model.provider,
+                modelId: model.id,
+                modelApi: model.api,
+                terminalReplyExpectation: inputAllowed.replyExpectation,
+                replyDeliveryState,
+                aborted: false,
+                timedOut: false,
+                attempt,
+                allowEmptyStopContinuation: !answer.silent || silenceRequiresResult,
+                payloadCount,
+              });
         const settledStop =
           terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
         const settledAttempt = attempt;
+        const requiredResultMissingText = settledAttempt.replayMetadata.hadPotentialSideEffects
+          ? MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+          : MISSING_REPLY_NOTICE_TEXT;
         const resolveSettledTurnIncompleteText = () =>
           resolveIncompleteTurnPayloadText({
             payloadCount,
@@ -670,12 +711,28 @@ export async function runWorkerEmbeddedTurn(
             withoutToolFailureWarning: true,
             attempt: settledAttempt,
           });
+        // The Gateway presents this turn's unanswered tool failure with its shared warning.
+        const settledIncompleteFailure = (text: string) => {
+          toolFailure = settledAttempt.lastToolError
+            ? projectWorkerToolFailureEvidence(settledAttempt.lastToolError)
+            : undefined;
+          missingAnswer =
+            text === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+              ? "missing-after-side-effects"
+              : text === MISSING_REPLY_NOTICE_TEXT
+                ? "missing"
+                : text === OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT
+                  ? "output-limit"
+                  : undefined;
+          return new Error(text);
+        };
         const settledBatchCurrent =
           !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
         if (continuation && settledStop && settledBatchCurrent) {
           if (continuation.disableTools) {
             session.agent.state.tools = [];
           }
+          const settledCutOff = isSettledTurnCutOffByLengthLimit(settledAttempt);
           await session.sendCustomMessage(
             {
               customType: "openclaw.settled-tool-finalization",
@@ -695,14 +752,40 @@ export async function runWorkerEmbeddedTurn(
             }
             emptyFinalization = error;
           }
+          const silentFinalization =
+            emptyFinalization?.result.preparedTerminalReply.terminalReply.disposition === "silent";
+          if (silentFinalization && silenceRequiresResult) {
+            throw settledIncompleteFailure(requiredResultMissingText);
+          }
+          // Like the local finalizer, a silent recovery answer keeps the settled tool failure.
+          if (emptyFinalization && silentFinalization && settledAttempt.lastToolError) {
+            throw settledIncompleteFailure(emptyFinalization.message);
+          }
           // An empty finalizer preserves the settled turn's own outcome, as on the Gateway host.
-          if (emptyFinalization) {
-            throw new Error(resolveSettledTurnIncompleteText() ?? emptyFinalization.message);
+          if (emptyFinalization && !silentFinalization) {
+            throw settledIncompleteFailure(
+              resolveSettledTurnIncompleteText() ??
+                (answer.silent && silenceRequiresResult
+                  ? requiredResultMissingText
+                  : emptyFinalization.message),
+            );
+          }
+          // A tool-free summary of a turn cut off at the output limit, as on the Gateway host.
+          if (settledCutOff && !silentFinalization) {
+            cutoffOutcome = "summary";
           }
         } else if (settledStop) {
-          const incompleteTurnText = resolveSettledTurnIncompleteText();
+          // Authored silence on a turn that requires a result is its missing answer.
+          if (answer.silent && silenceRequiresResult) {
+            throw settledIncompleteFailure(requiredResultMissingText);
+          }
+          // Like the local run owner, an optional reply without a tool failure stays quiet.
+          const incompleteTurnText =
+            inputAllowed.replyExpectation === "optional" && !settledAttempt.lastToolError
+              ? null
+              : resolveSettledTurnIncompleteText();
           if (incompleteTurnText) {
-            throw new Error(incompleteTurnText);
+            throw settledIncompleteFailure(incompleteTurnText);
           }
         }
         params.signal?.throwIfAborted();
@@ -714,12 +797,50 @@ export async function runWorkerEmbeddedTurn(
             terminalAssistant.errorMessage ?? `Worker inference ${terminalAssistant.stopReason}.`,
           );
         }
+        const finalAttempt = readAttempt();
+        if (
+          cutoffOutcome === undefined &&
+          isTruncatedPartialReply({
+            stopReason: terminalAssistant?.stopReason,
+            attempt: {
+              ...finalAttempt,
+              // Worker turns reject client tools and have no yield.
+              clientToolCalls: undefined,
+              yieldDetected: false,
+              didDeliverSourceReplyViaMessageTool: finalAttempt.sourceReplyDelivered === true,
+            },
+            attemptAssistant: terminalAssistant,
+          })
+        ) {
+          cutoffOutcome = "partial";
+        }
+        // Silence without completed visible delivery keeps its tool failure for the Gateway.
+        if (
+          finalAttempt.lastToolError &&
+          classifyAssistantTurn({ attempt: finalAttempt, payloadCount: 0 }).silent &&
+          !(
+            hasVisibleCommittedMessagingToolDeliveryEvidence(finalAttempt) &&
+            hasCompletedMessagingToolDeliveryEvidence(finalAttempt)
+          )
+        ) {
+          toolFailure = projectWorkerToolFailureEvidence(finalAttempt.lastToolError);
+        }
       }
     } catch (error) {
       runFailure = params.signal?.aborted
         ? toWorkerAgentError(params.signal.reason, "Worker agent turn aborted.")
         : toWorkerAgentError(error, "Worker agent turn failed.");
     }
+    if (params.signal?.aborted) {
+      cutoffOutcome = undefined;
+      toolFailure = undefined;
+      missingAnswer = undefined;
+    }
+    params.onTerminalEvidence?.({
+      ...(cutoffOutcome && !runFailure ? { cutoffOutcome } : {}),
+      ...(toolFailure ? { toolFailure } : {}),
+      ...(missingAnswer && runFailure ? { missingAnswer } : {}),
+    });
 
     try {
       const [cleanupFailure, transcriptFailure] = await Promise.all([

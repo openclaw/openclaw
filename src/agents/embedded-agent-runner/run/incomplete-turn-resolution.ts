@@ -58,6 +58,9 @@ type TerminalFailureContext = {
   prepared: { payloadsForVisibleCompletion: EmbeddedAgentRunResult["payloads"] };
 };
 
+export const OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT =
+  "⚠️ The model reached its output token limit before generating an answer. Please try again.";
+
 export function resolveIncompleteTurnPayloadText(params: {
   payloadCount: number;
   rawPayloadCount?: number;
@@ -250,9 +253,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   return (
     promptFailureText ??
     suppressedReasoningText ??
-    (stopReason === "length"
-      ? "⚠️ The model reached its output token limit before generating an answer. Please try again."
-      : MISSING_REPLY_NOTICE_TEXT)
+    (stopReason === "length" ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT : MISSING_REPLY_NOTICE_TEXT)
   );
 }
 

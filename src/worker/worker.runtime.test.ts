@@ -170,11 +170,14 @@ const TOOL_PLANS = {
   computer: toolCall("computer", "worker-screenshot", { action: "screenshot" }),
   // Missing the required command, so validation rejects it before execution.
   "invalid-exec": toolCall("exec", "worker-invalid-exec", {}),
+  // Runs and fails: the workspace has no such file.
+  "failing-read": toolCall("read", "worker-failing-read", { path: "missing-input.txt" }),
 };
 type InferencePlan =
   | "text"
   | "read-image"
   | "invalid-exec"
+  | "failing-read"
   | "tool"
   | "safe-tool"
   | "background-tool"
@@ -195,6 +198,7 @@ type InferencePlan =
   | "media-text"
   | "voice-media-text"
   | "voice-tag-text"
+  | "silent-text"
   | ToolCallPlan;
 type WorkerDoneMessage = Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"];
 type InferenceOutput = {
@@ -206,6 +210,7 @@ const USAGE = createUsageFixture(2, 3, 5);
 type FakeGatewayOptions = WorkerExecFixtureOptions & {
   onFirstTranscript?: (accept: () => void, reject: () => void) => void;
   onTurnAdmission?: (reply: (outcome: "allow" | "block") => void) => void;
+  replyExpectation?: "optional" | "required" | "result-required";
   admissionFailure?: "gateway-unavailable" | "invalid-credential" | "owner-epoch-mismatch";
   execApprovals?: Parameters<typeof saveExecApprovals>[0];
   inferencePlans?: InferencePlan[];
@@ -368,6 +373,9 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
               : {
                   outcome,
                   baseLeafId: lastTranscript ? `leaf-${lastTranscript.seq}` : "leaf-base",
+                  ...(this.options.replyExpectation
+                    ? { replyExpectation: this.options.replyExpectation }
+                    : {}),
                 },
           );
         if (this.options.onTurnAdmission) {
@@ -614,7 +622,12 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       this.sendToolCallTurn(output, plan);
       return;
     }
-    if (plan === "read-image" || plan === "computer" || plan === "invalid-exec") {
+    if (
+      plan === "read-image" ||
+      plan === "computer" ||
+      plan === "invalid-exec" ||
+      plan === "failing-read"
+    ) {
       return this.sendToolCallTurn(output, TOOL_PLANS[plan]);
     }
     if (plan === "hold") {
@@ -679,7 +692,9 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
           ? "[[audio_as_voice]]\nMEDIA:./reply.txt"
           : plan === "voice-tag-text"
             ? "[[audio_as_voice]]"
-            : "worker reply",
+            : plan === "silent-text"
+              ? "NO_REPLY"
+              : "worker reply",
     );
   }
 
