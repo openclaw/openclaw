@@ -150,9 +150,20 @@ suite.define(() => {
           }
           await waitForControlUiRoute(page, { routeId: destination.route });
           const header = page.locator(".native-embed-header");
+          const back = header.getByRole("button", { name: "Back", exact: true });
           await header.getByRole("heading", { name: destination.title, exact: true }).waitFor();
           expect(await page.locator(".shell-nav, openclaw-app-topbar").count()).toBe(0);
-          await header.getByRole("button", { name: "Back", exact: true }).click();
+          await back.click();
+          if (destination.from === "memory") {
+            await waitForControlUiRoute(page, {
+              routeId: "memory",
+              pathname: "/settings/memory/settings",
+            });
+            await page
+              .getByRole("tab", { name: destination.tab, exact: true, selected: true })
+              .waitFor();
+            await back.click();
+          }
           await waitForControlUiRoute(page, {
             routeId: destination.from,
             pathname: pathForRoute(destination.from),
@@ -163,11 +174,16 @@ suite.define(() => {
           );
           await waitForControlUiRoute(page, { routeId: destination.route });
           await header.getByRole("heading", { name: destination.title, exact: true }).waitFor();
-          await header.getByRole("button", { name: "Back", exact: true }).click();
+          const directEntryDocument = await page.evaluate(() => performance.timeOrigin);
+          await back.click();
           const parent = destination.from === "memory" ? "memory" : "settings";
           await waitForControlUiRoute(page, { routeId: parent, pathname: pathForRoute(parent) });
           if (parent === "memory") {
-            await header.getByRole("button", { name: "Back", exact: true }).click();
+            expect(await page.evaluate(() => performance.timeOrigin)).toBe(directEntryDocument);
+            await page
+              .getByRole("tab", { name: "Overview", exact: true, selected: true })
+              .waitFor();
+            await back.click();
             await waitForControlUiRoute(page, { routeId: "settings", pathname: "/settings" });
           }
         },
