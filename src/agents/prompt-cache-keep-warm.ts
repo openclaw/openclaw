@@ -708,6 +708,7 @@ async function summarizeIdleSession(params: {
   expiresAt: number;
   series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole" | "windowCovers">;
   signal: AbortSignal;
+  receipts: IdleSummaryReceipts[];
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
@@ -842,7 +843,7 @@ async function summarizeIdleSession(params: {
     return undefined;
   });
   if (billed.length > 0) {
-    await recordIdleSummaryUsage(source, billed);
+    params.receipts.push({ source, billed });
   }
   if (failure) {
     return failure;
@@ -877,26 +878,19 @@ function forkSummaryUsage(usage: NormalizedUsage | undefined) {
   return { ...usage, cost };
 }
 
-async function recordIdleSummaryUsage(
-  source: TranscriptEntryAnchor,
-  receipts: Record<string, unknown>[],
-): Promise<void> {
-  const key = candidateKey(source.agentId, source.sessionKey);
-  const scheduled = state.candidates.get(key);
+type IdleSummaryReceipts = { source: TranscriptEntryAnchor; billed: Record<string, unknown>[] };
+
+async function recordIdleSummaryUsage({ source, billed }: IdleSummaryReceipts): Promise<void> {
   try {
     const manager = await SessionManager.openAsync(source, undefined, {
       maxBytes: TRANSCRIPT_LIMITS.maxBytes,
       maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
     });
-    for (const receipt of receipts) {
+    for (const receipt of billed) {
       await manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt);
     }
   } catch (error) {
     log.warn(`Prompt cache idle summary usage was not recorded: ${formatErrorMessage(error)}`);
-  } finally {
-    if (scheduled) {
-      state.candidates.set(key, scheduled);
-    }
   }
 }
 
@@ -964,6 +958,7 @@ async function processCandidate(
   cfg: OpenClawConfig,
   candidate: Candidate,
   signal: AbortSignal,
+  receipts: IdleSummaryReceipts[],
 ): Promise<number | undefined> {
   const scope = captureSessionTranscriptTargetBinding({
     agentId: candidate.agentId,
@@ -1170,6 +1165,7 @@ async function processCandidate(
         series,
         expiresAt,
         signal,
+        receipts,
       })
     : await ping();
   if (
@@ -1320,9 +1316,10 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
       continue;
     }
     let next: number | undefined;
+    const receipts: IdleSummaryReceipts[] = [];
     try {
       next = await runWithGatewayIndependentRootWorkAdmission(
-        () => processCandidate(cfg, candidate, signal),
+        () => processCandidate(cfg, candidate, signal, receipts),
         "prompt-cache-keep-warm",
         signal,
       );
@@ -1333,13 +1330,20 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
         );
       }
     }
-    if (state.candidates.get(key) !== candidate) {
-      continue;
+    if (state.candidates.get(key) === candidate) {
+      if (next === undefined) {
+        state.candidates.delete(key);
+      } else {
+        candidate.dueAtMs = next;
+      }
     }
-    if (next === undefined) {
-      state.candidates.delete(key);
-    } else {
-      candidate.dueAtMs = next;
+    for (const receipt of receipts) {
+      await runWithGatewayIndependentRootWorkAdmission(
+        () => recordIdleSummaryUsage(receipt),
+        "prompt-cache-keep-warm",
+      ).catch((error: unknown) => {
+        log.warn(`Prompt cache idle summary usage was not recorded: ${formatErrorMessage(error)}`);
+      });
     }
   }
   return nextDueAtMs();

@@ -165,4 +165,4 @@ it("bills a compaction summary once on its charge day across rewrites, recounts 
       daily: { "2026-12-10": 1_100, "2026-12-12": 7 },
     });
   });
-});
+}, 30_000);

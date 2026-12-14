@@ -1692,6 +1692,13 @@ describe("keep-warm eligibility", () => {
       receiptNotifies: true,
     },
     {
+      name: "a summary whose usage receipt races a foreground reply",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      receiptRacesForeground: true,
+    },
+    {
       name: "a summary whose fork run fails after a measured call",
       promptTokens: 160_000,
       pings: 2,
@@ -2279,14 +2286,24 @@ describe("keep-warm eligibility", () => {
           });
 
         const openManager = SessionManager.openAsync.bind(SessionManager);
+        const foregroundCandidate = {
+          agentId: "main",
+          sessionKey,
+          storePath: target.storePath,
+          dueAtMs: replyTs + 90 * 60_000,
+        };
         const receiptChange =
-          "receiptNotifies" in row
+          "receiptNotifies" in row || "receiptRacesForeground" in row
             ? vi.spyOn(SessionManager, "openAsync").mockImplementation(async (...args) => {
                 const manager = await openManager(...args);
                 const append = manager.appendCustomEntryAsync.bind(manager);
                 vi.spyOn(manager, "appendCustomEntryAsync").mockImplementation(async (...entry) => {
                   const id = await append(...entry);
-                  notifyReceipt?.();
+                  if ("receiptRacesForeground" in row) {
+                    promptCacheKeepWarmState.candidates.set(key, foregroundCandidate);
+                  } else {
+                    notifyReceipt?.();
+                  }
                   return id;
                 });
                 return manager;
@@ -2626,6 +2643,27 @@ describe("keep-warm eligibility", () => {
           if (row.slot === "summary") {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
+        }
+        if ("receiptRacesForeground" in row) {
+          expect(promptCacheKeepWarmState.candidates.get(key)).toBe(foregroundCandidate);
+        }
+        if ("receiptNotifies" in row) {
+          const requests = forkSpy.mock.calls.length;
+          const record = await readSessionEntryReadOnlyInWorker(target);
+          expect(record?.promptCacheKeepWarm?.pings).toBe(row.pings + 1);
+          expect(record?.promptCacheExpiresAt).toBeGreaterThan(replyTs);
+          const receiptCandidate = promptCacheKeepWarmState.candidates.get(key);
+          expect(receiptCandidate?.dueAtMs).toBeGreaterThan(replyTs + 28 * 60_000);
+          now.mockReturnValue(receiptCandidate!.dueAtMs + 1);
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          now.mockReturnValue(replyTs + 3 * 3_600_000);
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy).toHaveBeenCalledTimes(requests);
+          expect(scheduled).toHaveBeenCalledTimes(1);
+          expect(promptCacheKeepWarmState.candidates.has(key)).toBe(false);
+          const after = await readSessionEntryReadOnlyInWorker(target);
+          expect(after?.promptCacheKeepWarm).toEqual(record?.promptCacheKeepWarm);
+          expect(after?.promptCacheExpiresAt).toBe(record?.promptCacheExpiresAt);
         }
       } finally {
         if (pending) {
