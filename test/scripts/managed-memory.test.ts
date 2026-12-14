@@ -83,7 +83,6 @@ it.for([
   if (params.kind === "abort") {
     abort.abort();
   } else {
-    // Invoke only this command's listener; never signal the shared test process.
     const handler = process.listeners("SIGTERM").find((fn) => !previousListeners.has(fn));
     expect(handler).toBeTypeOf("function");
     handler!("SIGTERM");
