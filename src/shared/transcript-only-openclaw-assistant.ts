@@ -133,8 +133,8 @@ const TRAILING_SILENT_REPLY_LINE = /[\r\n]\s*NO_REPLY\s*$/iu;
 
 function normalizedAssistantReplyText(message: Record<string, unknown>): string {
   const raw = assistantTextContent(message).trim();
-  if (!raw) {
-    return "";
+  if (!raw || message.display === true) {
+    return raw;
   }
   const tagged = readTaggedReplyControl(raw);
   if (tagged) {

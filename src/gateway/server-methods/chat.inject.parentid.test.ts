@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
@@ -11,6 +12,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
@@ -158,7 +160,7 @@ it.each([
     label: "keeps a bare heartbeat acknowledgement out of unread activity",
     heartbeat: true,
   },
-])("$label", ({ heartbeat }, test) =>
+])("$label", ({ heartbeat }) =>
   withOpenClawTestState(
     {
       label: heartbeat ? "chat-inject-heartbeat" : "chat-inject-attachment",
@@ -284,7 +286,7 @@ it.each([
     duplicate: true,
     advances: false,
     message: "NO_REPLY\nReport received",
-    history: true,
+    history: ["Report received"],
   },
   {
     label: "counts a distinct ACP post with a leading control line as unread activity",
@@ -293,7 +295,15 @@ it.each([
     advances: true,
     message: "NO_REPLY\nReport received again",
   },
-])("$label", ({ boundary, duplicate, advances, message, history }, test) =>
+  {
+    label: "keeps the literal trailing control line in ACP-adjacent history",
+    boundary: "none",
+    duplicate: false,
+    advances: true,
+    message: "NO_REPLY\nReport received\nNO_REPLY",
+    history: ["Report received", "Report received\nNO_REPLY"],
+  },
+])("$label", ({ boundary, duplicate, advances, message, history }) =>
   withOpenClawTestState(
     {
       label: `chat-inject-acp-${duplicate ? "duplicate" : "distinct"}-${boundary}${message ? "-normalized" : ""}`,
@@ -399,7 +409,13 @@ it.each([
         const messages = events.flatMap((event) =>
           typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
         );
-        expect(projectChatDisplayMessages(messages)).toHaveLength(1);
+        const visibleMessages = messages.map((storedMessage) => {
+          const record = asOptionalRecord(storedMessage);
+          return record ? projectAssistantDisplayContent(record) : storedMessage;
+        });
+        expect(projectChatDisplayMessages(visibleMessages)).toMatchObject(
+          history.map((expectedText) => ({ content: [{ type: "text", text: expectedText }] })),
+        );
       }
     },
   ),
