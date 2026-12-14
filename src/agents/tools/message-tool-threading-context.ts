@@ -31,11 +31,10 @@ export function buildMessageToolThreadingContext(
   return {
     currentChannelId: current.currentChannelId,
     currentChatType: current.currentChatType,
-    // Only the kind the host read from a header-bound target is unconfirmed; a session's own
-    // delivery kind replaces it for internal turns.
-    ...(options?.currentChatTypeUnconfirmed === true &&
-    current.currentChatType === options.currentChatType
-      ? { currentChatTypeUnconfirmed: true as const }
+    // The kind read from a header-bound target describes that conversation alone; a session's own
+    // delivery route replaces the conversation for internal turns.
+    ...(options?.inferredRoutingChatType && current.currentChannelId === options.currentChannelId
+      ? { inferredRoutingChatType: options.inferredRoutingChatType }
       : {}),
     currentMessagingTarget: current.currentMessagingTarget,
     currentChannelProvider: current.currentChannelProvider,

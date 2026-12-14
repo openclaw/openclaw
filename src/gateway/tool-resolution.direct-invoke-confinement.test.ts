@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -6,6 +6,12 @@ import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
+
+// mock-isolation: The delegated setup turn runs past the source check observed here.
+vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/in-process-gateway.js")>()),
+  callInProcessGatewayTool: vi.fn(async () => ({ reply: "Configuration checked." })),
+}));
 
 const cfg: OpenClawConfig = {
   plugins: { enabled: false },
@@ -154,4 +160,51 @@ it.each([
   } else {
     expect(JSON.stringify(await send)).toContain('"dryRun":true');
   }
+});
+
+// The kind read from a header-bound target routes confinement and is not the call's source
+// identity: a tool that requires a direct chat, such as the delegate's shared MCP sign-in, sees no
+// source kind for an HTTP call bound to a user, as on a call bound to nothing.
+it("confines a header-bound call by its target's kind without giving other tools that kind", async () => {
+  const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+    pluginId: "slack",
+    artifactBasename: "channel-plugin-api.ts",
+  });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", plugin: slackPlugin, source: "test" }]),
+  );
+  const boundCfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
+    // The owner allows the delegate over HTTP, where it is denied by default.
+    gateway: { tools: { allow: ["openclaw"] } },
+    tools: { message: { crossContext: { confineChatTypes: ["direct"] } } },
+  };
+  setRuntimeConfigSnapshot(boundCfg);
+  const { tools } = await resolveGatewayScopedTools({
+    cfg: boundCfg,
+    sessionKey: "agent:main:main",
+    surface: "http",
+    senderIsOwner: true,
+    messageProvider: "slack",
+    agentTo: "user:U0123456789",
+  });
+  const tool = (name: string) =>
+    tools.find((candidate) => candidate.name === name) ?? expect.fail(`expected ${name}`);
+  await expect(
+    tool("message").execute("direct-1", {
+      action: "send",
+      channel: "slack",
+      target: "channel:C0999999999",
+      message: "probe",
+      dryRun: true,
+    }),
+  ).rejects.toThrow("confineChatTypes keeps direct turns");
+  const delegated = await tool("openclaw").execute("direct-2", {
+    message: "Connect Linear.",
+    connectMcpServer: "linear",
+  });
+  expect(delegated.details).toMatchObject({
+    reply: expect.stringContaining("MCP sign-in was not started. Only the owner can connect"),
+  });
 });

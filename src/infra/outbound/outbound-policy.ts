@@ -423,15 +423,17 @@ export function enforceCrossContextPolicy(params: {
   // Runtime must not keep a second legacy interpretation path here.
   const currentProvider = params.toolContext?.currentChannelProvider;
   // Confinement keys on the host-reported conversation kind; turns without one are not confined.
-  const chatType = params.toolContext?.currentChatType;
+  // A header-bound call has no source kind, so it is routed by the kind its target reads as.
+  const sourceChatType = params.toolContext?.currentChatType;
+  const routing =
+    sourceChatType === undefined ? params.toolContext?.inferredRoutingChatType : undefined;
+  const chatType = sourceChatType ?? routing?.chatType;
   const confinedKinds = crossContext?.confineChatTypes ?? [];
   const confinedByKind = chatType !== undefined && confinedKinds.includes(chatType);
   // A header-bound call's kind read from its target can miss a DM addressed by its conversation
   // id (Slack `D...`, a Matrix DM room), so it is confined under any listed kind.
   const confinedUnconfirmed =
-    !confinedByKind &&
-    confinedKinds.length > 0 &&
-    params.toolContext?.currentChatTypeUnconfirmed === true;
+    !confinedByKind && confinedKinds.length > 0 && routing !== undefined && !routing.confirmed;
   const confined = confinedByKind || confinedUnconfirmed;
   const confinedReason = confinedByKind
     ? ` tools.message.crossContext.confineChatTypes keeps ${chatType} turns in their current conversation.`

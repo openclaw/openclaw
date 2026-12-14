@@ -2,6 +2,7 @@ import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
+import type { InferredRoutingChatType } from "../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
@@ -216,8 +217,8 @@ export type OpenClawToolsOptions = {
   resolveCronCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];
   /** Trusted normalized conversation kind for the active inbound turn. */
   currentChatType?: ChatType;
-  /** `currentChatType` was read from a header-bound target and not confirmed by ingress. */
-  currentChatTypeUnconfirmed?: boolean;
+  /** Outbound confinement routing for a header-bound call; never its source `currentChatType`. */
+  inferredRoutingChatType?: InferredRoutingChatType;
   /** Fail closed instead of posting same-channel thread-originated replies at the root. */
   sameChannelThreadRequired?: boolean;
   pairedNodeComputerUse?: PreparedPairedComputerUse;
