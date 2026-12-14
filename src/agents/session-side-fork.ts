@@ -146,6 +146,16 @@ export async function runSessionSideFork(
     if (forked.status !== "settled") {
       throw new Error("This chat's tool policy does not allow a session fork.");
     }
+    await recordSideForkUsage(
+      params,
+      {
+        model: { provider: params.provider, id: params.model },
+        agentId: params.agentId,
+        sessionId,
+        diagnostics: false,
+      },
+      forked.value.usage,
+    );
     return forked.value;
   };
 

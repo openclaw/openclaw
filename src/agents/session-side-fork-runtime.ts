@@ -393,9 +393,18 @@ export async function withSideForkPreparedRuntime<T>(
   });
 }
 
+/**
+ * Publishes a side answer's usage for the inbound run's reply hooks. Set `diagnostics: false` when
+ * the run that produced the answer already emitted its model-usage diagnostic.
+ */
 export async function recordSideForkUsage(
   params: SessionSideForkParams,
-  input: { model: Model; agentId: string; sessionId: string },
+  input: {
+    model: Pick<Model, "provider" | "id">;
+    agentId: string;
+    sessionId: string;
+    diagnostics?: false;
+  },
   usage?: NormalizedUsage,
 ): Promise<void> {
   if (!hasBillableUsage(usage)) {
@@ -422,7 +431,7 @@ export async function recordSideForkUsage(
     usage,
   });
   recordReplyUsageState(params.opts?.runId, usageState);
-  if (isDiagnosticsEnabled(params.cfg)) {
+  if (input.diagnostics !== false && isDiagnosticsEnabled(params.cfg)) {
     emitTrustedDiagnosticEvent({
       type: "model.usage",
       sessionKey: params.sessionKey,
