@@ -169,6 +169,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
   const expiry = "The pass expires on 2035-01-01T00:00:00Z.";
   const numeric = "Repairs ended on 31/12/2025.";
+  const dotted = "The gallery opened on 2025.04.01.";
   const ordinal = "The studio opened on April 1st, 2025.";
   const clock = "The committee meets at noon.";
   const items = [
@@ -184,6 +185,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
     { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00Z" },
     { kind: "event", text: numeric, occurred_at: "2025" },
+    { kind: "event", text: dotted, occurred_at: "2025" },
     { kind: "event", text: ordinal, occurred_at: "2025" },
     { kind: "event", text: clock, occurred_at: "12:00" },
   ];
@@ -223,6 +225,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     [start]: { start: "2025-01-01T00:00:00Z" },
     [expiry]: { expiry: "2035-01-01T00:00:00Z" },
     [numeric]: {},
+    [dotted]: {},
     [ordinal]: {},
     [clock]: {},
   });

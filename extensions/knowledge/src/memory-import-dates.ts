@@ -44,7 +44,7 @@ function groundedSentence(text: string, value: string, sentences: readonly strin
     return false;
   }
   const [match, extra] = text.matchAll(
-    /(?<![\p{L}\d/-])\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d/-])/gu,
+    /(?<![\p{L}\d/-]|\d\.)\d{4}(?:-\d{2}(?:-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\d/-]|\.\d)/gu,
   );
   if (!match || extra) {
     return false;
