@@ -324,6 +324,23 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
       mediaSources: ["/Users/peter/Pictures/photo.png"],
     });
     expect(roomDenyResult.readFile).toBeUndefined();
+
+    // A preserved external requester stays authoritative on a WebChat staging surface:
+    // the admitted owner bit does not replace the originating sender's policy.
+    const preservedOriginResult = resolveAgentScopedOutboundMediaAccess({
+      cfg,
+      sessionKey: "agent:main:webchat:owner",
+      requesterSurface: "webchat",
+      requesterOrigin: {
+        sessionKey: "agent:main:requestchat:group:ops",
+        messageProvider: "requestchat",
+        senderId: "owner",
+      },
+      senderIsOwner: true,
+      requesterSenderId: "owner",
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+    });
+    expect(preservedOriginResult.readFile).toBeUndefined();
   });
 
   it.each([
