@@ -175,10 +175,18 @@ for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
     const artifact = process.env.OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT;
     if (!artifact || finishing) return;
     finishing = true;
-    setTimeout(() => {
+    const finish = () => setTimeout(() => {
       fs.writeFileSync(artifact, "graceful shutdown\n");
       process.exit(0);
     }, 150);
+    if (!process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT) return finish();
+    const watcher = fs.watch(".crabbox/captures", checkPeer);
+    function checkPeer() {
+      if (!fs.existsSync(artifact + ".detached")) return;
+      watcher.close();
+      finish();
+    }
+    checkPeer();
   });
 }
 const pidPath = process.env.OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH;
@@ -306,6 +314,15 @@ async function main() {
   if (process.env.OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH) {
     const escaped = Boolean(process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH);
     const drainInterrupt = process.env.OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT;
+    if (drainInterrupt) {
+      const peer = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], {
+        detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"],
+        env: { ...process.env, OPENCLAW_FAKE_CRABBOX_DRAIN_INTERRUPT: "",
+          OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH: process.env.OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH + ".detached",
+          OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT: process.env.OPENCLAW_FAKE_CRABBOX_DELAYED_ARTIFACT + ".detached" },
+      });
+      await require("node:events").once(peer, "message");
+    }
     const child = spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(signalIgnoringDescendantScript)}], { detached: escaped, stdio: escaped || drainInterrupt ? ["ignore", "ignore", "inherit", "ipc"] : "ignore" });
     if (process.env.OPENCLAW_FAKE_CRABBOX_INTERRUPTED_WRITER === "1") {
       const release = process.env.OPENCLAW_FAKE_CRABBOX_ESCAPED_RELEASE_PATH;
@@ -1501,6 +1518,9 @@ child.once("exit", (code, signal) => {
           expectFileBytes(captures, "signal.txt", captureBytes);
           if (cooperative) {
             expectFileText(captures, "shutdown.txt", "graceful shutdown\n", output);
+            if (drainInterrupt) {
+              expectFileText(captures, "shutdown.txt.detached", "graceful shutdown\n", output);
+            }
           }
           if (proof.kind === "removal") {
             const failedPath = (readJson(removalFailurePath) as { path: string }).path;
@@ -1601,6 +1621,9 @@ child.once("exit", (code, signal) => {
           identity?.pid,
           preparationIdentity?.pid,
           descendantPid,
+          ...(drainInterrupt && existsSync(descendantPidPath + ".detached")
+            ? [Number(readFileSync(descendantPidPath + ".detached", "utf8"))]
+            : []),
         ]);
         for (const pid of ownedPids) {
           if (pid === undefined || pid === 0) {
