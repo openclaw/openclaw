@@ -222,7 +222,6 @@ fs.writeFileSync(path.join(work, 'peekaboo-commit'), mode === 'wrong-source' ? '
           script.indexOf('echo "🔨 Building $PRODUCT'),
           script.indexOf('BIN_PRIMARY="$(bin_for_arch'),
         );
-        // Exercise the real parent wait/signal/cleanup flow; only the heavy graph is a fixture.
         const launcher = `set -euo pipefail
 ROOT_DIR=${JSON.stringify(root)}
 APP_STAGE_DIR=${JSON.stringify(stage)}
@@ -287,7 +286,6 @@ touch "$ROOT_DIR/assembled"
           awaitGateBeforeSettlement(ready.promise, closed, "architecture barrier did not open"),
           signal,
         );
-        // Each worker installs its release handler before publishing its PID.
         for (const pid of workers.values()) {
           process.kill(pid, "SIGUSR2");
         }
@@ -485,8 +483,6 @@ ${scriptBlock("cleanup_package_build() {", "thin_macho_for_arch() {")}
       ).status,
     ).toBe(0);
     const head = git("rev-parse", "HEAD").stdout.trim();
-    // Supply the canonical owner's required generated files as fixture inputs;
-    // this test proves packaging admission, not the postbuild inventory itself.
     for (const output of listCoreRuntimePostBuildOutputs({ rootDir: root })) {
       writeFiles(root, { [output]: `${UPDATE_COMPATIBILITY_CHUNK_HEADER}\n` });
     }
@@ -576,7 +572,6 @@ function plistDocument(value: string) {
 }
 
 function runHelper(script: string, shell = process.platform === "win32" ? "bash" : "/bin/bash") {
-  // Login/logout hooks can replace the helper's exit status on headless hosts.
   const home = tempDirs.make("openclaw-package-helper-");
   return spawnSync(shell, ["-c", script], {
     cwd: process.cwd(),
@@ -606,8 +601,6 @@ function runPackageEntrypointHarness(
   mkdirSync(tools);
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   mkdirSync(path.join(root, "apps/macos"), { recursive: true });
-  // Copy the actual entrypoint and its source-only libraries. External tools stop
-  // at the pnpm boundary, so neither a compiler nor an installer can run.
   for (const file of [
     scriptPath,
     "scripts/lib/plistbuddy.sh",
@@ -685,9 +678,6 @@ function scriptBlock(startMarker: string, endMarker: string, file = scriptPath):
   return script.slice(start, end);
 }
 
-// Inert mach_header_64 dylibs (mach-o/loader.h and mach/machine.h).
-// Own the CPU/subtype bytes so host executables and compiler SDKs cannot
-// change this fixture's slice set; real file/lipo still classify and merge it.
 function thinMachO(cpu: number, subtype: number) {
   const bytes = Buffer.alloc(32);
   [0xfeedfacf, cpu, subtype, 6, 0, 0, 0, 0].forEach((value, index) =>
@@ -820,9 +810,7 @@ function getSwiftPackageResolutionBlock(): string {
     "build_swift_architecture() {",
     swiftScriptPath,
   );
-  // The inlined block skips the worker's own source of the shared disk image helpers.
   const diskImage = `source ${JSON.stringify(path.resolve("scripts/lib/mac-disk-image.sh"))}`;
-  // Give the extracted worker functions their own fixture work root.
   return `${diskImage}\n${block}\nBUILD_PATH="$ROOT_DIR/build"\nSWIFT_WORK_ROOT="$ROOT_DIR/work"\nmkdir -p "$SWIFT_WORK_ROOT"\n`;
 }
 
@@ -1295,8 +1283,6 @@ describe("package-mac-app plist stamping", () => {
         });
       }
       const description = path.join(root, "file-output");
-      // A matching first line followed by more than a pipe can buffer makes an
-      // early-exiting grep kill the producer, without depending on scheduling.
       writeFileSync(
         description,
         "Mach-O universal binary with 2 architectures\n" + "architecture detail\n".repeat(65536),
@@ -1523,8 +1509,6 @@ describe("package-mac-app plist stamping", () => {
       xcode-select() { printf '%s\\n' ${JSON.stringify(root)}; }
       ${script.slice(start, end)}
     `);
-    // Fail before signing when a nested helper or toolchain library cannot run
-    // on the requested architecture; never mutate the dependency's source copy.
     const missingSlice = input.startsWith("missing-");
     expect(result.status, result.stderr).toBe(missingSlice || input === "absent-framework" ? 1 : 0);
     for (const [file, bytes] of sourceFiles) {
@@ -2175,7 +2159,6 @@ try {
   it.each([false, true])(
     "stages native inputs before the locked lock-file resolve (native %s)",
     (native) => {
-      // Any earlier resolve on a reused scratch path can float pins before the lock guard snapshots.
       const root = tempDirs.make("openclaw-swift-first-resolve-");
       for (const app of ["macos", "macos-mlx-tts"]) {
         writeFiles(path.join(root, "apps", app), {
@@ -2565,8 +2548,6 @@ printf '/dev/disk99 on /unrelated (apfs, read-only)\\n'
     expect(mismatched.stderr).toContain("does not match locked source");
   });
 
-  // Each real Git fixture owns a separate checkout and deadline; do not aggregate
-  // independent verification scenarios into one long synchronous test.
   it.each([
     "nested-gitlink",
     "assume-unchanged",

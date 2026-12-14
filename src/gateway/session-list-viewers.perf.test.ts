@@ -677,6 +677,11 @@ test.each([true, false])("shares unchanged list selection (wire=%s)", async (wir
         renamed.owners?.find((actor) => actor.id === alice.authenticatedUserProfile!.profileId)
           ?.label,
       ).toBe("Renamed Alice");
+      expect(
+        (await people()).people?.find(
+          (person) => person.identity.id === alice.authenticatedUserProfile!.profileId,
+        )?.label,
+      ).toBe("Renamed Alice");
     } finally {
       projection.dispose();
       release();
