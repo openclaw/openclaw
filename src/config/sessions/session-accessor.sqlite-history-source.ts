@@ -8,7 +8,10 @@ import {
   SOURCE_PAGE_MAX_BYTES,
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+} from "../../infra/kysely-sync.js";
 import {
   positionTranscriptDisplayEvents,
   readTranscriptDisplaySource,
@@ -73,13 +76,57 @@ export function readSessionTranscriptSourcePageFromProjection(
   }
   const kept = window?.keptMessagePositions ?? [];
   const selectedIds = options.messageIds?.map((id) => id.trim());
-  const selectedSequences = selectedIds
-    ? db
-        .selectFrom("transcript_event_identities")
-        .select("seq")
-        .where("session_id", "=", sessionId)
-        .where("event_id", "in", selectedIds)
-    : undefined;
+  let matchedSeqs: number[] | undefined;
+  let remainingMatchedSeqs: Set<number> | undefined;
+  if (
+    !options.cursor &&
+    !projection.hasUnindexedPrefix &&
+    selectedIds &&
+    selectedIds.length > 0 &&
+    selectedIds.length <= SOURCE_PAGE_MAX_MESSAGES
+  ) {
+    const uncovered = executeSqliteQueryTakeFirstSync(
+      projection.database.db,
+      db
+        .selectFrom("transcript_events as event")
+        .select("event.seq")
+        .where("event.session_id", "=", sessionId)
+        .where("event.seq", "<=", snapshot.indexedSeq)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("transcript_event_identities as identity")
+                .select("identity.seq")
+                .whereRef("identity.session_id", "=", "event.session_id")
+                .whereRef("identity.seq", "=", "event.seq"),
+            ),
+          ),
+        )
+        .limit(1),
+    );
+    if (uncovered === undefined) {
+      matchedSeqs = executeSqliteQuerySync(
+        projection.database.db,
+        db
+          .selectFrom("transcript_event_identities")
+          .select("seq")
+          .distinct()
+          .where("session_id", "=", sessionId)
+          .where("event_id", "in", selectedIds)
+          .where("seq", "<=", snapshot.indexedSeq),
+      ).rows.map((row) => row.seq);
+      remainingMatchedSeqs = new Set(matchedSeqs);
+    }
+  }
+  const selectedSequences =
+    selectedIds && matchedSeqs === undefined
+      ? db
+          .selectFrom("transcript_event_identities")
+          .select("seq")
+          .where("session_id", "=", sessionId)
+          .where("event_id", "in", selectedIds)
+      : undefined;
   let cursor: SqliteSourceCursor | undefined = options.cursor ?? {
     kind: kept.length > 0 ? "kept" : "active",
     position: kept.length > 0 ? 0 : (window?.boundaryActivePosition ?? 0),
@@ -95,7 +142,7 @@ export function readSessionTranscriptSourcePageFromProjection(
     const remaining = SOURCE_PAGE_MAX_MESSAGES - consumed;
     const keptPositions =
       kind === "kept" ? kept.slice(cursor.position, cursor.position + remaining) : [];
-    const active = db
+    const activeBase = db
       .selectFrom("session_transcript_active_events as active")
       .crossJoin("transcript_events as event")
       .whereRef("event.session_id", "=", "active.session_id")
@@ -107,7 +154,25 @@ export function readSessionTranscriptSourcePageFromProjection(
         transcriptEventReadBytesSql("event").as("bytes"),
       ])
       .where("active.session_id", "=", sessionId);
-    const query =
+    const activeSource =
+      matchedSeqs && matchedSeqs.length > 0
+        ? db
+            .with(
+              (cte) => cte("matched_active").materialized(),
+              () => activeBase.where("active.event_seq", "in", matchedSeqs),
+            )
+            .selectFrom("matched_active")
+            .select(["seq", "position", "message_position", "bytes"])
+        : null;
+    const selectFromMatchedActive = (source: NonNullable<typeof activeSource>) =>
+      (kind === "kept"
+        ? source.where("message_position", "in", keptPositions).orderBy("message_position", "asc")
+        : source
+            .where("position", ">=", cursor!.position)
+            .where("position", "<", snapshot.activeEventCount)
+            .orderBy("position", "asc")
+      ).limit(remaining);
+    const baseQuery =
       kind === "off-path"
         ? db
             .selectFrom("transcript_events as event")
@@ -120,6 +185,9 @@ export function readSessionTranscriptSourcePageFromProjection(
             .where("event.session_id", "=", sessionId)
             .where("event.seq", ">", cursor.position)
             .where("event.seq", "<=", snapshot.indexedSeq)
+            .$if(Boolean(matchedSeqs && matchedSeqs.length > 0), (qb) =>
+              qb.where("event.seq", "in", matchedSeqs!),
+            )
             .where((eb) =>
               eb.not(
                 eb.exists(
@@ -134,33 +202,41 @@ export function readSessionTranscriptSourcePageFromProjection(
             )
             .orderBy("event.seq", "asc")
         : kind === "kept"
-          ? active
+          ? activeBase
               .where("active.message_position", "in", keptPositions)
               .orderBy("active.message_position", "asc")
-          : active
+          : activeBase
               .where("active.active_position", ">=", cursor.position)
               .where("active.active_position", "<", snapshot.activeEventCount)
               .orderBy("active.active_position", "asc");
-    const selectedQuery = selectedSequences
-      ? query.where((eb) =>
-          eb.or([
-            eb("event.seq", "in", selectedSequences),
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom("transcript_event_identities as identity")
-                  .select("identity.seq")
-                  .whereRef("identity.session_id", "=", "event.session_id")
-                  .whereRef("identity.seq", "=", "event.seq"),
-              ),
-            ),
-          ]),
-        )
-      : query;
     const rows =
-      selectedIds?.length === 0 || (kind === "kept" && keptPositions.length === 0)
+      selectedIds?.length === 0 ||
+      matchedSeqs?.length === 0 ||
+      (kind === "kept" && keptPositions.length === 0)
         ? []
-        : executeSqliteQuerySync(projection.database.db, selectedQuery.limit(remaining)).rows;
+        : kind !== "off-path" && activeSource
+          ? executeSqliteQuerySync(projection.database.db, selectFromMatchedActive(activeSource))
+              .rows
+          : executeSqliteQuerySync(
+              projection.database.db,
+              (selectedSequences
+                ? baseQuery.where((eb) =>
+                    eb.or([
+                      eb("event.seq", "in", selectedSequences),
+                      eb.not(
+                        eb.exists(
+                          eb
+                            .selectFrom("transcript_event_identities as identity")
+                            .select("identity.seq")
+                            .whereRef("identity.session_id", "=", "event.session_id")
+                            .whereRef("identity.seq", "=", "event.seq"),
+                        ),
+                      ),
+                    ]),
+                  )
+                : baseQuery
+              ).limit(remaining),
+            ).rows;
     let admitted = 0;
     for (const row of rows) {
       if (row.bytes + 1 > SOURCE_PAGE_MAX_BYTES) {
@@ -183,6 +259,7 @@ export function readSessionTranscriptSourcePageFromProjection(
     );
     let messageSeq: number = cursor.messageSeq;
     for (const row of selected) {
+      remainingMatchedSeqs?.delete(row.seq);
       const event = payloads.get(row.seq);
       if (
         kind === "off-path" ||
@@ -209,6 +286,10 @@ export function readSessionTranscriptSourcePageFromProjection(
           ? last.position + (kind === "off-path" ? 0 : 1)
           : cursor.position;
     cursor = { kind, position, messageSeq, snapshot };
+    if (remainingMatchedSeqs?.size === 0) {
+      cursor = undefined;
+      break;
+    }
     if (admitted < rows.length) {
       break;
     }
