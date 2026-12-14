@@ -67,7 +67,7 @@ async function createFixture() {
     expect(result.status, result.stderr).toBe(0);
     return result;
   };
-  return { home, state, config, neighbor, main, support, files, writeConfig, run, execute };
+  return { home, state, config, neighbor, main, support, files, env, writeConfig, run, execute };
 }
 
 async function contents(files: string[]) {
@@ -140,6 +140,28 @@ it.for(["missing", "reduced", "dangling"] as const)(
     }
   },
 );
+
+it("built uninstall lets state cleanup own credentials at the state root", async () => {
+  const fixture = await createFixture();
+  fixture.env.OPENCLAW_OAUTH_DIR = fixture.state;
+  const selected = path.join(fixture.state, "selected-credentials.bin");
+  await fs.writeFile(selected, "Selected credentials");
+  const before = await contents(fixture.files);
+
+  expect(fixture.run("--dry-run").stdout).toContain("[dry-run] remove");
+  await expect(fs.readFile(selected, "utf8")).resolves.toBe("Selected credentials");
+  fixture.run();
+  await expectMissing(fixture.config);
+  await expectMissing(selected);
+  expect(await contents(fixture.files)).toEqual(before);
+  fixture.run("--dry-run");
+  fixture.run();
+  expect(await contents(fixture.files)).toEqual(before);
+  fixture.run("--workspace");
+  for (const file of fixture.files) {
+    await expectMissing(file);
+  }
+});
 
 it("built uninstall preserves discovered link targets and removes only identity-owned claims", async (context) => {
   const fixture = await createFixture();
@@ -262,6 +284,9 @@ it
       fixture.state,
       kind === "intermediate" ? "projects-current" : kind === "lock-parent" ? "tmp" : "pivot",
     );
+    if (kind === "lock-parent") {
+      fixture.env.OPENCLAW_OAUTH_DIR = dependency;
+    }
     const external = path.join(fixture.home, "external");
     const actual =
       kind === "raw-parent" || kind === "lock-parent"

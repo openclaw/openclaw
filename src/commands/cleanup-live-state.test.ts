@@ -448,6 +448,49 @@ describe.each(["missing", "valid-main-only", "dangling-link"] as const)(
   },
 );
 
+it.each(["state root", "workspace ancestor"] as const)(
+  "lets the state walker remove credentials at the %s while preserving a workspace",
+  async (location) => {
+    const state = await makeState({
+      OPENCLAW_WORKSPACE_DIR: undefined,
+      OPENCLAW_PROFILE: undefined,
+    });
+    const credentials = location === "state root" ? state.stateDir : state.statePath("tmp");
+    const workspace =
+      location === "state root"
+        ? state.statePath("workspace")
+        : path.join(credentials, "workspace-project");
+    const notes = path.join(workspace, "MEMORY.md");
+    const selected = path.join(credentials, "selected-credentials.bin");
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(notes, "Retained workspace notes");
+    await fs.writeFile(selected, "Selected credentials");
+    state.envVars.OPENCLAW_OAUTH_DIR = credentials;
+    state.applyEnv();
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { main: { workspace } } },
+    });
+    expect(process.env.OPENCLAW_OAUTH_DIR).toBe(credentials);
+    openOpenClawStateDatabase({ env: state.env });
+    const database = state.statePath("state", "openclaw.sqlite");
+    const runtime = quietRuntime();
+    const uninstall = (dryRun = false) =>
+      uninstallCommand(runtime, { state: true, yes: true, nonInteractive: true, dryRun });
+
+    await expect(uninstall(true)).resolves.toBeUndefined();
+    await expect(fs.readFile(selected, "utf8")).resolves.toBe("Selected credentials");
+    await expect(uninstall()).resolves.toBeUndefined();
+    await expect(fs.lstat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.lstat(database)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.lstat(selected)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+    if (location === "state root") {
+      await expect(uninstall()).resolves.toBeUndefined();
+      await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace notes");
+    }
+  },
+);
+
 it("preserves case-equivalent default workspace names through a roster-loss retry", async (context) => {
   const state = await makeState({ OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined });
   const directories = [state.statePath("Workspace"), state.statePath("Workspace-support")];

@@ -473,12 +473,21 @@ async function resolveSelectedStateEntries(
     cleanup.oauthDir,
     cleanup.oauthInsideState ? [] : lockPaths,
   );
-  // Unpreserved in-state credentials are handled by the state walker already.
+  if (
+    candidate &&
+    dependencyEntries.includes(candidate) &&
+    (await fs.lstat(candidate)).isSymbolicLink()
+  ) {
+    throw new Error(
+      "Cannot remove credentials because a preserved workspace needs that link. Select a separate credentials directory and retry.",
+    );
+  }
+  // The state walker already removes contents of required ancestor directories.
+  // Only external credentials or contents inside a preserved subtree need another pass.
   const credentials =
     candidate &&
     (!isCleanupEntryInside(stateDir, candidate) ||
-      workspaceEntries.some((entry) => isCleanupEntryInside(entry, candidate)) ||
-      dependencyEntries.includes(candidate))
+      workspaceEntries.some((entry) => isCleanupEntryInside(entry, candidate)))
       ? candidate
       : undefined;
   if (credentials) {
@@ -486,11 +495,6 @@ async function resolveSelectedStateEntries(
     if (isUnsafeRemovalTarget(credentials)) {
       throw new Error(
         `Cannot remove credentials at ${shortenHomeInString(cleanup.oauthDir)} because the selected path is unsafe. Select the actual credentials directory and retry.`,
-      );
-    }
-    if (dependencyEntries.includes(credentials) && (await fs.lstat(credentials)).isSymbolicLink()) {
-      throw new Error(
-        "Cannot remove credentials because a preserved workspace needs that link. Select a separate credentials directory and retry.",
       );
     }
   }
