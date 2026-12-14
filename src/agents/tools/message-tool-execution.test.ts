@@ -471,11 +471,33 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
       async () => {
         await tool.execute("plain", args);
         expect(sessionsSend).not.toHaveBeenCalled();
-        finalizeAgentToolAvailability([tool, sender]);
-        expect(tool.parameters).not.toHaveProperty("properties.run");
-        await expect(tool.execute("raw", { ...args, run: true })).rejects.toThrow("sessions_send");
-        finalizeAgentToolAvailability([tool, wrapToolWithBeforeToolCallHook(sender, { config })]);
+        const stable = JSON.stringify(tool.parameters);
         expect(tool.parameters).toHaveProperty("properties.run");
+        finalizeAgentToolAvailability([tool, sender]);
+        await expect(tool.execute("raw", { ...args, run: true })).rejects.toThrow("sessions_send");
+        const wrapped = wrapToolWithBeforeToolCallHook(sender, { config });
+        for (const restricted of [true, false, false, true]) {
+          finalizeAgentToolAvailability([tool, wrapped], {
+            toolExecutionAllow: restricted ? ["message"] : ["message", "sessions_send"],
+          });
+          expect(JSON.stringify(tool.parameters)).toBe(stable);
+          if (restricted) {
+            await expect(tool.execute("limited", { ...args, run: true })).rejects.toThrow(
+              "sessions_send",
+            );
+          } else {
+            await expect(
+              tool.execute("allowed", { ...args, run: true, message: "x".repeat(281) }),
+            ).rejects.toThrow("shorten the request");
+          }
+        }
+        finalizeAgentToolAvailability([tool]);
+        expect(JSON.stringify(tool.parameters)).toBe(stable);
+        await expect(tool.execute("filtered", { ...args, run: true })).rejects.toThrow(
+          "sessions_send",
+        );
+        finalizeAgentToolAvailability([tool, wrapped]);
+        expect(JSON.stringify(tool.parameters)).toBe(stable);
         await expect(
           tool.execute("long", { ...args, run: true, message: "x".repeat(281) }),
         ).rejects.toThrow("shorten the request or omit run");

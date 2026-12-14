@@ -29,13 +29,6 @@ function optionalBooleanSchema(description?: string) {
   return Type.Optional(Type.Boolean(description === undefined ? undefined : { description }));
 }
 
-export const messageRunOption = Type.Optional(
-  Type.Boolean({
-    description:
-      "With send, post short plain text in another bound group, then request a separate turn and route its answer back to that group. Acceptance does not confirm an answer. No restart recovery. Never repeat a delivered post.",
-  }),
-);
-
 function buildRoutingSchema(options: { includeTeamId?: boolean }) {
   const props: Record<string, TSchema> = {
     channel: optionalStringSchema(),
@@ -180,6 +173,9 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     silent: optionalBooleanSchema(),
     forceDocument: optionalBooleanSchema("Send media as document; no compression."),
     asDocument: optionalBooleanSchema("Alias for forceDocument."),
+    run: optionalBooleanSchema(
+      "With send, post short plain text to another supported group and request a separate turn whose answer goes there. Needs sessions_send. No automatic retry. Do not repeat a delivered post.",
+    ),
   };
   if (options.includeClawHub) {
     props.clawhub = Type.Optional(

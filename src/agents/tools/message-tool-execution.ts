@@ -108,7 +108,7 @@ import {
   projectScheduledMessageActionPartialResult,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
-import { MessageToolSchema, messageRunOption } from "./message-tool-schema.js";
+import { MessageToolSchema } from "./message-tool-schema.js";
 import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
 import {
   enforceSourceReplyOnlyMessageAction,
@@ -1103,31 +1103,12 @@ function* createMessageToolSteps(
     },
   };
   return bindAgentToolAvailability(tool, {
-    prepare(prepared, callable) {
+    prepare(_tool, callable) {
       const candidate = callable.get("sessions_send");
       boundSend =
         candidate && isExecutable(candidate) && isToolWrappedWithBeforeToolCallHook(candidate)
           ? getInternalToolExecutionPreparer(candidate)
           : undefined;
-      if (
-        !options?.scheduledToolPolicy &&
-        !options?.sourceReplyOnly &&
-        (!actions || actions.includes("send"))
-      ) {
-        const schema = prepared.parameters;
-        const fields = asOptionalRecord(asOptionalRecord(schema)?.properties);
-        if (!fields) {
-          return;
-        }
-        const properties = { ...fields };
-        if (boundSend) {
-          properties.run = messageRunOption;
-        } else {
-          delete properties.run;
-        }
-        const preparedSchema = { ...schema, properties };
-        prepared.parameters = preparedSchema;
-      }
     },
   });
 }

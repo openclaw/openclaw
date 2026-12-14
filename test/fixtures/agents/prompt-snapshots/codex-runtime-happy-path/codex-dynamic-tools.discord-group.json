@@ -475,6 +475,10 @@
           "replyTo": {
             "type": "string"
           },
+          "run": {
+            "description": "With send, post short plain text to another supported group and request a separate turn whose answer goes there. Needs sessions_send. No automatic retry. Do not repeat a delivered post.",
+            "type": "boolean"
+          },
           "silent": {
             "type": "boolean"
           },
