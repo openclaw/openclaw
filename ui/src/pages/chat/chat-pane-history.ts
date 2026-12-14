@@ -184,7 +184,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return historyRead;
   };
 
-  protected hasOlderMessages(): boolean {
+  protected hasOlderMessages(continuing = false): boolean {
     const state = this.state;
     if (!state) {
       return false;
@@ -192,7 +192,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (parseCatalogSessionKey(state.sessionKey)) {
       return Boolean(this.history.catalogCursor && !this.history.catalogLoading);
     }
-    return chatHistoryOlderSelector(state) !== null && !state.chatLoading;
+    return (continuing || !state.chatLoading) && chatHistoryOlderSelector(state) !== null;
   }
 
   protected resetOlderMessagesViewport(): void {
@@ -378,11 +378,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (this.activeOlderLoad) {
       return this.activeOlderLoad;
     }
+    if (!this.hasOlderMessages()) {
+      return false;
+    }
+    const generation = ++this.olderLoadGeneration;
     const load = (async () => {
       const pagination = this.state?.chatHistoryPagination;
       const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
       for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill);
+        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill, generation);
         if (loaded !== "empty") {
           return loaded;
         }
@@ -402,13 +406,13 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private async performOlderMessagesLoad(
     readerIntent: boolean,
     compactFill: boolean,
+    generation: number,
   ): Promise<boolean | "empty"> {
     const state = this.state;
     const catalogKey = state ? parseCatalogSessionKey(state.sessionKey) : null;
-    if (!state || this.history.loadingOlder || !this.hasOlderMessages()) {
+    if (!state || this.history.loadingOlder || generation !== this.olderLoadGeneration) {
       return false;
     }
-    const generation = ++this.olderLoadGeneration;
     const ownsConnection = captureChatConnectionOwner(state);
     const sessionKey = state.sessionKey;
     const agentId = resolveChatAgentId(state);
@@ -534,7 +538,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         this.history.loadingOlder = false;
       }
     }
-    return prepended && !visible && this.hasOlderMessages() ? "empty" : prepended;
+    return prepended && !visible && this.hasOlderMessages(true) ? "empty" : prepended;
   }
 
   private stageNextOlderPage(state: ChatState): void {

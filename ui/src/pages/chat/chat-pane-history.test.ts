@@ -413,6 +413,48 @@ it.each(["strictly older", "joined", "empty", "overlapping"])(
   },
 );
 
+it.each(["boundary", "empty", "overlap"])(
+  "continues pagination while recent history is pending (%s)",
+  async (kind) => {
+    const first = createDeferred<ChatHistoryResult>();
+    const refresh = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = historyPane(
+      first.promise,
+      refresh.promise,
+      historyPage([1, 2], { sessionId: "current", totalMessages: 6 }),
+    );
+    const edge = { ...nativeHistoryMessage(3), __openclaw: { id: "edge", seq: 3 } };
+    state.currentSessionId = "current";
+    state.chatMessages = [edge, nativeHistoryMessage(4)];
+    state.chatHistoryPagination =
+      kind === "boundary"
+        ? { hasMore: true, needsBoundary: true, totalMessages: 6 }
+        : pagination(6, 2);
+    const older = pane.loadOlderMessages();
+    const tail = loadChatHistory(state, { deferBranches: true });
+    pane.evaluateHistoryEdge();
+    first.resolve({
+      sessionId: "current",
+      messages: kind === "empty" ? [] : [edge],
+      ...pagination(6, 4),
+    });
+    await older;
+    expect(state.chatLoading).toBe(true);
+    const loaded = state.chatMessages.map(nativeHistorySeq);
+    refresh.resolve({
+      sessionId: "current",
+      messages: [edge, nativeHistoryMessage(4), nativeHistoryMessage(5)],
+      ...pagination(7, 3),
+    });
+    await tail;
+    expect(loaded).toEqual([1, 2, 3, 4]);
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4, 5]);
+    expect(pane.history.olderError).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expectOlderRequest(request, state.sessionKey, 4);
+  },
+);
+
 it.each(["older", "tail"])(
   "keeps the requested page when the %s read finishes first",
   async (first) => {
