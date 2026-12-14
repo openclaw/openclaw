@@ -164,6 +164,7 @@ it("dates only the cited event when importing a Memory note", async () => {
   const submit = "Submit the forms on 2026-12-16.";
   const report = "The annual report is due on 2026-12-16.";
   const taxes = "Quarterly taxes are due on 2026-12-16.";
+  const filing = "Submit the annual report by 2026-12-16.";
   const discussion =
     "We discussed the report due on 2026-12-15 and agreed to file the extension next Friday.";
   const agreement = "On 2026-12-15 we agreed to file next Friday.";
@@ -179,6 +180,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     submit,
     report,
     taxes,
+    filing,
     discussion,
     agreement,
     founded,
@@ -205,6 +207,7 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
       { kind: "commitment", text: report, due_at: "2026-12-16" },
       { kind: "commitment", text: taxes, due_at: "2026-12-16" },
+      { kind: "commitment", text: filing, due_at: "2026-12-16" },
       { kind: "commitment", text: discussion, due_at: "2026-12-15" },
       { kind: "commitment", text: agreement, occurred_at: "2026-12-15", due_at: "2026-12-15" },
       { kind: "fact", text: founded, occurred_at: "2022" },
@@ -219,7 +222,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 13, completed: [file.path] });
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 14, completed: [file.path] });
   const records = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
@@ -241,6 +244,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     [submit]: { due: "2026-12-16" },
     [report]: { due: "2026-12-16" },
     [taxes]: { due: "2026-12-16" },
+    [filing]: { due: "2026-12-16" },
     [discussion]: {},
     [agreement]: { event: "2026-12-15" },
     [founded]: { event: "2022" },
@@ -283,6 +287,16 @@ it.each([
     text: "The gallery opened on 2025-04-01, 2025-04-02 or 2025-04-03.",
     kind: "event",
     occurred_at: "2025-04-01",
+  },
+  {
+    text: "The hotel closed and the gallery opened on 2025-04-01.",
+    kind: "event",
+    occurred_at: "2025-04-01",
+  },
+  {
+    text: "The rule that every pass expires on 2025-01-01T00:00:00Z was withdrawn.",
+    kind: "fact",
+    expires_at: "2025-01-01T00:00:00Z",
   },
   {
     text: "The hotel closed. The hotel opened on March 2, 2022.",

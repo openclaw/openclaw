@@ -36,6 +36,8 @@ const calendar = new RegExp(
   "giu",
 );
 
+const embedded = /;|\b(?:that|which|who|whose|while|then|whereas)\b/iu;
+
 function dateRole(
   prefix: string,
   suffix: string,
@@ -45,7 +47,7 @@ function dateRole(
     return "valid_from";
   }
   if (/\b(?:valid (?:until|through)|expires?(?: at| on)?|expiry|expires_at)[: ]*$/iu.test(prefix)) {
-    return "expires_at";
+    return !suffix && !embedded.test(prefix) ? "expires_at" : undefined;
   }
   const label = /\b(?:due(?: on| at| by)?|deadline(?: is)?)[: ]*$/iu.exec(prefix);
   if (label) {
@@ -54,27 +56,24 @@ function dateRole(
     const direct =
       !subject ||
       /^[\p{L}\p{N}_-]+ $/u.test(subject) ||
-      (/\b(?:is|are) $/iu.test(subject) &&
-        !/[;:]|\b(?:that|which|who|whose|while|then|whereas)\b/iu.test(subject));
+      (/\b(?:is|are) $/iu.test(subject) && !embedded.test(subject));
     return !suffix && direct ? "due_at" : undefined;
   }
-  if (
-    /\b(?:by|no later than) $/iu.test(prefix) ||
-    (kind === "commitment" && / on $/iu.test(prefix))
-  ) {
-    const action = prefix
-      .replace(/^(?:on \d{4}-\d{2}-\d{2},? )?(?:we|i) (?:agreed to|will|must) /iu, "")
-      .replace(/ (?:by|no later than|on) $/iu, "");
-    const direct = action
-      .split(/ or /iu)
-      .every((part) =>
-        /^(?:submit|file|deliver|send|pay|return|complete|finish|request) (?:(?:the|a|an|your) )?[\p{L}\p{N}_-]+(?: and [\p{L}\p{N}_-]+ [\p{L}\p{N}_-]+)?$/iu.test(
-          part,
-        ),
-      );
-    return !suffix && direct ? "due_at" : undefined;
+  if (/\b(?:by|no later than) $/iu.test(prefix)) {
+    return !suffix && !embedded.test(prefix) ? "due_at" : undefined;
   }
-  return "occurred_at";
+  if (kind === "commitment" && / on $/iu.test(prefix)) {
+    return !suffix &&
+      !embedded.test(prefix) &&
+      /^(?:submit|file|deliver|send|pay|return|complete|finish) (?!.*\b(?:we|they|i|he|she|and|but)\b)[\p{L}\p{N}_ -]+ on $/iu.test(
+        prefix,
+      )
+      ? "due_at"
+      : undefined;
+  }
+  return /\b(?:and|but)\b/iu.test(prefix + " " + suffix) || embedded.test(prefix)
+    ? undefined
+    : "occurred_at";
 }
 
 function statedDates(text: string, kind: RememberItem["kind"]) {
@@ -116,7 +115,7 @@ function statedDates(text: string, kind: RememberItem["kind"]) {
     const closesValidity =
       afterValidityStart !== undefined &&
       /^\s+(?:until|through)\s+$/iu.test(prefix.slice(afterValidityStart));
-    const role = closesValidity ? "expires_at" : dateRole(prefix, suffix, kind);
+    const role = closesValidity && !suffix ? "expires_at" : dateRole(prefix, suffix, kind);
     afterValidityStart =
       role === "valid_from" && validSourceDate(raw) ? match.index + raw.length : undefined;
     if (!role) {
