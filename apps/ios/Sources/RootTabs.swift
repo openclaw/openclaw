@@ -80,6 +80,7 @@ struct RootTabs: View {
     }
 
     @State private var subagentChat: SubagentChatRoute?
+    @State private var chatCollaborationPresentation = ChatCollaborationPresentation()
     @State private var isSidebarDetailRootVisible: Bool = true
     @State private var sidebarPresentation: RootSidebarPresentation
     @State private var initialSidebarVisibilityOverride: Bool?
@@ -364,6 +365,7 @@ struct RootTabs: View {
         case .chat:
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
+                collaborationPresentation: self.chatCollaborationPresentation,
                 selectLinkedSession: self.selectSidebarSession,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
@@ -941,6 +943,7 @@ extension RootTabs {
                     kind: .warning))
                 return
             }
+            self.chatCollaborationPresentation.sheet = nil
             viewModel.requestDictation()
         }
     }

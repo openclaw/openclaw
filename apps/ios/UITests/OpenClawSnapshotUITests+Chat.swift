@@ -3,6 +3,58 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testWarmVoiceInputDismissesChatPeople() throws {
+        try self.verifyWarmVoiceInputDismissesChatSheet("people")
+    }
+
+    func testWarmVoiceInputDismissesChatShare() throws {
+        try self.verifyWarmVoiceInputDismissesChatSheet("share")
+    }
+
+    private func verifyWarmVoiceInputDismissesChatSheet(_ sheet: String) throws {
+        XCUIApplication().resetAuthorizationStatus(for: .microphone)
+        let draft = "Keep this draft"
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-shared-chat-fixture",
+            "--openclaw-open-\(sheet)-sheet",
+            "--openclaw-composer-text", draft,
+        ])
+        let app = try XCTUnwrap(self.app)
+        let dialog = app.descendants(matching: .any)["chat-\(sheet)-sheet"].firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 10))
+        self.attachScreenshot(named: "voice-input-\(sheet)-before")
+
+        XCUIDevice.shared.press(.home)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let icon = springboard.icons["OpenClaw"].firstMatch
+        if !icon.wait(for: \.isHittable, toEqual: true, timeout: 3) {
+            springboard.swipeLeft()
+        }
+        XCTAssertTrue(icon.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        icon.press(forDuration: 1.2)
+        let voiceInput = springboard.buttons["Voice Input"].firstMatch
+        XCTAssertTrue(voiceInput.waitForExistence(timeout: 5))
+        voiceInput.tap()
+
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+        let permission = springboard.alerts.containing(
+            NSPredicate(format: "label CONTAINS[c] %@", "microphone")).firstMatch
+        XCTAssertTrue(permission.waitForExistence(timeout: 8))
+        let deny = permission.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Don’t Allow", "Don't Allow"])).firstMatch
+        XCTAssertTrue(deny.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        deny.tap()
+
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 8), "Voice Input left the \(sheet) dialog over the composer")
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        self.waitForValue(draft, of: input, timeout: 5)
+        let transcript = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Posted it in the release thread.")).firstMatch
+        XCTAssertTrue(transcript.exists)
+        self.attachScreenshot(named: "voice-input-\(sheet)-after")
+    }
+
     func testPendingSendStaysNearActivityPillsWithKeyboardOpen() throws {
         var gaps: [CGFloat] = []
         for (history, appearance) in [("shared-chat", "dark"), ("empty-chat", "light")] {
