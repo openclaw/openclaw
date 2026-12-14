@@ -37,7 +37,7 @@ the operator already delegated version selection. Ask only for unresolved
 consequential choices, and continue inventory or other read-only preparation.
 
 Do not reset an existing release branch, reuse a consumed version, or replace a
-final tag. A handoff adopts the existing base and candidate. New cuts follow
+published tag. A handoff adopts the existing base and candidate. New cuts follow
 [preparation](preparation.md); re-cuts retain the skill's explicit approval rule.
 
 ## Resolve authority
@@ -125,8 +125,8 @@ Make intake explicit:
   a flake or publisher retry does not satisfy it.
 - **Qualified/publishing:** preserve the candidate and exact artifacts. A new
   product change returns to preparation and qualification before publication;
-  after a final tag or published version, it needs a new version. Never smuggle
-  changes into a publisher retry.
+  after publication, it needs a new version. Never smuggle changes into a
+  publisher retry.
 
 A manager notification alone does not reopen intake. Acknowledge the disposition
 and reason so the manager can route the fix without polling or duplicate work.
@@ -173,7 +173,7 @@ authority, skip checks, or claim that dispatch completed the release.
 Once qualified and authorized, use the owning publication/recovery reference.
 Verify the signed final tag before publication. Recover partial publication by
 reconciling actual registry, workflow, and artifact state before retrying. Never
-replace final tags or rebuild immutable published versions.
+replace published release tags or rebuild immutable published versions.
 
 Track every selected surface independently in the handoff table. A successful
 parent does not prove detached ClawHub or native-app completion. Preserve the
