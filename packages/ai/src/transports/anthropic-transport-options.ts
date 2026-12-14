@@ -147,19 +147,15 @@ export function resolveCompletionTokenReservation(
   reasoning: SimpleStreamOptions["reasoning"],
   thinkingBudgets?: SimpleStreamOptions["thinkingBudgets"],
 ): number {
-  const claudeThinking =
-    reasoning &&
-    reasoning !== "off" &&
-    (model.api === "anthropic-messages" || model.api === "bedrock-converse-stream");
   if (
-    thinkingBudgets &&
-    (claudeThinking ||
-      (model.reasoning && (model.api === "google-generative-ai" || model.api === "google-vertex")))
+    !reasoning ||
+    reasoning === "off" ||
+    (model.api !== "anthropic-messages" && model.api !== "bedrock-converse-stream")
   ) {
-    return Math.max(maxTokens, model.maxTokens);
-  }
-  if (!claudeThinking) {
     return maxTokens;
+  }
+  if (thinkingBudgets) {
+    return Math.max(maxTokens, model.maxTokens);
   }
   return adjustMaxTokensForThinking(
     maxTokens,

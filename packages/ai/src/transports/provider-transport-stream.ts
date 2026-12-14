@@ -1,5 +1,6 @@
 import type { Api, Model, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
+import { resolveCompletionTokenReservation } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
@@ -53,7 +54,8 @@ function createProviderOwnedGoogleTransportStreamFn(
 }
 
 type TransportDispatch = {
-  create: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
+  generateContent?: true;
+  create?: (model: Model, ctx?: ProviderTransportStreamContext) => StreamFn | undefined;
   cachePrewarm?: true;
 };
 
@@ -69,14 +71,34 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     { create: createAzureOpenAIResponsesTransportStreamFn, cachePrewarm: true },
   ],
   ["anthropic-messages", { create: createAnthropicMessagesTransportStreamFn, cachePrewarm: true }],
-  ["google-generative-ai", { create: createProviderOwnedGoogleTransportStreamFn }],
+  [
+    "google-generative-ai",
+    {
+      create: createProviderOwnedGoogleTransportStreamFn,
+      generateContent: true,
+    },
+  ],
+  ["google-vertex", { generateContent: true }],
 ]);
+
+export async function resolveRequestOutputTokens(
+  ...args: Parameters<typeof resolveCompletionTokenReservation>
+): Promise<number> {
+  const [model, maxTokens, reasoning, thinkingBudgets] = args;
+  if (!model.reasoning || !TRANSPORT_STREAM_FACTORIES.get(model.api)?.generateContent) {
+    return resolveCompletionTokenReservation(...args);
+  }
+  const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
+    await import("../providers/google-shared.js");
+  const thinking = buildGoogleSimpleThinking(model, { reasoning, thinkingBudgets });
+  return buildGoogleGenerationConfig(model, thinking, maxTokens).maxOutputTokens ?? maxTokens;
+}
 
 function createSupportedTransportStreamFn(
   model: Model,
   ctx?: ProviderTransportStreamContext,
 ): StreamFn | undefined {
-  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create(model, ctx);
+  return TRANSPORT_STREAM_FACTORIES.get(model.api)?.create?.(model, ctx);
 }
 
 export function resolvePromptCachePrewarmRefusal(

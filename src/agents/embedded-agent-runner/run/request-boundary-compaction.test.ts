@@ -498,13 +498,15 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it.each([
-    ["ollama", 1_200, 3_000, 1],
-    ["ollama", 3_000, 1_200, 0],
-    ["anthropic-messages", 3_000, 1_200, 1],
-    ["google-generative-ai", 3_000, 1_200, 1],
+    ["ollama", 1_200, 3_000, 1_024, 1],
+    ["ollama", 3_000, 1_200, 1_024, 0],
+    ["anthropic-messages", 3_000, 1_200, 1_024, 1],
+    ["google-generative-ai", 3_000, 1_200, undefined, 1],
+    ["google-generative-ai", 3_000, 1_200, 256, 0],
+    ["google-vertex", 3_000, 1_200, 1_024, 1],
   ] as const)(
-    "reserves the reply with custom thinking budgets on %s (%i to %i)",
-    async (api, limit, maxTokens, count) => {
+    "reserves the reply on %s (%i to %i, thinking budget %s)",
+    async (api, limit, maxTokens, budget, count) => {
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({
         role: "user",
@@ -513,13 +515,23 @@ describe("warm text compaction at the request boundary", () => {
       });
       const f = await fixture({
         history,
-        model: { ...model, api, reasoning: true, maxTokens: limit },
+        model: {
+          ...model,
+          api,
+          id: api.startsWith("google-") ? "gemini-2.5-pro" : model.id,
+          reasoning: true,
+          maxTokens: limit,
+        },
       });
       f.session.agent.state.tools[0]!.description = "Read a record. ".repeat(1_400);
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
         .mockResolvedValue(undefined);
-      await f.prepareRequest({ maxTokens, reasoning: "low", thinkingBudgets: { low: 1_024 } });
+      await f.prepareRequest({
+        maxTokens,
+        reasoning: "low",
+        thinkingBudgets: budget === undefined ? undefined : { low: budget },
+      });
       expect(compact).toHaveBeenCalledTimes(count);
     },
   );
