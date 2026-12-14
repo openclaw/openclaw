@@ -170,7 +170,11 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
-  return `I did not ${action}. ${why} ${nextStep}`;
+  const reason =
+    cause === "automation-host-sandbox-required" && action === "create this automation"
+      ? "This automation runs on the computer running OpenClaw, but your role requires a sandbox."
+      : why;
+  return `I did not ${action}. ${reason} ${nextStep}`;
 }
 
 export function operatorRefusalTypeError(cause: OperatorRefusalCause, action: string): TypeError {
