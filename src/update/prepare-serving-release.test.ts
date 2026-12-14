@@ -51,6 +51,7 @@ async function selectedRelease(nested = false) {
     "dist/\nsteps.txt\nui-builds.txt\n",
   );
   if (nested) {
+    await git("rm", "src/update/check-release.ts");
     await fs.appendFile(
       path.join(fixture.checkout, "build.cjs"),
       [
@@ -80,6 +81,11 @@ async function selectedRelease(nested = false) {
   const packagePath = path.join(fixture.checkout, "package.json");
   const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
   await fs.writeFile(packagePath, JSON.stringify({ ...metadata, version: targetVersion }));
+  if (nested) {
+    await fs.mkdir(path.join(fixture.checkout, "src", "update"), { recursive: true });
+    await fs.writeFile(path.join(fixture.checkout, "src", "update", "check-release.ts"), "");
+    await git("add", "src/update/check-release.ts");
+  }
   await git("add", "package.json");
   await git("commit", "-m", "next release");
   const targetSha = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -434,6 +440,7 @@ describe("preparing the selected Git release", () => {
       await fs.mkdir(path.dirname(newer), { recursive: true });
       await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
       if (nested) {
+        await fs.rm(path.join(newer, "src", "update", "check-release.ts"));
         const slot = path.join(fixture.prefix, ...layout);
         await fs.unlink(slot);
         await fs.symlink(newer, slot, "junction");
@@ -835,6 +842,24 @@ describe("preparing the selected Git release", () => {
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
       const canonicalSlot = path.join(fixture.prefix, "openclaw");
       let previousOnRetry: string | undefined;
+      if (invoker === "checkout") {
+        const writeFile = fs.writeFile;
+        const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
+        const denied = vi
+          .spyOn(fs, "writeFile")
+          .mockImplementation((file, ...args) =>
+            file === marker
+              ? Promise.reject(new Error("Cannot write checkout marker"))
+              : writeFile(file, ...args),
+          );
+        try {
+          expect((await prepare()).status).toBe("failed");
+        } finally {
+          denied.mockRestore();
+        }
+        expect(await readTrial()).toBeNull();
+        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+      }
       const pinFromCheckout = async () => {
         const { exitCode, execPath } = process;
         try {
@@ -879,7 +904,11 @@ describe("preparing the selected Git release", () => {
         const writeReceipt = vi
           .spyOn(updateStore, "createTrialPending")
           .mockRejectedValueOnce(new Error("No receipt"));
-        expect((await pinFromCheckout())?.status).toBe("failed");
+        expect(await pinFromCheckout()).toMatchObject({
+          status: "failed",
+          nextAction:
+            "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.",
+        });
         expect(await readTrial()).toBeNull();
         previousOnRetry = await fs.realpath(canonicalSlot);
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");

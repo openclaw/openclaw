@@ -138,7 +138,7 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease | undefined;
-  let undoPinChannel = false;
+  let undoPinChannel: (() => Promise<unknown>) | undefined;
   const maintainPlugins = async (root: string) => {
     const { plugins, step } = await runPluginMaintenance({
       root,
@@ -155,7 +155,7 @@ export async function prepareUpdate(params: {
     await verifyServingRelease(selected);
     const pluginsChanged = await maintainPlugins(selected.root);
     await finishRun({ status: "skipped", reason: "already-current" });
-    undoPinChannel = false;
+    undoPinChannel = undefined;
     return { status: "current", version, pluginsChanged };
   };
   const fail = async (
@@ -183,8 +183,8 @@ export async function prepareUpdate(params: {
     error instanceof UpdatePreMutationError
       ? fail(error.reason, error.message)
       : fail("no-target", `No update target: ${formatErrorMessage(error)}`);
-  let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
-  let releaseRoot: string | undefined;
+  let candidateRoot: string | undefined;
+  let publishedTarget: string | undefined;
   let rollbackRoot: string | undefined;
   let gitCheckout: string | undefined;
   const discardBuild = async (root: string) => {
@@ -254,19 +254,15 @@ export async function prepareUpdate(params: {
           }
         }
       }
-      const nestedSlot =
-        !trial &&
-        params.sha &&
-        !params.firstDevSwitch &&
-        resolveTargetKind("git", params.requestedChannel) === "git"
-          ? await readNestedGitSlot(prefix)
-          : undefined;
+      const canMigrate = !trial && params.sha && !params.firstDevSwitch;
+      const git = resolveTargetKind("git", params.requestedChannel) === "git";
+      const legacyPin = canMigrate && git ? await readNestedGitSlot(prefix) : undefined;
       serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
         trial,
-        nestedSlot,
+        nestedSlot: legacyPin?.nested,
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
@@ -370,17 +366,18 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      if (pin && params.requestedChannel) {
-        if (Date.now() >= deadline) {
-          return await timedOut();
-        }
-        await writeUpdateChannel(params.requestedChannel);
-        undoPinChannel = true;
-      }
       if (pin && Date.now() >= deadline) {
         return await timedOut();
       }
-      staging = await allocateStaging({}, prefix);
+      if (pin && params.requestedChannel) {
+        await writeUpdateChannel(params.requestedChannel);
+        undoPinChannel = () => writeUpdateChannel(pin.previousChannel);
+        if (Date.now() >= deadline) {
+          return await timedOut();
+        }
+      }
+      const staging = await allocateStaging({}, prefix);
+      candidateRoot = staging.releaseRoot;
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
           timeoutMs: Math.min(10_000, remainingMs()),
@@ -597,8 +594,9 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = await publishStaging(staging);
-      staging = undefined;
+      const releaseRoot = await publishStaging(staging);
+      candidateRoot = releaseRoot;
+      publishedTarget = path.relative(prefix, releaseRoot);
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
@@ -611,7 +609,7 @@ export async function prepareUpdate(params: {
             repaired.stderr,
           );
         }
-        if (nestedSlot) {
+        if (legacyPin?.nested) {
           if (!servingSha || !isFullGitObjectId(servingSha)) {
             return await fail(
               "release-check-failed",
@@ -655,13 +653,13 @@ export async function prepareUpdate(params: {
         }
       }
       const fallback = rollbackRoot;
-      if (fallback && serving.selection) {
+      if (fallback && serving.selection && legacyPin) {
         await verifyServingRelease(serving);
         await switchLink(fallback, prefix);
         await switchPackageReleaseLink({
           ...serving.selection,
           expected: serving.selection.capture,
-          target: packageReleaseLinkTarget(serving.selection.slot, gitReleaseSlot(prefix)),
+          target: packageReleaseLinkTarget(serving.selection.slot, legacyPin.canonical),
           assertCurrent: () => {},
         });
         rollbackRoot = undefined;
@@ -675,6 +673,11 @@ export async function prepareUpdate(params: {
         env,
         warn: (message) => warnings.push(message),
       });
+      const forward = () =>
+        target.kind === "git" && target.checkout !== runningRoot
+          ? markForwarding(target.checkout, launcher, prefix)
+          : undefined;
+      await (legacyPin ? undefined : forward());
       if (warnings.length > 0) {
         await recordStep({
           step: "service-definition",
@@ -707,22 +710,22 @@ export async function prepareUpdate(params: {
           });
         }
       }
+      const recordSha = target.kind === "git" && (firstSwitch || legacyPin?.nested) && target.sha;
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
-          ...((firstSwitch || nestedSlot) && target.kind === "git" ? { sha: target.sha } : {}),
+          ...(recordSha ? { sha: recordSha } : {}),
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
       if (!fallback) {
         await verifyServingRelease(serving);
       }
-      const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
           {
             runId: params.runId,
-            target: trialTarget,
+            target: publishedTarget,
             previous,
             version: prepared.version,
             buildId: prepared.buildId,
@@ -734,14 +737,19 @@ export async function prepareUpdate(params: {
         );
       } catch (error) {
         const receipt = await readTrial(prefix);
-        if (receipt?.runId !== params.runId || receipt.target !== trialTarget) {
-          throw error;
+        if (receipt?.runId !== params.runId || receipt.target !== publishedTarget) {
+          if (!fallback) {
+            throw error;
+          }
+          return await fail(
+            "update-failed",
+            "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.",
+            formatUncaughtError(error),
+          );
         }
       }
-      undoPinChannel = false;
-      if (target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix).catch(console.warn);
-      }
+      undoPinChannel = undefined;
+      await (legacyPin ? forward()?.catch(console.warn) : undefined);
       if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(
           superseded,
@@ -749,22 +757,16 @@ export async function prepareUpdate(params: {
           { env },
         );
       }
-      return {
-        status: "pending",
-        ...(firstSwitch ? { record } : {}),
-      };
+      return firstSwitch ? { status: "pending", record } : { status: "pending" };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }
       throw error;
     } finally {
-      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
-      if (
-        abandonedRoot &&
-        (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
-      ) {
-        await discardBuild(abandonedRoot);
+      const selected = publishedTarget && (await readTrial(prefix))?.target;
+      if (candidateRoot && (!publishedTarget || selected !== publishedTarget)) {
+        await discardBuild(candidateRoot);
       }
       if (rollbackRoot && serving) {
         const slot = gitReleaseSlot(prefix);
@@ -778,13 +780,9 @@ export async function prepareUpdate(params: {
           await discardBuild(rollbackRoot);
         }
       }
-      try {
-        if (undoPinChannel) {
-          await writeUpdateChannel(params.gitPin?.previousChannel);
-        }
-      } finally {
-        await lock.release().catch(() => undefined);
-      }
+      await (undoPinChannel?.() ?? Promise.resolve()).finally(() =>
+        lock.release().catch(() => undefined),
+      );
     }
   } catch (error) {
     if (error instanceof ServingReleaseError) {

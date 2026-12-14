@@ -322,7 +322,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
   const nested =
-    opts.sha && !(await readTrial()) && (await readNestedGitSlot(resolvePrefix(), "route"));
+    opts.sha && !(await readTrial()) && (await readNestedGitSlot(resolvePrefix(), opts.restart));
   const pin =
     opts.gitTag ??
     localGitCommit(nested && !switchingToPackage ? { sha: opts.sha, restart: false } : opts);

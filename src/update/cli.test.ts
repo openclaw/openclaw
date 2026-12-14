@@ -220,30 +220,43 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
-it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
-  const sha = "a".repeat(40);
-  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
-  await expect(
-    runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
-      sha,
-      timeoutMs: 5_000,
-    }),
-  ).rejects.toThrow("refused for the test");
-  expect(discovery).toHaveBeenCalledOnce();
-  expect(sent).toEqual([
-    {
-      target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
-      timeoutMs: expect.any(Number),
-    },
-  ]);
-  const { timeoutMs } = sent[0] as { timeoutMs: number };
-  expect(timeoutMs).toBeGreaterThan(0);
-  expect(timeoutMs).toBeLessThanOrEqual(5_000);
-  expect(validateUpdateRunParams(sent[0])).toBe(true);
-});
+it.each(["canonical", "nested"])(
+  "sends a pinned commit and the --timeout budget the %s Gateway accepts",
+  async (layout) => {
+    const sha = "a".repeat(40);
+    if (layout === "nested") {
+      const prefix = resolvePrefix();
+      const selected = path.join(prefix, "releases", "active", "lib", "node_modules", "openclaw");
+      const slot = path.join(prefix, "lib", "node_modules", "openclaw");
+      await fs.mkdir(path.join(selected, ".git"), { recursive: true });
+      await fs.mkdir(path.join(selected, "src", "update"), { recursive: true });
+      await fs.writeFile(path.join(selected, "src", "update", "check-release.ts"), "");
+      await fs.mkdir(path.dirname(slot), { recursive: true });
+      await fs.symlink(selected, slot, "junction");
+    }
+    const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
+    await expect(
+      runReleaseUpdateCli({
+        json: true,
+        restart: true,
+        runningRoot: root,
+        sha,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow("refused for the test");
+    expect(discovery).toHaveBeenCalledOnce();
+    expect(sent).toEqual([
+      {
+        target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
+        timeoutMs: expect.any(Number),
+      },
+    ]);
+    const { timeoutMs } = sent[0] as { timeoutMs: number };
+    expect(timeoutMs).toBeGreaterThan(0);
+    expect(timeoutMs).toBeLessThanOrEqual(5_000);
+    expect(validateUpdateRunParams(sent[0])).toBe(true);
+  },
+);
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
   const events: string[] = [];

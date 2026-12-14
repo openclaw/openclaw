@@ -52,16 +52,19 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
   );
 }
 
-export async function readNestedGitSlot(prefix: string, mode?: "route") {
+export async function readNestedGitSlot(prefix: string, restart = false) {
   const slot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
   const canonical = gitReleaseSlot(prefix);
   const entry = await fs.lstat(canonical).catch(ignoreMissingPath);
   const selected = readPackageReleaseSlotSync(entry ? canonical : slot);
-  const link = entry && mode === "route" && (await fs.readlink(slot).catch(() => ""));
-  return selected &&
-    (!entry || (link && path.resolve(path.dirname(slot), link) === canonical)) &&
-    (await fs.lstat(path.join(selected.releaseRoot, ".git")).catch(ignoreMissingPath))
-    ? slot
+  const link = entry && (await fs.readlink(slot).catch(() => ""));
+  if (!selected || (entry && (!link || path.resolve(path.dirname(slot), link) !== canonical))) {
+    return undefined;
+  }
+  const exists = (file: string) =>
+    fs.lstat(path.join(selected.releaseRoot, file)).catch(ignoreMissingPath);
+  return (await exists(".git")) && !(restart && (await exists("src/update/check-release.ts")))
+    ? { canonical, nested: entry ? undefined : slot }
     : undefined;
 }
 
