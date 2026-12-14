@@ -437,7 +437,7 @@ it.each([
               fixture.target.sessionKey,
             );
           }
-          const reschedule = dispatchGatewayRequestInProcess(
+          const reschedule = dispatchGatewayRequestInProcess<{ configRevision: string }>(
             "cron.update",
             { id: job.id, patch: { schedule: { kind: "every", everyMs: 7_200_000 } } },
             {
@@ -456,7 +456,9 @@ it.each([
             expect(effect).not.toHaveBeenCalled();
             return;
           }
-          await expect(reschedule).resolves.toMatchObject({ id: job.id });
+          const reviewed = await reschedule;
+          expect(reviewed).toMatchObject({ id: job.id });
+          expect(cron.getJob(job.id)?.sourceConversation).toEqual(job.sourceConversation);
           expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
             fixture.snapshot.openclawIdPrincipal,
           );
@@ -466,7 +468,11 @@ it.each([
           });
           await dispatchGatewayRequestInProcess(
             "cron.update",
-            { id: job.id, patch: { name: job.name, payload: job.payload } },
+            {
+              id: job.id,
+              expectedConfigRevision: reviewed.configRevision,
+              patch: { name: job.name, payload: job.payload },
+            },
             {
               client,
               context: fixture.context,
