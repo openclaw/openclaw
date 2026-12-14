@@ -62,10 +62,20 @@ describe("candidate-owned frozen qualification coverage", () => {
 
   it.each([
     { bogus: [syntheticJob] },
+    { pluginPrereleaseIndependent: [syntheticJob] },
     { releaseChecksIndependent: [syntheticJob, syntheticJob] },
     { releaseChecksIndependent: ["Verify release checks"] },
   ])("rejects malformed or duplicate requirements: %j", (stableFullRequiredJobs) => {
     expect(() => releaseJobs({ ...basePolicy, stableFullRequiredJobs }, "stable")).toThrow();
+  });
+
+  it("rejects beta profile job declarations for roles with no reuse enforcement", () => {
+    expect(() =>
+      releaseJobs(
+        { ...basePolicy, betaRequiredJobs: { pluginPrereleaseIndependent: [syntheticJob] } },
+        "beta",
+      ),
+    ).toThrow("must belong to releaseChecksIndependent");
   });
 
   const inputs = {

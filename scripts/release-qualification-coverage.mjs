@@ -109,22 +109,31 @@ export function qualificationCoverageSha256(value) {
 }
 
 const PROFILE_JOB_FIELDS = ["betaRequiredJobs", "stableFullRequiredJobs"];
+const PROFILE_JOB_ROLE = "releaseChecksIndependent";
 
-export function qualificationProfileAdditionalJobs(policy, profile, role, purpose = "publish") {
-  const field =
-    profile === "beta"
-      ? "betaRequiredJobs"
-      : ["stable", "full"].includes(profile) && purpose === "publish"
-        ? "stableFullRequiredJobs"
-        : undefined;
-  const jobs = field === undefined ? undefined : policy[field];
+function readProfileJobInventory(policy, field) {
+  const jobs = policy[field];
   if (jobs === undefined) {
     return [];
   }
-  if (!isRecord(jobs)) {
-    throw new Error("Invalid profile-specific required job inventory: " + field);
+  if (!isRecord(jobs) || Object.keys(jobs).some((role) => role !== PROFILE_JOB_ROLE)) {
+    throw new Error(
+      "Profile-specific required jobs must belong to " + PROFILE_JOB_ROLE + ": " + field,
+    );
   }
-  return Object.hasOwn(jobs, role) ? names(jobs[role], field) : [];
+  return Object.hasOwn(jobs, PROFILE_JOB_ROLE) ? names(jobs[PROFILE_JOB_ROLE], field) : [];
+}
+
+export function qualificationProfileAdditionalJobs(policy, profile, role, purpose = "publish") {
+  if (role !== PROFILE_JOB_ROLE) {
+    return [];
+  }
+  if (profile === "beta") {
+    return readProfileJobInventory(policy, "betaRequiredJobs");
+  }
+  return ["stable", "full"].includes(profile) && purpose === "publish"
+    ? readProfileJobInventory(policy, "stableFullRequiredJobs")
+    : [];
 }
 
 export function resolveQualificationCoverage(policy, inputs) {
@@ -196,18 +205,9 @@ export function resolveQualificationCoverage(policy, inputs) {
     requiredParentJobs: policy.requiredParentJobs,
   });
   for (const field of PROFILE_JOB_FIELDS) {
-    const jobsByChild = policy[field];
-    if (jobsByChild === undefined) {
-      continue;
-    }
-    if (!isRecord(jobsByChild)) {
-      throw new Error("Invalid profile-specific required job inventory: " + field);
-    }
-    for (const [key, jobs] of Object.entries(jobsByChild)) {
-      if (!inventory.children.some((child) => child.key === key)) {
-        throw new Error("Profile-specific required jobs name an unknown child: " + key);
-      }
-      names(jobs, field);
+    const jobs = readProfileJobInventory(policy, field);
+    if (jobs.length && !inventory.children.some((child) => child.key === PROFILE_JOB_ROLE)) {
+      throw new Error("Profile-specific required jobs name an unknown child: " + PROFILE_JOB_ROLE);
     }
   }
   const selected = names(policy.profiles[profile], "qualification profile children");
