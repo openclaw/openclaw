@@ -1,13 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
-import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
 import {
@@ -20,6 +18,7 @@ import {
   buildSessionListParams,
   DEFAULT_SESSION_LIST_QUERY,
   normalizeManagedSessionListQuery,
+  supportsWorkerKeyFilter,
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
@@ -623,10 +622,6 @@ export function sessionListReadNeedsEventRefresh(
       );
     }) ?? false
   );
-}
-
-export function supportsWorkerKeyFilter(snapshot: SessionGateway["snapshot"]): boolean {
-  return isGatewayCapabilityAdvertised(snapshot, SESSION_LIST_EXCLUDE_SUBAGENT_KEYS) === true;
 }
 
 export function negotiatedSessionList<T extends { excludeSubagentKeys?: boolean }>(

@@ -223,6 +223,34 @@ struct ChatSessionRoutingRestoreTests {
         #expect(model.chatSessionRoutingContract == identity.contract)
     }
 
+    @Test @MainActor func `selecting the open conversation cancels a pending switch`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        let current = "agent:main:trail"
+        app.openChat(sessionKey: current)
+        app.chatPresentation.sync(appModel: app)
+        let chat = try #require(app.chatPresentation.viewModel)
+        await chat.bootstrapTask?.value
+        let presentation = app.chatPresentation.presentationID
+
+        app.openChat(sessionKey: "agent:main:lake")
+        let read = try #require(chat.pendingCachedSelection?.task)
+        #expect(chat.sessionKey == current)
+        app.openChat(sessionKey: current)
+        await read.value
+
+        #expect(app.chatSessionKey == current)
+        #expect(chat.sessionKey == current)
+        #expect(app.chatPresentation.presentationID == presentation)
+    }
+
     @Test @MainActor func `missing snapshot can be retried`() async throws {
         let fixture = try RoutingRestoreFixture()
         defer { fixture.close() }
