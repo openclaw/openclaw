@@ -489,12 +489,18 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   publish(connected);
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   clock.mockReturnValue(new Date(2026, 11, 7, 12).getTime());
+  const directory = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockImplementationOnce(() => directory.promise);
   button("Retry")!.click();
-  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
-  expect(document.activeElement).toBe(button("Mention them"));
+  await vi.waitFor(() => expect(copy()).not.toBeNull());
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")?.textContent).toBe(
     savedUrl,
   );
+  expect(button("Retry")).toBeUndefined();
+  expect(button("Mention them")).toBeUndefined();
+  directory.resolve(dana);
+  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(document.activeElement).toBe(button("Mention them"));
   expect(createInvite).toHaveBeenCalledOnce();
   expect(authority).toHaveLength(3);
   expect(authority[0]).toMatchObject({ action: "register_invite", placeholder: true });

@@ -185,10 +185,7 @@ export function showMentionInviteDialog(params: {
           }
           peopleCurrent = isCurrent;
           if (invite?.publication === "ready" && (resume || made?.lookup)) {
-            setCreated({ invite, lookup: "refreshing" });
-            if (resume || !personLookup) {
-              void refreshPerson(invite, isCurrent);
-            }
+            void retainInvite(invite, resume);
           } else if (resume && !invite) {
             emailInput?.focus();
           }
@@ -216,45 +213,48 @@ export function showMentionInviteDialog(params: {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
-      const retainInvite = async (invite: CreatedInvite, isCurrent = () => !modal.settled) => {
+      const retainInvite = (invite: CreatedInvite, resume = false) => {
         if (modal.settled) {
           return;
         }
-        let person: MentionPerson | undefined;
-        let lookupError: PeopleError | undefined;
         if (invite.publication !== "ready") {
           setError(inviteGuidance(invite.publication, (text) => text));
-        } else {
-          if (!invite.profileId) {
-            throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
-          }
-          try {
-            person = await params.resolvePerson(invite.email, invite.profileId);
-          } catch (failure) {
-            if (isUnconfirmedInviteError(peopleErrorCode(failure))) {
-              lookupError = peopleError(failure, "refresh", host.redact);
-            }
+          setCreated({ invite });
+          return;
+        }
+        if (!invite.profileId) {
+          throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
+        }
+        setCreated({ invite, lookup: "refreshing" });
+        if (!peopleCurrent?.() || (personLookup && !resume)) {
+          return;
+        }
+        return refreshPerson(invite, invite.profileId, peopleCurrent);
+      };
+      const refreshPerson = async (
+        invite: CreatedInvite,
+        profileId: string,
+        isCurrent: () => boolean,
+      ) => {
+        personLookup = isCurrent;
+        let person: MentionPerson | undefined;
+        let lookup: PeopleError | undefined;
+        try {
+          person = await params.resolvePerson(invite.email, profileId);
+        } catch (failure) {
+          if (isUnconfirmedInviteError(peopleErrorCode(failure))) {
+            lookup = peopleError(failure, "refresh", host.redact);
           }
         }
         if (isCurrent()) {
-          setCreated({ invite, person, lookup: lookupError });
-        }
-      };
-      const refreshPerson = async (invite: CreatedInvite, isCurrent: () => boolean) => {
-        personLookup = isCurrent;
-        try {
-          await retainInvite(invite, isCurrent);
-        } catch (failure) {
-          if (isCurrent()) {
-            setPeopleState(peopleError(failure, "refresh", host.redact));
-          }
+          setCreated({ invite, person, lookup });
         }
         if (personLookup !== isCurrent) {
           return;
         }
         personLookup = undefined;
         if (peopleCurrent !== isCurrent && peopleCurrent?.()) {
-          void refreshPerson(invite, peopleCurrent);
+          void refreshPerson(invite, profileId, peopleCurrent);
         }
       };
       const finishAttempt = () => {
