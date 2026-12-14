@@ -4,10 +4,13 @@ import { resolvePromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
@@ -21,6 +24,8 @@ import {
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
+import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -38,18 +43,37 @@ import {
 } from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
-import { resolvePromptCacheLifetimeMs } from "./embedded-agent-runner/cache-ttl.js";
+import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
+import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
+import {
+  resolvePromptCacheLifetimeMs,
+  resolveReplayCacheLifetimeMs,
+} from "./embedded-agent-runner/cache-ttl.js";
 import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
+import {
+  getHistoryLimitFromSessionKey,
+  limitHistoryTurns,
+} from "./embedded-agent-runner/history.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
+import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
+import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
+import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { matchesIdleCompactionHistory } from "./prompt-cache-idle-compaction.js";
+import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import {
+  isIdleSummaryDisabled,
+  matchesIdleCompactionHistory,
+} from "./prompt-cache-idle-compaction.js";
 import {
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
@@ -62,7 +86,6 @@ import {
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
-  isSteeredTurnInput,
   prepareSessionFork,
   readSessionForkPin,
   readSessionForkTurn,
@@ -90,6 +113,7 @@ import { withSessionManagerWrite } from "./sessions/session-manager-write-admiss
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
+import { resolveTranscriptPolicy } from "./transcript-policy.js";
 import { hasBillableUsage, type NormalizedUsage } from "./usage.js";
 
 const log = createSubsystemLogger("agents/prompt-cache-keep-warm");
@@ -127,6 +151,14 @@ type Series = {
   interactionAt: number;
   promptTokens: number;
   compaction?: { settings: CompactionSettings; contextWindow: number };
+  /** A person started the last turn, so an ordinary ping is eligible without the summary. */
+  interactive: boolean;
+  /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
+  copiedChat: boolean;
+  /** Whether this route's next request replays these messages whole, not a switch view. */
+  replaysWhole: (messages: readonly AgentMessage[]) => Promise<boolean>;
+  /** Whether the foreground history window keeps every one of these messages. */
+  windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
 };
 
 const TRANSCRIPT_LIMITS = {
@@ -195,6 +227,8 @@ async function readPlan(
   entry: SessionEntry,
   held: PromptCacheIdleCompaction | undefined,
   signal: AbortSignal,
+  /** Receives the route that answered the last settled reply, once read. */
+  observed: { answering?: { provider: string; model: string } } = {},
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -260,6 +294,7 @@ async function readPlan(
   }
   const { reply, handoff } = settled;
   const route = { provider: reply.provider, model: reply.model };
+  observed.answering = route;
   const usage = reply.usage;
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
   if (promptTokens < MIN_PROMPT_TOKENS) {
@@ -332,18 +367,6 @@ async function readPlan(
     return "no known warmable lifetime";
   }
   const anchorAt = reply.timestamp;
-  let compaction: Series["compaction"];
-  if (!handoff && idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
-    const settings = createPreparedEmbeddedAgentSettingsManager({
-      agentId: candidate.agentId,
-      sessionId: entry.sessionId,
-      cwd: resolveAgentWorkspaceDir(cfg, candidate.agentId),
-      agentDir: resolveAgentDir(cfg, candidate.agentId),
-      cfg,
-      contextTokenBudget: contextWindow,
-    }).getCompactionSettings();
-    compaction = settings.enabled ? { settings, contextWindow } : undefined;
-  }
   const turnInput = branch[findTurnInputIndex(branch, settled.index)];
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
   let turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
@@ -356,7 +379,158 @@ async function readPlan(
     turnStartedAt = origin.inputAt;
     interactionAt = origin.continued ? origin.inputAt : interactionAt;
   }
-  if (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000)) {
+  const interactive = (entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000;
+  // A copied chat fork's turns replay its own working-context projection, which a prewarm
+  // cannot rebuild, so a ping would write a different prefix.
+  const copiedChat =
+    entry.forkSource !== undefined &&
+    entry.forkSource.entryId === undefined &&
+    isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
+  // A handoff's next turn is its children's results, which an idle summary must not compact.
+  const summaryCandidate =
+    !handoff && idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS;
+  // The plan reads a bounded suffix. Where a switch view it missed would make every ping
+  // ineligible (a copied chat's, or an automation session's on its way to a summary), the
+  // whole history is checked before the first ping.
+  const replayModel = resolved.model;
+  const replayPolicy = resolveTranscriptPolicy({
+    modelApi: replayModel.api,
+    provider: route.provider,
+    modelId: route.model,
+    model: replayModel,
+    config: cfg,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
+  });
+  // A Responses request drops OpenAI reasoning written before the latest model switch, which the
+  // transcript's model snapshots record; read as the foreground reads them, once, for a history
+  // that holds such reasoning.
+  let switchedAt: Promise<number | undefined> | undefined;
+  const staleReasoningBefore = async (messages: AgentMessage[]) => {
+    if (dropStaleOpenAIReasoning(messages, Number.POSITIVE_INFINITY) === messages) {
+      return undefined;
+    }
+    switchedAt ??= SessionManager.openAsync(
+      scope,
+      undefined,
+      resolveEmbeddedSessionContextLimits({ contextTokenBudget: contextWindow }),
+      signal,
+    ).then((opened) => {
+      const { lastSnapshot, latestSwitchTimestamp } = readModelSnapshotState(opened);
+      const current = {
+        timestamp: Date.now(),
+        provider: route.provider,
+        modelApi: replayModel.api,
+        modelId: route.model,
+      };
+      return lastSnapshot && !isSameModelSnapshot(lastSnapshot, current)
+        ? current.timestamp
+        : (latestSwitchTimestamp ?? undefined);
+    });
+    return switchedAt;
+  };
+  // The foreground request reads this window of the history: rows its replay sanitizer projects
+  // for this route (background results as user turns, silent and failed replies dropped,
+  // thinking the route's policy removes), heartbeat rows filtered and the conversation's
+  // history-turn limit applied.
+  const replayed = async (messages: readonly AgentMessage[]) =>
+    filterHeartbeatTranscriptArtifacts(
+      (
+        await projectGenericReplayHistory({
+          messages: [...messages],
+          provider: route.provider,
+          modelApi: replayModel.api,
+          policy: replayPolicy,
+          config: cfg,
+          latestModelSwitchTimestamp: staleReasoningBefore,
+        })
+      ).messages,
+    );
+  const historyLimit = getHistoryLimitFromSessionKey(candidate.sessionKey, cfg, {
+    accountId: deliveryContextFromSession(entry)?.accountId,
+    peerId: (await resolveCurrentSessionPrimaryConversation(scope))?.routeContext?.peerId,
+    chatType: entry.chatType,
+  });
+  const groupConsecutiveUserTurns =
+    shouldMergeConsecutiveTurns(replayModel.api) && replayPolicy.validateAnthropicTurns;
+  const maxActiveTranscriptBytes = resolveMaxActiveTranscriptBytes(cfg);
+  // One projection per source serves both the switch-view and the window-coverage decisions.
+  const projections = new WeakMap<
+    readonly AgentMessage[],
+    Promise<{ filtered: AgentMessage[]; windowed: AgentMessage[] }>
+  >();
+  const project = (messages: readonly AgentMessage[]) => {
+    let projection = projections.get(messages);
+    if (!projection) {
+      projection = replayed(messages).then((filtered) => ({
+        filtered,
+        windowed: limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns }),
+      }));
+      projections.set(messages, projection);
+    }
+    return projection;
+  };
+  const replaysWhole = async (messages: readonly AgentMessage[]) =>
+    replaysWholeHistory({
+      messages: (await project(messages)).windowed,
+      route: `${route.provider}/${route.model}`,
+      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      recorded: messages,
+      now: Date.now(),
+      cacheLifetimeMs: (history) =>
+        resolveReplayCacheLifetimeMs({
+          model: replayModel,
+          route,
+          history,
+          retention: parseCacheRetention(extraParams?.cacheRetention),
+          promptCacheTtl: extraParams?.promptCacheTtl,
+        }),
+    });
+  const contextMessages = manager.buildSessionContext().messages;
+  let sourceMessages: readonly AgentMessage[] | undefined;
+  let switchView = !(await replaysWhole(contextMessages));
+  if (!switchView && (copiedChat || (!interactive && summaryCandidate))) {
+    sourceMessages = (
+      await SessionManager.openModelContextAsync(scope, { signal })
+    ).buildSessionContext().messages;
+    switchView = !(await replaysWhole(sourceMessages));
+  }
+  if (copiedChat && switchView) {
+    return "copied chat fork with a switch view";
+  }
+  // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
+  // summary, unless compaction is off or a selected context engine may own it.
+  // A session whose next request on this route is a bounded switch view only pings: the pings
+  // warm that view, and an idle summary would read the whole history instead.
+  // The summary request reads the foreground window and the transcript byte cut, but its cut
+  // replaces all history before the kept tail, so either leaving out earlier messages only pings.
+  const windowCovers = async (messages: readonly AgentMessage[]) => {
+    const { filtered, windowed } = await project(messages);
+    return (
+      windowed.length === filtered.length &&
+      boundContextEngineAssembly(
+        { messages: windowed, estimatedTokens: 0 },
+        maxActiveTranscriptBytes,
+      ).messages.length === windowed.length
+    );
+  };
+  let compaction: Series["compaction"];
+  if (
+    summaryCandidate &&
+    !switchView &&
+    (await windowCovers(contextMessages)) &&
+    (sourceMessages === undefined || (await windowCovers(sourceMessages)))
+  ) {
+    const settings = createPreparedEmbeddedAgentSettingsManager({
+      agentId: candidate.agentId,
+      sessionId: entry.sessionId,
+      cwd: resolveAgentWorkspaceDir(cfg, candidate.agentId),
+      agentDir: resolveAgentDir(cfg, candidate.agentId),
+      cfg,
+      contextTokenBudget: contextWindow,
+    }).getCompactionSettings();
+    compaction = settings.enabled ? { settings, contextWindow } : undefined;
+  }
+  if (!compaction && !interactive) {
     return "not interactive";
   }
   const { pings, pingedAt } = readStoredPromptCacheKeepWarm(entry, last.id, route);
@@ -371,6 +545,10 @@ async function readPlan(
       : (interactionAt ?? anchorAt),
     promptTokens,
     ...(compaction ? { compaction } : {}),
+    interactive,
+    copiedChat,
+    replaysWhole,
+    windowCovers,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
@@ -517,7 +695,16 @@ function forkRunUsage(usage: NormalizedUsage | undefined): Usage | undefined {
 }
 
 type SlotOutcome =
-  | { ok: false; error: unknown; cancelled: boolean }
+  | {
+      ok: false;
+      error: unknown;
+      cancelled: boolean;
+      /**
+       * The full source refused the summary: the session's requests use a switch view, or the
+       * history window leaves out messages its cut would replace.
+       */
+      refusedOnSource?: true;
+    }
   | {
       ok: true;
       usage: NormalizedUsage | undefined;
@@ -537,11 +724,31 @@ async function summarizeIdleSession(params: {
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
-  series: Pick<Series, "promptTokens" | "ttlMs">;
+  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole" | "windowCovers">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  // The plan reads a bounded suffix; another model's reply before it still makes this route's
+  // requests a switch view, which a whole-history summary request would not reuse, and older
+  // turns before it can fall outside the window the summary request reads.
+  const sourceMessages = manager.buildSessionContext().messages;
+  if (!(await params.series.replaysWhole(sourceMessages))) {
+    return {
+      ok: false,
+      error: "the history uses a switch view",
+      cancelled: true,
+      refusedOnSource: true,
+    };
+  }
+  if (!(await params.series.windowCovers(sourceMessages))) {
+    return {
+      ok: false,
+      error: "the history window leaves out messages the summary would replace",
+      cancelled: true,
+      refusedOnSource: true,
+    };
+  }
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -821,11 +1028,26 @@ async function processCandidate(
   if (held?.pendingAppend) {
     return undefined;
   }
-  const plan = await readPlan(cfg, candidate, entry, held, signal);
+  const observed: { answering?: { provider: string; model: string } } = {};
+  const plan = await readPlan(cfg, candidate, entry, held, signal, observed);
   if (plan === "idle summary held" || state.held.get(key, target) !== held || held?.pendingAppend) {
     return undefined;
   }
-  if (held) {
+  const { model: selected } = resolveSessionForkModel({
+    cfg,
+    agentId: candidate.agentId,
+    entry,
+  });
+  // A summary is this route's own only while it is both selected and answering: a fallback
+  // answers while the primary stays selected, and a new selection has not answered yet, and
+  // each reads the other route's held summary as its view prefix.
+  const isHeldRoute = (route: { provider: string; model: string } | undefined) =>
+    held !== undefined &&
+    route?.provider === held.route.provider &&
+    route.model === held.route.model;
+  const heldOwn = isHeldRoute(selected) && isHeldRoute(observed.answering ?? selected);
+  // Turning idle summaries off retires one held for any route, not only this one.
+  if (held && (heldOwn || isIdleSummaryDisabled(cfg))) {
     state.held.discard(key, held);
   }
   const { notedSkips } = state;
@@ -858,7 +1080,28 @@ async function processCandidate(
   if (now < dueAt) {
     return dueAt;
   }
-  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
+  // A summary still held for another model is the switched route's view prefix: this route
+  // keeps pinging, and summarizes only once that summary is gone. When this route replays the
+  // whole history, no view reads it: it retires and this route's own summary slot applies.
+  let foreignHeld = Boolean(held && !heldOwn);
+  if (
+    held &&
+    foreignHeld &&
+    series.compaction &&
+    (await series.replaysWhole(
+      (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
+        .messages,
+    ))
+  ) {
+    state.held.discard(key, held);
+    foreignHeld = false;
+  }
+  // An automation session pings only on the way to its own summary.
+  if (series.compaction && !series.interactive && foreignHeld) {
+    return undefined;
+  }
+  let summarize =
+    series.pings >= IDLE_COMPACTION_PINGS && !foreignHeld ? series.compaction : undefined;
   if (now > (summarize ? dueAt + leadMs / 2 : expiresAt - EGRESS_MARGIN_MS)) {
     log.debug(`Keep-warm lapsed for ${candidate.sessionKey}: the cache may already be cold`);
     return undefined;
@@ -892,12 +1135,49 @@ async function processCandidate(
     workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
     requester,
   });
-  if (!prepared || state.candidates.get(key) !== candidate || state.held.get(key, target)) {
+  const heldNow = state.held.get(key, target);
+  if (!prepared || state.candidates.get(key) !== candidate || (heldNow && heldNow !== held)) {
     return undefined;
   }
   const startedAt = Date.now();
   let late = false;
-  const outcome: SlotOutcome = summarize
+  const ping = (): Promise<SlotOutcome> =>
+    runSessionFork(
+      {
+        config: cfg,
+        source,
+        prompt: PREWARM_PROMPT,
+        tools: [],
+        runId: `prompt-cache-keep-warm-${randomUUID()}`,
+        owner: "core:prompt-cache-keep-warm",
+        model,
+        workspaceDir: prepared.workspaceDir,
+        requester,
+        timeoutMs: PING_TIMEOUT_MS,
+        cachePrewarm: true,
+        sourceTarget: target,
+        abortSignal: signal,
+        // A late wake must not pay to write a cache that already expired.
+        assertCallerCurrent: () => {
+          if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+            late = true;
+            throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
+          }
+        },
+      },
+      async (settled) =>
+        settled.ok
+          ? {
+              ok: true as const,
+              usage:
+                settled.result.meta.agentMeta?.lastCallUsage ??
+                settled.result.meta.agentMeta?.usage,
+            }
+          : late
+            ? { ...settled, cancelled: true }
+            : settled,
+    );
+  let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
         source,
@@ -909,39 +1189,17 @@ async function processCandidate(
         expiresAt,
         signal,
       })
-    : await runSessionFork(
-        {
-          config: cfg,
-          source,
-          prompt: PREWARM_PROMPT,
-          tools: [],
-          runId: `prompt-cache-keep-warm-${randomUUID()}`,
-          owner: "core:prompt-cache-keep-warm",
-          model,
-          workspaceDir: prepared.workspaceDir,
-          requester,
-          timeoutMs: PING_TIMEOUT_MS,
-          cachePrewarm: true,
-          abortSignal: signal,
-          assertCallerCurrent: () => {
-            if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-              late = true;
-              throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
-            }
-          },
-        },
-        async (settled) =>
-          settled.ok
-            ? {
-                ok: true as const,
-                usage:
-                  settled.result.meta.agentMeta?.lastCallUsage ??
-                  settled.result.meta.agentMeta?.usage,
-              }
-            : late
-              ? { ...settled, cancelled: true }
-              : settled,
-      );
+    : await ping();
+  if (
+    summarize &&
+    !outcome.ok &&
+    outcome.refusedOnSource &&
+    series.interactive &&
+    !series.copiedChat
+  ) {
+    summarize = undefined;
+    outcome = await ping();
+  }
   if (!outcome.ok) {
     if (!outcome.cancelled) {
       state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);

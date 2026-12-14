@@ -31,6 +31,7 @@ import {
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
+  ActivityUsageResult,
   SessionUsageEntry,
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -143,7 +144,39 @@ export const usageHandlers: GatewayRequestHandlers = {
       return "settled";
     }
 
-    const p = params;
+    const activity = params.projection === "activity";
+    const activityKey = activity ? normalizeOptionalString(params.creatorKey) : undefined;
+    if (activity && !activityKey) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Activity requires a creatorKey");
+      return "settled";
+    }
+    const p: typeof params = activity
+      ? {
+          projection: "overview" as const,
+          agentId: params.agentId,
+          agentScope: params.agentScope,
+          startDate: params.startDate,
+          endDate: params.endDate,
+          range: params.range,
+          mode: params.mode,
+          timeZone: params.timeZone,
+          utcOffset: params.utcOffset,
+          groupBy: params.groupBy,
+        }
+      : params;
+    if (activity) {
+      const unsupported = Object.keys(params).find(
+        (key) => key !== "creatorKey" && !Object.hasOwn(p, key),
+      );
+      if (unsupported) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `Activity does not support ${unsupported}`,
+        );
+        return "settled";
+      }
+    }
     const dateRange = resolveUsageDateRangeOrRespond(p, respond);
     if (!dateRange) {
       return "settled";
@@ -183,7 +216,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
     const dayBucket = resolveDayBucket(dateInterpretation, range.civilDays);
-    const limit = p.projection === "overview" ? 50 : (p.limit ?? 50);
+    const limit = activity ? 0 : p.projection === "overview" ? 50 : (p.limit ?? 50);
     const hasOverviewOptions =
       p.projection === "overview" ||
       p.query !== undefined ||
@@ -252,6 +285,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       !p.selectedHours?.length &&
       p.recentKeys === undefined
         ? {
+            ...(activity ? { creatorsOnly: true } : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
@@ -931,7 +965,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       ) {
         return "stale";
       }
-      respond(true, {
+      const report = {
         ...slice,
         sessions: slice.sessions.map((session) => {
           const row = withUsageRowAttribution(session);
@@ -950,11 +984,28 @@ export const usageHandlers: GatewayRequestHandlers = {
               pendingFiles: 0,
               staleFiles: 0,
               ...result.cacheStatus,
-              status: "partial",
+              status: "partial" as const,
             }
           : result.cacheStatus,
         ...(partial ? { partial } : {}),
-      });
+      };
+      respond(
+        true,
+        activityKey
+          ? ({
+              updatedAt: report.updatedAt,
+              startDate: report.startDate,
+              endDate: report.endDate,
+              aggregates: {
+                byCreator: report.aggregates.byCreator?.filter(
+                  (creator) => creator.key === activityKey,
+                ),
+              },
+              cacheStatus: report.cacheStatus,
+              partial: report.partial,
+            } satisfies ActivityUsageResult)
+          : report,
+      );
     } finally {
       contextReads.forEach((read) => read?.release());
     }
