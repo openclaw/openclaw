@@ -83,11 +83,19 @@ export function resolveDeferredReceiver(
     }
     runAt = Math.max(next, future);
   }
-  const occurrence = {
-    runAtMs: runAt,
-    notBeforeRunAtMs: runningAtMs === undefined ? runAt : Math.max(next, runningAtMs + 1),
-  };
+  const notBeforeRunAtMs = runningAtMs === undefined ? runAt : Math.max(next, runningAtMs + 1);
   const activeHours = job.activeHours;
+  if (activeHours && hookAction === "wake" && preserveEveryAnchor && runningAtMs === undefined) {
+    const pending = Math.max(nowMs, runAt);
+    if (!isCronWithinActiveHours(activeHours, pending, userTimezone)) {
+      const resumed = computeJobNextRunAtMs(job, pending, { preserveEveryAnchor });
+      if (resumed === undefined) {
+        return undefined;
+      }
+      runAt = resumed;
+    }
+  }
+  const occurrence = { runAtMs: runAt, notBeforeRunAtMs };
   if (!activeHours) {
     return occurrence;
   }
@@ -122,14 +130,7 @@ export function resolveDeferredReceiver(
   }
   if (reachable === "unknown") {
     if (schedule.kind === "every") {
-      const start =
-        preserveEveryAnchor && runningAtMs === undefined
-          ? computeJobNextRunAtMs(job, Math.max(runAt, nowMs), { preserveEveryAnchor })
-          : runAt;
-      if (start === undefined) {
-        return undefined;
-      }
-      const first = firstActiveIntervalRunAtMs(activeHours, start, schedule.everyMs, userTimezone);
+      const first = firstActiveIntervalRunAtMs(activeHours, runAt, schedule.everyMs, userTimezone);
       if (first !== undefined) {
         return { ...occurrence, runAtMs: first };
       }

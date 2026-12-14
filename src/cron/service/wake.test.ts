@@ -273,6 +273,23 @@ describe("wake (cron timer)", () => {
     expect(deferSessionEvent).not.toHaveBeenCalled();
   });
 
+  it("checks a pending UTC retry once without repeating its time", async () => {
+    const anchorMs = Date.parse("2030-01-07T08:59:00Z");
+    const nextRunAtMs = Date.parse("2030-01-07T21:00:10Z");
+    const job = receiverJob({
+      schedule: { kind: "every", everyMs: 43_200_000, anchorMs },
+      activeHours: { start: "09:00", end: "20:59", timezone: "UTC" },
+      state: { lastRunAtMs: nextRunAtMs - 90_000, consecutiveErrors: 1, nextRunAtMs },
+    });
+    const { state, deferSessionEvent } = createState([job]);
+    state.deps.nowMs = () => nextRunAtMs - 10_000;
+    expect(await wake(state, webhook)).toEqual(noReceiver);
+    expect(deferSessionEvent).not.toHaveBeenCalled();
+    job.activeHours = { start: "21:00", end: "21:01", timezone: "UTC" };
+    expect(await wake(state, webhook)).toEqual({ ok: true });
+    expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(nextRunAtMs);
+  });
+
   it("keeps the local anchor after an out-of-window retry", async () => {
     const anchorMs = Date.parse("2030-01-07T09:59:50+05:30");
     const { state } = createState([
