@@ -2622,6 +2622,7 @@ function Switch-OpenClawToGit {
     try {
         try {
             $previousCommand = Get-OpenClawCommandPath
+            if (!$previousCommand -and (Test-PreviousGitWrapper)) { $previousCommand = $gitWrapper }
             if ($previousCommand -and (Test-Path -LiteralPath $previousCommand -PathType Leaf)) {
                 $bin = Split-Path -Parent $previousCommand
                 $packageRoot = Join-Path $bin "node_modules/openclaw"

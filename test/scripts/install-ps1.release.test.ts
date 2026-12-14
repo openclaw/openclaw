@@ -616,6 +616,8 @@ try {
                 Move-Item -LiteralPath $file -Destination "$file.saved"
                 $script:InstallExitCode = 0
             }
+            $env:Path = $script:NpmPrefix
+            if (Get-OpenClawCommandPath) { throw 'Expected a terminal without Git on PATH' }
         }
         if ($layout -eq 'shared') {
             $script:VersionFails = $true
