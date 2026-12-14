@@ -26,6 +26,8 @@ import {
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
 import { applyLoggingConfig, flushLogger, resetLogger, setLoggerOverride } from "./logger.js";
 import { redactText } from "./redact.js";
+import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "./secret-redaction-registry.test-support.js";
 import { loggingState, withoutFileLogging } from "./state.js";
 import { createSubsystemLogger } from "./subsystem.js";
 import {
@@ -52,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetSecretRedactionRegistryForTest();
   restoreConsoleSnapshot(snapshot);
   loggingState.consolePatched = false;
   loggingState.forceConsoleToStderr = false;
@@ -495,6 +498,7 @@ describe("enableConsoleCapture", () => {
   it.each(["compact", "json"] as const)(
     "keeps credential masking with custom console redaction patterns in %s output",
     (consoleStyle) => {
+      registerSecretValueForRedaction("registered-console-fixture");
       applyLoggingConfig({ redactPatterns: ["sk-.*"] });
       setLoggerOverride({ level: "silent", consoleStyle, consoleLevel: "trace" });
       const log = vi.fn();
@@ -510,6 +514,7 @@ describe("enableConsoleCapture", () => {
           "x-openclaw-token: fake-gateway",
           "token=fake-assignment",
           "openclaw --token fake-option",
+          "openclaw --token registered-console-fixture",
           "https://bot:fake-password@example.test/?token=fake-query",
           "https://api.telegram.org/bot123456789:FAKE_not_a_real_bot_token/getMe",
           "vendor " + vendorToken,
@@ -525,6 +530,7 @@ describe("enableConsoleCapture", () => {
           '{"authorization":"***"}',
           "x-openclaw-token: ***",
           "token=***",
+          "openclaw --token ***",
           "openclaw --token ***",
           "https://bot:***@example.test/?token=***",
           "https://api.telegram.org/bot123456…oken/getMe",
@@ -552,12 +558,12 @@ describe("enableConsoleCapture", () => {
       enableConsoleCapture();
 
       console.log(
-        "Authorization: Bearer fake-bearer; marker=fake-marker\nx-openclaw-token: fake-token\n--token fake-overlap suffix\nx-pomerium-jwt-assertion=fake&region=west&tag=internal",
+        "Authorization: Bearer fake-bearer; marker=fake-marker\nx-openclaw-token: fake-token\n--token fake-overlap suffix\nx-pomerium-jwt-assertion=fake&%72egion=west&region=west&tag=internal",
       );
 
       const line = String(mockCall(log)[0]);
       expect(consoleStyle === "json" ? JSON.parse(line).message : line).toBe(
-        "Authorization: Bearer ***; marker=***\n***: ***\n--token ***\nx-pomerium-jwt-assertion=***&region=west&tag=***",
+        "Authorization: Bearer ***; marker=***\n***: ***\n--token ***\nx-pomerium-jwt-assertion=***&%72egion=west&region=west&tag=***",
       );
     },
   );

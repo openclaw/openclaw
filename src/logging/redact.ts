@@ -28,7 +28,6 @@ import {
   maskSecretFieldValue,
   maskSecretValue,
   splitSecretValueForMask,
-  getFormCredentialValue,
 } from "./redact-mask.js";
 import {
   getSecretCaptureStart,
@@ -92,6 +91,7 @@ const FORM_BODY_KEY_OBFUSCATION_RE = new RegExp(
 const FORM_BODY_KEY_SEPARATOR_RE = /[\p{C}\p{Z}\u115F\u1160\u3164\uFFA0+]/gu;
 const FORM_BODY_PERCENT_ESCAPE_RE = /%[0-9A-Fa-f]{2}/u;
 const FORM_BODY_KEY = String.raw`[${FORM_BODY_KEY_INVISIBLE_CHARS}+]*(?:[A-Za-z_]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2}|[${FORM_BODY_KEY_INVISIBLE_CHARS}+])*`;
+const NEXT_FORM_PAIR_RE = new RegExp(String.raw`&${FORM_BODY_KEY}=`, "u");
 const FORM_BODY_VALUE = "[^&\\s<>]*";
 const URL_QUERY_VALUE = "[^&#\\s<>]*";
 const FORM_BODY_PAIR = String.raw`${FORM_BODY_KEY}=${FORM_BODY_VALUE}`;
@@ -499,9 +499,10 @@ function prepareRedactionCapture(
     return undefined;
   }
   const start = sourceOffset + offset + tokenIndex;
-  const value = formAwareEqualsAssignmentPatterns.has(pattern)
-    ? getFormCredentialValue(selected.value)
-    : selected.value;
+  const pairBoundary = formAwareEqualsAssignmentPatterns.has(pattern)
+    ? selected.value.search(NEXT_FORM_PAIR_RE)
+    : -1;
+  const value = pairBoundary < 0 ? selected.value : selected.value.slice(0, pairBoundary);
   return {
     start,
     end: start + value.length,
@@ -1127,7 +1128,7 @@ export function redactLogRecordForTransport(
         ],
         prepareRedactionCapture,
         tail ? getLegacyFieldRecordEdits : () => [],
-        (field) => {
+        (field, prepared) => {
           const edits = getFieldRecordEdits(field, resolved.mode);
           if (
             !independentPatterns ||
@@ -1138,7 +1139,13 @@ export function redactLogRecordForTransport(
           ) {
             return edits;
           }
-          return collectTextPatternEdits(field.value, independentPatterns);
+          const masks = collectTextPatternEdits(
+            prepared?.value ?? field.value,
+            independentPatterns,
+          );
+          return prepared && masks.length > 0
+            ? composeRedactionEdits(field.value.length, prepared.edits, masks)
+            : masks;
         },
         (field) => getTextRecordEdits(field, resolved.mode, tail !== undefined),
         (field, currentValue) =>
