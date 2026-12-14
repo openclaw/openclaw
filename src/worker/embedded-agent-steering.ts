@@ -15,7 +15,7 @@ import type { WorkerTurnSteeringFrame } from "./worker-connection-frames.js";
 
 const log = createSubsystemLogger("worker/steering");
 
-export type WorkerTurnSteeringInput =
+type WorkerTurnSteeringInput =
   | {
       kind: "steer";
       steerIdentity: string;

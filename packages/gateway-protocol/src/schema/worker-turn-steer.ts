@@ -28,7 +28,7 @@ const steerTarget = {
   steerIdentity: WorkerIdentifierSchema,
 };
 
-export const WorkerTurnSteerFrameSchema = closedObject({
+const WorkerTurnSteerFrameSchema = closedObject({
   type: Type.Literal("event"),
   event: Type.Literal(WORKER_TURN_STEER_EVENT),
   payload: closedObject({
@@ -46,7 +46,7 @@ export function validateWorkerTurnSteerFrame(data: unknown): data is WorkerTurnS
 }
 
 /** Remove one steer from the run's queue if the model has not taken it yet. */
-export const WorkerTurnSteerWithdrawFrameSchema = closedObject({
+const WorkerTurnSteerWithdrawFrameSchema = closedObject({
   type: Type.Literal("event"),
   event: Type.Literal(WORKER_TURN_STEER_WITHDRAW_EVENT),
   payload: closedObject(steerTarget),
@@ -64,7 +64,7 @@ export function validateWorkerTurnSteerWithdrawFrame(
  * `queued`: the run's queue accepted it. `refused`: it was never queued.
  * `withdrawn`: removed from the queue unused. `not_withdrawn`: the model already took it.
  */
-export const WorkerTurnSteerReceiptParamsSchema = closedObject({
+const WorkerTurnSteerReceiptParamsSchema = closedObject({
   ...steerTarget,
   state: Type.Enum(["queued", "refused", "withdrawn", "not_withdrawn"]),
 });
