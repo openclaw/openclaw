@@ -112,6 +112,9 @@ public enum OpenClawChatStatusPriority {
     public static let unreachable = 100
     public static let notConnected = 90
     public static let reconnecting = 70
+    /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
+    /// connection.
+    public static let composerReplacement = 65
     /// A failed reply left the chat in a state the next message would run into.
     public static let runBlocked = 50
 }
