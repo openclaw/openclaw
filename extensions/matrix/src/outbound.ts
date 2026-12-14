@@ -2,10 +2,7 @@ import type {
   ChannelOutboundAdapter,
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
-import {
-  createChannelPartialDeliveryError,
-  isChannelPartialDeliveryError,
-} from "openclaw/plugin-sdk/channel-inbound";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createMessageReceiptFromOutboundResults,
   createReplyToFanout,
@@ -18,20 +15,13 @@ import {
   renderMessagePresentationFallbackText,
   type MessagePresentation,
 } from "openclaw/plugin-sdk/interactive-runtime";
-import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { chunkMarkdownTextWithMode } from "openclaw/plugin-sdk/reply-chunking";
-import {
-  resolveSendableOutboundReplyParts,
-  sendPayloadMediaSequence,
-} from "openclaw/plugin-sdk/reply-payload";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sendMessageMatrix, sendPollMatrix } from "./matrix/send.js";
-import {
-  MATRIX_MISSING_ATTACHMENT_ERROR,
-  MATRIX_MISSING_ATTACHMENT_NOTICE,
-  type MatrixExtraContentFields,
-} from "./matrix/send/types.js";
+import { sendMatrixAttachmentSequence } from "./matrix/send/missing-attachment.js";
+import type { MatrixExtraContentFields } from "./matrix/send/types.js";
 import { matrixPresentationCapabilities } from "./presentation-capabilities.js";
 
 const MATRIX_OPENCLAW_PRESENTATION_KEY = "com.openclaw.presentation" as const;
@@ -214,19 +204,27 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       onDeliveryResult: resolveMatrixDeliveryProgress(onDeliveryResult),
     };
     const replyToIdByPart = new Map<number, string | undefined>();
-    const sendPart = (text: string, index: number, mediaUrl?: string) => {
+    const replyToIdForPart = (index: number) => {
       if (!replyToIdByPart.has(index)) {
         replyToIdByPart.set(index, resolveReplyToId());
       }
-      return send(to, text, {
+      return replyToIdByPart.get(index);
+    };
+    const sendPart = (
+      text: string,
+      index: number,
+      mediaUrl?: string,
+      missingAttachmentNotice?: boolean,
+    ) =>
+      send(to, text, {
         ...sendOptions,
-        mediaUrl,
-        replyToId: replyToIdByPart.get(index),
+        ...(mediaUrl !== undefined ? { mediaUrl } : {}),
+        replyToId: replyToIdForPart(index),
         deliveryPartIndex: index,
         deliveryPartCount: urls.length || 1,
         extraContent: index === 0 ? resolveMatrixExtraContent(payload) : undefined,
+        ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
       });
-    };
     if (urls.length > 0) {
       const sentResults: Awaited<ReturnType<typeof sendMessageMatrix>>[] = [];
       const receiptResults: Array<{
@@ -234,53 +232,14 @@ export const matrixOutbound: ChannelOutboundAdapter = {
         messageId?: string;
         content?: string;
       }> = [];
-      let missingAttachmentError: unknown;
-      const deferredMissingIndexes: number[] = [];
-      let deferredMissingError: unknown;
-      const recordedResults = new Set<object>();
       const recordResult = (
         result:
           | Awaited<ReturnType<typeof sendMessageMatrix>>
           | { receipt?: MessageReceipt; messageId?: string; content?: string },
       ) => {
-        if (recordedResults.has(result)) {
-          return;
-        }
-        recordedResults.add(result);
         receiptResults.push(result);
         if ("roomId" in result) {
           sentResults.push(result);
-        }
-      };
-      const sendMissingNotice = async (index: number) => {
-        try {
-          return await send(to, MATRIX_MISSING_ATTACHMENT_NOTICE, {
-            ...sendOptions,
-            replyToId: replyToIdByPart.get(index),
-            deliveryPartIndex: index,
-            deliveryPartCount: urls.length,
-            extraContent: index === 0 ? resolveMatrixExtraContent(payload) : undefined,
-            partialDelivery: "missing-attachment",
-          });
-        } catch (error) {
-          if (
-            isChannelPartialDeliveryError(error) &&
-            error.cause instanceof Error &&
-            error.cause.message === MATRIX_MISSING_ATTACHMENT_ERROR
-          ) {
-            return error.deliveryResult;
-          }
-          if (isChannelPartialDeliveryError(error)) {
-            pendingNoticeResults.push(error.deliveryResult);
-            throw error.cause ?? error;
-          }
-          throw error;
-        }
-      };
-      const pendingNoticeResults: typeof receiptResults = [];
-      const flushDeferredNotices = async () => {
-        for (const index of deferredMissingIndexes.splice(0)) {
-          pendingNoticeResults.push(await sendMissingNotice(index));
         }
       };
       const buildReceipt = () => {
@@ -293,61 +252,17 @@ export const matrixOutbound: ChannelOutboundAdapter = {
           .map((result) => result.content)
           .filter(Boolean)
           .join("\n");
+      let missingAttachmentError: unknown;
       try {
-        await sendPayloadMediaSequence({
+        ({ missingAttachmentError } = await sendMatrixAttachmentSequence({
           text: payloadText,
           mediaUrls: urls,
-          send: async ({ text, mediaUrl, index }) => {
-            try {
-              const result = await sendPart(text, index, mediaUrl);
-              recordResult(result);
-              await flushDeferredNotices();
-              return result;
-            } catch (error) {
-              if (isChannelPartialDeliveryError(error)) {
-                recordResult(error.deliveryResult);
-                if (
-                  error.cause instanceof Error &&
-                  error.cause.message === MATRIX_MISSING_ATTACHMENT_ERROR
-                ) {
-                  missingAttachmentError ??= error;
-                  await flushDeferredNotices();
-                  return error.deliveryResult;
-                }
-                throw error.cause ?? error;
-              }
-              if (error instanceof MediaFetchError && error.status === 404 && urls.length > 1) {
-                missingAttachmentError ??= new Error(MATRIX_MISSING_ATTACHMENT_ERROR);
-                if (payloadText.trim() || sentResults.length > 0) {
-                  return await sendMissingNotice(index);
-                }
-                deferredMissingIndexes.push(index);
-                deferredMissingError ??= error;
-                return {};
-              }
-              throw error;
-            }
-          },
-          onResult: (result) => {
-            recordResult(result);
-            for (const noticeResult of pendingNoticeResults.splice(0)) {
-              recordResult(noticeResult);
-            }
-          },
-        });
-        if (deferredMissingIndexes.length > 0) {
-          if (sentResults.length === 0) {
-            throw deferredMissingError ?? missingAttachmentError;
-          }
-          await flushDeferredNotices();
-          for (const noticeResult of pendingNoticeResults.splice(0)) {
-            recordResult(noticeResult);
-          }
-        }
+          hasVisibleResult: () => sentResults.length > 0,
+          record: recordResult,
+          send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
+            sendPart(text, index, mediaUrl, missingAttachmentNotice),
+        }));
       } catch (error) {
-        for (const noticeResult of pendingNoticeResults.splice(0)) {
-          recordResult(noticeResult);
-        }
         const receipt = buildReceipt();
         if (receipt.platformMessageIds.length === 0) {
           throw error;

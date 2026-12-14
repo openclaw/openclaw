@@ -12,7 +12,6 @@ import {
   type MessageReceipt,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   buildTtsSupplementMediaPayload,
@@ -31,12 +30,8 @@ import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
-import {
-  MATRIX_MISSING_ATTACHMENT_ERROR,
-  MATRIX_MISSING_ATTACHMENT_NOTICE,
-  MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY,
-  type MatrixSendResult,
-} from "../send/types.js";
+import { sendMatrixAttachmentSequence } from "../send/missing-attachment.js";
+import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
 import type {
   createMatrixDraftController,
   MatrixReplyDispatchInfo,
@@ -50,16 +45,46 @@ import {
 type MatrixDraftController = Awaited<ReturnType<typeof createMatrixDraftController>>;
 type MatrixReplyDeliveryResult = LivePreviewDeliveryResult;
 
+function normalizeMatrixReceiptParts(
+  parts: NonNullable<MatrixReplyDeliveryResult["receipt"]>["parts"],
+) {
+  const lastPartById = new Map(parts.map((part) => [part.platformMessageId, part]));
+  const seen = new Set<string>();
+  return parts
+    .filter((part) => {
+      if (seen.has(part.platformMessageId)) {
+        return false;
+      }
+      seen.add(part.platformMessageId);
+      return true;
+    })
+    .map((part, index) => Object.assign({}, lastPartById.get(part.platformMessageId)!, { index }));
+}
+
 export function mergeMatrixReplyDeliveryResults(
   results: readonly MatrixReplyDeliveryResult[],
 ): MatrixReplyDeliveryResult {
-  const single = results.length === 1 ? results[0] : undefined;
-  if (single?.visibleReplySent) {
-    return single;
-  }
   const visibleResults = results.filter((result) => result.visibleReplySent);
   if (visibleResults.length === 0) {
     return { visibleReplySent: false, suppression: { reason: "no_visible_result" } };
+  }
+  const single = visibleResults.length === 1 ? visibleResults[0]! : undefined;
+  if (single) {
+    if (!single.receipt) {
+      return single;
+    }
+    const parts = normalizeMatrixReceiptParts(single.receipt.parts);
+    const platformMessageIds = [...new Set(parts.map((part) => part.platformMessageId))];
+    return {
+      ...single,
+      messageIds: platformMessageIds.length > 0 ? platformMessageIds : single.messageIds,
+      receipt: {
+        ...single.receipt,
+        platformMessageIds:
+          platformMessageIds.length > 0 ? platformMessageIds : single.receipt.platformMessageIds,
+        parts,
+      },
+    };
   }
   const seenMessageIds = new Set<string>();
   const dedupedResults = visibleResults.filter((result) => {
@@ -79,23 +104,7 @@ export function mergeMatrixReplyDeliveryResults(
       deliveryResults: dedupedResults,
       content,
     });
-    const lastPartById = new Map(
-      merged.receipt.parts.map((part) => [part.platformMessageId, part]),
-    );
-    const seen = new Set<string>();
-    merged.receipt.parts = merged.receipt.parts
-      .filter((part) => {
-        if (seen.has(part.platformMessageId)) {
-          return false;
-        }
-        seen.add(part.platformMessageId);
-        return true;
-      })
-      .map((part, index) => {
-        const kept = lastPartById.get(part.platformMessageId)!;
-        kept.index = index;
-        return kept;
-      });
+    merged.receipt.parts = normalizeMatrixReceiptParts(merged.receipt.parts);
     return merged;
   }
   return { visibleReplySent: true, content };
@@ -245,49 +254,46 @@ export function createMatrixReplyDispatcher(config: {
       return accepted.result();
     }
     const { replyToId: replyToIdForReply, fallbackReplyToId } = resolveReplyTargets(reply);
+    const acceptedMessageIds = new Set<string>();
     const onDeliveryResult = (result: MatrixSendResult) => {
       accepted.add({ receipt: result.receipt }, result.content);
+      for (const messageId of result.receipt.platformMessageIds) {
+        acceptedMessageIds.add(messageId);
+      }
       if (replyToIdForReply) {
         hasReplied = true;
       }
     };
     const extraContent = resolveMatrixExtraContent(reply);
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
-    let missingAttachmentError: unknown;
-    const deferredMissingIndexes: number[] = [];
-    let deferredMissingError: unknown;
-    const sendMissingNotice = async (index: number) => {
-      try {
-        await sendMessageMatrix(roomId, MATRIX_MISSING_ATTACHMENT_NOTICE, {
-          client,
-          cfg,
-          replyToId: replyToIdForReply,
-          fallbackReplyToId,
-          threadId: threadTarget,
-          accountId,
-          extraContent: index === 0 ? extraContent : undefined,
-          onDeliveryResult,
-          partialDelivery: "missing-attachment",
-        });
-      } catch (error: unknown) {
-        if (
-          !isChannelPartialDeliveryError(error) ||
-          !(error.cause instanceof Error) ||
-          error.cause.message !== MATRIX_MISSING_ATTACHMENT_ERROR
-        ) {
-          throw error;
-        }
-      }
-    };
-    const flushDeferredNotices = async () => {
-      for (const index of deferredMissingIndexes.splice(0)) {
-        await sendMissingNotice(index);
-      }
-    };
     try {
-      for (const [index, mediaUrl] of targets.entries()) {
-        try {
-          await sendMessageMatrix(roomId, index === 0 ? (visibleText ?? "") : "", {
+      const { missingAttachmentError } = await sendMatrixAttachmentSequence({
+        text: visibleText ?? "",
+        mediaUrls: targets,
+        textAlreadyVisible: options?.textAlreadyVisible,
+        hasVisibleResult: () => accepted.result().visibleReplySent,
+        record: (
+          result:
+            | MatrixSendResult
+            | { messageIds?: string[]; receipt?: MessageReceipt; content?: string },
+        ) => {
+          const messageIds =
+            "messageIds" in result && result.messageIds
+              ? result.messageIds
+              : (result.receipt?.platformMessageIds ?? []);
+          if (
+            !result.receipt ||
+            (messageIds.length > 0 && messageIds.every((id) => acceptedMessageIds.has(id)))
+          ) {
+            return;
+          }
+          accepted.add({ receipt: result.receipt }, result.content);
+          for (const messageId of messageIds) {
+            acceptedMessageIds.add(messageId);
+          }
+        },
+        send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
+          sendMessageMatrix(roomId, text, {
             client,
             cfg,
             ...(mediaUrl !== undefined
@@ -304,60 +310,22 @@ export function createMatrixReplyDispatcher(config: {
             accountId,
             extraContent: index === 0 ? extraContent : undefined,
             onDeliveryResult,
-          });
-        } catch (error: unknown) {
-          if (isChannelPartialDeliveryError(error)) {
-            if (
-              error.cause instanceof Error &&
-              error.cause.message === MATRIX_MISSING_ATTACHMENT_ERROR
-            ) {
-              missingAttachmentError ??= error;
-              await flushDeferredNotices();
-              continue;
-            }
-            throw error;
-          }
-          if (
-            error instanceof MediaFetchError &&
-            error.status === 404 &&
-            (mediaUrls.length > 1 || options?.textAlreadyVisible)
-          ) {
-            missingAttachmentError ??= new Error(MATRIX_MISSING_ATTACHMENT_ERROR);
-            if (
-              visibleText?.trim() ||
-              options?.textAlreadyVisible ||
-              accepted.result().visibleReplySent
-            ) {
-              await sendMissingNotice(index);
-            } else {
-              deferredMissingIndexes.push(index);
-              deferredMissingError ??= error;
-            }
-            continue;
-          }
-          throw error;
-        }
-        await flushDeferredNotices();
-      }
-      if (deferredMissingIndexes.length > 0) {
-        if (!accepted.result().visibleReplySent) {
-          throw deferredMissingError ?? missingAttachmentError;
-        }
-        await flushDeferredNotices();
+            ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
+          }),
+      });
+      if (missingAttachmentError) {
+        const acceptedResult = mergeMatrixReplyDeliveryResults([accepted.result()]);
+        throw acceptedResult.visibleReplySent
+          ? createChannelPartialDeliveryError(missingAttachmentError, {
+              ...acceptedResult,
+              visibleReplySent: true,
+            })
+          : missingAttachmentError;
       }
     } catch (error: unknown) {
       throw toMatrixPartialDeliveryError(error, [accepted.result()]);
     }
-    if (missingAttachmentError !== undefined) {
-      const acceptedResult = accepted.result();
-      throw acceptedResult.visibleReplySent
-        ? createChannelPartialDeliveryError(missingAttachmentError, {
-            ...acceptedResult,
-            visibleReplySent: true,
-          })
-        : missingAttachmentError;
-    }
-    return accepted.result();
+    return mergeMatrixReplyDeliveryResults([accepted.result()]);
   };
   const { previewLifecycle } = draftController;
   let nonFinalReplyDeliveryFailed = false;
