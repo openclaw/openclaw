@@ -2,6 +2,7 @@ import type {
   ExecApprovalPendingView,
   ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
+import { resolveExecApprovalCommandDisplay } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -181,14 +182,22 @@ it.each([
   expect(pendingPayload.allowedDecisions).toEqual(["allow-once", "deny"]);
 });
 
-it("renders carriage returns in a reversible code representation", async () => {
+it("renders control characters through the production exec display contract", async () => {
   const view = createPendingView();
-  view.commandText = "printf 'before\\r\\nafter'\r\n";
+  Object.assign(
+    view,
+    resolveExecApprovalCommandDisplay({
+      command: "printf 'before\\r\\nafter'\r\n",
+      commandPreview: "echo before\rafter",
+    }),
+  );
   const { pendingPayload } = await preparePendingDelivery(view);
-  const text = getTextParagraphText(pendingPayload, "Command");
-  expect(text).toContain("JSON string");
-  expect(text).toContain(JSON.stringify(view.commandText));
-  expect(text).not.toContain("\r");
+  expect(getTextParagraphText(pendingPayload, "Command")).toBe(
+    "<pre><code>printf 'before\\r\\nafter'\\u{D}\\u{A}</code></pre>",
+  );
+  expect(getTextParagraphText(pendingPayload, "Preview")).toBe(
+    "<pre><code>echo before\\u{D}after</code></pre>",
+  );
 });
 
 it("does not mistake a literal omission marker for a shortened command", async () => {

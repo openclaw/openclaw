@@ -10,12 +10,9 @@ export function escapeGoogleChatApprovalCardText(text: string): string {
 
 export function buildGoogleChatApprovalCodeWidget(text: string) {
   const preview = truncateExecApprovalCommand(text, GOOGLECHAT_APPROVAL_COMMAND_LIMIT);
-  // HTML normalizes carriage returns even inside preformatted text.
-  const jsonString = preview.includes("\r");
-  const code = jsonString ? JSON.stringify(preview) : preview;
   return {
     textParagraph: {
-      text: `${preview !== text ? "<b>Shortened command preview</b><br>" : ""}${jsonString ? "JSON string. Decode it to recover the displayed text.<br>" : ""}<pre><code>${escapeGoogleChatApprovalCardText(code)}</code></pre>`,
+      text: `${preview !== text ? "<b>Shortened command preview</b><br>" : ""}<pre><code>${escapeGoogleChatApprovalCardText(preview)}</code></pre>`,
     },
   };
 }
