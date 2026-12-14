@@ -124,6 +124,7 @@ final class ChatSideChatTranscript {
     private(set) var exchanges: [ChatSideChatExchange] = []
 
     private(set) var pending: String?
+    private var retryBaseline: Int?
     private(set) var failed: (question: String, message: String, after: Int?)?
 
     var canSend: Bool {
@@ -133,7 +134,9 @@ final class ChatSideChatTranscript {
     func receiveFailure(_ question: String, error: Error) {
         let response = error as? GatewayResponseError
         let unknown = response == nil || response?.details["reason"]?.value as? String == "timeout"
-        let after = unknown ? (self.exchanges.last?.ts ?? 0) : nil
+        let after = self.retryBaseline ?? (unknown ? (self.exchanges.last?.ts ?? 0) : nil)
+        self.retryBaseline = nil
+        self.pending = nil
         self.failed = (question, ChatSideChatClient.failure(error), after)
         self.refreshFailedQuestion()
     }
@@ -155,6 +158,7 @@ final class ChatSideChatTranscript {
             return nil
         }
         guard retry else { return nil }
+        self.retryBaseline = failed.after
         self.failed = nil
         return failed.question
     }
@@ -176,10 +180,11 @@ final class ChatSideChatTranscript {
             do {
                 let exchange = try await client.ask(question)
                 self.exchanges.append(exchange)
+                self.retryBaseline = nil
+                self.pending = nil
             } catch {
                 self.receiveFailure(question, error: error)
             }
-            self.pending = nil
         }
     }
 }

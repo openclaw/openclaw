@@ -97,6 +97,29 @@ struct ChatSideChatTests {
     }
 
     @MainActor
+    @Test func `a busy retry still recovers the original timed out question`() {
+        let transcript = ChatSideChatTranscript()
+        transcript.receiveHistory([])
+        transcript.receiveFailure("When?", error: URLError(.timedOut))
+        transcript.receiveHistory([])
+        #expect(!transcript.beginSend("When?"))
+        #expect(transcript.receiveHistory([]) == "When?")
+        #expect(transcript.beginSend("When?"))
+        transcript.receiveFailure("When?", error: GatewayResponseError(
+            method: "sessions.companion.ask",
+            code: "UNAVAILABLE",
+            message: nil,
+            details: ["code": AnyCodable("SESSION_COMPANION_BUSY")]))
+        transcript.receiveHistory([])
+        transcript.refreshFailedQuestion()
+        let saved = ChatSideChatExchange(question: "When?", answer: "Now", ts: 2)
+        #expect(transcript.receiveHistory([saved]) == nil)
+        #expect(transcript.failed == nil)
+        #expect(transcript.pending == nil)
+        #expect(transcript.exchanges == [saved])
+    }
+
+    @MainActor
     @Test func `a reopened timeout recovers only a new answer to the failed question`() {
         let transcript = ChatSideChatTranscript()
         let previous = ChatSideChatExchange(question: "When?", answer: "Yesterday", ts: 1)
