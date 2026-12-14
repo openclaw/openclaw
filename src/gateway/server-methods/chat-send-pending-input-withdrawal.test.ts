@@ -35,6 +35,7 @@ import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
+import { prepareChatSessionAbort } from "./chat-abort-session-plan.js";
 import { readChatPendingInputs } from "./chat-pending-inputs.js";
 import {
   setClientProfile,
@@ -164,6 +165,42 @@ describe("queued chat input withdrawal", () => {
       expect(fixture.readTranscript()).toEqual(fixture.activeTranscript);
     },
   );
+
+  it("saves input selected after session Stop preparation before acknowledging it", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    const { context, scope, params } = fixture;
+    const { sessionKey, sessionId, agentId, storePath } = scope;
+    const plan = prepareChatSessionAbort(
+      {
+        context,
+        ops: createChatAbortOps(context),
+        sessionKey,
+        sessionId,
+        agentId,
+        controllerTargets: [
+          captureSessionTarget({
+            storeScope: storePath,
+            sessionKey,
+            agentId,
+            incarnation: sessionId,
+          }),
+        ],
+        requester: { isAdmin: true },
+        stopSource: "client-session",
+        stopReason: "rpc",
+        diagnosticReason: "user-stop",
+        hookContext: { sessionKey },
+      },
+      undefined,
+    );
+    await fixture.send();
+    await fixture.dispatchedRecorder;
+    expect(plan.abort().runIds).toContain(params.idempotencyKey);
+    await plan.finish();
+    expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+      { state: "cancelled", endCause: "user-stop" },
+    ]);
+  });
 
   it("finishes admitted browser input but refuses the next start after session access changes", async () => {
     await using fixture = await createBrowserFollowupFixture({

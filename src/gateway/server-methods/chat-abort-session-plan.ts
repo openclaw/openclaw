@@ -34,7 +34,11 @@ import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
-import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
+import {
+  abortChatRunById,
+  captureQueuedChatInputStop,
+  createChatAbortSignalReason,
+} from "../chat-abort.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -365,7 +369,12 @@ export function prepareChatSessionAbort(
         ) {
           return false;
         }
-        return cancel();
+        const cancelQueuedInput = source && captureQueuedChatInputStop(source, params.stopReason);
+        const cancelled = cancel();
+        if (cancelled && cancelQueuedInput) {
+          terminalWrites.push(cancelQueuedInput());
+        }
+        return cancelled;
       }
       const { runId, entry } = target;
       if (!isRpcSourceRegistered(entry)) {
