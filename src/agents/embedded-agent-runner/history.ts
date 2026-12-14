@@ -44,7 +44,7 @@ export function limitHistoryTurns<T extends { role?: string }>(
     // A late-resolved attachment is its own user row keyed `<admission>:late-media`. It
     // continues that admission and never starts a turn; a row replay merged it into still does.
     if (
-      asOptionalRecord(message?.__openclaw)?.lateMedia === true &&
+      asOptionalRecord(message?.["__openclaw"])?.lateMedia === true &&
       typeof key === "string" &&
       key.endsWith(":late-media") &&
       admissionKeys.has(key.slice(0, -":late-media".length))
