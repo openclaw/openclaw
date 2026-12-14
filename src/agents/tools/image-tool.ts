@@ -166,13 +166,11 @@ function resolveImageModelConfigForTool(params: {
   const catalog =
     params.preparedModelRuntime?.readFullModelCatalog?.() ??
     params.preparedModelRuntime?.modelCatalog;
-  const preferredPrimaryCandidate =
+  const primaryVisionModelId =
     primary &&
     !isMinimaxVlmProvider(primary.provider) &&
     modelSupportsVision(findModelInCatalog(catalog?.entries ?? [], primary.provider, primary.model))
-      ? primary.provider === "openai"
-        ? resolveImplicitOpenAiImageCandidate(primary.model)
-        : `${primary.provider}/${primary.model}`
+      ? primary.model
       : undefined;
   const providerVisionFromConfig =
     primary &&
@@ -191,17 +189,20 @@ function resolveImageModelConfigForTool(params: {
           capability: "image",
           includeConfiguredImageModels: !isMinimaxVlmProvider(primary.provider),
         });
+  const resolvePrimaryCandidate = (modelId: string, configuredRef?: string) =>
+    primary?.provider === "openai"
+      ? resolveImplicitOpenAiImageCandidate(modelId)
+      : (configuredRef ?? `${primary?.provider}/${modelId}`);
   const primaryCandidates = !primary
     ? []
-    : providerVisionFromConfig || primaryModelId
-      ? [
-          primary.provider === "openai"
-            ? resolveImplicitOpenAiImageCandidate(primaryModelId ?? "")
-            : (providerVisionFromConfig ?? `${primary.provider}/${primaryModelId}`),
-        ]
-      : isMinimaxVlmProvider(primary.provider)
-        ? [`${primary.provider}/MiniMax-VL-01`]
-        : [];
+    : [
+        ...(primaryVisionModelId ? [resolvePrimaryCandidate(primaryVisionModelId)] : []),
+        ...(providerVisionFromConfig || primaryModelId
+          ? [resolvePrimaryCandidate(primaryModelId ?? "", providerVisionFromConfig)]
+          : isMinimaxVlmProvider(primary.provider)
+            ? [`${primary.provider}/MiniMax-VL-01`]
+            : []),
+      ];
 
   const rawAutoCandidates = resolveAutoMediaKeyProviders({
     cfg: params.cfg,
@@ -251,12 +252,7 @@ function resolveImageModelConfigForTool(params: {
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
     authStore: params.authStore,
-    candidates: [
-      ...primaryAliasCandidates,
-      preferredPrimaryCandidate,
-      ...primaryCandidates,
-      ...remainingAutoCandidates,
-    ],
+    candidates: [...primaryAliasCandidates, ...primaryCandidates, ...remainingAutoCandidates],
     isProviderConfigured: (provider) =>
       verifiedSubstituteProvider && provider === verifiedSubstituteProvider ? true : undefined,
   });
