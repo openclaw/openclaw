@@ -411,18 +411,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       }
       changes.publish();
     },
-    invalidateMovedUsage(
-      source: NonNullable<SessionContextReportTarget["movedFrom"]>,
-      agentId: string,
-    ) {
+    invalidateMatching(matches: (target: SessionContextReportTarget) => boolean) {
       for (const [key, entry] of entries) {
-        const { movedFrom, agentId: agent } = entry.target;
-        if (
-          movedFrom?.runId === source.runId &&
-          movedFrom.sessionId === source.sessionId &&
-          movedFrom.sessionKey === source.sessionKey &&
-          (!agent || agent === agentId)
-        ) {
+        if (matches(entry.target)) {
           invalidate(entry);
           loadIfNeeded(key, entry);
         }

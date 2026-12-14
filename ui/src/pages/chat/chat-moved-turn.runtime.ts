@@ -63,9 +63,12 @@ export function observeMovedTurn(
   let usage: ToolStreamHost["chatRunUsageById"];
   const refreshCost = () => {
     if (currentPane()) {
-      sessionContextReportsForGateway(context.gateway).invalidateMovedUsage(
-        { sessionKey, sessionId, runId: movedRunId },
-        agentId,
+      sessionContextReportsForGateway(context.gateway).invalidateMatching(
+        ({ movedFrom, agentId: agent }) =>
+          movedFrom?.runId === movedRunId &&
+          movedFrom.sessionId === sessionId &&
+          movedFrom.sessionKey === sessionKey &&
+          (!agent || agent === agentId),
       );
     }
   };
