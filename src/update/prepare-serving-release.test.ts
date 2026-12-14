@@ -940,7 +940,9 @@ describe("preparing the selected Git release", () => {
             return await publish(...args);
           } finally {
             directorySync.mockImplementation(async (directory) => {
-              if (directory === releases) receiptSync();
+              if (directory === releases) {
+                receiptSync();
+              }
               return sync(directory);
             });
           }

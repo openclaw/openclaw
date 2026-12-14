@@ -731,11 +731,12 @@ export async function prepareUpdate(params: {
               "The receipt remains present but its durability could not be confirmed. No restart was requested. Check update status.";
             return await fail("update-failed", message);
           }
-        } else {
-          if (!fallback) throw error;
+        } else if (fallback) {
           const message =
             "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.";
           return await fail("update-failed", message, formatUncaughtError(error));
+        } else {
+          throw error;
         }
       }
       undoPinChannel = undefined;
