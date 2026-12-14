@@ -84,22 +84,18 @@ export function wrapStreamFnTrimToolCallNames(
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
           const requested = typeof block.name === "string" ? block.name.trim() : "";
-          const live = requested && allowedToolNames?.has(requested);
-          const declared = live
-            ? undefined
-            : findDeclaredTool(requested, context.tools, guardOptions);
-          const normalized =
-            live || declared
-              ? declared?.callable
-                ? declared.name
-                : requested
-              : resolveToolCallName(
-                  requested,
-                  allowedToolNames,
-                  rawId,
-                  false,
-                  guardOptions?.reservedToolNames,
-                );
+          const declared = findDeclaredTool(requested, context.tools, guardOptions);
+          const normalized = declared
+            ? declared.callable
+              ? declared.name
+              : requested
+            : resolveToolCallName(
+                requested,
+                allowedToolNames,
+                rawId,
+                false,
+                guardOptions?.reservedToolNames,
+              );
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }
@@ -119,7 +115,7 @@ export function wrapStreamFnTrimToolCallNames(
           if (!hasAllowedToolNames) {
             continue;
           }
-          if (declared?.callable || allowedToolNames.has(normalized)) {
+          if (declared?.callable ?? allowedToolNames.has(normalized)) {
             sawAllowedToolCall = true;
             continue;
           }

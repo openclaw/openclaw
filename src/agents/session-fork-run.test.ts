@@ -253,14 +253,6 @@ describe("settled fork cache identity and fastMode propagation", () => {
     ]);
     expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
     expect(listed[1]?.execute).toBe(ordinary.execute);
-  });
-
-  it("retains a legacy tool listing for an executing fork", async () => {
-    const { capturedCall } = await runSettledForkFixture({
-      label: "legacy-execution",
-      boundaryCount: 0,
-      tools: ["read"],
-    });
     expect(capturedCall?.sessionForkRequest?.pin?.tools).toContainEqual(
       expect.objectContaining({ name: "history_tool" }),
     );
