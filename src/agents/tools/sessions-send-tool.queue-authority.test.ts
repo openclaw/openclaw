@@ -172,7 +172,6 @@ describe("sessions_send direct queue source authority", () => {
         await setSessionsSendTestActiveRun(sessionId, handle, sessionKey, requesterSessionKey, cfg);
         const instance = createOperationalRunInstanceRef("queue-source-run");
         const authority = claimAgentRunDelegatedAuthority(instance);
-        // Resolution is read-only; the real queue and SQLite transcript perform every effect.
         const callGateway = vi
           .fn()
           .mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -373,7 +372,6 @@ describe("sessions_send direct queue source authority", () => {
           }
           resumePreparation.resolve();
           await Promise.race([acceptedInput.promise, pending]);
-          // Receiver custody survives sender closure while the durable ACK waits for consumption.
           releaseAgentRunDelegatedAuthority(authority);
           if (crossAgent) {
             revokeSend();

@@ -43,12 +43,10 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   model?: { contextWindow?: number };
   contextTokenBudget?: number;
   modelToolsEnabled: boolean;
-  /** False when the harness cannot dispatch an unregistered catalog name directly. */
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
   runtimeToolAllowlist?: readonly string[];
-  /** Owner-prepared policy projection for async tool-surface construction. */
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
@@ -69,7 +67,6 @@ type PreparedPlan = Pick<
     | undefined;
 };
 
-/** Placement consumes the Gateway's exact presentation without resolving model profiles again. */
 export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
   presentation: AgentToolSurfacePresentation,
@@ -158,8 +155,6 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     const preserveToolNames =
       prepared?.preserveToolNames ??
       (options.localModelLeanApplied ? undefined : preserveRuntimeTools());
-    // Core already projected bundle/client tools. Its newly added controls still
-    // need the final lean pass; native constructors may have applied both passes.
     const projectedUncompactedTools =
       prepared || options.localModelLeanApplied
         ? tools

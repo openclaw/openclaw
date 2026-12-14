@@ -6,7 +6,6 @@ import { copyCoreTtsAttemptResultProvenance } from "../../tools/tts-tool-result-
 import { prepareAgentWorkspaceAttachments } from "../../workspace-access.js";
 import type { NativeAwareEmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
-/** Replaces backend-retained provenance with the exact prepared request fact. */
 export function resolveRuntimeModelAttempt(
   runtimePlan: AgentRuntimePlan | undefined,
 ): AgentRuntimeModelAttempt | undefined {
@@ -23,7 +22,6 @@ export function resolveRuntimeModelAttempt(
 export async function runEmbeddedAttemptWithBackend(
   params: NativeAwareEmbeddedRunAttemptParams,
   nativeSessionRuntime?: Parameters<typeof runAgentHarnessAttempt>[1],
-  // Native image projection clears media; attachment transfer still needs the originals.
   attachmentMedia = params.media,
 ): Promise<EmbeddedRunAttemptResult> {
   const assertAdmittedCurrent = params.admittedRunContext
@@ -59,7 +57,6 @@ export async function runEmbeddedAttemptWithBackend(
       : preparedParams,
     nativeSessionRuntime,
   );
-  // Only the logical run can settle its full child batch after all retries.
   const {
     modelAttempt: _backendModelAttempt,
     runtimeModelSelection,
@@ -75,7 +72,6 @@ export async function runEmbeddedAttemptWithBackend(
     ...attempt,
     ...(acceptedSessionSpawns.length ? { acceptedSessionSpawns } : {}),
     ...(modelAttempt ? { modelAttempt } : {}),
-    // Only private prepared ownership permits a runtime to select the session model.
     ...(nativeSessionRuntime && runtimeModelSelection
       ? {
           runtimeModelSelection: {

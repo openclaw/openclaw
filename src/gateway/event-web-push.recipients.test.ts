@@ -222,11 +222,9 @@ it("sends agent finished for sessions involving each person unless they chose al
     },
   };
   setBrowsers(
-    // Owns the session but never prompted it.
     browser("owner", "identified", "owner", "involving-me"),
     browser("prompter", "identified", "prompter", "involving-me"),
     browser("mentioned", "identified", "mentioned", "involving-me"),
-    // Prompted, then chose "Hide from Involving me".
     browser("hider", "identified", "hider", "involving-me"),
     browser("bystander", "identified", "bystander", "involving-me"),
     browser("everything", "identified", "everything", "all"),

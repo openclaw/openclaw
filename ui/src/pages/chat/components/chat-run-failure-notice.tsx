@@ -26,14 +26,12 @@ import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 let nextPanelId = 0;
-// A rejected key or billing problem is fixed under Models, not by another attempt.
 const FIX_TITLES = new Map([
   ["auth", "credentialsRejected"],
   ["auth_permanent", "credentialsRejected"],
   ["billing", "billingProblem"],
 ]);
 
-/** Details open away from the conversation's edges, so they never cover the composer. */
 function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top" {
   const thread = line.closest(".chat-thread")?.getBoundingClientRect();
   const { top, bottom } = line.getBoundingClientRect();
@@ -43,13 +41,11 @@ function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top"
   return below >= panel.offsetHeight + distance || below >= above ? "bottom" : "top";
 }
 
-/** One terminal notice, separate from assistant prose and preserved partial output. */
 export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   summary: string;
   summaryAsTitle?: true;
   cause?: RunFailureCause;
-  /** The cause provider's presentation from the chat's model catalog. */
   presentation?: Pick<ProviderPresentation, "providerName">;
   repeatCount?: number;
   onRetry?: () => void;
@@ -101,7 +97,6 @@ export function ChatRunFailureNotice(props: {
     t(`chat.recovery.${fixTitle() ?? "failedTitle"}`, {
       provider: providerDisplayLabel(props.cause?.provider ?? "", props.presentation),
     });
-  // The well always holds the full error, so a one-line error is not repeated above it.
   const lead = createMemo(() => (concise() === detail() ? undefined : concise()));
   const logRef = createScrollStateRef(
     (log, state) => {
@@ -174,7 +169,6 @@ export function ChatRunFailureNotice(props: {
               const initialAnchor = line();
               const thread = initialAnchor?.closest(".chat-thread");
               if (initialAnchor && thread) {
-                // The accepted overlay lifetime owns following its transcript anchor.
                 const follow = () => {
                   const { top, bottom } = initialAnchor.getBoundingClientRect();
                   const bounds = thread.getBoundingClientRect();
@@ -199,7 +193,7 @@ export function ChatRunFailureNotice(props: {
               <bdi>{lead()}</bdi>
             </p>
           </Show>
-          {/* Logs are technical strings, so they stay left to right in every locale. */}
+          {}
           <div class="chat-run-failure__well" dir="ltr">
             <pre
               ref={logRef}

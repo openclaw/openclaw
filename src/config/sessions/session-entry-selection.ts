@@ -16,12 +16,15 @@ export class SessionLabelOwnerIndex {
   }
 
   isLabelInUse(label: string, excludedKeys: readonly string[]): boolean {
+    return !this.findOwners(label, excludedKeys).next().done;
+  }
+
+  *findOwners(label: string, excludedKeys: readonly string[]): Generator<string, void> {
     for (const sessionKey of this.#owners.get(label) ?? []) {
       if (!excludedKeys.includes(sessionKey)) {
-        return true;
+        yield sessionKey;
       }
     }
-    return false;
   }
 
   replaceEntry(

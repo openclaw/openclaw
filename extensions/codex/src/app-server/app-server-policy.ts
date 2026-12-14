@@ -16,7 +16,6 @@ export function resolveCodexAppServerForModelProvider(params: {
       modelProvider: params.provider,
       model: params.model,
       config: params.config,
-      // Reviewer trust follows the spawned process, not the gateway's ambient home or endpoint.
       env: { ...(params.env ?? process.env), ...params.appServer.start.env },
       agentDir: params.agentDir,
       homeScope: params.appServer.start.homeScope,

@@ -73,7 +73,6 @@ async function seal() {
     workflowSha,
   };
   validateReleaseChildRunProvenance(run, expected);
-  // Partial reruns can stay queued while the exact publisher job below is running.
   if (
     run.run_attempt !== runAttempt ||
     run.head_repository?.full_name !== repository ||
@@ -137,8 +136,6 @@ async function seal() {
       .filter(([key]) => key !== "dispatch_id")
       .map(([key, value]) => [key, String(value)]),
   );
-  // The uploader is still active. Consumers must independently require its success
-  // and the completed child conclusion before accepting these predecessor facts.
   const receipt = canonicalizeJsonValue({
     schema: "openclaw.full-release-child-evidence/v1",
     repository,

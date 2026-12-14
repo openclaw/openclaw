@@ -1,13 +1,3 @@
-// Reconstructed frames, never production credentials. Run from the checkout:
-// OPENCLAW_STATE_DIR=<isolated> node --import ./scripts/tsx.mjs \
-//   scripts/perf/worker-frame-receive-measure.mjs --launch <launch.json> \
-//   --hello <hello.json> --baseline-supervisor <git-show baseline supervisor.ts>
-// Repeat with --cpu-duty 0.333 for a task-owned 10ms-on/20ms-off CPU quota.
-// Acceptance: identical decoded launch/hash and hello; five alternating AB/BA warm
-// batches plus first use; launch admission improves, unchanged receive paths hold.
-// This measures local decode/validation and the real supervisor prefix up to its
-// existing workspace-admission boundary. It excludes tunnel, ws scheduling, DB,
-// child startup and logging I/O. No remote latency claim follows from this script.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import fs from "node:fs";
@@ -243,7 +233,6 @@ if (duty < 1 && !values.child) {
     }
     throw new Error("measurement did not reach the workspace boundary");
   };
-  // Both implementations must preserve the same admitted environment and input.
   const original = structuredClone(input);
   const baselineInput = await prefix("baseline");
   const candidateInput = await prefix("candidate");
@@ -301,7 +290,6 @@ if (duty < 1 && !values.child) {
     firstUse[side] = await sample(stages[side], 1);
   }
   const samples = Object.fromEntries(Object.keys(stages).map((name) => [name, []]));
-  // Long batches amortize quota granularity; p95 is across batch means, not frames.
   for (let index = 0; index < 5; index++) {
     for (const name of Object.keys(stages).filter(
       (stage) => !["baseline", "candidate"].includes(stage),

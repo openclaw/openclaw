@@ -1,38 +1,3 @@
-/**
- * --synthetic composes 135 unique bodies from public bundled templates, capped at
- * 2/4/8/12/16 KiB. --collect runs GC after each attempt to model idle collection;
- * its elapsed/CPU include forced GC, while per-search timings exclude it.
- * Compare fresh-run skill searches over 64 bundled skill bodies, 2,000 operations.
- * --source files exercises freshly admitted local files; inline is the default.
- * Save baseline catalog/index/ranking modules beside originals; point the saved
- * catalog at the saved index and that index at the saved ranking module:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skill-search-copies-measure.ts
- *   --catalog-owner src/agents/installed-skill-catalog.baseline.ts
- * Run five paired repetitions, swapping placement/order. Repeat with --allocations
- * separately: untraced runs own CPU, GC and latency. --iterations changes work count.
- * Acceptance: identical result digest, reduced allocated bytes or CPU, no material
- * adverse CPU/GC change. Report host load and absolute deltas; control adverse GC
- * with matched A/A runs. This is owner proof, not a whole-Gateway measurement.
- * --runtime-owner src/agents/installed-skill-runtime.ts binds fresh session catalogs
- * from the same frozen discovery facts. Pair it with --catalog-owner for baselines.
- * --fresh-publications clones those facts with per-run node paths, retaining the
- * owner's content hash to model host capture and resource-delivery identity loss.
- * --skills 1024 --searches-per-run 3 models a large catalog over repeated searches.
- * --counts uses precise coverage in a separate run; never compare its timings.
- * Acceptance: identical results, no unchanged warm index rebuilds, lower CPU/allocation,
- * and no >20% latency, CPU or allocation regression against interleaved A/A controls.
- * --catalog-pattern 0,0,1,0,0,2,0,0,3,0 interleaves a main catalog with three
- * suffix variants. --warmup 0 --iterations 0 isolates the cold build.
- * --memory-report records V8 main/loader heaps before and after diagnostic-only
- * last-resort collection; --settle-ms sets idle time before those observations.
- * --native-memory adds footprint/smaps output, never complete diagnostic reports.
- * --worktrees 14 creates a tiny owned Git repo and one worktree per commit before
- * measurement. --worktree-change unchanged|body|companion changes only unrelated
- * revision text, one SKILL.md halfway through, or one companion on every commit.
- * Local facts come from the production loader; inline delivery uses the production
- * bundle revision. Runs rotate through those libraries, retaining current locations.
- * Fixture creation/loading and normal Git worktree cleanup are outside timings.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -139,8 +104,6 @@ const templates: InstalledSkill[] = Array.from({ length: skillCount }, (_, index
     readContent: values.source === "inline" ? bodies[index % bodies.length]!.content : undefined,
   },
 }));
-// Discovery interns these immutable facts; session wrappers and admitted readers
-// are fresh. Inline node resources avoid unrelated host-path admission work.
 const canonicalSkills: Skill[] = templates.map((skill, index) => {
   const filePath =
     values.source === "inline" ? `node://synthetic/${skill.name}/SKILL.md` : skill.source.filePath;
@@ -278,7 +241,6 @@ function prepareWorktrees() {
       commits: new Set(commits).size,
       change: values["worktree-change"],
       uniqueCatalogRevisions,
-      // Tracked files in the worktrees; excludes the seed checkout and Git objects.
       fixtureBytes,
     },
     cleanup: () => {
@@ -297,7 +259,6 @@ async function operation(iteration: number) {
   const selectedSkills = (worktreeFixture?.libraries[worktreeIndex] ?? canonicalSkills).slice(
     variant,
   );
-  // Readers and result mappings remain run-owned; only text postings can be shared.
   const publishedSkills = values["fresh-publications"]
     ? selectedSkills.map((skill) => {
         const filePath = `node://synthetic/run-${iteration}/${skill.name}/SKILL.md`;
@@ -353,8 +314,6 @@ async function operation(iteration: number) {
   }
   return searchesPerRun === 1 ? results[0] : results;
 }
-// Node 26 precise coverage omits hot tokenizeDocument calls after the first
-// collection, even in a direct-call control. Report owner construction counters.
 const countedFunctions = [
   "buildLexicalIndex",
   "getTextLexicalIndex",
@@ -366,7 +325,6 @@ const coverage = values.counts ? new inspector.Session() : undefined;
 coverage?.connect();
 if (coverage) {
   await coverage.post("Profiler.enable");
-  // Block coverage preserves function-entry counts across async resumptions.
   await coverage.post("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
 }
 async function takeCounts() {
@@ -440,7 +398,6 @@ for (let index = 0; index < iterations; index++) {
   operationCpu.user += used.user;
   operationCpu.system += used.system;
   const serialized = JSON.stringify(result);
-  // Preserve the worktree-relative result locations, excluding only the random fixture root.
   digest.update(
     worktreeFixture ? serialized.replaceAll(worktreeFixture.directory, "/synthetic") : serialized,
   );
@@ -481,7 +438,6 @@ if (settleMs) {
   await yieldTurn();
   global.gc();
 }
-// Select memory fields only: a complete diagnostic report contains environment secrets.
 function memorySnapshot() {
   const diagnostic = process.report.getReport();
   const native =
@@ -513,7 +469,6 @@ function memorySnapshot() {
 const memory = values["memory-report"] ? memorySnapshot() : undefined;
 let compacted: ReturnType<typeof memorySnapshot> | undefined;
 if (values["memory-report"]) {
-  // Attribution only, after timing: distinguish reachable indexes from V8 high-water pages.
   await yieldTurn();
   global.gc({ type: "major", execution: "sync", flavor: "last-resort" });
   compacted = memorySnapshot();

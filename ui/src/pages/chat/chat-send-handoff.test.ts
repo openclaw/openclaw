@@ -220,7 +220,6 @@ it.each([false, true])("retries only confirmed versions (edited: %s)", async (ed
   admitInitialTurnHandoff(host, key);
   consent.resolve(true);
   await ownerChecked.promise;
-  // Edit after history's version check but before the handoff resumes.
   const edit = historyState.promise.then(() => {
     if (edited) {
       chatOutboxOwner(host).change(host, item.id, (row) => ({ ...row, text: newer }), true);

@@ -237,8 +237,6 @@ export async function proveHotReloadServicePolicy({
         }
       };
       await group("gateway.auth.rateLimit", async () => {
-        // Successful auth clears a budget. The controller and every tested
-        // failure history therefore use distinct actual source IPs/origins.
         const http = (suffix: number, valid = false) =>
           probeHttpAuth(gateway, `127.0.0.${suffix}`, valid);
         const browser = (origin: string) => probeBrowserAuth(gateway, origin);
@@ -422,8 +420,6 @@ export async function proveHotReloadServicePolicy({
         });
         const cursor = activeObserver.events.length;
         await patch({ discovery: { mdns: { mode: "off" } } });
-        // Avahi's removal event observes goodbye/expiry, so an empty discovery
-        // result cannot pass merely because the observer stopped working.
         await waitForHotReloadFact("mDNS service removal after disable", () => {
           activeObserver.check();
           return activeObserver.events.slice(cursor).some((event) => event.kind === "removed")

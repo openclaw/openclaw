@@ -116,7 +116,6 @@ it.for([
         event: { ...event, runId, sessionId: target.sessionId },
       });
     }
-    // A current-version graceful snapshot already captured this admitted requester's source.
     replaceSessionEntrySync(target, {
       ...loadExactSessionEntry(target)!.entry,
       resumeAfterRestart: { sourceRunId: runId, operatorSource: requesterSource },
@@ -241,7 +240,6 @@ it.for([
             "nested-lost",
             "stale-requester",
             "current-completed",
-            // A child row left running settles itself: the restart sweep or its own resume.
             "interrupted",
           ].includes(source)
             ? [[expect.stringContaining(target.sessionKey)]]
@@ -261,8 +259,6 @@ it.for([
         expect(restored.lastRunError).toBeUndefined();
       }
       if (source === "interrupted") {
-        // The restart sweep ends the parked wait: it settles the running row once, which wakes
-        // the parent with the interruption.
         const complete = vi.fn(async () => {});
         await expect(
           settleRestartInterruptedSubagentRun({
@@ -368,6 +364,7 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
       const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
       const warn = vi.fn();
       const completedKey = "agent:main:completed-before-startup";
+      const legacyKey = "agent:main:ineligible-legacy-recovery";
       if (wakeKind === "owed-exec") {
         const completed = { agentId: "main", sessionKey: completedKey };
         replaceSessionEntrySync(completed, {
@@ -379,6 +376,17 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
         replaceSessionEntrySync(completed, {
           ...loadExactSessionEntry(completed)!.entry,
           resumeAfterRestart: { sourceRunId: "completed-run" },
+        });
+        const legacy = { agentId: "main", sessionKey: legacyKey };
+        replaceSessionEntrySync(legacy, {
+          sessionId: "ineligible-legacy-recovery",
+          updatedAt: 125,
+          status: "interrupted",
+          abortedLastRun: true,
+        });
+        replaceSessionEntrySync(legacy, {
+          ...loadExactSessionEntry(legacy)!.entry,
+          mainRestartRecovery: { cycleId: "old-cycle" },
         });
         replaceSessionEntrySync(target, {
           ...loadExactSessionEntry(target)!.entry,
@@ -405,8 +413,12 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
                 agentId: "main",
                 resumed: 0,
                 parked: 1,
-                skipped: 1,
-                reasons: { parked: 1, "marker-not-current-or-legacy-ineligible": 1 },
+                skipped: 2,
+                reasons: {
+                  parked: 1,
+                  "marker-run-completed": 1,
+                  "legacy-interrupted-ineligible": 1,
+                },
               },
             ],
           ]);
@@ -416,7 +428,8 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
             )
             .toEqual(
               expect.arrayContaining([
-                `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: completedKey, outcome: "skipped", reason: "marker-not-current-or-legacy-ineligible" })}`,
+                `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: completedKey, outcome: "skipped", reason: "marker-run-completed" })}`,
+                `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: legacyKey, outcome: "skipped", reason: "legacy-interrupted-ineligible" })}`,
                 `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: target.sessionKey, outcome: "parked", reason: "yield-waiting" })}`,
               ]),
             );
@@ -603,14 +616,12 @@ it("preserves requester custody and resumes a subagent yielded on a background e
         operatorSource: requesterSource,
       });
 
-      // Simulate Gateway restart: ordinary background exec is gone and completion authority retires.
       proc.exited = true;
       proc.notifyOnExit = false;
       resetProcessRegistryForTests();
       child.execution.lifecycleGeneration = "previous-gateway";
       subagentRuns.retireCompletionAuthority(child);
 
-      // An early startup sweep before prepareRestartCompletionCustody must not settle the child.
       const earlyComplete = vi.fn(async () => {});
       await expect(
         settleUnreachableYieldedSubagentRun({
@@ -641,7 +652,6 @@ it("preserves requester custody and resumes a subagent yielded on a background e
           operatorSource: requesterSource,
         },
       ]);
-      // Parent stays parked awaiting the resumed child's completion.
       expect(
         warn.mock.calls.filter(([message]) => String(message).includes("(yield-waiting)")),
       ).toEqual([[expect.stringContaining(parentTarget.sessionKey)]]);

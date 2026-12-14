@@ -63,7 +63,6 @@ afterEach(() => {
   resetAgentRunRegistryForTest();
 });
 
-// Keep the dispatcher and disk owners real; only inference and preparation reads are substituted.
 it.each([
   { phase: "config", loss: "close" },
   { phase: "config", loss: "replace" },
@@ -140,7 +139,6 @@ it.each([
       });
     }
     if (phase === "exec-approval") {
-      // Revoke after import but before invoking the real synchronous SQLite updater.
       preparation.execImport = () => {
         beforePersistentApply();
         admission.close();

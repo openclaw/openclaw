@@ -129,7 +129,6 @@ function readCatalogIdentity(db: EngineConnection, input: UserProfileCatalogIden
   };
 }
 
-/** Committed writer revisions retain pages only while the read remains unchanged and unpinned. */
 export function readUserProfileCatalogIdentity(
   db: EngineConnection,
   input: UserProfileCatalogIdentityInput,

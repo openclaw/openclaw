@@ -11,16 +11,12 @@ import {
 import { readMemoryPublishedVectorMeta } from "./manager-rebuild-embeddings.js";
 import type { MemoryIndexProviderIdentity } from "./manager-reindex-state.js";
 
-/** Rows examined per write transaction; callers yield between pages. */
 const MEMORY_EMBEDDING_CACHE_RETIRE_PAGE = 256;
 
 export type MemoryEmbeddingCacheRetireCursor = { updatedAt: number; hash: string };
 
-/** Each pass is fenced to one side of a run's start. */
 export type MemoryEmbeddingCacheRetireFence =
-  /** Only rows this run wrote: a failed or concurrent run's earlier rows stay reusable. */
   | { writtenSince: number; writtenBefore?: never }
-  /** Existing rows after a full rebuild: rows written while it ran stay with the first fence. */
   | { writtenBefore: number; writtenSince?: never };
 
 export type MemoryEmbeddingCacheRetirement = MemoryEmbeddingCacheRetireFence & {
@@ -45,13 +41,6 @@ type RetireDatabase = {
   };
 };
 
-/**
- * Delete one page of cache rows whose vector the published memory index already holds.
- * A row goes only when every published chunk carrying its hash holds the same bytes and
- * at least one of them is a memory-file chunk under the bound identity, so published
- * read-through can serve that file again. Rows whose vector differs from any published
- * variant, or whose hash is unpublished or session-only, are kept.
- */
 export function retirePublishedMemoryEmbeddingCacheRows(
   database: EngineConnection,
   input: MemoryEmbeddingCacheRetirement,
@@ -68,7 +57,6 @@ export function retirePublishedMemoryEmbeddingCacheRows(
     .selectFrom("memory_embedding_cache")
     .select(["hash", "embedding", "updated_at"])
     .where((eb) => {
-      // SQLite only: the no-op TEXT cast keeps the planner on the updated_at index.
       const key = (column: "provider" | "model" | "provider_key") =>
         postgres ? eb.ref(column) : eb.cast(column, "text");
       return eb.and([
@@ -78,8 +66,6 @@ export function retirePublishedMemoryEmbeddingCacheRows(
         input.writtenBefore === undefined
           ? eb("updated_at", ">=", input.writtenSince)
           : eb("updated_at", "<", input.writtenBefore),
-        // The redundant lower bound keeps one updated_at range; a bare OR keyset makes
-        // SQLite sort every remaining row on each page.
         ...(after
           ? [
               eb("updated_at", ">=", after.updatedAt),
@@ -107,7 +93,6 @@ export function retirePublishedMemoryEmbeddingCacheRows(
       bytesByHash.set(candidate.hash, candidate.embedding);
     }
   }
-  // One chunk read per page; chunks have no hash index, so a per-row lookup would rescan.
   const servable = new Set<string>();
   const conflicting = new Set<string>();
   if (bytesByHash.size > 0) {

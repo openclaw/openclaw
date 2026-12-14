@@ -57,8 +57,6 @@ function emptyErrorAttempt(
   content: AssistantContent = [],
   errorMessage?: string,
 ): EmbeddedRunAttemptResult {
-  // Models can report stopReason=error with no output after tool activity; that
-  // is replay-safe only when the attempt metadata records no side effects.
   const assistant = {
     role: "assistant",
     stopReason: "error",

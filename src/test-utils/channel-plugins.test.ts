@@ -1,4 +1,3 @@
-// Tests channel plugin test registry helpers.
 import { describe, expect, it } from "vitest";
 import { getLoadedChannelPluginById } from "../channels/plugins/registry-loaded.js";
 import {

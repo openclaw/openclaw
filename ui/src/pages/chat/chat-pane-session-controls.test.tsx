@@ -314,7 +314,6 @@ describe("chat pane composer controls", () => {
     flush();
 
     const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    // Beside the OpenAI mark the visible name drops "GPT"; the accessible name stays full.
     expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
     expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
       "5.6 Sol",
@@ -795,7 +794,6 @@ describe("chat pane model controls", () => {
       },
     ];
     observe("next-run", "fallback", 10);
-    // A delayed event can carry the latest session projection but an older emitter ID.
     observe("replacement-run", "fallback", 10);
     expect(draw()).toContain("Primary");
     adoptStartedChatRun(state, "next-run", 11);

@@ -41,7 +41,6 @@ function parseModelTarget(raw: string) {
   return { raw: trimmed, provider, modelId };
 }
 
-/** Creates provider/model predicates for live test target filters. */
 export function createLiveTargetMatcher(params: TargetFilters) {
   const providerFilter = normalizeCsvSet(params.providerFilter);
   const modelTargets = [...(normalizeCsvSet(params.modelFilter) ?? [])]
@@ -87,7 +86,6 @@ export function createLiveTargetMatcher(params: TargetFilters) {
   };
 }
 
-/** Reports selectors with no candidate in their admitted provider scope. */
 export function findUnmatchedLiveModelSelectors(
   params: TargetFilters & {
     modelFilter: Set<string>;

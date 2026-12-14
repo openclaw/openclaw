@@ -1,4 +1,3 @@
-// Matrix tests cover group mentions plugin behavior.
 import { describe, expect, it } from "vitest";
 import { matrixPlugin } from "./channel.js";
 

@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-// Covers approval resolution over the gateway client.
 import type { ApprovalResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import { resolveApprovalOverGateway } from "./approval-gateway-resolver.js";
 import { withGatewayNativeApprovalRuntime } from "./approval-gateway-runtime-context.js";

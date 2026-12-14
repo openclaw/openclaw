@@ -52,7 +52,6 @@ async function fixture() {
       ...extra,
     };
   };
-  // Accepted mutation journal rows; rejected reconciliations must not add one.
   const mutations = () =>
     db.withDatabase((d) => d.prepare("SELECT count(*) AS n FROM mutations").get()!.n);
   return { ...f, db, storage, access, scoped, scan, record, input, mutations };
@@ -83,7 +82,6 @@ const save = (f: any, attachments: any, extra = {}) =>
     "agent",
   );
 
-// Omit only representation identity and mutation bookkeeping for semantic equality.
 function semantic(metadata: any) {
   const value = jsonRoundTrip(metadata);
   for (const key of ["revision", "updated_at", "evidence_change"]) {
@@ -208,7 +206,6 @@ it("expanded dry run refuses an oversized rollback without discarding compact su
   }));
   const saved = await save(f, citations),
     initial = await f.record(saved.id);
-  // Compact associations fit; expanding them crosses the durable byte ceiling.
   const prefix = initial!.raw.slice(0, initial!.raw.length - initial!.body.length);
   await writeFile(
     path.join(f.scoped, initial!.path),
@@ -222,7 +219,6 @@ it("expanded dry run refuses an oversized rollback without discarding compact su
   expect(before!.metadata.evidence!.length).toBe(100);
 });
 
-// A preparation dependency must not become a silently recreated immutable file.
 it("deleting a reused descriptor before acceptance rejects without publication", async () => {
   const f = await fixture(),
     saved = await save(f, [await retained(f, "race")]);

@@ -343,7 +343,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
   const drain = async (sockets = [capable.ws, legacy.ws, roster.ws]) => {
     await flushPendingSessionsChangedEvents(kernel.gatewayRequestContext);
     await drainSessionEventPublications(projection);
-    // Replies order each socket's already handed-off event frames before comparison.
     for (const ws of sockets) {
       await request(ws, "sessions.list", { agentId: "main", rowMode: "sidebar" });
     }
@@ -354,7 +353,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
     await request(ws, "sessions.messages.subscribe", { key });
   }
   await request(roster.ws, "sessions.subscribe");
-  // Every exact kind retains bodies, including independently identified observers.
   for (const [depth, childKey] of keys.slice(0, -1).entries()) {
     await request(capable.ws, "sessions.messages.subscribe", {
       key: childKey,
@@ -412,7 +410,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
           expect(streams[1]?.filter((frame) => frame.event === "session.message")).toHaveLength(13);
           await request(roster.ws, "sessions.subscribe", { includeMessageBodies: true });
           fullBodiesFrom = expectDefined(streams[1], "legacy stream").length;
-          // A regular roster subscription must not reset the plugin preference.
           await request(roster.ws, "sessions.subscribe");
         }
         const target = await sessionTarget(childKey);
@@ -454,7 +451,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
               }),
             },
           ];
-          // This tests individual message bodies; bursts intentionally coalesce into a reset.
           for (const message of messages) {
             let received: Promise<unknown> | undefined;
             await persistSessionTranscriptTurn(target, {
@@ -530,7 +526,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
       completed.resolve();
     }
   });
-  // Both recipient projections must observe the same producer clock, as one publication does.
   const producerClock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   await request(capable.ws, "chat.send", {
     sessionKey: key,
@@ -563,7 +558,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
   });
   const { createSessionRowDeltaConsumers } =
     await import("../../ui/src/test-helpers/session-row-delta-consumers.ts");
-  // Receipt sampling belongs to each UI owner; both streams observe the same client clock.
   const clientClock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   const consumers = await Promise.all(
     [0, 1].map(() => createSessionRowDeltaConsumers(structuredClone(initialRows), key)),
@@ -608,7 +602,6 @@ test("capable and legacy sockets produce identical session payloads and consumer
         completeRosterMessages += 1;
       }
       if (omittedRosterMessages === 1) {
-        // Decoding preserves the full envelope, independent of object property order.
         expect({
           ...decoded,
           seq: original.seq,

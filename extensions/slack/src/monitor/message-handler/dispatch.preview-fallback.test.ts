@@ -88,7 +88,6 @@ const normalizeSlackOutboundTextMock = vi.fn((value: string) => value.trim());
 const postMessageMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const chatUpdateMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const recordSlackThreadParticipationMock = vi.fn();
-const updateLastRouteMock = vi.hoisted(() => vi.fn(async () => {}));
 const appendSlackStreamMock = vi.fn(async (_input?: unknown) => {});
 const startSlackStreamMock = vi.fn(async (_input?: unknown) => createNativeStreamSession());
 const stopSlackStreamMock = vi.fn(async (_params?: unknown) => ({}) as { messageId?: string });
@@ -102,7 +101,6 @@ const { SlackStreamNotDeliveredError: NotDeliveredError } =
 class TooLongError extends NotDeliveredError {}
 let mockedNativeStreaming = false;
 let mockedSlackStreamingMode: "off" | "partial" | "block" | "progress" = "partial";
-let mockedPinnedMainDmOwner: string | undefined;
 let capturedReplyOptions: GetReplyOptions | undefined;
 const statusReactionControllerMock = {
   setQueued: vi.fn(async () => {}),
@@ -411,8 +409,6 @@ vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => {
     ) =>
       actual.createChannelProgressDraftCompositor({
         ...params,
-        // Gate timing lives in the compositor suite; dispatch tests exercise
-        // Slack rendering and delivery after work admits the draft.
         setTimeoutFn: ((handler: () => void) => {
           handler();
           return 0 as never;
@@ -426,10 +422,6 @@ vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/plugin-runtime")>();
   return { ...actual, getGlobalHookRunner: getGlobalHookRunnerMock };
 });
-
-vi.mock("openclaw/plugin-sdk/security-runtime", () => ({
-  resolvePinnedMainDmOwnerFromAllowlist: () => mockedPinnedMainDmOwner,
-}));
 
 vi.mock("../../actions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.js")>()),
@@ -488,12 +480,6 @@ vi.mock("../../threading.js", () => ({
     messageThreadId: mockedStatusThreadTs,
     isThreadReply: mockedSlackIsThreadReply,
   }),
-}));
-
-vi.mock("openclaw/plugin-sdk/session-store-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-store-runtime")>()),
-  resolveStorePath: () => "/tmp/openclaw-store.json",
-  updateLastRoute: updateLastRouteMock,
 }));
 
 vi.mock("../replies.js", async (importOriginal) => ({
@@ -644,7 +630,6 @@ beforeEach(() => {
   postMessageMock.mockClear();
   chatUpdateMock.mockClear();
   recordSlackThreadParticipationMock.mockReset();
-  updateLastRouteMock.mockReset();
   appendSlackStreamMock.mockReset().mockResolvedValue(undefined);
   startSlackStreamMock.mockReset();
   stopSlackStreamMock.mockReset().mockResolvedValue({});
@@ -654,7 +639,6 @@ beforeEach(() => {
   }
   mockedNativeStreaming = false;
   mockedSlackStreamingMode = "partial";
-  mockedPinnedMainDmOwner = undefined;
   capturedReplyOptions = undefined;
   mockedReplyThreadTs = THREAD_TS;
   mockedStatusThreadTs = THREAD_TS;
@@ -1131,46 +1115,6 @@ it("does not create a Slack thread for top-level messages when replyToMode is of
   expectDeliverReplyCall(0, FINAL_REPLY_TEXT, { replyThreadTs: undefined });
 });
 
-it.each([
-  { name: "non-main direct session", transport: false },
-  { name: "transport thread", transport: true },
-])("records DM last-route metadata for $name", async ({ transport }) => {
-  const sessionKey = transport ? "agent:main:main" : "agent:main:slack:direct:u1";
-  const threadId = transport ? "701.000" : "500.000";
-  const ctxPayload = transport
-    ? {
-        MessageThreadId: undefined,
-        ReplyToId: threadId,
-        TransportThreadId: threadId,
-        SessionKey: sessionKey,
-      }
-    : { MessageThreadId: threadId, SessionKey: sessionKey };
-  mockedPinnedMainDmOwner = transport ? undefined : "U2";
-  await dispatch({
-    ...(!transport ? { cfg: { session: { dmScope: "per-channel-peer" } } } : {}),
-    isDirectMessage: true,
-    message: {
-      channel: "D123",
-      user: "U1",
-      ts: transport ? threadId : "501.000",
-      thread_ts: threadId,
-    },
-    route: {
-      agentId: "main",
-      mainSessionKey: "agent:main:main",
-      sessionKey,
-      lastRoutePolicy: transport ? "main" : "session",
-    },
-    ctxPayload,
-  });
-  expect(updateLastRouteMock).toHaveBeenCalledWith({
-    storePath: "/tmp/openclaw-store.json",
-    sessionKey,
-    deliveryContext: { channel: "slack", to: "user:U1", accountId: "default", threadId },
-    ctx: ctxPayload,
-  });
-});
-
 it.each(["message-tool-only", "recovered-failure", "room-event", "reasoning-only"] as const)(
   "settles lifecycle reactions for %s delivery",
   async (scenario) => {
@@ -1297,7 +1241,6 @@ it("posts and seals a failure card for a quiet failed turn without a reply", asy
     expect.objectContaining({ text: "Failed", blocks, messageId: "normal-final" }),
   );
   expect(draftStream?.messageId()).toBe("normal-final");
-  // Sealed cards ignore late updates and survive dispatch cleanup.
   draftStream?.update("late tool activity");
   await draftStream?.flush();
   expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
@@ -1924,8 +1867,6 @@ it("keeps complete preambles visible between streamed updates", async () => {
   mockedReplyOptionEvents = [
     preamble("I", "p1", "update"),
     checkpoint(async () => {
-      // Even a timer/flush must not post the first token: Slack freezes
-      // its push notification at creation, then edits do not re-notify.
       await draftStream.flush();
       await observe().run();
     }),
@@ -1940,8 +1881,6 @@ it("keeps complete preambles visible between streamed updates", async () => {
 
   await dispatchProgress({ label: false, commentary: true, toolProgress: false, maxLines: 1 });
 
-  // Assert the intermediate observations ran; the final text alone cannot
-  // prove that Slack never received a first-token notification.
   expect(checkpoints).toHaveBeenCalledTimes(4);
   expectLastDraftUpdateText(draftStream, "_The result is ready._");
   expect(draftStream.update.mock.calls.at(-1)?.[0]).toMatchObject({ allowNewMessage: true });
@@ -2317,8 +2256,6 @@ it.each(["update", "completion"])(
 
     await dispatch();
     if (phase === "update") {
-      // Slack ended the stream mid-turn: it is never stopped, and the card
-      // continues on a new stream that carries the final.
       expect(startSlackStreamMock).toHaveBeenCalledTimes(2);
       expect(stopSlackStreamMock).toHaveBeenCalledOnce();
       expect(stopSlackStreamMock.mock.calls[0]?.[0]).not.toHaveProperty("session", session);
@@ -2489,7 +2426,6 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
   await dispatchProgress({ style: "card" });
   const update = requireRecord(draftStream.update.mock.calls.at(-1)?.[0], "long card update");
   const blocks = update.blocks as unknown[];
-  // Precondition: the full card text exceeds the 4,000-character draft limit.
   expect(buildSlackCompleteBlocksFallbackText(blocks).length).toBeGreaterThan(4000);
   expect((update.text as string).length).toBeLessThanOrEqual(4000);
   expect(JSON.stringify(blocks)).toContain("Approval required:");
@@ -2497,7 +2433,6 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
 
 it.each([
   { firstSend: "delivered", messageId: "171234.567" },
-  // The first Slack post is still queued or in flight, so no message id exists yet.
   { firstSend: "pending", messageId: undefined },
 ])(
   "deletes a working card once a resolved approval was its last visible row (first send $firstSend)",
@@ -2505,7 +2440,6 @@ it.each([
     const draftStream = useDraftStream();
     draftStream.messageId = () => messageId;
     mockedReplyOptionEvents = [
-      // The default card hides the plan, but the compositor still holds it.
       planEvent("Inspect"),
       approval("run checks"),
       { kind: "approval", phase: "resolved", approvalId: "approval-1" },

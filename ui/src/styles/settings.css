@@ -944,8 +944,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   }
 }
 
-/* Generated nesting indents per level, and only from the start edge, so controls keep
-   their column at every depth. */
 .cfg-subrows {
   padding-inline-start: var(--space-4);
 }
@@ -982,8 +980,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   width: 340px;
 }
 
-/* Generated settings line up down a group: every field control fills one column at
-   the row's end, so text, selects and segmented options share both edges. */
 @media not all and (max-width: 640px) {
   .settings-row--field:not(.settings-row--stacked) {
     --settings-field-width: 280px;

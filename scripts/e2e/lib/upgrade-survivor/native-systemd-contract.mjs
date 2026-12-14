@@ -14,8 +14,6 @@ import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-
 import { readDatabase } from "./observations.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
-  // A runner's selected Node may live below private toolchain directories.
-  // Keep both Node and its npm accessible to the fixture's service user.
   const node = path.join(runtime, "node");
   copyFileSync(process.execPath, node);
   chmodSync(node, 0o755);
@@ -53,8 +51,6 @@ export function measureNativeDowntime(observations) {
   return { downtimeMs, outageOngoing: outageStart !== undefined, samples: observations.length };
 }
 
-// Native cells run sequentially on one disposable Linux guest. Container flows
-// retain their own planner and manual restart contract.
 export function planNativeUpgradeSurvivor({ flow = "systemd", baselines = ["2026.10.9"] } = {}) {
   assert.equal(flow, "systemd", "Unknown native upgrade-survivor flow");
   assert(baselines.length > 0, "At least one published baseline is required");

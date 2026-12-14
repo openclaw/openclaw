@@ -64,7 +64,6 @@ it("keeps deferred handler work visible until it settles", async () => {
     }
     const response = await pending;
     expect(response.res.statusCode).toBe(200);
-    // res.end() resolves the mock before admission's finally releases the root.
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
   });
 });

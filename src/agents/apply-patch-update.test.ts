@@ -84,7 +84,6 @@ it.each([
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
-  // Matching may ignore indentation; changed lines must still be written literally.
   [
     "literal replacement in tab block",
     "def f():\n\tif x:\n\t\ta()\n\t\told\n\t\tb()\n\tend\n",
@@ -126,7 +125,6 @@ it("changes only the requested typography in a hunk with mixed context spellings
     const hunk = rows.flatMap((row) =>
       row.edit ? [`-${row.context}`, `+${row.replacement}`] : [` ${row.context}`],
     );
-    // The oracle edits the original literal strings; it never matches or normalizes patch text.
     const expected = rows.reduce(
       (text, row) => (row.edit ? text.replace(row.original, row.replacement) : text),
       source,

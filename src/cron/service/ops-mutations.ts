@@ -157,12 +157,17 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
-      (error: unknown) => {
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
+      .then((prepared) => {
+        if (prepared.job) {
+          opts?.validateJob?.(prepared.job);
+        }
+        return prepared;
+      })
+      .catch((error: unknown) => {
         opts?.onPlanRejected?.();
         throw error;
-      },
-    );
+      });
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
@@ -387,7 +392,7 @@ async function updateLoadedJob(params: {
     });
   }
   source.assertCurrent();
-  return await persistUpdatedJob({
+  const committedJob = await persistUpdatedJob({
     state,
     previousJob,
     nextJob,
@@ -403,6 +408,8 @@ async function updateLoadedJob(params: {
     jobMutation: mutation,
     jobMutationSnapshot: mutationSnapshot,
   });
+  const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+  return warning ? { ...committedJob, warning } : committedJob;
 }
 
 export async function update(

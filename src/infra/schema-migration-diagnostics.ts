@@ -3,7 +3,6 @@ import { formatSqliteErrorCodeSuffix } from "./sqlite-error-diagnostics.js";
 export const SCHEMA_RECOVERY =
   'Stop the Gateway, preserve the database and its SQLite sidecars, resolve the reported cause, then rerun "openclaw doctor --fix" against the same state/config.';
 
-/** Keep the cause before the location: support redaction consumes a pathname's suffix. */
 export function formatSchemaMigrationFailure(
   summary: string,
   pathname: string,

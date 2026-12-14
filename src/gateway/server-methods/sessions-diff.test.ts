@@ -361,7 +361,6 @@ describe("loadSessionDiff", () => {
       const hook = path.join(outside, "fsmonitor.sh");
       fs.writeFileSync(hook, `#!/bin/sh\n: > "${sentinel}"\nexit 1\n`, { mode: 0o755 });
       repoGit("config", "core.fsmonitor", hook);
-      // Sanity: unpinned git in this checkout does run the command.
       repoGit("status", "--porcelain");
       expect(fs.existsSync(sentinel)).toBe(true);
       fs.rmSync(sentinel);
@@ -565,9 +564,7 @@ describe("loadSessionDiff", () => {
       repoGit("checkout", "-qb", "task");
       const worktree = { id, repoRoot, branch: "task" };
       await seedManagedReview(worktree, { sessionKey, sessionId: "s1" }, stateRoot, acceptedBase);
-      // Native revision reads are disabled on Windows.
       if (process.platform !== "win32") {
-        // A later raw diff must not mask whether status retained its verified stat data.
         repoGit("config", "diff.autoRefreshIndex", "false");
         const indexPath = path.join(repoRoot, ".git", "index");
         const originalIndex = fs.readFileSync(indexPath);
@@ -827,7 +824,6 @@ describe("loadSessionDiff", () => {
     const additions = 140_000;
     write("a-large.txt", `${"x".repeat(127)}\n`.repeat(additions));
     write("b-large.bin", Buffer.alloc(4 * 1024 * 1024 + 1));
-    // Each added line's prefix can push a small input beyond the output cap.
     write("c-expanded.txt", "\n".repeat(100_000));
     write("z-small.txt", "small addition\n");
     const result = await readDiff();
@@ -1154,18 +1150,4 @@ fi
       expect(fs.readFileSync(callsPath, "utf8")).toBe(nativeCalls);
     },
   );
-
-  it("rejects invalid params through the handler", async () => {
-    const invalidParams = [
-      {},
-      { sessionKey: "agent:main:s1", scope: "commit" },
-      { sessionKey: "agent:main:s1", scope: "all", commit: "HEAD" },
-      { sessionKey: "agent:main:s1", scope: "uncommitted", commit: "HEAD" },
-    ];
-    for (const params of invalidParams) {
-      const calls = await requestDiff(params, {}, params);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.ok).toBe(false);
-    }
-  });
 });

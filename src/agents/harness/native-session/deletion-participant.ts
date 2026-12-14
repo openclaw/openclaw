@@ -6,7 +6,6 @@ import type { AgentHarnessSessionDeletionMutation } from "../types.js";
 export type NativeSessionDeletionParticipant = {
   binding?: PluginStateNativeBindingPlan;
   source?: DatabasePathIdentity;
-  /** Awaited inside the memory owner's FIFO, including compensating writes. */
   memoryMutation?: {
     commit(assertCurrent: () => void): Promise<void>;
     rollback(assertCurrent: () => void): Promise<void>;
@@ -37,7 +36,6 @@ export function getNativeSessionDeletionParticipant(mutation: AgentHarnessSessio
   return participants.get(mutation);
 }
 
-/** Preserve the audited participant when a harness adds live authority and commit-only facts. */
 export function wrapNativeSessionDeletionMutation(
   mutation: AgentHarnessSessionDeletionMutation,
   hooks: { assertCurrent(): void; committed(): void; rolledBack(): void },
@@ -60,7 +58,6 @@ export function wrapNativeSessionDeletionMutation(
   const participant = participants.get(mutation);
   if (participant) {
     const memoryMutation = participant.memoryMutation;
-    // An unresolved binding must keep the outer exact-client cleanup owner reachable.
     participant.retain(hooks);
     participants.set(wrapped, {
       ...participant,
@@ -101,7 +98,6 @@ export function wrapNativeSessionDeletionMutation(
   return wrapped;
 }
 
-/** ACP has no reversible storage effect; its finalizer becomes eligible only after A COMMIT. */
 export function createNativeSessionCommitFinalizer(mutation: AgentHarnessSessionDeletionMutation) {
   const custody = new Set<object>();
   return bindNativeSessionDeletionParticipant(mutation, {

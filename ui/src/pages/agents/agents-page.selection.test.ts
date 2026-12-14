@@ -223,7 +223,6 @@ describe("AgentsPage routing", () => {
         publishRoster(null);
         expect(selection.state.selectedId).toBeNull();
         const nextData = agentsRouteData(currentGateway, roster, "research", selection);
-        // The transient outlet reuses this element while the next loader has no data.
         page.setRouteData(undefined);
         publishRoster(roster);
 

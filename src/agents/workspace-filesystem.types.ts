@@ -92,7 +92,6 @@ export type WorkspaceFilesystemReadCommand = {
   input: {
     filePath: string;
     workspaceDir: string;
-    /** Identity-scoped files must not alias another profile through parent symlinks. */
     rejectAliases?: boolean;
   };
 };

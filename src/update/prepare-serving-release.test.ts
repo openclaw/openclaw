@@ -79,7 +79,6 @@ async function selectedRelease() {
     JSON.stringify({ commit: targetSha, buildId: "updater-build" }),
   );
   await switchLink(path.relative(prefix, serving));
-  // These belong to the repository owner, not the selected running release.
   await fs.appendFile(packagePath, "\n ");
   await fs.writeFile(path.join(fixture.checkout, "local-work.txt"), "uncommitted owner work\n");
   openOpenClawStateDatabase({ env: process.env });
@@ -110,7 +109,6 @@ it.each([
       });
     }
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    // This fixture runs the CLI without a registered service, regardless of the test host.
     const uninstalled = createMockGatewayService({ hasInstalledDefinition: async () => false });
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(uninstalled);
     vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(uninstalled);
@@ -387,6 +385,58 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
 });
 
 describe("preparing the selected Git release", () => {
+  it("records the checkout version after resolving a first local pin", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("GIT_COMMIT", "a".repeat(40));
+    const { checkout, sha } = await repository(false, ">=1", true);
+    openOpenClawStateDatabase({ env: process.env });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: servingVersion,
+      channel: "dev",
+      sha,
+      gitPin: { ref: sha, yes: true, json: true },
+      node,
+    });
+    expect(result.status).toBe("pending");
+    expect((await getUpdateRunAsync(runId))?.before.version).toBe(servingVersion);
+  });
+
+  it("requires consent before preparing an older SHA on an untracked branch", async () => {
+    const fixture = await selectedRelease();
+    const newer = path.join(fixture.prefix, "releases", "newer", "openclaw");
+    await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
+    await switchLink(path.relative(fixture.prefix, newer));
+    await fixture.git("-C", fixture.updater, "switch", "-c", "operator");
+    const previousExit = process.exitCode;
+    try {
+      const options = {
+        runningRoot: fixture.updater,
+        restart: false,
+        json: true,
+        storedChannel: "dev",
+      } as const;
+      await fixture.git("tag", "-a", "older", "-m", "release", fixture.servingSha);
+      const tag = (await fixture.git("rev-parse", "refs/tags/older")).stdout.trim();
+      for (const sha of ["a".repeat(40), tag]) {
+        await runReleaseUpdateCli({ ...options, sha });
+        const [rejected] = await listUpdateRunsAsync();
+        expect(rejected?.reason).toBe("no-target");
+        expect(rejected?.before.version).toBeUndefined();
+      }
+      await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
+      expect((await listUpdateRunsAsync())[0]).toMatchObject({
+        reason: "downgrade-confirmation-required",
+        before: { version: targetVersion },
+      });
+      expect(await readTrial()).toBeNull();
+    } finally {
+      process.exitCode = previousExit;
+    }
+  });
+
   it.each(["committed", "rolled-back"] as const)(
     "settles a %s trial before replacing its only receipt",
     async (phase) => {
@@ -470,8 +520,6 @@ describe("preparing the selected Git release", () => {
       await git(checkout, "config", "user.name", "Prepare Fixture");
       await git(checkout, "config", "user.email", "prepare@example.invalid");
       if (selection === "conflicting tip") {
-        // Upstream recorded the first local commit as merged but kept its own manifest.
-        // The tip and its first parent have identical blobs but replay different patches.
         const manifest = path.join(checkout, "package.json");
         const metadata = JSON.parse(await fs.readFile(manifest, "utf8"));
         await fs.writeFile(manifest, JSON.stringify({ ...metadata, engines: { node: ">=2" } }));
@@ -510,7 +558,6 @@ describe("preparing the selected Git release", () => {
         await git(checkout, "commit", "-m", "side customization");
         await git(checkout, "switch", "main");
         await git(checkout, "merge", "--no-ff", "--no-commit", "side");
-        // Neither parent contains the build customization introduced by this merge.
         await fs.appendFile(
           path.join(checkout, "build.cjs"),
           "fs.appendFileSync('dist/combined', fs.readFileSync('side.txt') + ' + merge only');",
@@ -536,7 +583,6 @@ describe("preparing the selected Git release", () => {
         });
       }
 
-      // An upstream-only build is not current if local main adds a patch.
       vi.stubEnv("GIT_COMMIT", selection === "pinned" ? base : upstream);
       vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-29T01:00:00Z");
       openOpenClawStateDatabase({ env: process.env });
@@ -555,7 +601,6 @@ describe("preparing the selected Git release", () => {
       expect(await git(checkout, "show-ref", "--heads")).toBe(ownerRefs);
       expect(await git(checkout, "status", "--porcelain")).toBe("");
       if (selection === "pinned") {
-        // The exact target has the incompatible upstream engine, not the local override.
         expect(result).toMatchObject({ status: "failed", reason: "node-engine-mismatch" });
         expect((await getUpdateRunAsync(run.runId))?.target?.sha).toBe(upstream);
         expect(await readTrial()).toBeNull();
@@ -595,7 +640,6 @@ describe("preparing the selected Git release", () => {
         return;
       }
 
-      // A later replay can assign a different commit ID to the very same built tree.
       vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-30T01:00:00Z");
       const trial = (await readTrial())!;
       await switchLink(trial.target);
@@ -686,7 +730,11 @@ describe("preparing the selected Git release", () => {
         expect(channelWrite).not.toHaveBeenCalled();
       }
       expect(allocate).not.toHaveBeenCalled();
-      expect((await getUpdateRunAsync(lockedRunId))?.reason).toBe(
+      const record = await getUpdateRunAsync(lockedRunId);
+      if (scenario === "unreadable") {
+        expect(record?.before.version).toBeNull();
+      }
+      expect(record?.reason).toBe(
         scenario === "late answer" || scenario === "slow channel write"
           ? "timeout"
           : "downgrade-confirmation-required",
@@ -724,14 +772,15 @@ describe("preparing the selected Git release", () => {
         before: { version: invoker === "serving" ? servingVersion : targetVersion },
       });
 
-      const result = await prepareUpdate({
+      const update = {
         runId: run.runId,
         runningRoot: fixture[invoker],
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
         node,
-      });
+      } satisfies Parameters<typeof prepareUpdate>[0];
+      const result = await prepareUpdate(update);
 
       expect(result.status).toBe("pending");
       expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
@@ -753,6 +802,17 @@ describe("preparing the selected Git release", () => {
       expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
       if (invoker === "checkout") {
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
+        const pin = await createUpdateRunAsync({ trigger: "cli" });
+        await prepareUpdate({
+          ...update,
+          runId: pin.runId,
+          sha: fixture.servingSha,
+          gitPin: { ref: fixture.servingSha, yes: true, json: true },
+        });
+        const next = path.resolve(fixture.prefix, (await readTrial())!.target);
+        expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(
+          fixture.servingSha,
+        );
       }
     },
   );
@@ -855,7 +915,7 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
   });
 
-  it.each(["owned-marker", "foreign-marker", "missing-slot"] as const)(
+  it.each(["owned-marker", "foreign-marker", "missing-slot", "first-pending"] as const)(
     "handles a source rollback with %s without adopting the updater",
     async (state) => {
       const fixture = await selectedRelease();
@@ -863,6 +923,9 @@ describe("preparing the selected Git release", () => {
       let restored = path.join(root, "restored");
       await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
       restored = await fs.realpath(restored);
+      await fs.cp(path.join(fixture.serving, "dist"), path.join(restored, "dist"), {
+        recursive: true,
+      });
       await fs.writeFile(
         path.join(restored, ".openclaw-launcher"),
         `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
@@ -871,34 +934,53 @@ describe("preparing the selected Git release", () => {
       await writeTrial({
         v: 2,
         runId: "rolled-back-update",
-        phase: "rolled-back",
+        phase: state === "first-pending" ? "pending" : "rolled-back",
         target: path.relative(fixture.prefix, fixture.serving),
         previous: path.relative(fixture.prefix, restored),
         version: targetVersion,
         createdAt: 0,
-        attempts: 1,
+        attempts: state === "first-pending" ? 0 : 1,
       });
       const previousTrial = await readTrial();
       if (state === "missing-slot") {
         await fs.unlink(path.join(fixture.prefix, "openclaw"));
+      }
+      if (state === "owned-marker") {
+        const gateway = await createUpdateRunAsync({ trigger: "api" });
+        const current = await prepareUpdate({
+          runId: gateway.runId,
+          runningRoot: restored,
+          runningVersion: servingVersion,
+          channel: "dev",
+          sha: fixture.servingSha,
+          node,
+        });
+        expect(current.status).toBe("current");
+        expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
+        expect(await readTrial()).toEqual(previousTrial);
       }
       const run = await createUpdateRunAsync({
         trigger: "cli",
         before: { version: targetVersion },
       });
 
+      const requested = state === "owned-marker" ? fixture.servingSha : fixture.targetSha;
       const result = await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture.updater,
         runningVersion: targetVersion,
         channel: "dev",
-        sha: fixture.targetSha,
+        sha: requested,
+        gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
         node,
       });
 
-      if (state === "owned-marker") {
+      if (state === "owned-marker" || state === "first-pending") {
         expect(result.status).toBe("pending");
-        expect(path.resolve(fixture.prefix, (await readTrial())!.previous)).toBe(restored);
+        const pending = (await readTrial())!;
+        expect(path.resolve(fixture.prefix, pending.previous)).toBe(restored);
+        const next = path.resolve(fixture.prefix, pending.target);
+        expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(requested);
       } else {
         expect(result).toMatchObject({
           status: "failed",

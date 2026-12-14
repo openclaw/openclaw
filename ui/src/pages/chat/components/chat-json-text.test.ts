@@ -12,8 +12,6 @@ import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { ChatToolOutput } from "./chat-tool-output-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-// Keep these as literal source text: parsing expected values would repeat the
-// rounding and duplicate-key loss that the display must not introduce.
 const jsonSources = [
   {
     name: "object lexemes, duplicate keys, escapes and whitespace",

@@ -369,7 +369,6 @@ export async function buildPreparedModelCatalogSnapshot(
         : [],
     ),
   ]);
-  // already carries their catalog details (readGeneratedPluginModelCatalogProviders).
   const manifestKeyOf = createModelCatalogIdentityKeyResolver();
   const discoveredKeys = new Set(models.map(manifestKeyOf));
   const discoveredByRoute = new Map(

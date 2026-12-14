@@ -6,7 +6,6 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { endedWithoutFinishing, type SubagentRoster } from "./chat-spawned-subagent.ts";
 import { directChildren } from "./chat-subagent-wait.ts";
 
-/** Project the existing child query without another status owner or history read. */
 export function projectProgressCardRuntime(
   session: GatewaySessionRow | undefined,
   roster: SubagentRoster,
@@ -42,7 +41,6 @@ export function projectProgressCardRuntime(
         }
       }
     }
-    // Stop observing the clock once the last visible outcome ages out.
     if (children.failed || children.stopped) {
       readVisibleTime(60_000);
     }

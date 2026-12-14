@@ -52,7 +52,6 @@ export function createBlockedLegacyStateMigrationStepReceipts(params: {
     (params.blocker.refusal && { stepId: params.blocker.id, ...params.blocker.refusal });
   return params.steps.map((step) => {
     const message = `Migration step "${step.id}" was not run because prior step "${params.blocker.id}" refused execution.`;
-    // Read-only validation can record another cause without reopening writer admission.
     const independentRefusal = step.inspectRefusal?.();
     const receipt: LegacyStateMigrationStepReceipt = {
       ...migrationStepPlan(step),
@@ -128,14 +127,10 @@ export async function captureLegacyStateSnapshotIdentity(
         }
       },
     );
-    // Include inventories can exceed OS argv limits. The owned pipe carries the
-    // same request without imposing a new limit on accepted configuration.
     child.stdin?.once("error", (error) => {
       inputError = error;
     });
     child.stdin?.end(input);
-    // A failed launch/output may report before close. Settle all owned pipes
-    // before the planner can continue or return its refusal.
     child.once("close", () => {
       if (inputError) {
         result = undefined;
@@ -242,8 +237,6 @@ export function createLegacyStateMigrationCallerEnv(params: {
   snapshot: LegacyStateMigrationPlan["snapshot"];
 }): NodeJS.ProcessEnv {
   const env = { ...(params.env ?? process.env) };
-  // Direct execution treats an explicit state root as authoritative and skips
-  // default-root relocation. Preserve that caller fact until discovery is complete.
   for (const key of ["OPENCLAW_HOME", "OPENCLAW_OAUTH_DIR", "STATE_DIRECTORY"]) {
     delete env[key];
   }
@@ -271,8 +264,6 @@ export function createLegacyStateMigrationPlan(params: {
   advisoryWarnings?: readonly string[];
   refusal?: { code: string; message: string };
 }): LegacyStateMigrationPlan {
-  // This planner does not own staged package bytes. Keep every result closed until
-  // the staged-candidate owner adds and revalidates its immutable artifact identity.
   const artifact = {
     outcome: "deferred" as const,
     refusal: {

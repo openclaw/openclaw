@@ -15,7 +15,6 @@ const packetSchema = z.strictObject({
   request: z.unknown(),
   digest: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
 });
-// Evidence manifests exceed the 128 KiB source-admission input cap; digest their canonical JSON uncapped.
 export function releaseFastTrackDigest(value: unknown): string {
   return `sha256:${createHash("sha256")
     .update(JSON.stringify(canonicalizeJsonValue(value)))
@@ -47,7 +46,6 @@ const manifestBindingSchema = z
   })
   .passthrough();
 
-/** Binds exception evidence. Publication authority comes only from the npm-release receipt. */
 export type FastTrackManifest = {
   targetSha: string;
   runId: string;
@@ -152,11 +150,7 @@ export async function authenticateFastTrackPolicy(input: {
   );
   const { request } = packet;
   if (request.policy === "approved-fast-track-v1") {
-    // The request schema omits reference/delta only for beta prereleases, which have
-    // no delta ceiling. Everything else is measured against a shipped baseline.
     if (request.reference) {
-      // A shipped, non-fast-tracked release already passed its own publication gates.
-      // Do not replay its historical validation evidence under current tooling.
       const release = input.readPublishedRelease(request.reference.releaseTag);
       if (
         release.draft !== false ||
@@ -177,8 +171,6 @@ export async function authenticateFastTrackPolicy(input: {
           published: true,
         },
       });
-      // The local boundary check prevents undercounting; GitHub's complete graph
-      // also detects old shared commits exposed only by a candidate-side merge.
       const comparison = input.readComparison(request.reference.targetSha, request.candidateSha);
       if (
         (comparison.status !== "ahead" && comparison.status !== "identical") ||
@@ -212,7 +204,6 @@ export async function authenticateFastTrackPolicy(input: {
   };
 }
 
-/** Expiry gates new admission, not completion of an already approved exact publication. */
 export async function fastTrackAdmissionTime(
   value: unknown,
   publication?: FastTrackPublication,
