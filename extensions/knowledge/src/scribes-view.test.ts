@@ -1073,7 +1073,35 @@ it("keeps an untagged Memory result when a question quotes a failure", async () 
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
-it("recognizes only the untagged opening prompt across a page boundary", async () => {
+it("keeps a successful untagged Memory retry after a later question", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const retry = userText(
+    setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC")),
+  );
+  const { ui, render } = fixture({
+    sessions: { [label]: session },
+    history: {
+      memory: [
+        userText("Import from Memory"),
+        statusLine("failed", "First attempt."),
+        retry,
+        statusLine("done", "Retry finished."),
+        { ...userText("What changed?"), idempotencyKey: "question" },
+        { role: "assistant", content: "Nothing else." },
+      ],
+    },
+  });
+  ui.s.scribe = "memory";
+  const card = await render();
+  expect(card.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(card.textContent).toContain("Retry finished.");
+  retry.content = "Retry";
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  expect((await render()).textContent).toContain("First attempt.");
+});
+
+it("recognizes an untagged import prompt across a page boundary", async () => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
   const question = { ...userText("What changed?"), idempotencyKey: "question" };

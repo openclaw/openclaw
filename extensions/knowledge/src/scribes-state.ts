@@ -382,22 +382,34 @@ async function memoryReport(
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
   const inLastRun = (at?: number) =>
     at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
-  const isOpeningImport = (sent: unknown, page: ScribeHistory) =>
-    !page.olderCursor &&
-    sent === page.messages?.find(isUser) &&
-    /^(?:Run the Knowledge scribe "Learn from Memory" once, in this conversation\. [^\n]+\n\n|Import from Memory$)/i.test(
-      messageText(sent).trim(),
-    );
-  const isPrompt = (sent: unknown, at?: number, page = history) =>
-    isImport(sent) ??
-    (sent !== undefined &&
-      (lastRun && inLastRun(at) !== false && (lastPrompt === undefined || sent === lastPrompt)
-        ? lastRun.startsWith(key)
-        : isOpeningImport(sent, page)));
-  const answer = parseScribeResult(
-    messages,
-    (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent, messageTime(reply))),
-  );
+  const isPrompt = (sent: unknown, at?: number, page = history) => {
+    const tagged = isImport(sent);
+    if (tagged !== undefined || sent === undefined) {
+      return tagged;
+    }
+    if (lastRun && inLastRun(at) !== false && (lastPrompt === undefined || sent === lastPrompt)) {
+      return lastRun.startsWith(key);
+    }
+    const text = messageText(sent).trim();
+    if (
+      /^Run the Knowledge scribe "Learn from Memory" once, in this conversation\. [^\n]+\n\n/.test(
+        text,
+      )
+    ) {
+      return true;
+    }
+    return !page.olderCursor &&
+      sent === page.messages?.find(isUser) &&
+      text === "Import from Memory"
+      ? true
+      : undefined;
+  };
+  let unconfirmed = false;
+  const answer = parseScribeResult(messages, (sent, reply) => {
+    const belongs = isImport(reply) ?? (sent === undefined || isPrompt(sent, messageTime(reply)));
+    unconfirmed ||= belongs === undefined;
+    return belongs === true;
+  });
   const { index, result } = answer;
   if (!result) {
     return { ...answer, state: memoryImportState(session, history) };
@@ -412,7 +424,7 @@ async function memoryReport(
       at !== undefined &&
       item.acceptedAt > at,
   );
-  const current = index > latest && !stoppedRetry ? result : undefined;
+  const current = index > latest && !stoppedRetry && !unconfirmed ? result : undefined;
   const inWindow = inLastRun(at);
   const owner = turnKey(messages[index]);
   let prompt = isPrompt(answer.prompt, at) ? answer.prompt : undefined;
