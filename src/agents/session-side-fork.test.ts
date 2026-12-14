@@ -39,6 +39,8 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
     }),
   resolveRuntimeModel: async () => ({
     model: { provider: "fixture", id: "model", api: "openai-completions", baseUrl: "" },
+    authProfileId: "fixture:primary",
+    authProfileIdSource: "auto",
     runtimeAuthPreparation: { attempts: [] },
   }),
   recordSideForkUsage: async () => {},
@@ -79,6 +81,19 @@ describe("runSessionSideFork", () => {
     expect(prompt.indexOf("<in_progress_request>")).toBeLessThan(
       prompt.indexOf("what is it doing?"),
     );
+  });
+
+  it("forks with the auth selection the runtime resolved, not the raw session override", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
+
+    await sideQuestion();
+
+    expect(forkLatestTurn.mock.lastCall?.[0]?.currentModel).toEqual({
+      provider: "fixture",
+      model: "model",
+      auth: { profileId: "fixture:primary", source: "auto" },
+    });
   });
 
   it("tells the user to ask again when the fork answers with no text", async () => {

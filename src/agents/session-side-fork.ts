@@ -150,7 +150,10 @@ export async function runSessionSideFork(
     overrideSeconds: params.opts?.timeoutOverrideSeconds,
     overrideMs: params.opts?.timeoutOverrideMs,
   });
-  const fork = async (): Promise<SessionSideForkResult> => {
+  const fork = async (auth?: {
+    profileId?: string;
+    source?: "auto" | "user";
+  }): Promise<SessionSideForkResult> => {
     const { sessionKey, storePath } = params;
     if (!sessionKey || !storePath) {
       throw new Error("No active session transcript.");
@@ -177,7 +180,13 @@ export async function runSessionSideFork(
       tools: params.tools,
       ...(params.forkModel === "latest-turn"
         ? {}
-        : { currentModel: { provider: params.provider, model: params.model } }),
+        : {
+            currentModel: {
+              provider: params.provider,
+              model: params.model,
+              ...(auth ? { auth } : {}),
+            },
+          }),
       ...(params.optionalTools ? { optionalTools: params.optionalTools } : {}),
       ...(params.concurrentOwner ? { concurrentOwner: true as const } : {}),
       ...(params.requester ? { requester: params.requester } : {}),
@@ -615,6 +624,9 @@ export async function runSessionSideFork(
     if (runtimeHarness.runSideQuestion) {
       return await runHarnessSideFork(runtimeHarness, selection);
     }
-    return await fork();
+    return await fork({
+      profileId: selection.authProfileId,
+      source: selection.authProfileIdSource,
+    });
   });
 }

@@ -59,7 +59,6 @@ it("admits a fork only when the source group's policy exposes every fork tool", 
   await expect(fork(groupTools(["exec"]))).resolves.toEqual({
     workspaceDir: state.workspaceDir,
     tools,
-    optionalTools: [],
   });
   await expect(fork(groupTools(["skill_workshop"]))).resolves.toBeUndefined();
 });
@@ -120,12 +119,8 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
         models: { providers: { "acp-antigravity": { baseUrl: "http://127.0.0.1:1", models: [] } } },
       },
     ),
-  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools, optionalTools: [] });
-  await expect(fork(model)).resolves.toEqual({
-    workspaceDir: state.workspaceDir,
-    tools,
-    optionalTools: [],
-  });
+  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
+  await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
 });
 
 it("forks on the caller's current model with the session's selected auth profile", async () => {
@@ -165,33 +160,42 @@ it("forks on the caller's current model with the session's selected auth profile
       },
     });
     onTestFinished(() => spy.mockRestore());
-    const forked = await forkSessionLatestTurn({
-      cfg: {},
-      agentId: scope.agentId,
-      owner: "btw",
-      session: {
-        key: scope.sessionKey,
-        storePath: scope.storePath,
-        sessionId: scope.sessionId,
-        entry,
-      },
-      prompt: "what changed?",
-      tools: [],
-      currentModel: { provider: "openai", model: "gpt-channel" },
-      operatorAuthority: undefined,
-      runId: "current-model-fork-run",
-      timeoutMs: 30_000,
-      abortSignal: new AbortController().signal,
-      assertCurrent: () => {},
-      run: (work) => work(),
-      onSettled: (outcome) => outcome,
-    });
-    expect(forked.status).toBe("settled");
+    const fork = (runId: string, auth?: { profileId?: string; source?: "auto" | "user" }) =>
+      forkSessionLatestTurn({
+        cfg: {},
+        agentId: scope.agentId,
+        owner: "btw",
+        session: {
+          key: scope.sessionKey,
+          storePath: scope.storePath,
+          sessionId: scope.sessionId,
+          entry,
+        },
+        prompt: "what changed?",
+        tools: [],
+        currentModel: { provider: "openai", model: "gpt-channel", ...(auth ? { auth } : {}) },
+        operatorAuthority: undefined,
+        runId,
+        timeoutMs: 30_000,
+        abortSignal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: (work) => work(),
+        onSettled: (outcome) => outcome,
+      });
+    expect((await fork("current-model-fork-run")).status).toBe("settled");
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       provider: "openai",
       model: "gpt-channel",
       authProfileId: "openai:work",
     });
+
+    await fork("resolved-auth-fork-run", { profileId: "openai:primary", source: "auto" });
+    expect(spy.mock.calls[1]?.[0]).toMatchObject({
+      authProfileId: "openai:primary",
+      authProfileIdSource: "auto",
+    });
+    await fork("resolved-no-auth-fork-run", {});
+    expect(spy.mock.calls[2]?.[0]?.authProfileId).toBeUndefined();
   });
 });
 

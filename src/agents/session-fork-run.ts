@@ -102,6 +102,13 @@ type SessionForkTurnInput = Pick<
   "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
 >;
 
+type SessionForkModel = {
+  provider: string;
+  model: string;
+  authProfileId?: string;
+  authProfileIdSource?: "auto" | "user";
+};
+
 type SessionForkRunParams = SessionForkTurnInput & {
   config: OpenClawConfig;
   /** Runs for this owner may proceed concurrently within the background budget. */
@@ -113,7 +120,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   optionalTools?: readonly string[];
   runId: string;
   owner: string;
-  model: { provider: string; model: string; authProfileId?: string };
+  model: SessionForkModel;
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
@@ -225,7 +232,7 @@ export async function prepareSessionFork(params: {
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-}): Promise<{ workspaceDir: string; tools: string[]; optionalTools: string[] } | undefined> {
+}): Promise<{ workspaceDir: string; tools: string[]; optionalTools?: string[] } | undefined> {
   if (params.tools.includes("exec") && params.requester?.senderIsOwner !== true) {
     return undefined;
   }
@@ -292,7 +299,11 @@ export async function prepareSessionFork(params: {
   const optionalTools = (params.optionalTools ?? []).filter(
     (tool) => allowed(tool) && !params.tools.includes(tool),
   );
-  return { workspaceDir, tools: [...params.tools, ...optionalTools], optionalTools };
+  return {
+    workspaceDir,
+    tools: [...params.tools, ...optionalTools],
+    ...(optionalTools.length ? { optionalTools } : {}),
+  };
 }
 
 function sessionConversationFacts(entry: SessionEntry | undefined) {
@@ -769,7 +780,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       provider: params.model.provider,
       model: params.model.model,
       ...(params.model.authProfileId
-        ? { authProfileId: params.model.authProfileId, authProfileIdSource: "user" as const }
+        ? {
+            authProfileId: params.model.authProfileId,
+            authProfileIdSource: params.model.authProfileIdSource ?? ("user" as const),
+          }
         : {}),
       runId,
       lane: getBackgroundOwnerLane(
@@ -855,9 +869,13 @@ export async function forkSessionLatestTurn<T>(
     /**
      * The caller's current model selection (for example a channel-pinned model) to use instead of
      * the latest turn's model. The session's selected auth profile still applies when the provider
-     * matches.
+     * matches, unless `auth` carries the caller's already resolved selection.
      */
-    currentModel?: { provider: string; model: string };
+    currentModel?: {
+      provider: string;
+      model: string;
+      auth?: { profileId?: string; source?: "auto" | "user" };
+    };
     /** Runs for this owner may proceed concurrently within the background budget. */
     concurrentOwner?: true;
     /** Appended to the refusal the fork model reads for a tool outside its allowlist. */
@@ -918,7 +936,18 @@ export async function forkSessionLatestTurn<T>(
         model: override.model,
         ...(override.profile ? { authProfileId: override.profile } : {}),
       }
-    : sessionForkModel;
+    : input.currentModel?.auth && sessionForkModel
+      ? {
+          provider: sessionForkModel.provider,
+          model: sessionForkModel.model,
+          ...(input.currentModel.auth.profileId
+            ? {
+                authProfileId: input.currentModel.auth.profileId,
+                authProfileIdSource: input.currentModel.auth.source ?? ("user" as const),
+              }
+            : {}),
+        }
+      : sessionForkModel;
   if (!model) {
     throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
   }
@@ -966,7 +995,7 @@ export async function forkSessionLatestTurn<T>(
         ...(input.blockReplyChunking ? { blockReplyChunking: input.blockReplyChunking } : {}),
         ...(input.blockReplyBreak ? { blockReplyBreak: input.blockReplyBreak } : {}),
         tools: prepared.tools,
-        ...(prepared.optionalTools.length ? { optionalTools: prepared.optionalTools } : {}),
+        ...(prepared.optionalTools ? { optionalTools: prepared.optionalTools } : {}),
         runId: input.runId,
         owner: input.owner,
         ...(input.concurrentOwner ? { concurrentOwner: true as const } : {}),
