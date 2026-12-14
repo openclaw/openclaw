@@ -41,6 +41,7 @@ final class VoiceWakeManager {
     private var audioSessionIsActive = false
 
     private var lastDispatched: (generation: UInt64, command: String)?
+    private var timedGeneration: UInt64?
     private var onCommand: (@MainActor @Sendable (String) async throws -> Void)?
     private var userDefaultsObserver: NSObjectProtocol?
     private var suppressionReasons: Set<VoiceWakeSuppressionReason> = []
@@ -338,8 +339,11 @@ final class VoiceWakeManager {
             config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
         else {
             if segments.contains(where: { $0.start > 0 || $0.duration > 0 }) {
+                self.timedGeneration = recognitionGeneration
                 self.pauseCheckTask?.cancel()
-            } else if !transcript.isEmpty, self.lastDispatched?.generation != recognitionGeneration {
+            } else if !transcript.isEmpty, self.timedGeneration != recognitionGeneration,
+                      self.lastDispatched?.generation != recognitionGeneration
+            {
                 self.schedulePauseCheck(transcript: transcript, recognitionGeneration: recognitionGeneration)
             }
             return
