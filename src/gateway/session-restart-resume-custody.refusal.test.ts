@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import * as continuationAccounting from "../agents/subagent-announce.continuation.accounting.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -290,6 +291,7 @@ it("does not debit a replacement requester when another process replaces the ses
       },
     );
     const child = owedChild(chat, "replaced-requester-child", Date.now() - DAY_MS);
+    child.task = "[continuation:chain-hop:1] replaced-requester-task";
     child.childSessionIdentity = { sessionId: "child-sess", lifecycleRevision: "child-rev" };
     child.completion = {
       ...child.completion,
@@ -312,36 +314,49 @@ it("does not debit a replacement requester when another process replaces the ses
     );
     saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
 
-    restore.mockImplementationOnce(async () => {
-      // Simulate a separate process replacing the requester at the same key before accounting runs.
-      execFileSync(
-        "node",
-        [
-          "--import",
-          "./scripts/tsx.mjs",
-          "-e",
-          `import path from "node:path"; import { pathToFileURL } from "node:url";
-           const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
-           const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
-           const { closeOpenClawAgentDatabasesForTestAsync } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-agent-db-lifecycle.ts")).href);
-           const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-           replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: ${JSON.stringify(chat.sessionKey)} }, {
-             sessionId: "repl-sess",
-             lifecycleRevision: "repl-rev",
-             updatedAt: 2,
-             continuationChainId: "repl-chain",
-             continuationChainCount: 1,
-             continuationChainTokens: 200,
-           });
-           await closeOpenClawAgentDatabasesForTestAsync();
-           process.exit(0);`,
-        ],
-        { cwd: process.cwd(), env: process.env, stdio: "pipe" },
-      );
-      throw refusal("grant-revoked");
-    });
+    restore.mockRejectedValue(refusal("grant-revoked"));
+    let replacedByOtherProcess = false;
+    const realPrepare = continuationAccounting.prepareSubagentContinuationAccounting;
+    const accountingSpy = vi
+      .spyOn(continuationAccounting, "prepareSubagentContinuationAccounting")
+      .mockImplementation(async (params) => {
+        if (!replacedByOtherProcess && params.childRunId === child.runId) {
+          replacedByOtherProcess = true;
+          // Exact Astra boundary: after lease release in 0001b78d, right as refusal accounting starts.
+          execFileSync(
+            "node",
+            [
+              "--import",
+              "./scripts/tsx.mjs",
+              "-e",
+              `import path from "node:path"; import { pathToFileURL } from "node:url";
+               const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+               const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+               const { closeOpenClawAgentDatabasesForTestAsync } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-agent-db-lifecycle.ts")).href);
+               const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+               replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: ${JSON.stringify(chat.sessionKey)} }, {
+                 sessionId: "repl-sess",
+                 lifecycleRevision: "repl-rev",
+                 updatedAt: 2,
+                 continuationChainId: "repl-chain",
+                 continuationChainCount: 1,
+                 continuationChainTokens: 200,
+               });
+               await closeOpenClawAgentDatabasesForTestAsync();
+               process.exit(0);`,
+            ],
+            { cwd: process.cwd(), env: process.env, stdio: "pipe" },
+          );
+        }
+        return realPrepare(params);
+      });
 
-    await restartRecovery();
+    try {
+      await restartRecovery();
+    } finally {
+      accountingSpy.mockRestore();
+    }
+    expect(replacedByOtherProcess).toBe(true);
 
     const replacement = loadSessionEntry({
       sessionKey: chat.sessionKey,
