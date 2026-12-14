@@ -17,7 +17,7 @@ function mergeSessionCatalogPage(params: {
   page: SessionCatalog | undefined;
   cursors: Readonly<Record<string, string>>;
   previousCursors?: ReadonlyMap<string, ReadonlySet<string>>;
-}): { catalog: SessionCatalog; advancedHostIds: string[]; repeatedHostIds: string[] } {
+}): { catalog: SessionCatalog; advancedHostIds: Set<string>; repeatedHostIds: string[] } {
   const page = params.page ?? {
     ...params.current,
     pending: undefined,
@@ -25,11 +25,12 @@ function mergeSessionCatalogPage(params: {
     error: missingCatalogPageError(),
   };
   const pageHosts = new Map(page.hosts.map((host) => [host.hostId, host]));
-  const advancedHostIds: string[] = [];
+  const advancedHostIds = new Set<string>();
   const repeatedHostIds: string[] = [];
   const hosts = params.current.hosts.map((host) => {
-    const requestedCursor = params.cursors[host.hostId];
-    const pageHost = pageHosts.get(host.hostId);
+    const { hostId } = host;
+    const requestedCursor = params.cursors[hostId];
+    const pageHost = pageHosts.get(hostId);
     if (requestedCursor === undefined || host.nextCursor !== requestedCursor) {
       return host;
     }
@@ -53,11 +54,11 @@ function mergeSessionCatalogPage(params: {
     const { nextCursor, sessions, ...pageHostDetails } = pageHost;
     const repeatedCursor =
       nextCursor === requestedCursor ||
-      (nextCursor !== undefined && params.previousCursors?.get(host.hostId)?.has(nextCursor));
+      (nextCursor !== undefined && params.previousCursors?.get(hostId)?.has(nextCursor));
     if (repeatedCursor) {
-      repeatedHostIds.push(host.hostId);
+      repeatedHostIds.push(hostId);
     } else {
-      advancedHostIds.push(host.hostId);
+      advancedHostIds.add(hostId);
     }
     const {
       nextCursor: _currentCursor,
@@ -105,32 +106,38 @@ export function applySessionCatalogPage(
     return;
   }
   const discoveryPages = owner.sessionCatalogLive.discoveryPages;
+  const firstHostIndex = discovering ? new Map<string, number>() : undefined;
+  const previousCursors = new Map<string, ReadonlySet<string>>();
+  current.hosts.forEach(({ hostId }, index) => {
+    if (firstHostIndex && !firstHostIndex.has(hostId)) {
+      firstHostIndex.set(hostId, index);
+    }
+    const discovery = discoveryPages.get(sessionCatalogHostKey(catalogId, hostId));
+    if (discovery) {
+      previousCursors.set(hostId, discovery.cursors);
+    }
+  });
   const merged = mergeSessionCatalogPage({
     current,
     page,
     cursors,
-    previousCursors: new Map(
-      current.hosts.flatMap((host) => {
-        const discovery = discoveryPages.get(sessionCatalogHostKey(catalogId, host.hostId));
-        return discovery ? [[host.hostId, discovery.cursors] as const] : [];
-      }),
-    ),
+    previousCursors,
   });
   for (const hostId of merged.repeatedHostIds) {
     discoveryPages.delete(sessionCatalogHostKey(catalogId, hostId));
   }
   for (const [hostId, cursor] of Object.entries(cursors)) {
-    if (!merged.advancedHostIds.includes(hostId)) {
+    if (!merged.advancedHostIds.has(hostId)) {
       continue;
     }
     const key = sessionCatalogHostKey(catalogId, hostId);
     const discovery = discoveryPages.get(key);
-    const previous = current.hosts.find((host) => host.hostId === hostId);
-    const nextHost = merged.catalog.hosts.find((host) => host.hostId === hostId);
+    const index = firstHostIndex?.get(hostId);
+    const nextHost = index === undefined ? undefined : merged.catalog.hosts[index];
     const depth = (discovery?.depth ?? owner.sessionCatalogPageDepths.get(key) ?? 0) + 1;
     if (
-      discovering &&
-      previous?.sessions.length === 0 &&
+      index !== undefined &&
+      current.hosts[index]?.sessions.length === 0 &&
       nextHost?.sessions.length === 0 &&
       !owner.sessionCatalogPageDepths.has(key)
     ) {

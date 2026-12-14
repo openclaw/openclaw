@@ -78,8 +78,8 @@ function createEmbeddingBatchRetryHarness(
   return manager;
 }
 
-const rateLimitError = () =>
-  Object.assign(new Error("gemini embeddings failed (429)"), { status: 429, retryAfterMs: 60_000 });
+const rateLimitError = (retryAfterMs = 60_000) =>
+  Object.assign(new Error("gemini embeddings failed (429)"), { status: 429, retryAfterMs });
 
 const documentInput = () => ({
   text: "first second",
@@ -200,7 +200,7 @@ describe("memory embedding query retry cancellation", () => {
     const abortReason = new Error("memory search was cancelled");
     const embedQuery = vi
       .fn<MemoryEmbeddingProvider["embed"]>()
-      .mockRejectedValue(rateLimitError());
+      .mockRejectedValue(rateLimitError(6000));
     const manager = createEmbeddingQueryRetryHarness(embedQuery, 10_000);
     const waitForRetrySpy = vi.spyOn(manager, "waitForEmbeddingRetry");
 
@@ -210,8 +210,8 @@ describe("memory embedding query retry cancellation", () => {
     expect(embedQuery).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(1);
     const firstDelayMs = waitForRetrySpy.mock.calls[0]?.[0];
-    expect(firstDelayMs).toBeGreaterThanOrEqual(6400);
-    expect(firstDelayMs).toBeLessThanOrEqual(8000);
+    expect(firstDelayMs).toBeGreaterThanOrEqual(6000);
+    expect(firstDelayMs).toBeLessThanOrEqual(7200);
 
     controller.abort(abortReason);
 
@@ -239,7 +239,7 @@ describe("memory embedding query retry cancellation", () => {
     expect(embedQuery).not.toHaveBeenCalled();
   });
 
-  it("reaches caller fallback within the memory_search deadline after a hinted 429", async () => {
+  it("reaches caller fallback without shortening an excessive provider cooldown", async () => {
     vi.useFakeTimers();
     const embedQuery = vi
       .fn<MemoryEmbeddingProvider["embed"]>()
@@ -252,11 +252,10 @@ describe("memory embedding query retry cancellation", () => {
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toEqual([0, 1, 0, 0]);
-    expect(embedQuery).toHaveBeenCalledTimes(3);
+    expect(embedQuery).toHaveBeenCalledOnce();
     expect(fallback).toHaveBeenCalledOnce();
-    const waits = retry.mock.calls.map(([delay]) => delay);
-    expect(waits.every((delayMs) => delayMs <= 8_000)).toBe(true);
-    expect(waits.reduce((total, delayMs) => total + delayMs, 0)).toBeLessThan(15_000);
+    expect(retry).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("retries provider success that arrives after each embedding deadline", async () => {

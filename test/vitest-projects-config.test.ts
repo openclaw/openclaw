@@ -350,7 +350,6 @@ describe("projects vitest config", () => {
     const previousIncludes = contractTestConfigs.map((config) => config.include);
 
     try {
-      // A CLI path outside the contract patterns caches these defaults with empty includes.
       for (const config of contractTestConfigs) {
         config.include = [];
       }
@@ -436,7 +435,6 @@ describe("projects vitest config", () => {
           : undefined,
       })),
     );
-    // Keep real CLI/config resolution, but pay for its isolated process only once.
     runConfigScript(
       `
         import assert from "node:assert/strict";

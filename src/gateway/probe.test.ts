@@ -4,6 +4,7 @@ import {
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayClientRequestError as MockGatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { VERSION } from "../version.js";
 
 const { gatewayClientState, createGatewayClientState } = vi.hoisted(() => {
   const createState = () => ({
@@ -199,6 +200,13 @@ describe("probeGateway", () => {
     Object.assign(deviceIdentityState, createDeviceIdentityState());
     Object.assign(gatewayClientState, createGatewayClientState());
     Object.assign(eventLoopReadyState, { ready: true, aborted: false });
+  });
+
+  it("identifies probe connections with the running release version", async () => {
+    gatewayClientState.startMode = "hello";
+    gatewayClientState.options = null;
+    await runLightweightProbe(nextProbeUrl("release-version"));
+    expect(lastGatewayClientOptions()?.clientVersion ?? VERSION).toBe(VERSION);
   });
 
   it("clamps probe timeout to timer-safe bounds", () => {
