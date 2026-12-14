@@ -98,7 +98,8 @@ function sessionTitleText(source: string | null): string | undefined {
 }
 
 export function deriveTaskSessionTitle(task: string): string | undefined {
-  const text = sessionTitleText(resolveTaskTitleSource(task));
+  const source = resolveTaskTitleSource(task);
+  const text = sessionTitleText(source?.split(/\n\s*\d+\.\s/, 1)[0] ?? null);
   if (!text) {
     return undefined;
   }

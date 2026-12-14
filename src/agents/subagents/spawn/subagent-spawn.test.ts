@@ -237,6 +237,10 @@ describe("spawnSubagentDirect seam flow", () => {
       task: "1. Check keyboard navigation. 2. Report focus traps.",
       expected: "1. Check keyboard navigation.",
     },
+    {
+      task: "1. Compare mobile layouts\n2. Report clipping.",
+      expected: "1. Compare mobile layouts",
+    },
     { task: "revisar  o\nmenu", expected: "revisar o menu" },
     { task: `${"a".repeat(58)}🦞more`, expected: `${"a".repeat(58)}…` },
     { task: "<environment_context>internal</environment_context>", expected: undefined },
