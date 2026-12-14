@@ -44,16 +44,18 @@ import { readCronPayloadScript, readCronTriggerScript } from "./trigger-options.
 
 function warnUnappliedDeclarationOptions(
   result: unknown,
-  requested: ReadonlyArray<readonly [flag: string, field: keyof CronJob, value: unknown]>,
+  requested: ReadonlyArray<
+    readonly [flag: string, field: keyof CronJob, value: unknown, alsoStoredAs?: unknown]
+  >,
 ) {
   const { created, job } = (result ?? {}) as { created?: boolean; job?: CronJob };
   if (created !== false || !job) {
     return;
   }
   const flags = requested
-    .filter(([, field, value]) => {
+    .filter(([, field, value, alsoStoredAs]) => {
       const stored = field === "deleteAfterRun" ? Boolean(job.deleteAfterRun) : job[field];
-      return value !== undefined && value !== stored;
+      return value !== undefined && stored !== value && stored !== alsoStoredAs;
     })
     .map(([flag]) => flag);
   if (flags.length === 0) {
@@ -454,6 +456,7 @@ export function registerCronAddCommand(cron: Command) {
                   sessionSource === "cli"
                     ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
                     : undefined,
+                  sessionTarget,
                 ],
                 ["--session-key", "sessionKey", sessionKey],
                 ["--agent", "agentId", agentId],

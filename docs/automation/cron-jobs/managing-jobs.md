@@ -186,7 +186,7 @@ openclaw automations create "0 6 * * *" "Check ops queue" --name "Ops sweep" --s
 openclaw automations edit <jobId> --clear-agent
 ```
 
-Running `automations add` again with the same `--declaration-key` leaves the existing job's name, description, wake mode, session target, session key, agent, and delete-after-run setting unchanged. The command prints a warning that lists the options it did not apply. To change them, use `openclaw automations edit <jobId>`.
+Running `automations add` again with the same `--declaration-key` leaves the existing job's name, description, wake mode, session target, session key, and delete-after-run setting unchanged. The command prints a warning that lists the options it did not apply. To change them, use `openclaw automations edit <jobId>`. Keys are matched per agent, so the same key with a different `--agent` creates a separate job.
 
 Conversation automation views use the conversation's physical key and selected agent. With `session.scope: "global"`, jobs targeting `session:global` or that agent's main-session alias belong to its `global` conversation. An explicitly agent-qualified named target remains separate, and another agent's `global` conversation keeps its own jobs.
 

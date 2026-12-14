@@ -127,6 +127,14 @@ describe("automations add with an existing declaration key", () => {
     expect(defaultRuntime.error).not.toHaveBeenCalled();
   });
 
+  it("accepts --session current without a session key on a job stored as current", async () => {
+    reply({ created: false, updated: false, job: { ...stored, sessionTarget: "current" } });
+
+    await add([...keyed, "--name", "first", "--session", "current"]);
+
+    expect(defaultRuntime.error).not.toHaveBeenCalled();
+  });
+
   it("reports a differing positional name", async () => {
     reply({ created: false, updated: false, job: stored });
 
