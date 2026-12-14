@@ -23,6 +23,7 @@ it.skipIf(process.platform === "win32")(
       kernelGatewayTestStateOptions("cron-exit-concurrent-run"),
       async (state) => {
         const receipts = await openFixtureReceiptChannel();
+        console.info("cron-exit-proof: receipt-opened");
         const firstEntered = createDeferredCore();
         const releaseFirst = createDeferredCore();
         const finished = createDeferredCore();
@@ -80,10 +81,12 @@ await awaitRelease("watch", "exit");
 process.exit(0);
 `,
             );
+            console.info("cron-exit-proof: fixture-starting");
             await fixture.start();
             expect(await fixture.client.request("cron.status", {})).toMatchObject({
               enabled: true,
             });
+            console.info("cron-exit-proof: fixture-started-cron-enabled");
             const job = await fixture.client.request<{ id: string }>("cron.add", {
               name: "Concurrent watched exit",
               agentId: "main",
@@ -103,12 +106,15 @@ process.exit(0);
             });
             jobId = job.id;
             await withinTest(receipts.waitFor("watch", "ready"), signal);
+            console.info("cron-exit-proof: watch-ready");
             expect(
               await fixture.client.request("cron.run", { id: jobId, mode: "force" }),
             ).toMatchObject({ enqueued: true });
             await withinTest(firstEntered.promise, signal);
+            console.info("cron-exit-proof: first-http-held");
             receipts.release("watch", "exit");
             await waitForDead(Number(await readFile(pidPath, "utf8")), signal);
+            console.info("cron-exit-proof: child-dead");
             expect(outcomes).toEqual([]);
             expect(requests).toHaveLength(1);
             releaseFirst.resolve();
@@ -141,5 +147,6 @@ process.exit(0);
         );
       },
     );
+    console.info("cron-exit-proof: complete");
   },
 );
