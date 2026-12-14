@@ -3,6 +3,7 @@ import type { Context } from "grammy";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { buildCommandsMessagePaginated } from "openclaw/plugin-sdk/command-status";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { applySessionModelSelection } from "openclaw/plugin-sdk/model-session-runtime";
 import {
@@ -640,7 +641,7 @@ export function createTelegramCallbackRouter({
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
       const released = isTelegramSpooledReplayUpdate(ctx.update)
-        ? Promise.withResolvers<void>()
+        ? createDeferred<void>()
         : undefined;
       const processing = processMessageWithReplyChain({
         onTurnDeferred: released?.resolve,
