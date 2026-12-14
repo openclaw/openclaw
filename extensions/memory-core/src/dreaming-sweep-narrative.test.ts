@@ -254,8 +254,8 @@ async function createSweep(
     readDreams,
     service,
     serviceContext,
-    readReport: (phase: string) =>
-      fs.readFile(path.join(workspaceDir, "memory", "dreaming", phase, `${DAY}.md`), "utf8"),
+    readReport: (phaseName: string) =>
+      fs.readFile(path.join(workspaceDir, "memory", "dreaming", phaseName, `${DAY}.md`), "utf8"),
   };
 }
 

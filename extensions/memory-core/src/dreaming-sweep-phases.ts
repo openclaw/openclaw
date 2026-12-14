@@ -254,7 +254,7 @@ export async function runDreamingSweepPhases(
           hasContent: prepared.data !== undefined || errors.size > 0,
           timezone: config.timezone,
           storage: config.storage,
-          onInvalidUtf8: sourceFiles.skipInvalid,
+          onInvalidUtf8: (file, error) => sourceFiles.skipInvalid(file, error),
           warn: (message) => params.logger.warn(message),
         });
         published = Boolean(report.inlinePath || report.reportPath);
