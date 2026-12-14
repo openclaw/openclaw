@@ -13,7 +13,11 @@ function reviewRequestTool(store: WorkboardStore, name: string) {
   return expectDefined(
     createWorkboardTools({
       store,
-      context: { agentId: "main", sessionKey: "agent:main:test" },
+      context: {
+        agentId: "main",
+        sessionKey: "agent:main:test",
+        config: { gateway: { controlUi: { basePath: "/team/" } } },
+      },
     }).find((tool) => tool.name === name),
     name,
   );
@@ -45,7 +49,7 @@ describe("workboard_review_request", () => {
       documentId: "doc-1",
       label: "Privacy package",
       reason: "Check the retention clause",
-      link: "/plugins/docreview?documentId=doc-1",
+      link: "/team/openreview?p.documentId=doc-1",
       status: "open",
     });
     const stored = await store.get(card.id);
@@ -210,7 +214,10 @@ describe("workboard_review_request_resolve", () => {
 describe("workboard.reviewRequests Gateway methods", () => {
   function gatewayFor(store: WorkboardStore) {
     const { api, methods, invoke } = createGatewayMethodCapture();
-    registerWorkboardGatewayMethods({ api, store });
+    registerWorkboardGatewayMethods({
+      api: { ...api, config: { gateway: { controlUi: { basePath: "app" } } } },
+      store,
+    });
     const call = async (name: string, params: Record<string, unknown>) => {
       const respond = await invoke(name, params);
       const [ok, data, error] = respond.mock.calls[0] ?? [];
@@ -244,7 +251,7 @@ describe("workboard.reviewRequests Gateway methods", () => {
       entry: {
         documentId: "doc-1",
         label: "Privacy package",
-        link: "/plugins/docreview?documentId=doc-1",
+        link: "/app/openreview?p.documentId=doc-1",
         status: "open",
       },
     });

@@ -314,7 +314,7 @@ const toolSchemas = {
     link: Type.Optional(
       Type.String({
         description:
-          "Deep link into the review editor: a site-relative path or an http(s) URL. Defaults to /plugins/docreview?documentId=<documentId>.",
+          "Deep link into the review editor: a site-relative path or an http(s) URL. Defaults to /openreview?p.documentId=<documentId> under the Control UI base path.",
       }),
     ),
     requestedBy: Type.Optional(Type.String({ description: "Who asked for the review." })),
@@ -714,7 +714,13 @@ export function createWorkboardTools(params: {
       parameters: toolSchemas.review_request,
       execute: async (_toolCallId, rawParams) => {
         const { record, id, scope } = await readReviewRequestToolParams(rawParams);
-        const result = await store.upsertReviewRequest(id, record, scope);
+        const config = params.context?.runtimeConfig ?? params.context?.config;
+        const result = await store.upsertReviewRequest(
+          id,
+          record,
+          scope,
+          config?.gateway?.controlUi?.basePath,
+        );
         return jsonResult({
           card: redactClaimToken(result.card),
           ...(result.entry ? { entry: result.entry } : {}),

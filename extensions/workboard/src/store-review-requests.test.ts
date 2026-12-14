@@ -246,11 +246,26 @@ describe("Workboard review-request upsert", () => {
       id: "doc-9",
       documentId: "doc-9",
       label: "doc-9",
-      link: "/plugins/docreview?documentId=doc-9",
+      link: "/openreview?p.documentId=doc-9",
       status: "open",
       createdAt: NOW,
     });
     expect(result.entries).toEqual([result.entry]);
+  });
+
+  test("encodes new links under the Control UI base path without rewriting stored links", () => {
+    const input = { documentId: "a/b & c" };
+    const created = upsertWorkboardReviewRequest(undefined, input, NOW, " /team/ ");
+    expect(created.entry.link).toBe("/team/openreview?p.documentId=a%2Fb%20%26%20c");
+    const old = request();
+    expect(
+      upsertWorkboardReviewRequest(
+        [old],
+        { documentId: old.documentId, label: "New" },
+        NOW,
+        "/team",
+      ).entry.link,
+    ).toBe(old.link);
   });
 
   test("an identical repetition changes nothing", () => {

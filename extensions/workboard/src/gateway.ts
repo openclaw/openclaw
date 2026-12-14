@@ -790,7 +790,9 @@ export function registerWorkboardGatewayMethods(params: {
         changed: result.changed,
       };
     });
-  reviewRequestMutation("upsert", (id, input) => store.upsertReviewRequest(id, input));
+  reviewRequestMutation("upsert", (id, input) =>
+    store.upsertReviewRequest(id, input, undefined, api.config.gateway?.controlUi?.basePath),
+  );
   reviewRequestMutation("resolve", (id, input) => store.resolveReviewRequest(id, input));
   register("workboard.cards.archive", WRITE_SCOPE, ({ params: input }) =>
     redactCardResult(
