@@ -138,9 +138,8 @@ struct ChatActivitySheetView: View {
     }
 
     private func pullRequestPage(_ id: String) -> some View {
-        ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id)
+        ChatActivityPullRequestPage(viewModel: self.viewModel, pullRequestID: id) { self.dismiss() }
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(ChatPRSheetActions(viewModel: self.viewModel, id: id, dismiss: self.dismiss))
     }
 }
 

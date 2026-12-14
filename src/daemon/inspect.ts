@@ -155,6 +155,7 @@ async function scanLaunchdDir(params: {
 
 export async function findSystemGatewayServices(
   includeEntry?: (entry: string) => boolean,
+  checkDeadline?: () => void,
 ): Promise<ExtraGatewayService[]> {
   if (process.platform !== "linux") {
     return [];
@@ -163,7 +164,7 @@ export async function findSystemGatewayServices(
   const results: ExtraGatewayService[] = [];
   try {
     for (const dir of DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS) {
-      const services = await scanSystemdDir({ dir, scope: "system", includeEntry });
+      const services = await scanSystemdDir({ dir, scope: "system", includeEntry, checkDeadline });
       results.push(...services.map(projectService));
     }
   } catch {

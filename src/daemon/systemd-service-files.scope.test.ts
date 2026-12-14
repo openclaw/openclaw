@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as native from "./exec-file.js";
 import type { ExecResult } from "./exec-file.js";
 import type { SystemdServiceReadTarget } from "./service-types.js";
 
@@ -134,6 +135,13 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("system-scope effective command", () => {
+  it("limits account discovery to the remaining service time", async () => {
+    state.serviceUser = "other";
+    const run = vi.spyOn(native, "execFileUtf8").mockResolvedValue(nativeExit("", "not found", 1));
+    await readSystemdServiceExecStart(env, { systemdReadTarget: target, checkDeadline: () => 30 });
+    expect(run).toHaveBeenCalledWith("/usr/bin/getent", ["passwd", "other"], { timeout: 30 });
+  });
+
   it("reads a same-account wrapper ExecStart without interpreting its script", async () => {
     const dropIn = path.join(path.dirname(target.unitPath), "10-wrapper.conf");
     const wrapper = path.join(path.dirname(target.unitPath), "start.sh");
