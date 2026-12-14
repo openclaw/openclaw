@@ -233,8 +233,8 @@ Grant the scope per integration, to the one credential that needs it:
 
 - **Named role:** a role caps its members at the scopes it lists. Members of a
   named role who should send session context also need `operator.talk.context`
-  in `gateway.roles.<name>.scopes`, or **Talk call context** enabled for that
-  role in **Settings → Team → Roles**.
+  in `gateway.roles.definitions.<name>.scopes`, or **Talk call context** enabled
+  for that role in **Settings → Team → Roles**.
 
 The Gateway's shared token or password is trusted operator access: whoever
 holds it can approve pairings, including its own, and a local connection that
