@@ -132,7 +132,7 @@ export function attachSteeringRuntimeContext(
     }
     return carrier;
   };
-  let pending = context.consumeForSubmission;
+  let pending = context.consumeForSubmission?.bind(context);
   const attachedAt = Date.now();
   let carrier = pending ? undefined : snapshot(context);
   if (!pending && !carrier) {

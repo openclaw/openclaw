@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { INTERNAL_RUNTIME_CONTEXT_BEGIN } from "../../internal-runtime-context.js";
 import {
   appendCurrentInboundContext,
@@ -138,16 +138,22 @@ describe("runtime context prompt submission", () => {
       content: "Continue the OpenClaw runtime event.",
       timestamp: 1,
     };
-    let body = "Draft completion";
-    const consume = vi.fn(() => ({ text: body }));
-    attachSteeringRuntimeContext(user, { text: body, consumeForSubmission: consume });
+    let reads = 0;
+    const context = {
+      text: "Draft completion",
+      consumeForSubmission() {
+        reads++;
+        return { text: this.text };
+      },
+    };
+    attachSteeringRuntimeContext(user, context);
     const copy = { ...user };
-    body = "Private completion";
-    expect(consume).not.toHaveBeenCalled();
+    context.text = "Private completion";
+    expect(reads).toBe(0);
     const projected = materializeSteeringRuntimeContext([user]);
-    body = "Later edit";
+    context.text = "Later edit";
     expect(materializeSteeringRuntimeContext([copy])[0]).toBe(projected[0]);
-    expect(consume).toHaveBeenCalledTimes(1);
+    expect(reads).toBe(1);
     expect(projected).toHaveLength(2);
     expect(projected[0]).toMatchObject({
       role: "custom",
