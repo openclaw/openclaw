@@ -151,10 +151,7 @@ export function resolveThinkingProfile(
       if (!profile) {
         return { levels: [{ id: "off" }], defaultLevel: "off" };
       }
-      const adaptive = mapping.adaptive;
-      return context.compat?.adaptiveThinking && adaptive && accepted.includes(adaptive)
-        ? { ...profile, levels: [...profile.levels, { id: "adaptive" }] }
-        : profile;
+      return profile;
     }
     if (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level])) {
       return undefined;

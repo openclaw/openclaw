@@ -182,11 +182,16 @@ export function listMappedModelThinkingLevels(model: {
   const accepted = Array.isArray(efforts)
     ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
     : undefined;
+  const canonical = new Map<string, string>();
+  for (const [level, effort] of Object.entries(mapping ?? {})) {
+    const key = level.trim().toLowerCase();
+    if (typeof effort === "string" && (level.trim() === key || !canonical.has(key))) {
+      canonical.set(key, effort.trim());
+    }
+  }
   const mapped = new Set(
-    Object.entries(mapping ?? {}).flatMap(([level, effort]) =>
-      typeof effort === "string" && effort.trim() && (!accepted || accepted.includes(effort.trim()))
-        ? [level.trim().toLowerCase()]
-        : [],
+    [...canonical].flatMap(([level, effort]) =>
+      effort && (!accepted || accepted.includes(effort)) ? [level] : [],
     ),
   );
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));

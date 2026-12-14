@@ -232,7 +232,15 @@ it("omits Mistral choices whose mapped wire effort is rejected", () => {
       reasoningEffortMap: { low: "low", high: "high", adaptive: "high" },
     },
   };
-  expect(resolve(adaptive, registry).levels).toContain("adaptive");
+  expect(resolve(adaptive, registry).levels).not.toContain("adaptive");
+  const aliased = {
+    ...custom,
+    compat: {
+      supportedReasoningEfforts: ["high"],
+      reasoningEffortMap: { max: "none", MAX: "high" },
+    },
+  };
+  expect(resolve(aliased, registry).levels).not.toContain("max");
   const large = expectDefined(
     readRowsOwningThinking().find(
       (row) => row.provider === "mistral" && row.id === "mistral-large-latest",
