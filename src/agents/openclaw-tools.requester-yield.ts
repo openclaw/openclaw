@@ -96,7 +96,7 @@ export function createRequesterYieldCallback(params: {
     listFinishedSessions().filter(
       (session) => session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
     );
-  return async (intent) => {
+  const claimCompletion: YieldCompletionClaim = async (intent) => {
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
@@ -175,5 +175,23 @@ export function createRequesterYieldCallback(params: {
       );
     }
     return pendingChildren.length > 0 ? { pendingChildren } : false;
+  };
+  return async (intent) => {
+    const result = await claimCompletion(intent);
+    if (
+      requesterSessionKey &&
+      (result === true ||
+        (typeof result === "object" && ("pendingChildren" in result || "execWakeArmed" in result)))
+    ) {
+      void import("./subagents/registry/subagent-registry-typing.js")
+        .then(({ startRequesterWaitTypingSafely }) =>
+          startRequesterWaitTypingSafely({
+            requesterSessionKey,
+            requesterAgentId: params.requesterAgentId,
+          }),
+        )
+        .catch(() => {});
+    }
+    return result;
   };
 }
