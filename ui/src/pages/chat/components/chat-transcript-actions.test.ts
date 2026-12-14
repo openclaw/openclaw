@@ -8,21 +8,36 @@ it("dispatches retained actions through the current target without changing avai
   const context: Parameters<typeof createTranscriptActions>[0] = {};
   const first = vi.fn();
   const next = vi.fn();
+  const firstDiscard = vi.fn();
+  const nextDiscard = vi.fn();
   const initial = createTranscriptActions(
     context,
-    threadProps("actions", "main", [], { onFocusComposer: first }),
+    threadProps("actions", "main", [], {
+      onFocusComposer: first,
+      onDiscardQueuedMessage: firstDiscard,
+    }),
   );
+  initial.actions.onDiscardQueuedMessage?.("first");
+  expect(firstDiscard).toHaveBeenCalledExactlyOnceWith("first");
   const current = createTranscriptActions(
     context,
-    threadProps("actions", "main", [], { onFocusComposer: next }),
+    threadProps("actions", "main", [], {
+      onFocusComposer: next,
+      onDiscardQueuedMessage: nextDiscard,
+    }),
   );
   expect(initial.dependencies).toEqual(current.dependencies);
   initial.actions.onFocusComposer?.();
   expect(first).not.toHaveBeenCalled();
   expect(next).toHaveBeenCalledOnce();
+  initial.actions.onDiscardQueuedMessage?.("next");
+  expect(firstDiscard).toHaveBeenCalledOnce();
+  expect(nextDiscard).toHaveBeenCalledExactlyOnceWith("next");
   createTranscriptActions(context, threadProps("actions"));
   initial.actions.onFocusComposer?.();
   expect(next).toHaveBeenCalledOnce();
+  initial.actions.onDiscardQueuedMessage?.("removed");
+  expect(nextDiscard).toHaveBeenCalledOnce();
   expect(initial.actions.onOpenSidebar).toBeUndefined();
 });
 

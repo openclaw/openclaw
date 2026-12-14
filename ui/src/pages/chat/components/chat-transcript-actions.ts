@@ -17,6 +17,7 @@ export function createTranscriptActions(
     onOpenSubagent: props.onOpenSubagent,
     onOpenSubagents: props.onOpenSubagents,
     onRetryQueuedMessage: props.onRetryQueuedMessage,
+    onDiscardQueuedMessage: props.onDiscardQueuedMessage,
     onSteerNow: props.onSteerNow,
     onRewindMessage: props.onRewindMessage,
     onFocusComposer: props.onFocusComposer,
