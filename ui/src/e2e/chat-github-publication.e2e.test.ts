@@ -140,7 +140,10 @@ suite.define(() => {
         requestDigest: confirmation.requestDigest,
         account: personalAccount,
       });
-      await page.getByRole("link", { name: "Open PR" }).waitFor();
+      await page
+        .getByRole("link", { name: "Open PR", includeHidden: true })
+        .waitFor({ state: "attached" });
+      expect(await button.count()).toBe(0);
       expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(1);
     },
   );
@@ -701,7 +704,7 @@ suite.define(() => {
     await page.reload();
     await showPublicationBranch(gateway);
     const surface = await openChatPublication(page);
-    const details = page.locator(".chat-pr__publication-outcome");
+    const details = surface.locator(".chat-pr__publication-outcome");
     await expectText(details, "Publish as @alice-tools");
     await expectText(details, "team/demo → main");
     await expectText(details, "alice/demo · feature/original");
