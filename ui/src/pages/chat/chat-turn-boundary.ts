@@ -58,7 +58,7 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
   );
 }
 
-function assistantMessageIsDeliveredSend(message: unknown): boolean {
+export function assistantMessageIsDeliveredSend(message: unknown): boolean {
   const record = asRecord(message);
   if (
     record?.role !== "assistant" ||
@@ -74,10 +74,7 @@ function assistantMessageIsDeliveredSend(message: unknown): boolean {
 export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolean {
   return (
     assistantGroupIsForwardedBoundary(group) ||
-    group.messages.some(
-      ({ message }) =>
-        assistantMessageIsAutomationResult(message) || assistantMessageIsDeliveredSend(message),
-    )
+    group.messages.some(({ message }) => assistantMessageIsAutomationResult(message))
   );
 }
 

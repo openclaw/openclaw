@@ -449,6 +449,16 @@ it.each<ReplyContext>([
     [],
   ],
   ["send with no producing conversation", [prompt, unrelated, deliveredSend()], []],
+  [
+    "a delivery interrupts a foreground run",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Foreground answer", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
   ["off-page participant", ownPromptReply, ["Alice"], outsideParticipant],
   ["reordered owner identity", ownPromptReply, [], ownerParticipant],
 ])(
