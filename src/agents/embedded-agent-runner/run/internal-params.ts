@@ -48,7 +48,6 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
-  /** Host-only reservation for a primary model recovery probe. */
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;

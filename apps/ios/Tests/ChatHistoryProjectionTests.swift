@@ -438,6 +438,31 @@ final class ChatHistoryProjectionTests: XCTestCase {
         _ = self.checked(self.inputs(model))
     }
 
+    func testNextQuestionRechecksNestedWorkAcrossTurns() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = """
+        [
+          {"role":"user","content":"First","__openclaw":{"runId":"trip:user"}},
+          {"role":"assistant","content":"Done","__openclaw":{"runId":"trip:user"}},
+          {"role":"user","content":"Continue"},
+          {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"runId":"trip:user:user"},
+           "content":[{"type":"toolCall","id":"inner","parentToolCallId":"outer","name":"read"}]},
+          {"role":"assistant","content":"Late answer","provider":"openai","model":"sample","phase":"final_answer",
+           "__openclaw":{"runId":"trip:user:user"}}
+        ]
+        """
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(history.utf8))
+        model.replaceMessages(Array(rows.prefix(2)))
+        _ = self.history.project(self.inputs(model))
+        model.replaceMessages(Array(rows.prefix(3)))
+        _ = self.checked(self.inputs(model))
+        model.replaceMessages(rows)
+        _ = self.history.project(self.inputs(model))
+        model.replaceMessages(rows + [.init(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 6)])
+        _ = self.checked(self.inputs(model))
+    }
+
     private func sharesCellStorage(_ lhs: [ChatAssistantListCell], _ rhs: [ChatAssistantListCell]) -> Bool {
         lhs.withUnsafeBufferPointer { left in
             rhs.withUnsafeBufferPointer { right in

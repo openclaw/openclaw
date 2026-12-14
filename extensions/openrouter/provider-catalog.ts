@@ -180,9 +180,6 @@ function buildOpenRouterLiveModel(
     ...(Array.isArray(record?.supported_parameters)
       ? { compat: { ...reasoning?.compat, supportsTools: supportedParameters.includes("tools") } }
       : {}),
-    // On the canonical route the in-process capability cache owns effort
-    // metadata and follows refreshes; mark the copied fields so the thinking
-    // hook can replace them without touching operator declarations (#160758).
     ...(options?.catalogOwnsReasoningEfforts && reasoning ? { catalogReasoningEfforts: true } : {}),
     cost: normalizeOpenRouterModelPricing(record?.pricing) ?? { ...OPENROUTER_DEFAULT_COST },
     contextWindow,
@@ -254,8 +251,6 @@ export async function buildOpenrouterLiveProvider(params: {
       rows
         .flatMap((row) => {
           const model = buildOpenRouterLiveModel(row, {
-            // Effort capabilities on the canonical route follow the provider's
-            // capability cache; proxy catalogs keep owning their discovered rows.
             catalogOwnsReasoningEfforts: requestConfig.baseUrl === OPENROUTER_BASE_URL,
           });
           return model ? [model] : [];

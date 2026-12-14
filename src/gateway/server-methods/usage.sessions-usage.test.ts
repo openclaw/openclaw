@@ -565,6 +565,37 @@ it("rejects all-agent scope with a specific agent or key", async () => {
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
 
+it("rejects unsupported Activity selectors before loading usage", async () => {
+  for (const [key, value] of Object.entries({
+    key: "agent:opus:s-opus",
+    selectedDays: ["2026-02-01"],
+    selectedSessions: ["agent:opus:s-opus"],
+    selectedHours: [0],
+    recentKeys: [],
+    query: "agent:opus",
+    includeHistorical: true,
+    includeContextWeight: false,
+    sort: "tokens",
+    sortDirection: "asc",
+    offset: 0,
+    limit: 1,
+  })) {
+    const respond = await runSessionsUsage({
+      projection: "activity",
+      creatorKey: '["profile","person"]',
+      agentScope: "all",
+      [key]: value,
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining(key) }),
+    );
+  }
+  expect(discoverAllSessions).not.toHaveBeenCalled();
+  expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
+});
+
 it("rejects oversized usage detail selections before loading summaries", async () => {
   discovery.mockResolvedValueOnce(discoveredRows("budget", 20_001));
   const respond = await runSessionsUsage(BASE_USAGE_RANGE);

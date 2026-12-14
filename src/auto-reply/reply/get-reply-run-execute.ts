@@ -484,7 +484,6 @@ export async function executePreparedReplyRun(
       ? { onQueueDisposition: opts.onFollowupQueueDisposition }
       : {}),
     messageId: groupRoundMessageId ?? sessionCtx.MessageSidFull ?? sessionCtx.MessageSid,
-    // The coordinator assigns its own message IDs for later rounds.
     messageIdChannel: groupRoundMessageId ? null : (ingressProvider ?? null),
     summaryLine: baseBodyTrimmedRaw,
     ...(queuedToolsAllow !== undefined ? { toolsAllow: queuedToolsAllow } : {}),
