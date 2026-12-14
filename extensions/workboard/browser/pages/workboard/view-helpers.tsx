@@ -54,6 +54,8 @@ export type WorkboardProps = {
   defaultAgentId?: string | null;
   sessions: ReadonlyMap<string, GatewaySessionRow>;
   draftSessions?: readonly GatewaySessionRow[];
+  directoryError?: string | null;
+  onRetryDirectory?: () => void;
   sessionResolution?: WorkboardSessionResolution;
   scopeAgentId?: string | null;
   onClearAgentScope?: () => void;

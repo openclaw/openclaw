@@ -34,7 +34,10 @@ import {
   syncWorkboardReadAccess,
 } from "../../lib/workboard/runtime.ts";
 import { isReservedSessionKey } from "../../lib/workboard/session-links.ts";
-import { createWorkboardSessionResolver } from "../../lib/workboard/session-resolution.ts";
+import {
+  createWorkboardSessionResolver,
+  workboardCardSessionTarget,
+} from "../../lib/workboard/session-resolution.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
 import {
   buildAgentFilterOptions,
@@ -452,13 +455,17 @@ export function createWorkboardPage(
         hostRows &&
         showsCards &&
         !unavailableTarget &&
-        (!hostRows.length || directoryScope === scope) &&
         workboardCardFilters(state, workboardProps)
           .cardsForFilters(state.attentionFilter.has("stale") ? "attention" : undefined)
           .some((card) => {
             const key = workboardCardSessionKey(card);
+            if (!key || isReservedSessionKey(key)) {
+              return false;
+            }
+            const normalized = host.sessions.normalizeKey(key);
             return (
-              key && !isReservedSessionKey(key) && !primary.has(host.sessions.normalizeKey(key))
+              !primary.has(normalized) &&
+              (sessionResolution?.key !== normalized || Boolean(workboardCardSessionTarget(card)))
             );
           });
       const nextScope =
@@ -482,7 +489,7 @@ export function createWorkboardPage(
           ? sessionResolution.error
           : undefined;
       const pageError =
-        [metadataError, boardDraft?.kind === "sessions" ? null : directoryError, sessionError]
+        [metadataError, sessionDraft ? null : directoryError, sessionError]
           .filter(Boolean)
           .join("\n") || undefined;
       if (context.presented && showsCards) {
@@ -520,6 +527,8 @@ export function createWorkboardPage(
         }
       }
       workboardProps.sessions = sessions;
+      workboardProps.directoryError = directoryError;
+      workboardProps.onRetryDirectory = retryDirectory;
       workboardProps.draftSessions = cardDraft && !connected ? directoryRows : undefined;
       reconcileSelectionScope(workboardProps);
       setPresentation({

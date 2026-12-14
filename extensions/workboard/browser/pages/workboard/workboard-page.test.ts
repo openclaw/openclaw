@@ -83,7 +83,9 @@ it("indexes the existing session window once and never fetches titles for board 
     vi
       .mocked(page.fixture.host.sessions.normalizeKey)
       .mock.calls.filter(([key]) => key.startsWith("agent:main:roster-"));
-  Object.assign(page.fixture.host.sessions, { rows });
+  Object.assign(page.fixture.host.sessions, {
+    rows: [...rows, ...cards.map((card) => createGatewaySession({ key: card.sessionKey! }))],
+  });
   page.cards(cards);
   page.fixture.connection.connected = true;
   page.fixture.notify();
@@ -124,6 +126,9 @@ it("shares one scoped window across linked tiles and the Sessions picker, then r
     expect(names).toHaveLength(2);
     expect(new Set(names)).toEqual(new Set(["Build preview", "Review logs"]));
   };
+  Object.assign(page.fixture.host.sessions, {
+    rows: [createGatewaySession({ key: "agent:writer:unrelated" })],
+  });
   page.fixture.host.agents.setScope("writer");
   await afterWorkboardUpdate(() => {
     const tiles = [...page.container.querySelectorAll(".workboard-card")];
@@ -207,7 +212,16 @@ it.each(["New card", "Edit card"] as const)(
   async (action) => {
     const page = mountPage({ connected: true });
     const row = createGatewaySession({ key: "agent:main:directory", displayName: "Release plan" });
-    const observe = observeSessions(page, { sessions: [row] });
+    const refresh = vi.fn(async () => undefined);
+    const observe = vi
+      .mocked(page.fixture.host.sessions.observe)
+      .mockImplementation((_query, publish) => {
+        publish({ result: null, loading: false, error: "Session list unavailable" });
+        refresh.mockImplementation(async () => {
+          publish({ result: { sessions: [row] }, loading: false, error: null });
+        });
+        return { refresh, dispose: vi.fn() };
+      });
     const ambient = createGatewaySession({ key: "agent:main:ambient", displayName: "Inbox" });
     Object.assign(page.fixture.host.sessions, { rows: [ambient] });
     await afterWorkboardUpdate(() => expect(page.workboard.state.loaded).toBe(true));
@@ -215,11 +229,30 @@ it.each(["New card", "Edit card"] as const)(
     const card = expectDefined(page.container.querySelector(".workboard-card"), "unlinked card");
     const target = action === "New card" ? page.container : openCardMenu(card);
     requireButton(target, action).click();
+    const form = await afterWorkboardUpdate(() =>
+      expectDefined(page.container.querySelector(".workboard-draft"), "card draft"),
+    );
+    const title = expectDefined(
+      form.querySelector<HTMLInputElement>(".workboard-draft__title"),
+      "title",
+    );
+    title.value = "Review queue";
+    title.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    const field = expectDefined(
+      sessionPicker(page.container).closest(".workboard-field"),
+      "session field",
+    );
+    expect(field.querySelector('[role="alert"]')?.textContent).toBe("Session list unavailable");
+    requireButton(field, "Retry").click();
     const labels = () => sessionPicker(page.container).options.map(({ label }) => label);
     await afterWorkboardUpdate(() => {
       const options = labels();
       expect(options).toContain("Inbox");
       expect(options).toContain("Release plan");
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(field.querySelector('[role="alert"]')).toBeNull();
+      expect(page.container.querySelector(".workboard-draft__title")).toBe(title);
+      expect(title.value).toBe("Review queue");
       expect(observe).toHaveBeenCalledOnce();
     });
     const subscription = expectDefined(observe.mock.results[0]?.value, "draft window");

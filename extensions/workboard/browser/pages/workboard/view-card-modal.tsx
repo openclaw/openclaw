@@ -35,6 +35,7 @@ import {
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
 import { LabelChoices } from "./view-label-choices.tsx";
+import { SessionDirectoryError } from "./view-sessions-scope.tsx";
 
 const workboardCardModalTitleId = "workboard-card-modal-title";
 const workboardCardModalDescriptionId = "workboard-card-modal-description";
@@ -399,6 +400,11 @@ function CardModalContent(props: WorkboardProps) {
                     disabled: draftFieldsBusy(),
                   }}
                   class="workboard-session-select"
+                />
+                <SessionDirectoryError
+                  error={props.directoryError}
+                  disabled={draftFieldsBusy() || !props.client}
+                  onRetry={props.onRetryDirectory}
                 />
               </div>
               <DraftChoices<WorkboardPriority>

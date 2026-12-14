@@ -2,7 +2,6 @@ import type {
   ControlUiHost,
   ControlUiPanel,
   ControlUiSession,
-  ControlUiSessionListSubscription,
 } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { browserContract } from "./browser-contract.js";
@@ -164,10 +163,9 @@ export function registerSessionPanel(host: ControlUiHost) {
         }),
       );
       const valid = (g: number) => !disposed && !context.signal.aborted && g === generation;
-      let lookup: ControlUiSessionListSubscription | undefined;
-      let observed: ControlUiSession | undefined;
+      let lookup: Promise<{ session: ControlUiSession | null }> | undefined;
+      let observed: ControlUiSession | null | undefined;
       function releaseLookup() {
-        lookup?.dispose();
         lookup = undefined;
         observed = undefined;
       }
@@ -183,25 +181,32 @@ export function registerSessionPanel(host: ControlUiHost) {
         ) {
           releaseLookup();
         } else if (!lookup) {
-          lookup = host.sessions.observe(
-            {
-              search: key,
-              archived: "all",
-              limit: 2,
-              configuredAgentsOnly: false,
-              includeLastMessage: false,
-            },
-            ({ result }) => {
-              observed = result?.sessions.find(matches);
+          const read = host.request<{ session: ControlUiSession | null }>("sessions.describe", {
+            key,
+            agentId: context.props.agentId,
+          });
+          lookup = read;
+          void read.then(
+            ({ session }) => {
+              if (lookup !== read) {
+                return;
+              }
+              observed = session?.sessionId && matches(session) ? session : null;
               if (setTarget(key, observed)) {
                 void load();
+              }
+            },
+            () => {
+              if (lookup === read) {
+                observed = null;
+                status.textContent = t("knowledge.sessionPanel.refreshFailed");
               }
             },
           );
         }
         return setTarget(key, row?.sessionId ? row : observed);
       }
-      function setTarget(key: string, row?: ControlUiSession) {
+      function setTarget(key: string, row?: ControlUiSession | null) {
         const current = {
           key,
           id: row?.sessionId ?? "",
@@ -429,8 +434,29 @@ export function registerSessionPanel(host: ControlUiHost) {
         },
         () => context.presented,
       );
+      const stopSession = host.onEvent("sessions.changed", (event) => {
+        if (
+          lookup &&
+          event &&
+          typeof event === "object" &&
+          "key" in event &&
+          typeof event.key === "string" &&
+          host.sessions.normalizeKey(event.key) === sessionKey &&
+          "sessionId" in event &&
+          event.sessionId !== sessionId
+        ) {
+          releaseLookup();
+          if (sync()) {
+            void load();
+          }
+        }
+      });
       const poll = setInterval(() => {
         if (changes.active() && rows.length <= 40 && !selected) {
+          if (observed === null) {
+            releaseLookup();
+            sync();
+          }
           void load();
         }
       }, 10000);
@@ -459,6 +485,7 @@ export function registerSessionPanel(host: ControlUiHost) {
           clearInterval(poll);
           changes.dispose();
           unsubscribe();
+          stopSession();
           unwatch();
           root.remove();
         },
