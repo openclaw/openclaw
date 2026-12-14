@@ -5,11 +5,13 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
+import { currentStateDatabaseSealSchema } from "../state/openclaw-database-seal-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
 import { checkRelease } from "./check-release.js";
+import { startupStateCheckWarning } from "./state-check-advisory.js";
 
 let root: string;
 let env: NodeJS.ProcessEnv;
@@ -115,6 +117,36 @@ it("admits an unavailable configured plugin path and reports its typed warning",
   expect(result.warnings).toContainEqual({
     code: "configured-plugin-path-unavailable",
     message: expect.stringContaining(missing),
+  });
+});
+
+it("forecasts a foreground state check based on the candidate's schema and the stored database", async () => {
+  const file = path.join(root, "state", "openclaw.sqlite");
+  const db = openNodeSqliteDatabase(file);
+  db.exec(`PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  db.close();
+  const { schema, additivePredecessor } = currentStateDatabaseSealSchema();
+  const result = await checkRelease({ env, configPath });
+  expect(result.ok).toBe(true);
+  expect(result.stateDatabase).toEqual({
+    schema,
+    additivePredecessor: additivePredecessor?.before,
+    bytes: (await fs.stat(file)).size,
+    fullCheck: true,
+  });
+  expect(startupStateCheckWarning(result.stateDatabase!)).toBeUndefined();
+  const target = { ...result.stateDatabase!, schema: "0".repeat(64) };
+  expect(startupStateCheckWarning(target)).toEqual({
+    code: "startup-state-database-check",
+    message: expect.stringContaining("run a full check"),
+  });
+  expect(startupStateCheckWarning({ ...target, additivePredecessor: schema })).toEqual({
+    code: "startup-state-database-check",
+    message: expect.stringContaining("If OpenClaw cannot reuse the clean-close seal"),
+  });
+  expect(startupStateCheckWarning({ ...result.stateDatabase!, fullCheck: false })).toEqual({
+    code: "startup-state-database-check",
+    message: expect.stringContaining("will run a check"),
   });
 });
 

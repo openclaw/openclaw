@@ -69,6 +69,7 @@ import {
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
+import { startupStateCheckWarning } from "./state-check-advisory.js";
 import {
   acquireUpdateLock,
   allocateStaging,
@@ -119,6 +120,7 @@ export async function prepareUpdate(params: {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
+  forecastStateCheck?: boolean;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -558,6 +560,14 @@ export async function prepareUpdate(params: {
       const checkStartedAtMs = Date.now();
       const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
+        const warnings = verdict.candidate.warnings ?? [];
+        const stateCheck =
+          verdict.ok &&
+          params.forecastStateCheck &&
+          verdict.candidate.stateDatabase &&
+          runningRoot === (await fs.realpath(params.runningRoot))
+            ? startupStateCheckWarning(verdict.candidate.stateDatabase)
+            : undefined;
         await recordPhase("validating", {
           origin: {
             releaseAdmission: {
@@ -565,7 +575,10 @@ export async function prepareUpdate(params: {
               candidateVersion: prepared.version,
               verdict: verdict.ok ? "admit" : "refuse",
               ...(verdict.reason ? { reason: verdict.reason } : {}),
-              warnings: (verdict.candidate.warnings ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT),
+              warnings: (stateCheck ? [stateCheck, ...warnings] : warnings).slice(
+                0,
+                UPDATE_RUN_DIAGNOSTIC_LIMIT,
+              ),
             },
           },
           step: {

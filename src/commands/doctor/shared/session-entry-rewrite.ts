@@ -40,6 +40,8 @@ import {
   iterateSqliteQuerySync,
 } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../../infra/sql-connection.js";
+import type { SqliteReadOnlyOperationExecutionContext } from "../../../infra/sqlite-readonly-operation-types.js";
+import { runSqliteReadOnlyOperation } from "../../../infra/sqlite-readonly-worker.js";
 import {
   prepareArtifactPreservingSqliteRead,
   startSqliteReadOnlyLocationAsync,
@@ -50,7 +52,10 @@ import {
   type DatabaseFileIdentity,
 } from "../../../infra/sqlite-worker-identity.js";
 import { hasUpdateDoctorMigrationCapture } from "../../../infra/update-doctor-migration-context.js";
-import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
+import {
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../../../state/artifact-preserving-state-reads.js";
 import { agentEngineInput } from "../../../state/openclaw-agent-db-engine.js";
 import { assertOpenClawAgentDatabaseIdentity } from "../../../state/openclaw-agent-db-identity.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly-open.js";
@@ -264,27 +269,16 @@ function readUncountedCutWindow(
   return undefined;
 }
 
-export async function repairLegacyStartupSessionEntries(
+async function readStartupSessionRepairs(
   scope: DoctorSessionScanScope,
-  assertCurrent: () => void,
-  visitStartupEntry: (
-    entry: ReturnType<typeof parseSqliteSessionEntryRecord>,
-    sessionKey: string,
-  ) => void,
-  warn: (message: string) => void,
-): Promise<{ repaired: number; terminalUnmatched: number }> {
-  assertCurrent();
-  const expectedIdentity = readDatabasePathIdentitySync(scope.storePath);
+  expectedIdentity: DatabaseFileIdentity,
+) {
   const runKeys = new Set<string>();
   const cutKeys = new Set<string>();
   const tombstones = new Set<string>();
   const warnings = new Map<string, string>();
   let terminalUnmatched = 0;
-  const reportWarnings = () => {
-    for (const [sessionKey, warning] of warnings) {
-      warn(`${sessionKey}: ${warning}`);
-    }
-  };
+  let embeddedAcpSessionKey: string | undefined;
   await scanDoctorSessionEntryRecords(
     scope,
     ({ entry, sessionKey }) => {
@@ -314,16 +308,67 @@ export async function repairLegacyStartupSessionEntries(
     expectedIdentity,
     (row, database) => {
       const entry = parseSqliteSessionEntryRecord(row);
-      visitStartupEntry(entry, row.session_key);
+      if (embeddedAcpSessionKey === undefined && entry?.acp != null) {
+        embeddedAcpSessionKey = row.session_key;
+      }
       if (row.has_cut_leaf && readUncountedCutWindow(database, entry) !== undefined) {
         cutKeys.add(row.session_key);
       }
     },
   );
+  return { runKeys, cutKeys, tombstones, warnings, terminalUnmatched, embeddedAcpSessionKey };
+}
+
+export const startupSessionReadOperations = {
+  "startupSessions.repairs": async (
+    input: { agentId: string; expectedIdentity: DatabaseFileIdentity },
+    context: SqliteReadOnlyOperationExecutionContext,
+  ) => {
+    context.assertCurrent();
+    const plan = await readStartupSessionRepairs(
+      { agentId: input.agentId, env: context.env, storePath: context.path },
+      input.expectedIdentity,
+    );
+    context.assertCurrent();
+    return plan;
+  },
+};
+
+export async function repairLegacyStartupSessionEntries(
+  scope: DoctorSessionScanScope,
+  assertCurrent: () => void,
+  warn: (message: string) => void,
+): Promise<{ repaired: number; terminalUnmatched: number; embeddedAcpSessionKey?: string }> {
   assertCurrent();
+  const expectedIdentity = readDatabasePathIdentitySync(scope.storePath);
+  const { runKeys, cutKeys, tombstones, warnings, terminalUnmatched, embeddedAcpSessionKey } =
+    agentEngineInput() ||
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance ||
+    hasUpdateDoctorMigrationCapture() ||
+    isArtifactPreservingStateRead("agent", scope.storePath)
+      ? await readStartupSessionRepairs(scope, expectedIdentity)
+      : await runSqliteReadOnlyOperation(
+          scope.storePath,
+          {
+            type: "startupSessions.repairs",
+            input: { agentId: scope.agentId, expectedIdentity },
+          },
+          {
+            source: "canonical",
+            expectedIdentity: expectedIdentity.key,
+            expectedBirthtime: expectedIdentity.birthtime,
+            env: scope.env ?? process.env,
+          },
+        );
+  assertCurrent();
+  const reportWarnings = () => {
+    for (const [sessionKey, warning] of warnings) {
+      warn(`${sessionKey}: ${warning}`);
+    }
+  };
   if (runKeys.size === 0 && cutKeys.size === 0) {
     reportWarnings();
-    return { repaired: 0, terminalUnmatched };
+    return { repaired: 0, terminalUnmatched, embeddedAcpSessionKey };
   }
   const assertRepairCurrent = () => {
     assertCurrent();
@@ -414,7 +459,7 @@ export async function repairLegacyStartupSessionEntries(
         assertRepairCurrent,
       ));
   reportWarnings();
-  return { repaired, terminalUnmatched };
+  return { repaired, terminalUnmatched, embeddedAcpSessionKey };
 }
 
 export function rewriteDoctorSessionEntries(

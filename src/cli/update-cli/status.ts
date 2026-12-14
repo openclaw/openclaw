@@ -52,7 +52,12 @@ import { updateRunWarningMessages } from "../../infra/update-run-step.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-inspection-snapshot.js";
+import {
+  formatStateDatabaseCheck,
+  readStateDatabaseCheckProgress,
+} from "../../state/state-database-check-progress.js";
 import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
@@ -134,10 +139,18 @@ async function inspectUpdateStatus(
     inspect("Node runtime", collectNodeRuntimeFindings, []),
   ]);
   const migrationWarningErrors: string[] = [];
+  const stateDatabaseCheck = await inspect(
+    "state database check progress",
+    () => readStateDatabaseCheckProgress(resolveOpenClawStateSqlitePath()),
+    undefined,
+  );
   const databaseInspectionPromise = inspect(
     "state database",
-    () =>
-      withUpdateDatabaseEngine(process.env, async () => ({
+    () => {
+      if (stateDatabaseCheck) {
+        return;
+      }
+      return withUpdateDatabaseEngine(process.env, async () => ({
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -194,7 +207,8 @@ async function inspectUpdateStatus(
           ]),
           warnings: Promise.resolve([[], undefined] as const),
         };
-      }),
+      });
+    },
     undefined,
     (message) => {
       migrationWarningErrors[0] = message;
@@ -383,6 +397,7 @@ async function inspectUpdateStatus(
         config: configChannel,
       },
       availability: updateAvailability,
+      ...(stateDatabaseCheck ? { stateDatabaseCheck } : {}),
       ...(releaseStatus ? { releaseStatus } : {}),
       ...(immutableCoverage ? { immutableCoverage } : {}),
       ...(update.immutable && !immutableCoverage
@@ -499,6 +514,10 @@ async function inspectUpdateStatus(
 
   defaultRuntime.log(theme.heading("OpenClaw update status"));
   defaultRuntime.log("");
+  if (stateDatabaseCheck) {
+    defaultRuntime.log(formatStateDatabaseCheck(stateDatabaseCheck));
+    defaultRuntime.log("");
+  }
   for (const finding of runtimeFindings) {
     const color =
       finding.severity === "error"
@@ -643,7 +662,7 @@ async function inspectUpdateStatus(
 
   const updateHint =
     automaticUpdateHint ??
-    (activeRun || progressUnavailable || releaseStatus?.notice
+    (activeRun || progressUnavailable || stateDatabaseCheck || releaseStatus?.notice
       ? null
       : formatUpdateAvailableHint(update));
   if (updateHint) {

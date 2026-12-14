@@ -23,6 +23,9 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { currentStateDatabaseSealSchema } from "../state/openclaw-database-seal-schema.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
+import { readStateDatabaseCheckSize } from "../state/state-database-check-progress.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
@@ -32,6 +35,12 @@ export type CheckReleaseResult = {
   reason?: string;
   surfaces: ReleaseSurface[];
   warnings?: { code: string; message: string }[];
+  stateDatabase?: {
+    schema: string;
+    additivePredecessor?: string;
+    bytes: number;
+    fullCheck: boolean;
+  };
 };
 
 export async function checkRelease(
@@ -124,7 +133,16 @@ export async function checkRelease(
       }
       config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const { metadataRows, targets } = await preflightStateUpgrade(env, config);
+    const state = targets.find((target) => target.kind === "state" && target.engine === "sqlite");
+    const stateSchema = state ? currentStateDatabaseSealSchema() : undefined;
+    const stateDatabase = state &&
+      stateSchema && {
+        schema: stateSchema.schema,
+        additivePredecessor: stateSchema.additivePredecessor?.before,
+        bytes: readStateDatabaseCheckSize(state.path),
+        fullCheck: state.version >= OPENCLAW_STATE_SCHEMA_VERSION,
+      };
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -162,7 +180,9 @@ export async function checkRelease(
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
+        return coreError
+          ? refuse(coreError.error!)
+          : { ok: true, surfaces, warnings, ...(stateDatabase ? { stateDatabase } : {}) };
       });
     });
   } catch (error) {

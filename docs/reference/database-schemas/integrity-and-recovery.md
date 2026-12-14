@@ -222,6 +222,13 @@ disables seal reuse. Admitted facts identify agent
 and shared-state databases, including databases at custom paths. A shared-state
 schema change does not invalidate an unchanged agent database's seal, or vice versa.
 Unclassified or mixed admission facts conservatively depend on both schemas.
+For a recognized same-version additive shared-state schema transition, OpenClaw
+can reuse the prior full integrity verification when the checkpointed file and
+catalog still match the clean-close seal. Startup validates the catalog against
+the new schema and applies the additive changes through the schema owner. An
+unknown transition or an invalid seal follows the normal foreground verification
+path. A recovery-quick receipt cannot supply this full verification.
+
 Application versions, commit IDs, and build IDs do not invalidate seals for otherwise
 compatible storage stacks. Maintainers must advance the policy revision for code-only
 migrations, validation rules, or serialized admission fact changes. SQLite identity

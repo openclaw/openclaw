@@ -1,4 +1,5 @@
 import type { AgentDeletionSessionStoreAbsentReadOperations } from "../agents/agent-delete-session-store-safety.worker-contract.js";
+import type { startupSessionReadOperations } from "../commands/doctor/shared/session-entry-rewrite.js";
 import type { startupMetadataReadOperations } from "../state/startup-metadata-live-read.worker.js";
 import {
   createWorkerOperationRegistry,
@@ -13,6 +14,7 @@ import type { SqliteReadOnlyOperationExecutionContext } from "./sqlite-readonly-
 export type SqliteReadOnlyOperations = WorkerOperations<
   typeof immutableInstallReadOperations &
     typeof pageCacheReadOperations &
+    typeof startupSessionReadOperations &
     typeof startupMetadataReadOperations
 > &
   DatabaseStoreLiveReadOperations &
@@ -26,6 +28,10 @@ export const sqliteReadOnlyOperations = createWorkerOperationRegistry<
   startupMetadata: () =>
     import("../state/startup-metadata-live-read.worker.js").then(
       (module) => module.startupMetadataReadOperations,
+    ),
+  startupSessions: () =>
+    import("../commands/doctor/shared/session-entry-rewrite.js").then(
+      (module) => module.startupSessionReadOperations,
     ),
   deferredSessionImport: () =>
     import("./deferred-plugin-session-transcript-read.worker.js").then(
