@@ -42,7 +42,6 @@ import type { SubmissionPresentation } from "./submission-action.ts";
 
 export type NewSessionPageProps = {
   data: NewSessionRouteData | undefined;
-  /** Shell facts for the phone header, which the draft owns as chat does. */
   navDrawerOpen: boolean;
   gatewayStatus: GatewayStatusProps | null;
 };
@@ -80,8 +79,6 @@ export class NewSessionPageOwner {
         this.focusComposer();
       }
     };
-    // Only foreground starts hold a navigation presentation. Background admission
-    // keeps the existing composer and uses the draft owner's submitting state.
     return !background && this.presentSubmit ? this.presentSubmit(operation) : operation();
   }
 
@@ -104,7 +101,6 @@ export class NewSessionPageOwner {
   readonly changed = () => {
     if (!this.pendingChange && this.isConnected) {
       this.pendingChange = true;
-      // Reconcile before Solid's queued render reads this mutable snapshot.
       queueMicrotask(() => {
         try {
           if (this.isConnected) {
@@ -160,7 +156,6 @@ export class NewSessionPageOwner {
   readonly place: DraftPlaceState;
   readonly submission: DraftSubmissionFlow;
   readonly dictation: DirectDictationControl;
-  // Shown in the composer, apart from page-level start errors; the next dictation clears it.
   dictationError: string | null = null;
   titlePreparation?: ReturnType<typeof createNewSessionTitle>;
   readonly flushDraft = () => this.submission.draftPersistence.persistNow();
@@ -240,8 +235,6 @@ export class NewSessionPageOwner {
       onSubmit: () => void this.submit(),
       onOpenDictationSettings: () => this.context?.navigate("talk"),
     });
-    // Clear stale errors only on entry to a new capture. Older stopped recordings
-    // can still report a failure while the newer microphone is opening.
     let wasConnecting = false;
     this.dictation.subscribe(() => {
       const connecting = this.dictation.dictation?.connecting === true;
@@ -263,7 +256,6 @@ export class NewSessionPageOwner {
         !this.retainedForHandoff &&
         this.context === context &&
         this.routeOwnerKey() === owner &&
-        // A later interaction owns focus even if this draft is still mounted.
         (document.activeElement === previousFocus || document.activeElement === document.body) &&
         !document.openClawModalLayers?.size
       ) {
@@ -278,7 +270,6 @@ export class NewSessionPageOwner {
     }
     this.isConnected = true;
     try {
-      // These receipts reconcile the draft and prepared title before the view reads them.
       const context = this.context;
       if (context) {
         this.contextSubscriptions = [
@@ -369,7 +360,6 @@ export class NewSessionPageOwner {
     const resolvedAgentId = this.data?.agentId ?? "";
     const groupDefaults = catalog.groupDefaultsKey(this.data);
     if (this.openedFor !== openKey) {
-      // Ordinary drafts release previews on reset and restore through durable storage.
       if (this.openedFor !== null && this.submission.visibility === "incognito") {
         retainDraft(this.context, this.submission, this.openedFor, this.messageOwnerKey);
       }

@@ -9,7 +9,6 @@ import type { ProviderFailureReason } from "../../shared/failure-causes.js";
 import { normalizeReplyPayloadOutcome } from "./normalize-reply.js";
 import { normalizeReplyPayloadDirectives } from "./reply-delivery.js";
 
-// The optional typed payload contract activates the checkpoint. Bundled producers migrate separately.
 it.each<[ProviderFailureReason, string]>([
   ["rate_limit", "Example Router is rate limiting Example Model."],
   ["billing", "Example Router reported a billing problem with the account OpenClaw uses."],

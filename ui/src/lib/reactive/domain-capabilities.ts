@@ -4,7 +4,6 @@ import type { RuntimeConfigCapability } from "../config/runtime-config-capabilit
 import type { SessionCapability, SessionListScope } from "../sessions/session-capability.ts";
 import { projectOwner, projectSource } from "./projection.ts";
 
-/** These owners mutate synchronously; every publication invalidates their projection. */
 export function projectAgents(source: Pick<AgentCapability, "state" | "subscribe">) {
   return projectOwner(source, (agents) => agents.state);
 }
@@ -32,7 +31,6 @@ export function projectRuntimeConfig(source: Parameters<typeof readRuntimeConfig
   return projectOwner(source, readRuntimeConfig);
 }
 
-/** Query membership and admission remain with the session capability. */
 export function projectSessionList(source: {
   sessions: Pick<SessionCapability, "listSnapshot" | "subscribeList">;
   scope: SessionListScope;

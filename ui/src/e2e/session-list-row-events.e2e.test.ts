@@ -81,7 +81,6 @@ suite.define(() => {
         if (route === "dashboards") {
           await expect.poll(() => foreground.count()).toBe(2);
         }
-        // Dashboards shows only the rail, so its gallery is the one list on the page.
         const sidebarShown = route !== "dashboards";
         const sidebarRow = page.locator(`openclaw-app-sidebar [data-session-key="${key}"]`).first();
         if (sidebarShown) {

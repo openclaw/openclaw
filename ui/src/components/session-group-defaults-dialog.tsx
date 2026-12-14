@@ -58,7 +58,6 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
     let repositoryStatus: RepositoryStatus = "checking";
     const [inspection, setInspection] = createSignal<Promise<RepositoryStatus>>();
     let repositoryRequestToken = 0;
-    // Admission stays synchronous while the signals publish the visible status.
     let submitting = false;
     const [saving, setSaving] = createOptimistic(false);
     const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
@@ -93,7 +92,6 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
       submitting = true;
       const result = performSubmit();
       setAttempt({ result });
-      // The modal can retire before its error slot observes the admitted save.
       void result.catch(() => {});
     };
 
@@ -126,9 +124,6 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
         try {
           status = await options.inspectRepository(path.trim() || undefined);
         } catch (error) {
-          // A path-authorization denial is not a repository status: collapsing it
-          // into "couldn't verify Git" would present a retry that can never
-          // succeed while the connection still lacks the required operator scope.
           status = readMissingScopeError(error) ? "restricted" : "unavailable";
         }
         if (requestToken === repositoryRequestToken) {

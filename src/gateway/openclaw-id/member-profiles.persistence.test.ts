@@ -1,4 +1,3 @@
-// Canonical-profile integration, through real invitation approval, sweep and database reopen.
 import { expect, vi } from "vitest";
 import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
@@ -377,7 +376,6 @@ for (const change of ["merged", "deleted", "taken", "account-linked", "same-acco
     if (change === "merged") {
       await mergeCanonicalUserProfiles(person.id, other.id);
     } else if (change === "deleted") {
-      // Offline fixture removal models a profile deleted after the invitation was issued.
       await closeOpenClawStateDatabaseAsync();
       const { db } = openOpenClawStateDatabase();
       withEngineStoreAdmission(() =>
@@ -468,7 +466,6 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
     const profileId = created?.[1]?.profileId as string;
     expect(profileId).toEqual(expect.any(String));
     expect((await prepareUserProfileRoleAuthority(profileId))?.role).toBe("operator");
-    // A placeholder is never offered as an existing person to bind another invite to.
     expect((await service.linkStatus()).existingProfiles).toEqual([]);
     const listed = async (caps: string[]) => {
       const respond = vi.fn();
@@ -485,7 +482,6 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
     expect(await listed(["invite-pending-profiles"])).toMatchObject({ invitePending: true });
     expect(await listed([])).not.toHaveProperty("invitePending");
     expect((await register(second, true))?.[1]?.profileId).toBe(profileId);
-    // Only approval may attach a sign-in: manual email, channel and merge links are refused.
     const other = await ensureCanonicalUserProfileForEmail("other@example.test");
     await expect(mergeCanonicalUserProfiles(other.id, profileId)).rejects.toThrow(/invited/);
     await expect(linkCanonicalUserProfileEmail("bob@example.test", profileId)).rejects.toThrow(
@@ -606,7 +602,6 @@ it("folds an invite placeholder into its existing holder and settles reduced acc
     expect(invalidated).toEqual([holder.id]);
     expect(await readOpenClawIdLinkedProfile("acct-bob")).toMatchObject({ profileId: holder.id });
     expect((await prepareUserProfileRoleAuthority(profileId!))?.profileId).toBe(holder.id);
-    // The person survives placeholder cleanup and accepts later links without a pending label.
     await linkCanonicalUserProfileEmail("bob@example.test", holder.id);
     const other = await ensureCanonicalUserProfileForEmail("other@example.test");
     await mergeCanonicalUserProfiles(other.id, holder.id);
@@ -654,7 +649,6 @@ it("deletes a placeholder once its last invite is denied or swept", async ({ sta
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 361_000);
     expect(await prepareUserProfileRoleAuthority(lapsedProfile)).toBeDefined();
-    // The next authority write sweeps the expired invite and its placeholder.
     await register(await ownerInvite(claw, { email: "next@example.test" }));
     expect(await prepareUserProfileRoleAuthority(lapsedProfile)).toBeUndefined();
   } finally {
@@ -719,8 +713,6 @@ it("cleans up a swept placeholder when a committed membership's Stop fails", asy
   }
 });
 
-// A personal profile without an OpenClaw ID subject row is never linked by a matching email:
-// not by member sign-in, another profile's link, invite approval or tunnel admission.
 it("never binds an unlinked profile to an account that reports its email", async ({ state }) => {
   state.applyEnv();
   const email = "person@example.test";
@@ -742,7 +734,6 @@ it("never binds an unlinked profile to an account that reports its email", async
     email,
   });
   await staysUnlinked("acct-linked");
-  // The invite audience is the profile's address, and the redeemer reports exactly that.
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   const invite = await ownerInvite(claw, { email });
   await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
@@ -1064,8 +1055,6 @@ it("settles a first-membership reduction after durable store publication is lost
           assertCurrent: role.assertCurrent,
           settle: role.settle,
           onRoleCommitted(change: UserProfileRoleChange) {
-            // The real writer published its native receipt, but this store adapter loses
-            // its delivery to the authority's prepared-role owner.
             roleCommits.push(change);
           },
         })),

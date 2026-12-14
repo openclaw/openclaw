@@ -13,8 +13,6 @@ export function buildMinimaxModelDiscovery(
   const basePath = new URL(baseUrl).pathname.replace(/\/+$/, "");
   return {
     endpointPath: usesOpenAI || basePath.endsWith("/v1") ? "models" : "v1/models",
-    // MiniMax still lists the M2 generation, but every request to it returns
-    // 404 "no longer available" (verified live 2026-11-22).
     projectRows: (rows, fallback) => {
       const models = buildOpenAICompatibleLiveModels(
         rows,
@@ -44,8 +42,6 @@ export function buildMinimaxModelDiscovery(
       }
       return models;
     },
-    // Anthropic API keys use X-Api-Key; OpenAI-compatible catalogs and portal
-    // OAuth use Bearer authentication.
     buildRequestHeaders: ({ apiKey, discoveryApiKey }): HeadersInit => {
       const requestApiKey = discoveryApiKey ?? apiKey;
       if (!requestApiKey) {

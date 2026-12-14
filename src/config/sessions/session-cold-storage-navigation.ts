@@ -14,6 +14,10 @@ import {
   sessionTranscriptIndexNeedsReconcile,
 } from "./session-transcript-index.js";
 import {
+  iterateTranscriptPayloadRows,
+  TRANSCRIPT_PAYLOAD_SLICE_BYTES,
+} from "./session-transcript-read-bytes.js";
+import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
   type TranscriptPayloadRecord,
@@ -21,7 +25,6 @@ import {
 
 type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
-/** Archival keeps the SQL selector's identities and active path while dropping eligible bodies. */
 export function retainSessionColdNavigationInTransaction(
   database: ColdDatabase,
   sessionId: string,
@@ -29,16 +32,23 @@ export function retainSessionColdNavigationInTransaction(
   maxRows: number,
 ): { rows: number; afterSeq: number } {
   const db = getNodeSqliteKysely<DB>(database.db);
-  const rows = executeSqliteQuerySync(
+  const rows = [];
+  let bytes = 0;
+  for (const row of iterateTranscriptPayloadRows(
     database.db,
-    db
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes", "navigation_json"])
-      .where("session_id", "=", sessionId)
-      .where("seq", ">", afterSeq)
-      .orderBy("seq")
-      .limit(maxRows),
-  ).rows;
+    sessionId,
+    (page) =>
+      page
+        .select(["event_json", "event_zstd", "event_utf8_bytes", "navigation_json"])
+        .limit(maxRows),
+    { afterSeq },
+  )) {
+    rows.push(row);
+    bytes += row.event_json === null ? (row.payload_bytes ?? 0) : Buffer.byteLength(row.event_json);
+    if (bytes >= TRANSCRIPT_PAYLOAD_SLICE_BYTES || rows.length >= maxRows) {
+      break;
+    }
+  }
   if (rows.length === 0) {
     return { rows: 0, afterSeq };
   }
@@ -98,7 +108,6 @@ export function retainSessionColdNavigationInTransaction(
   return { rows: rows.length, afterSeq: lastSeq };
 }
 
-/** Doctor commits each verified archive independently; rollback leaves it eligible for retry. */
 export function backfillSessionColdNavigationInTransaction(
   database: ColdDatabase,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -113,7 +122,6 @@ export function backfillSessionColdNavigationInTransaction(
     "navigation",
   );
   if (sessionTranscriptIndexNeedsReconcile(database.db, archive.session_id)) {
-    // Older archives can lack a qualified index. Only that repair needs the canonical bodies.
     const db = getNodeSqliteKysely<DB>(database.db);
     const hydrate = prepareSqliteQuerySync<{ seq: number; event_json: string }>(
       database.db,

@@ -53,44 +53,41 @@ function listExistingAgentDirsFromState(
     }
     return [];
   }
-  return (
-    entries
-      // Symlinked state agent dirs must repair like real ones; statSync follows.
-      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-      .map((entry) => path.join(root, entry.name, "agent"))
-      .filter((agentDir) => {
-        try {
-          const directory = fs.statSync(agentDir).isDirectory();
-          if (!directory) {
-            onUnavailable?.(agentDir);
-          }
-          return directory;
-        } catch (error) {
-          if (!onUnavailable) {
-            return false;
-          }
-          if (!hasErrnoCode(error, "ENOENT")) {
-            onUnavailable?.(agentDir);
-            return false;
-          }
-          try {
-            fs.lstatSync(agentDir);
-            onUnavailable?.(agentDir);
-          } catch (missing) {
-            if (!hasErrnoCode(missing, "ENOENT")) {
-              onUnavailable?.(agentDir);
-            } else {
-              try {
-                fs.statSync(path.dirname(agentDir));
-              } catch {
-                onUnavailable?.(agentDir);
-              }
-            }
-          }
+  return entries
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => path.join(root, entry.name, "agent"))
+    .filter((agentDir) => {
+      try {
+        const directory = fs.statSync(agentDir).isDirectory();
+        if (!directory) {
+          onUnavailable?.(agentDir);
+        }
+        return directory;
+      } catch (error) {
+        if (!onUnavailable) {
           return false;
         }
-      })
-  );
+        if (!hasErrnoCode(error, "ENOENT")) {
+          onUnavailable?.(agentDir);
+          return false;
+        }
+        try {
+          fs.lstatSync(agentDir);
+          onUnavailable?.(agentDir);
+        } catch (missing) {
+          if (!hasErrnoCode(missing, "ENOENT")) {
+            onUnavailable?.(agentDir);
+          } else {
+            try {
+              fs.statSync(path.dirname(agentDir));
+            } catch {
+              onUnavailable?.(agentDir);
+            }
+          }
+        }
+        return false;
+      }
+    });
 }
 
 function listAuthProfileStoreCandidates(
@@ -100,19 +97,15 @@ function listAuthProfileStoreCandidates(
 ): AuthProfileRepairCandidate[] {
   const candidates = new Map<string, AuthProfileRepairCandidate>();
   const addCandidate = (agentDir: string | undefined): void => {
-    // Retain the selected home's expanded directory for later SQLite writes too.
     const resolvedAgentDir = agentDir ? resolveUserPath(agentDir, env) : undefined;
     const authPath = resolveLegacyAuthProfilesPath(
       resolvedAgentDir ?? resolveSharedMainAuthAgentDir(env),
     );
     const existing = candidates.get(authPath);
-    // Shared-main owns aliases of its source; do not demote it to a per-agent import.
     if (!existing || agentDir === undefined) {
       candidates.set(authPath, { agentDir: resolvedAgentDir, authPath });
     }
   };
-  // The shared-main default store (undefined agentDir) must stay first so the
-  // canonical location wins the per-path dedupe over agent-scoped aliases.
   addCandidate(undefined);
   addCandidate(resolveLegacyInheritedAuthAgentDir(cfg, env));
   const envAgentDir =
@@ -129,7 +122,6 @@ function listAuthProfileStoreCandidates(
   return [...candidates.values()];
 }
 
-/** Keep auth import and repair on the same physical owners. */
 export function listAuthProfileRepairCandidates(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -161,13 +153,6 @@ export function resolveLegacyFlatAuthPath(agentDir?: string): string {
   return path.join(resolveLegacyAuthAgentDir(agentDir), "auth.json");
 }
 
-/**
- * Lists retired OAuth sidecars that a legacy auth-profiles.json still references.
- *
- * Doctor imports referenced sidecars with their auth store. Unreferenced files remain
- * untouched because external agent directories may still use them. This inventory reads
- * no database and never admits legacy credentials to the runtime.
- */
 export function listReferencedLegacyOAuthSidecarPaths(
   env: NodeJS.ProcessEnv,
   cfg?: OpenClawConfig,
@@ -188,7 +173,6 @@ export function listReferencedLegacyOAuthSidecarPaths(
     return [];
   }
   const referencedIds = new Set<string>();
-  // The importer selects stores from the caller's env; config env may select others.
   const authPaths = new Set(
     [env, runtimeEnv].flatMap((selectionEnv) =>
       listAuthProfileStoreCandidates(
@@ -202,7 +186,6 @@ export function listReferencedLegacyOAuthSidecarPaths(
     try {
       raw = JSON.parse(fs.readFileSync(authPath, "utf8"));
     } catch (error) {
-      // 2026.9.7 skips missing and malformed stores too; an unreadable one may hold a reference.
       if (hasErrnoCode(error, "ENOENT") || error instanceof SyntaxError) {
         continue;
       }

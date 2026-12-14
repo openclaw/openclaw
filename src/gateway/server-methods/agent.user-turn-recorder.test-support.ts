@@ -8,7 +8,6 @@ let fallbackStorePath: string | undefined;
 
 export function getAgentTestStorePath(): string {
   if (!fallbackStorePath) {
-    // Cases share one locator until teardown; the suite retires database workers before removal.
     fallbackStorePath = path.join(sessionDirs.make(), "sessions.json");
     onTestFinished(() => {
       fallbackStorePath = undefined;
@@ -25,7 +24,6 @@ export function createAgentTestUserTurnRecorder(
   const target = params.target;
   return createRecorder({
     ...params,
-    // Assert the fixture's physical locator before the real runtime target reader uses it.
     target: storePath
       ? async () => {
           const resolved = typeof target === "function" ? await target() : target;

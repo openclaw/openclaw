@@ -1,4 +1,3 @@
-// Verifies canonical group scope precedence and sender policy resolution.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "./config.js";
 import {

@@ -25,7 +25,6 @@ vi.mock("node:fs", async (importOriginal) => ({
   readFileSync: readStat,
   readlinkSync: readlink,
 }));
-// Both transports consume the same synthetic records; the real scope test counts native calls.
 vi.mock("node:fs/promises", () => ({
   default: {
     readdir: async (file: string) => directory(file),
@@ -155,7 +154,6 @@ it.each([
     for (const observe of [isProcessGroupGoneByCensus, isProcessGroupGoneByCensusAsync]) {
       definitelyDead.mockClear();
       expect(await observe(targetGroup)).toBe(expected);
-      // Only a zombie needs the liveness probe; a running member is alive by its state alone.
       expect(definitelyDead).toHaveBeenCalledTimes(checksLiveness ? 1 : 0);
       expect(census).not.toHaveBeenCalled();
     }
@@ -163,7 +161,6 @@ it.each([
 );
 
 it("keeps a group alive when /proc is not this PID namespace's or the census fails", async () => {
-  // A foreign procfs maps PIDs to unrelated processes, so an empty target group proves nothing.
   readlink.mockReturnValue("1");
   expect(isProcessGroupGoneByCensus(targetGroup)).toBe(false);
   expect(await isProcessGroupGoneByCensusAsync(targetGroup)).toBe(false);
@@ -203,7 +200,6 @@ it("does not report an empty Linux group after its existing census budget expire
 });
 
 it("continues the Linux census past a process reaped during its stat read", () => {
-  // do_task_stat leaves ppid=0 and pgid=-1 when lock_task_sighand fails during exit.
   rows.set(foreignPid, stat(foreignPid, -1, "X", "true", 0));
   const child = foreignPid + 1;
   rows.set(child, stat(child, owner));

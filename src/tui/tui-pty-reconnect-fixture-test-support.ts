@@ -28,7 +28,6 @@ export function createTuiReconnectRelease(tempDir: string, holdReconnect = false
   };
 }
 
-// Injects reconnect terminal outcomes into the generated real-runTui PTY backend.
 export const TUI_PTY_RECONNECT_FIXTURE = {
   variables: `
       const disconnectReason = process.env.OPENCLAW_TUI_PTY_DISCONNECT_REASON;

@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Normalizes plugin config and resolves effective enablement, slots, and activation sources. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
@@ -35,7 +34,6 @@ const RETIRED_PLUGIN_IDS = new Set([
   "webhooks",
 ]);
 
-/** Normalizes user/config plugin ids into the canonical lowercase key form. */
 export function normalizePluginId(id: string): string {
   const normalized = normalizePluginPolicyId(id);
   return BUILT_IN_PLUGIN_ALIAS_LOOKUP.get(normalized) ?? normalized;
@@ -45,12 +43,10 @@ export function isRetiredPluginId(id: string): boolean {
   return RETIRED_PLUGIN_IDS.has(normalizePluginId(id));
 }
 
-/** Identifies the credential-free marker that records an explicit plugin disable decision. */
 export function isExplicitPluginDisableMarker(value: unknown): boolean {
   return isRecord(value) && value.enabled === false && Object.keys(value).length === 1;
 }
 
-/** Builds caller-owned policy without exposing the host's prepared objects. */
 export const createNormalizedPluginsConfig = (
   config?: OpenClawConfig["plugins"],
 ): NormalizedPluginsConfig => normalizePluginsConfigWithResolverCore(config, normalizePluginId);
@@ -72,7 +68,6 @@ function resolvePluginsConfigSnapshot(input?: OpenClawConfig["plugins"]): Plugin
   if (!isDeeplyFrozenPlainData(config)) {
     return { value: createNormalizedPluginsConfig(config) };
   }
-  // Captured configs are frozen and cannot change in place, so they share one frozen policy.
   let value = frozenPluginsConfigs.get(config);
   if (!value) {
     value = { value: createSharedNormalizedPluginsConfig(config) };
@@ -81,7 +76,6 @@ function resolvePluginsConfigSnapshot(input?: OpenClawConfig["plugins"]): Plugin
   return value;
 }
 
-/** Registration facts belong to the prepared runtime/source policy pair, across load scopes. */
 export function resolvePreparedPluginRegistrationConfigKey(params: {
   runtimeConfig: OpenClawConfig["plugins"];
   sourceConfig: OpenClawConfig["plugins"];
@@ -130,7 +124,6 @@ function createSharedNormalizedPluginsConfig(
 ): NormalizedPluginsConfig {
   const value = createNormalizedPluginsConfig(config);
   for (const entry of Object.values(value.entries)) {
-    // Normalization owns these fixed-depth policy fields; plugin payloads retain their owner.
     Object.freeze(entry.hooks?.timeouts);
     Object.freeze(entry.hooks);
     Object.freeze(entry.subagent?.allowedModels);
@@ -147,14 +140,12 @@ function createSharedNormalizedPluginsConfig(
   return Object.freeze(value);
 }
 
-/** Runtime config publication owns replacement, including same-object refreshes and teardown. */
 export function prepareRuntimePluginsConfig(config: OpenClawConfig | null): void {
   preparedRuntimePluginsConfig = config
     ? { source: config.plugins, value: createSharedNormalizedPluginsConfig(config.plugins) }
     : undefined;
 }
 
-/** Resolves the enabled plugin selected to own the context-engine slot. */
 export function resolveSelectedContextEnginePluginId(
   config: OpenClawConfig | undefined,
   records: readonly ContextEngineOwnerMetadata[],
@@ -180,7 +171,6 @@ function isContextEngineOwnerEligible(
   ) {
     return false;
   }
-  // Equal-ID slots retain their explicit-selection exception to the allowlist.
   return (
     pluginId === normalizedEngineId ||
     ((plugins.entries[pluginId]?.enabled === true || plugins.allow.includes(pluginId)) &&
@@ -188,7 +178,6 @@ function isContextEngineOwnerEligible(
   );
 }
 
-/** Declared owners participate in selection and collision checks only when policy permits them. */
 export function resolveEligibleContextEngineDeclaredOwners(
   plugins: NormalizedPluginsConfig,
   engineId: string | null | undefined,
@@ -213,7 +202,6 @@ export function resolveEligibleContextEngineDeclaredOwners(
   };
 }
 
-/** All independently eligible claimants must be known before any runtime module imports. */
 export function resolveEligibleContextEngineOwnerIds(
   plugins: NormalizedPluginsConfig,
   engineId: string | null | undefined,
@@ -266,7 +254,6 @@ export function resolveSelectedContextEnginePluginIdFromConfig(
   return owners.length === 1 ? owners[0] : undefined;
 }
 
-/** Carries prepared ownership without changing the registered engine selector. */
 export function withContextEngineOwner(
   plugins: NormalizedPluginsConfig,
   records: readonly ContextEngineOwnerRecord[],
@@ -286,7 +273,6 @@ export function withContextEngineOwner(
   };
 }
 
-/** Canonicalizes one plugin entry and its policy-list ids before a targeted mutation. */
 export function normalizePluginTargetConfig(
   config: OpenClawConfig,
   pluginId: string,
@@ -303,8 +289,6 @@ export function normalizePluginTargetConfig(
   if (hasTargetEntry) {
     const { config: pluginConfig, ...entry } = normalized.entries[normalizedId] ?? {};
     entries[normalizedId] = {
-      // Auth/setup compares this authored candidate after it is persisted as JSON.
-      // Absent optional runtime fields must not become non-round-trippable own keys.
       ...Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined)),
       ...(isRecord(pluginConfig) ? { config: pluginConfig } : {}),
     };
@@ -389,7 +373,6 @@ export function isTestDefaultMemorySlotDisabled(
 export function resolveEffectivePluginActivationState(params: {
   id: string;
   origin: PluginOrigin;
-  /** Omit when the runtime config already owns prepared plugin policy. */
   config?: NormalizedPluginsConfig;
   rootConfig?: OpenClawConfig;
   enabledByDefault?: boolean;

@@ -84,7 +84,6 @@ suite.define(() => {
           const card = page.locator(".community-invite-card");
           const close = card.getByRole("button", { name: "Dismiss and don't show again" });
           await close.waitFor();
-          // Home is outside the paged task list.
           await expandSidebarSessions(page.locator(".sidebar-shell__body"), sessions.length - 1);
           const list = page.locator(".sidebar-shell__body");
           const lastSession = page.locator('[data-session-key="agent:main:task-31"]');

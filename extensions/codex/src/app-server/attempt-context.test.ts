@@ -1,4 +1,3 @@
-// Codex tests cover attempt context plugin behavior.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -170,11 +169,12 @@ describe("Codex app-server attempt context", () => {
       },
     ]);
 
-    // Codex's recorded base instructions and AGENTS.md fragment count toward the prompt.
+    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";
     const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;
     const native = buildCodexSystemPromptReport({
       ...reportParams,
+      instructionSources: layeredPaths,
       nativeModelContext: {
         baseInstructions: "base policy",
         agentsMd: { directory: "/workspace", text: nativeText },
@@ -196,7 +196,65 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
-    // Base text taken from configuration rather than the loaded thread is marked estimated.
+    const repeated = "Use tabs.\n\nUse tabs.";
+    for (const [instructionSources, text, expected, content = "native instructions"] of [
+      [null, "Use tabs.", null, "Use tabs."],
+      [undefined, "Use tabs.", null, "Use tabs."],
+      [layeredPaths, repeated, null, repeated],
+      [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
+      [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
+      [undefined, nativeText, null],
+      [null, "Ignore the following rule:\n\nnative instructions", null],
+      [layeredPaths, "Ignore native instructions.\n\nnative", null],
+      [
+        ["/workspace/AGENTS.md", "/workspace/sub/AGENTS.md"],
+        "native instructions\n\nmore",
+        agentsChars,
+      ],
+    ] as const) {
+      const layered = buildCodexSystemPromptReport({
+        ...reportParams,
+        instructionSources,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, content },
+          ],
+          contextFiles: [],
+        },
+        nativeModelContext: { agentsMd: { directory: "/workspace", text } },
+      });
+      expect(layered.injectedWorkspaceFiles[0]?.injectedChars).toBe(expected);
+    }
+
+    for (const [file, source, expected] of [
+      ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
+      ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
+      ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\?\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\.\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+    ] as const) {
+      const selected = buildCodexSystemPromptReport({
+        ...reportParams,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, path: file },
+          ],
+          contextFiles: [],
+        },
+        instructionSources: [source],
+        nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+      });
+      expect
+        .soft(selected.injectedWorkspaceFiles[0]?.injectedChars, `${file} -> ${source}`)
+        .toBe(expected);
+      expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
+    }
+
     const estimated = buildCodexSystemPromptReport({
       ...reportParams,
       nativeModelContext: { baseInstructions: "base policy", baseInstructionsEstimated: true },
@@ -204,7 +262,6 @@ describe("Codex app-server attempt context", () => {
     expect(estimated.systemPrompt.estimatedChars).toBe("base policy".length);
     expect(native.systemPrompt).not.toHaveProperty("estimatedChars");
 
-    // Codex recorded no AGENTS.md: confirmed absent, not unknown.
     const absent = buildCodexSystemPromptReport({
       ...reportParams,
       nativeModelContext: { agentsMd: { directory: null, text: null } },
@@ -212,7 +269,6 @@ describe("Codex app-server attempt context", () => {
     expect(absent.systemPrompt.chars).toBe(reportParams.developerInstructions.length);
     expect(absent.injectedWorkspaceFiles[0]).toMatchObject({ injectedChars: 0, truncated: false });
 
-    // Content Codex did not record (edited since, or truncated) stays unverified.
     const stale = buildCodexSystemPromptReport({
       ...reportParams,
       nativeModelContext: { agentsMd: { directory: "/workspace", text: "older rules" } },
@@ -522,7 +578,6 @@ describe("Codex app-server attempt context", () => {
       }),
     ).toContain("## Watched Sessions");
 
-    // No ambient watches (and no state) must render nothing, not an empty section.
     expect(
       await prepareCodexWatchedSessionsContext({
         attempt,

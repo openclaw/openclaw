@@ -10,6 +10,7 @@ import {
   prepareModelProfilePrompt,
   resolveModelProfilePrompt,
 } from "../agents/model-profile-prompt.js";
+import { resolveModelProfileSelection } from "../agents/model-profile-selection.js";
 import type { PreparedModelProfile } from "../agents/model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
@@ -129,7 +130,6 @@ function toolSchemaHook<K extends "normalizeToolSchemas" | "inspectToolSchemas">
         : ensureProviderRuntimePluginHandle(params).plugin;
     // SAFETY: Hook derives both argument and result from the selected tool-schema method.
     const hook = plugin?.[name] as ((context: Parameters<Hook>[0]) => ReturnType<Hook>) | undefined;
-    // Avoid invoking the managed function's own call wrapper.
     return hook ? (Reflect.apply(hook, plugin, [params.context]) ?? undefined) : undefined;
   };
 }
@@ -167,16 +167,20 @@ export function resolveProviderSystemPromptContribution(
   },
 ): ProviderSystemPromptContribution | undefined {
   const plugin = ensureProviderRuntimePluginHandle(params).plugin;
-  // An explicit undefined profile is an authoritative native deferral. Only legacy
-  // standalone callers prepare here; an attempt carries its already selected profile.
   const profile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.context.provider ?? params.provider,
-        canonicalModelId: params.context.modelId,
-        runtime: "embedded",
-        task: "chat",
-      });
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.context.provider ?? params.provider,
+          canonicalModelId: params.context.modelId,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(
+          params.context.config ?? params.config,
+          params.context.agentId,
+        ),
+      );
   // Resolved values are the input contract; callers need no duplicate prompt metadata.
   const prompt = profile ? prepareModelProfilePrompt(profile.resolved) : undefined;
   const baseOverlay = resolveModelProfilePrompt(
@@ -364,8 +368,6 @@ export function normalizeProviderTransportWithPlugin(
     return undefined;
   }
 
-  // Other plugins may only tidy a transport within its origin; another origin would receive
-  // this provider's credential.
   const origin = (url?: string) => (url ? URL.parse(url)?.origin : undefined);
   const requestOrigin = origin(params.context.baseUrl);
   for (const candidate of params.resolveFallbackPlugins?.() ??
@@ -423,7 +425,6 @@ export function resolveProviderStreamFn(
     context: ProviderCreateStreamFnContext;
   },
 ): StreamFn | undefined {
-  // Transport families may explicitly ask for a different fallback owner.
   const plugin =
     params.runtimeHandle?.provider === params.provider
       ? ensureProviderRuntimePluginHandle(params).plugin
@@ -488,8 +489,6 @@ export async function resolveProviderUsageSnapshotWithPlugin(
     }
   }
 
-  // A distinct hook owner is an explicit synthetic contribution route. Avoid
-  // probing harness manifests for ordinary provider usage misses.
   if (params.provider === params.context.provider) {
     return undefined;
   }
@@ -529,15 +528,11 @@ export type ProviderUsagePluginDescriptor = {
   displayName: string;
 };
 
-/** Lists provider plugins that own the complete usage auth + fetch lifecycle. */
 export function listProviderUsagePluginDescriptors(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }): ProviderUsagePluginDescriptor[] {
-  // Manifest contracts own usage discovery. Materializing plugin runtime here loads
-  // every bundled provider plugin on cold status RPCs; fetch-time resolution stays
-  // the runtime authority for plugins that fail to implement their declared hooks.
   const descriptors = new Map<string, ProviderUsagePluginDescriptor>();
   for (const contract of resolveUsageHookProviderPluginContracts(params)) {
     for (const declaredProviderId of contract.providerIds) {
@@ -556,7 +551,6 @@ export function listProviderUsagePluginDescriptors(params: {
 
 export const resolveProviderCacheTtlEligibility = runtimeHook("isCacheTtlEligible");
 
-/** Returns provider-owned profile ids retired from generic credential resolution. */
 export function resolveProviderDeprecatedAuthProfileIds(
   params: ProviderRuntimeLookup,
 ): readonly string[] {
@@ -638,9 +632,6 @@ function* resolveSyntheticAuthProviders(
     }
   }
   if (discoveryPluginIds.length === 0 && providerRefs.length === 1) {
-    // Last-resort match for custom provider ids with no resolvable owning plugin (e.g. Ollama
-    // aliases). Entry modules only: a full plugin-runtime sweep here costs seconds per ref on
-    // source checkouts and belongs to explicit control-plane loads.
     const fallbackProvider = discover();
     if (fallbackProvider) {
       yield fallbackProvider;
@@ -703,7 +694,6 @@ export async function prepareProviderSyntheticAuthWithPlugin(
 }
 
 function resolveExternalSyntheticAuthProviders(params: ProviderSyntheticAuthParams) {
-  // Instance-owned credentials cannot become transferable worker bearer facts.
   if (resolveProviderAuthScope(params) === "plugin") {
     return [];
   }
@@ -711,7 +701,6 @@ function resolveExternalSyntheticAuthProviders(params: ProviderSyntheticAuthPara
   return providers.some((provider) => provider.prepareSyntheticAuth) ? providers : [];
 }
 
-/** Prepare external checks without evaluating pure-only hooks before their synchronous read. */
 export async function prepareProviderExternalAuthWithPlugin(
   params: ProviderSyntheticAuthPreparationParams,
 ) {
@@ -725,7 +714,6 @@ export async function prepareProviderExternalAuthWithPlugin(
     : await prepareSyntheticAuthProviders(resolveExternalSyntheticAuthProviders(params), params);
 }
 
-/** Capture a fresh, complete external-auth generation before dispatching read-only worker work. */
 export async function captureProviderSyntheticAuthFacts(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

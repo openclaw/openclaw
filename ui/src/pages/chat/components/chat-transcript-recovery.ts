@@ -61,8 +61,6 @@ export function projectTranscriptRecovery(
     const pending = { status: "loading", revision } as const;
     setExpansionState(expandedAssistantMessages, key, pending);
     const completeLoad = (result: Awaited<ReturnType<typeof loader>>) => {
-      // A reset or source replacement can reuse both message id and revision.
-      // Only the exact pending entry may publish into this presentation.
       if (expandedAssistantMessages.get(key) !== pending) {
         return;
       }
@@ -83,7 +81,6 @@ export function projectTranscriptRecovery(
           )
         : undefined;
       if (message && source) {
-        // Retain the accepted display, independently of API read-through memoization.
         const { openclawResponsesInputReplay: _replay, ...display } = message;
         props.displayFacts?.forRow(messageId)?.write({
           recoveredMessage: {

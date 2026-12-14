@@ -44,7 +44,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
   codeModeControlsEnabledForRun: boolean;
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
-  /** Applies the session tool pin each time the surface is built, including permission refreshes. */
   pinTools?: (tools: AgentTool[]) => AgentTool[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
@@ -57,10 +56,8 @@ export function prepareEmbeddedAttemptClientTools(params: {
   clientTools: EmbeddedRunAttemptParams["clientTools"];
   getToolAbortSignal?: () => AbortSignal;
 }) {
-  // Reserve synchronously so parallel client-tool batches preserve assistant source order.
   const clientToolCallSlots: EmbeddedAttemptClientToolCallSlot[] = [];
   const clientToolCallSlotsById = new Map<string, EmbeddedAttemptClientToolCallSlot>();
-  // Provider call ids repeat across assistant responses; slots are per issuing response.
   const clientToolCallSlotKey = (toolCallId: string) =>
     `${getAgentToolAssistantTurnId() ?? ""}\u0000${toolCallId}`;
   const reserveClientToolCallSlot = (toolCallId: string, toolName: string) => {
@@ -105,7 +102,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
     : [];
   const buildSurface = (search: ToolSearchConfig) => {
     const effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
-    // Raw names gate trusted local media passthrough; normalized aliases are insufficient.
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -132,14 +128,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
       params.uncompactedEffectiveTools,
       params.replaySafetyOptions,
     );
-    // Only the marked Code Mode exec owns a resumable run; a plain shell exec of
-    // the same name must never be mistaken for one at tool completion. The marked
-    // controls exist only on the post-catalog `effectiveTools` surface.
     const codeModeExecToolNames = new Set(
       effectiveTools.filter((tool) => isCodeModeExecTool(tool)).map((tool) => tool.name),
     );
-    // Only a tool author can opt a tool into delivering its result as the source reply.
-    // Names are policy-normalized because completion and terminal hooks compare them so.
     const sourceReplyCapableToolNames = new Set(
       params.uncompactedEffectiveTools
         .filter((tool) => "canDeliverSourceReply" in tool && tool.canDeliverSourceReply === true)
@@ -162,8 +153,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
         wrapToolWithAbortSignal(wrapToolDefinition(definition), params.getToolAbortSignal?.()),
       ),
     );
-    // Terminal observations are name-only, so ownership is valid only when one
-    // concrete OpenClaw or client tool owns the normalized name.
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {
@@ -225,7 +214,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
   return {
     ...current,
     refreshTools: () => {
-      // A refresh may change authored settings, while the selected model profile is run-owned.
       const next = buildSurface(
         resolveToolSearchConfig(params.toolSearchRuntimeConfig, params.toolSearchProfileDefaults),
       );

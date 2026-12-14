@@ -366,6 +366,11 @@ When you add an enabled `every` watcher, or change the condition of one, inside 
 
 The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the watcher after its first fired run completes successfully. If required delivery fails, both one-shot and recurring watchers stay armed and keep their previous condition state. A later scheduled check can fire the payload again; it does not just resend the previous output.
 
+If you switch a repeating automation to run once while webhook notices are waiting,
+the editor and CLI save the change and warn you. A single run may miss notices
+that are due later. Keep the automation repeating until those notices arrive if
+you need them all.
+
 Changing only a watcher's run-once setting keeps its saved condition state, so an
 unchanged observation does not fire again. A successful run already in progress
 still saves its condition state, but does not disable a watcher whose run-once

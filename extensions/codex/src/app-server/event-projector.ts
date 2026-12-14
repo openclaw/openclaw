@@ -62,7 +62,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       : new Map();
   }
 
-  /** Native completion owns the answer independently of unfinished host projection. */
   recoverCompletedAnswer(
     toolTelemetry: CodexAppServerToolTelemetry,
     options?: { readRetainedNativeCommands?: () => ReadonlyMap<string, string> },
@@ -74,11 +73,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     this.completedTurn = completed.turn;
     this.assistantProjection.recordItemCompleted(completed.answer);
     this.assistantProjection.finalizeAnswerCandidate(completed.turn);
-    // Settlement expiry abandons blocked checkpoint writes. Materialize any
-    // missing native result first so the final transcript mirror retains the
-    // unknown outcome instead of presenting the recovered answer as clean.
     this.prepareTerminalToolResultCheckpoint(toolTelemetry, options);
-    // Retire accepted writes before the enriched final enters the same mirror owner.
     this.closeCompactionProgress();
     this.projectionController.abort();
     this.transcriptCheckpoint.abandon();
@@ -117,7 +112,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     }
   }
 
-  /** Fence delayed projections before the turn's final snapshot leaves its owner. */
   closeProjection(): Promise<void> {
     this.closeCompactionProgress();
     this.projectionController.abort();
@@ -126,7 +120,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     );
   }
 
-  /** Resolves the shared model-order position for a native tool item. */
   recordNativeToolOutcome(item: CodexThreadItem | undefined): void {
     this.nativeToolLifecycleProjector.recordNativeToolOutcome(item);
   }
@@ -160,7 +153,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       notification.method === "warning" ||
       notification.method === "configWarning"
     ) {
-      // Codex warnings are process- or thread-scoped and never carry a turn id.
       const warningThreadId = notification.threadId;
       if (
         (notification.method === "guardianWarning" && warningThreadId !== this.threadId) ||
@@ -230,8 +222,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
         const data = this.usageProjection.recordThread(params);
         if (data.modelContextWindow !== undefined) {
           this.contextTokens = data.modelContextWindow;
-          // Retain an authored cap so its removal cannot make a constrained
-          // native window look like an uncapped runtime observation.
           this.contextTokensSource =
             this.params.authoredContextTokenCap === undefined ? "runtime" : "runtime-configured";
         }
@@ -317,7 +307,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     if (this.projectionClosed) {
       return;
     }
-    // The bridge supplies the validated native request and the exact response it returns.
     this.toolTranscriptProjection.recordToolCall({
       id: params.itemId,
       name: "request_user_input",
@@ -326,7 +315,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     this.toolTranscriptProjection.recordToolResult({
       id: params.itemId,
       name: "request_user_input",
-      // Continuation elides call arguments; retain ordinary question context with its response.
       text: JSON.stringify({ response: params.response, request: { questions: params.questions } }),
       isError: false,
     });
@@ -348,7 +336,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     });
   }
 
-  /** Projects a successful OpenClaw progress_card call through the native plan stream. */
   async recordDynamicProgressCardUpdate(params: unknown): Promise<void> {
     const update = projectProgressCardChannelUpdate(params);
     if (update) {
@@ -408,7 +395,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   }
 
   private isCompactionProjectionActive(): boolean {
-    // History reads and hooks can settle after their projector closes or aborts.
     return !this.projectionClosed && !this.aborted && !this.options.runAbortSignal?.aborted;
   }
 
@@ -514,7 +500,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     }
     let tokensAfter: number | undefined;
     if (item?.type === "contextCompaction" && itemId) {
-      // Native history is already installed; pending observers cannot undo completion.
       this.activeCompactionItemIds.delete(itemId);
       this.completedCompactionCount += 1;
       tokensAfter = this.usageProjection.completeCompaction();
@@ -621,11 +606,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     }
     this.closeCompactionProgress();
     const turnItems = turn.items;
-    // Upstream terminal summaries contain only the last assistant item. Keep
-    // earlier unsettled deliveries at their producer instead of inferring them.
     const unsettledAsyncDeliveries = this.asyncDeliveryProjection.pending();
-    // The final snapshot is authoritative when item notifications were omitted.
-    // Only its last relevant tool may change the terminal presentation.
     const lastToolItem = turnItems.findLast(
       (item) =>
         matchesCodexSnapshotTurn(item, this.turnId) &&
@@ -682,9 +663,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     item: CodexThreadItem | undefined,
     notification?: { itemId: string | undefined },
   ): Promise<void> {
-    // Codex deltas are best-effort and completed item text is authoritative (the
-    // codex-rs TUI consolidates from it); without this a dropped final delta
-    // leaves live and terminal chat text silently short.
     const streamed =
       item?.type === "agentMessage"
         ? this.assistantProjection.assistantTextByItem.get(item.id)
@@ -729,7 +707,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       type && Object.hasOwn(RAW_TOOL_ITEM_PHASE, type) ? RAW_TOOL_ITEM_PHASE[type] : undefined;
     const itemId = readString(item, "call_id");
     if (phase && itemId) {
-      // Raw receipts include outer code-mode calls that have no ThreadItem lifecycle.
       this.emitAgentEvent({
         stream: "codex_app_server.item",
         data: { phase, itemId, type },
@@ -741,8 +718,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     }
     this.toolSearchEvidenceProjection?.recordRawResponseItem(item);
     this.toolTranscriptProjection.recordRawNativeToolItem(item);
-    // Project protocol state before media persistence yields. Notifications may overlap,
-    // so delayed image I/O must not consume assistant-echo state from a newer item.
     this.assistantProjection.handleRawResponseItemCompleted(item, this.activeItemIds, text);
     await this.settlement.project("media_projection", () =>
       this.generatedMediaProjection.recordRaw(item),

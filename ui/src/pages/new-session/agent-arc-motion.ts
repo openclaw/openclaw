@@ -1,6 +1,3 @@
-// Motion for the agents arc around the new-session avatar. Every face is a small
-// spring-driven mass; nothing here is a timed CSS transition.
-
 import type { PickerInteractionHandle } from "../../components/select-picker-types.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 
@@ -21,10 +18,8 @@ type Face = {
 };
 
 const KEYS = ["x", "y", "s", "o"] as const;
-/** Pointer seats, for the 96px avatar: x, y, scale and opacity by distance from the current agent. */
 const HOVER_AVATAR = 96;
 const SEATS = { 1: [94, 8, 56 / 96, 0.58], 2: [156, 24, 40 / 96, 0.3] } as const;
-/** Touch seats, for the 56px phone avatar: one neighbour on each side. */
 const TOUCH_AVATAR = 56;
 const NEIGHBOUR_SCALE = 34 / 56;
 const SPRINGS: Record<Mode, Spring> = {
@@ -64,6 +59,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
   const doc = root.ownerDocument;
   const reduced = options.reducedMotion;
   let faces: Face[] = [];
+  let seated: Face[] = [];
   let count = 0;
   let cur = 0;
   let unit = 1;
@@ -106,7 +102,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       return { x: sg * 12 * unit, y: 2 * unit, s: 0.46, o: 0 };
     }
     if (ab > 2) {
-      // Further seats keep the arc's spacing, so faces leaving never pile up.
       return {
         x: sg * (156 + (ab - 2) * 50) * unit,
         y: (24 + (ab - 2) * 22) * unit,
@@ -145,10 +140,9 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     const dt = Math.min(0.032, (now - last) / 1000 || 0.016);
     last = now;
     const live = !touch && open && ptr.on && now > settling;
-    // Who the pointer is reaching for: weights fall off with distance, so the aim reads before the cursor arrives.
     let best: number | null = null;
     let bestD = 1e9;
-    const weights = faces.map((n) => {
+    const weights = seated.map((n) => {
       if (touch || n.off === 0 || Math.abs(n.off) > 2 || !open) {
         return 0;
       }
@@ -158,7 +152,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       if (!live || needMove || n.next || n.p.o < 0.15) {
         return 0;
       }
-      // Aim a little ahead of the cursor, along its direction of travel.
       const ax = ptr.x + ptr.vx * 55;
       const ay = ptr.y + ptr.vy * 55;
       const d = Math.hypot(ax - n.base.x, ay - n.base.y);
@@ -180,7 +173,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       setLit(best);
     }
     let moving = now < settling || timers.length > 0;
-    faces.forEach((n, index) => {
+    seated.forEach((n, index) => {
       if (n.next && now >= n.at) {
         n.base = n.next;
         n.mode = n.nextMode;
@@ -193,7 +186,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       const w = weights[index]!;
       let sat = n.off === 0 ? 1 : 0.72;
       if (!touch && n.off !== 0 && open && Math.abs(n.off) <= 2 && !n.next) {
-        // Only the face being reached answers: it comes forward and takes its colour back.
         target.s *= 1 + 0.12 * w;
         target.o = Math.min(1, target.o + (1 - target.o) * Math.min(1, w * 1.3));
         target.y -= 2.5 * unit * w;
@@ -210,10 +202,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
           n.v[key] = 0;
           continue;
         }
-        // Light never bounces; in a turn the face leaving the centre shrinks first and the one
-        // arriving grows last, so they never fight for the same space.
         const shrink = key === "s" && (touch || n.mode === "turn") && target.s < n.p.s;
-        // On the way out the light goes first, well before the slide ends.
         const out = !touch && key === "o" && n.mode === "exit";
         const k = out ? 600 : key === "o" ? Math.max(spring.k, 300) : shrink ? 330 : spring.k;
         const c = out ? 49 : key === "o" ? Math.max(spring.c, 36) : shrink ? 37 : spring.c;
@@ -248,8 +237,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     if (moving) {
       raf = view.requestAnimationFrame(frame);
     } else {
-      // Settled: land exactly on the targets until something moves again.
-      faces.forEach((n) => (n.v = zero()));
+      seated.forEach((n) => (n.v = zero()));
     }
   }
 
@@ -261,8 +249,21 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     }
   }
   function sync() {
+    seated = [];
     faces.forEach((n) => {
       n.off = offOf(n.i);
+      if (
+        touch ||
+        reduced ||
+        Math.abs(n.off) <= 2 ||
+        n.p.o > 0 ||
+        n.base.o > 0 ||
+        (n.next?.o ?? 0) > 0
+      ) {
+        seated.push(n);
+      } else if (n.el.style.visibility !== "hidden") {
+        n.el.style.visibility = "hidden";
+      }
       n.el.dataset.off = String(n.off);
       n.el.style.zIndex = String(n.off === 0 ? 6 : 4 - Math.min(3, Math.abs(n.off)));
       n.el.tabIndex =
@@ -279,7 +280,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     });
     root.dataset.open = String(open);
   }
-  /** The fold opens as a wave from the side the pointer came from; it closes from the outside in. */
   function setOpen(value: boolean, entry = 0) {
     if (touch || open === value || (value && options.disabled())) {
       return;
@@ -289,7 +289,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     if (value) {
       settling = performance.now() + 240;
     }
-    faces.forEach((n) => {
+    seated.forEach((n) => {
       if (n.off === 0) {
         return;
       }
@@ -308,7 +308,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     wake();
   }
 
-  /** The name under the avatar swaps in place with the turn. */
   function turnName() {
     const name = options.nameElement();
     if (!name) {
@@ -319,10 +318,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     name.setAttribute("data-agent-arc-turn", "");
   }
 
-  /**
-   * Choosing with a pointer is one gesture: the picked face travels to the centre and everyone
-   * else rides the same turn out of view. Nobody folds back behind the centre.
-   */
   function selectHover(i: number) {
     const k = offOf(i);
     const dir = Math.sign(k);
@@ -355,17 +350,13 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       n.el.style.zIndex = String(was === 0 ? 5 : 3 - Math.abs(was));
       const delay = Math.abs(was - k) * 28;
       if (was * dir > 0 && (was - shift) * dir <= 0) {
-        // Between the centre and the picked face: crossing would pass behind the centre, so it
-        // only leans toward the turn and fades out where it is.
         const at = pose(was, true);
         retarget(n, { x: at.x - dir * 30 * unit, y: at.y, s: at.s * 0.92, o: 0 }, "exit", delay);
         return;
       }
-      // Each face moves k seats along the arc, in the direction of the turn.
       const to = pose(was - shift || -dir, true);
       retarget(n, { x: to.x, y: to.y, s: to.s * 0.92, o: 0 }, "exit", delay);
     });
-    // Once they are out of sight, park them folded behind the new agent, ready for the next hover.
     later(() => {
       faces.forEach((n) => {
         if (n.off !== 0) {
@@ -376,15 +367,10 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       timers = [];
       wake();
     }, 620);
-    // Hover stays off until the pointer leaves the area, or after a beat travels well away.
     disarm = { x: ptr.x, y: ptr.y, t: performance.now() };
     wake();
   }
 
-  /**
-   * On touch the row turns like a carousel: the picked face comes to the centre, the old one takes
-   * the seat beside it, whoever falls off one end leaves and the next in line comes in at the other.
-   */
   function selectTouch(i: number) {
     const k = offOf(i);
     const dir = Math.sign(k);
@@ -392,8 +378,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     cur = i;
     sync();
     if (Math.abs(k) > 1) {
-      // Not a neighbour: nobody travels. The three faces go out where they stand and the new three
-      // come up in their seats, centre first.
       faces.forEach((n, index) => {
         const was = prev[index]!;
         const now = n.off;
@@ -436,7 +420,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       }
       if (wasVisible && nowVisible) {
         if (was !== 0 && Math.sign(was) !== Math.sign(now)) {
-          // Few agents: the same face leaves one end and comes back at the other.
           retarget(n, pose(-dir * 2, true), "turn");
           later(() => {
             teleport(n, pose(dir * 2, true));
@@ -474,7 +457,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     wake();
   }
 
-  /* ---------- pointer intent ---------- */
   const inZone = () => Math.abs(ptr.x) < 214 * unit && ptr.y > -72 * unit && ptr.y < 68 * unit;
   const overTrigger = (target: EventTarget | null) =>
     target instanceof Node && Boolean(trigger()?.contains(target));
@@ -501,7 +483,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     if (open || Math.hypot(x, y) < 120 * unit) {
       wake();
     }
-    // After a turn, the face that landed under the cursor waits for a real move.
     if (needMove && moveFrom && Math.hypot(x - moveFrom.x, y - moveFrom.y) > 6) {
       needMove = false;
     }
@@ -521,7 +502,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
         openT = 0;
         return;
       }
-      // Intent: a slow approach opens at once; a pointer just passing through has to linger.
       const go = () => {
         openT = 0;
         if (Math.hypot(ptr.x, ptr.y) < 50 * unit || onTrigger) {
@@ -543,7 +523,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     if (menuOpen || closeT) {
       return;
     }
-    // Leaving toward the page closes quickly; drifting just outside the arc gets a moment of grace.
     const away = ptr.speed > 0.25 && ptr.vx * -x + ptr.vy * -y < 0;
     closeT = view.setTimeout(
       () => {
@@ -597,7 +576,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
       return;
     }
     if (i === cur) {
-      // The avatar opens the Agents menu, like the name. A press that already dismissed it stays closed.
       if (!(menuOpenAtPress && !menuOpen && !keyboard)) {
         options.picker()?.toggle();
       }
@@ -607,7 +585,6 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     menuOpenAtPress = false;
     options.pick(i);
   }
-  /* ---------- the Agents menu, opened from the name or the avatar ---------- */
   function setMenuOpen(next: boolean) {
     if (touch || next === menuOpen) {
       return;

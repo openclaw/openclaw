@@ -7,7 +7,6 @@ export type PublicSessionCardRenderer = {
   dispose(): Promise<void>;
 };
 
-/** The HTTP server owns this pool; importing the module does not start a worker. */
 export function createPublicSessionCardRenderer(): PublicSessionCardRenderer {
   const pool = new WorkerTaskPool<PublicSessionCard, Uint8Array>({
     workerUrl: resolveRuntimeProcessEntrypointUrl("publicSessionCard"),

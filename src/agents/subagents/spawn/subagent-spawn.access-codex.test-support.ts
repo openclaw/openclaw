@@ -33,8 +33,6 @@ export async function installSpawnAccessCodex(
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, "package.json"), "utf8")) as {
     dependencies: Record<string, string>;
   };
-  // Keep proof parameters in the launcher: private native probes deliberately
-  // rebuild app-server arguments and do not preserve arbitrary CLI suffixes.
   const launcher = path.join(root, "access-codex-launcher.mjs");
   const fixtureUrl = new URL(
     "../../../../test/e2e/qa-lab/runtime/codex-access-app-server.fixture.mjs",

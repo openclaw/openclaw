@@ -57,8 +57,6 @@ export async function textToSpeechCore(
           fileExtension = `.${preferred}`;
           outputFormat = preferred;
         } else if (outcome.reason === "transcoder-failed") {
-          // Surface only the case where the host actually attempted the transcode
-          // and it broke. The other reasons are by-design skips and would just be log noise.
           logVerbose(
             `TTS: pre-transcode ${sourceExt}->${preferred} for channel=${transcodeChannel ?? "?"} failed: ${outcome.detail ?? "unknown"}`,
           );
@@ -126,7 +124,6 @@ export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<T
   return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
 }
 
-/** Host-only Talk synthesis retains its own capability boundary instead of bypassing public TTS. */
 export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {

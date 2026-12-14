@@ -54,8 +54,6 @@ it("cached evidence failures release their inspector and invalidate when the fil
   );
 });
 
-// The shared inspector replaces per-citation streaming reads, so it must return
-// the same result or the same error as inspectEvidence for every citation shape.
 it("EvidenceInspector matches inspectEvidence for every citation shape", async () => {
   const root = tempDirs.make("knowledge-inspector-");
   await mkdir(path.join(root, "artifacts"));
@@ -98,7 +96,6 @@ it("EvidenceInspector matches inspectEvidence for every citation shape", async (
     try {
       return { value: run() };
     } catch (error) {
-      // Both inspectors throw Error instances.
       return { error: (error as Error).message };
     }
   };

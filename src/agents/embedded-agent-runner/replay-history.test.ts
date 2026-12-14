@@ -27,7 +27,6 @@ import {
 } from "./replay-history.js";
 import { wrapStreamFnSanitizeMalformedToolCalls } from "./run/attempt-tool-call-replay-sanitization.js";
 
-// Preface of carriers persisted before the stable system prompt explained the markers.
 const LEGACY_HEADER =
   "OpenClaw runtime context for the active user request in this turn. Do not reply to or describe this context. Use it to continue answering the active user request now. Do not wait for another message.";
 const OPENCLAW_RUNTIME_CONTEXT_NOTICE =
@@ -607,8 +606,6 @@ describe("normalizeAssistantReplayContent", () => {
         openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
       }) as unknown as AgentMessage;
     const stopped = stoppedRow([textBlock("partial answer"), textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
-    // A media-only partial (tag only) or an older row with no model content must never reach a
-    // provider as `content: []`.
     const tagOnly = stoppedRow([textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
     const legacyEmpty = stoppedRow([]);
     const notice = transcriptArtifact("gateway-injected");

@@ -256,8 +256,6 @@ describe("configured repository disk activation", () => {
         workspaceDurability: RETAINED_SELECTOR,
         acceptedCheckpoint: true,
       });
-      // Test-only native SQL fault injection. Either ordering of two separate commits is caught:
-      // binding refusal must roll back activation; activation refusal must roll back binding.
       const target =
         failure === "disk-binding"
           ? "disk_authority_json ON session_repository_workspaces WHEN NEW.disk_authority_json IS NOT NULL"

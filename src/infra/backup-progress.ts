@@ -17,9 +17,7 @@ export type BackupProgressStage =
 export type BackupProgressEvent = {
   stage: BackupProgressStage;
   phase: "start" | "progress" | "done";
-  /** Bytes observed at this stage, never a path or database identity. */
   bytes?: number;
-  /** Size of the source file, not bytes completed or physical I/O. */
   sourceBytes?: number;
   totalBytes?: number;
   outputBytes?: number;
@@ -52,19 +50,16 @@ const MAX_PROGRESS_LINES = 80;
 const MAX_LARGE_START_LINES = 20;
 const LARGE_DATABASE_BYTES = 1024 ** 3;
 
-/** Bound live output while retaining a terminal summary for every reached stage. */
 export function createBackupProgressLogger(log: (message: string) => void) {
   const stages = new Map<BackupProgressStage, StageTotals>();
   let lastLoggedAt = Number.NEGATIVE_INFINITY;
   let lines = 0;
   let largeStartLines = 0;
   let finished = false;
-  const write = (message: string) => {
+  const writeAdvisoryProgress = (message: string) => {
     try {
       log(message);
-    } catch {
-      // Progress is advisory; a logging sink must not invalidate a verified backup.
-    }
+    } catch {}
   };
   const report = (event: BackupProgressEvent) => {
     if (finished) {
@@ -125,7 +120,7 @@ export function createBackupProgressLogger(log: (message: string) => void) {
     const pages = event.pages === undefined ? "" : ` pages=${Math.max(0, event.pages)}`;
     const totalPages =
       event.totalPages === undefined ? "" : ` totalPages=${Math.max(0, event.totalPages)}`;
-    write(
+    writeAdvisoryProgress(
       `Backup progress: stage=${event.stage} phase=${event.phase}${bytes}${source}${total}${output}${pages}${totalPages}${formatDiscovery(event.discovery)}`,
     );
     if (largeStart) {
@@ -144,7 +139,7 @@ export function createBackupProgressLogger(log: (message: string) => void) {
     for (const [stage, totals] of stages) {
       const active = totals.startedAt !== undefined;
       const activeMs = active ? Math.max(0, now - totals.startedAt!) : 0;
-      write(
+      writeAdvisoryProgress(
         `Backup progress: stage=${stage} phase=summary runs=${totals.runs} bytes=${totals.bytes + (active ? totals.currentBytes : 0)} outputBytes=${totals.outputBytes + (active ? totals.currentOutputBytes : 0)} elapsedMs=${totals.elapsedMs + activeMs} complete=${!active}${formatDiscovery(totals.discovery)}`,
       );
     }

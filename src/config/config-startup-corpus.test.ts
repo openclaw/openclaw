@@ -271,7 +271,6 @@ describe("operator config startup corpus", () => {
         'export default { id: "fixture-extension", register() {} };\n',
       );
 
-      // Relocate sanitized operator paths without removing their config contracts.
       const raw: unknown = JSON.parse(readConfigCorpusFixture(name), (_key, value: unknown) =>
         typeof value === "string" && value.startsWith("/home/fixture/")
           ? path.join(home, value.slice("/home/fixture/".length))

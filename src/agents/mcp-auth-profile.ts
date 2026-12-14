@@ -1,6 +1,3 @@
-/**
- * Auth-profile backed bearer injection for remote MCP servers.
- */
 import crypto from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { filterStringRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -19,7 +16,6 @@ type McpAuthProfileOptions = {
   agentDir?: string;
 };
 
-/** Returns the refresh-capable auth profile selected for one MCP server. */
 export function resolveMcpAuthProfileId(rawServer: unknown): string | undefined {
   if (!isRecord(rawServer) || rawServer.auth !== "oauth" || !isRecord(rawServer.oauth)) {
     return undefined;
@@ -27,7 +23,6 @@ export function resolveMcpAuthProfileId(rawServer: unknown): string | undefined 
   return normalizeOptionalString(rawServer.oauth.authProfileId);
 }
 
-/** Returns whether a server needs an OpenClaw-managed bearer projected externally. */
 export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   if (!isRecord(rawServer) || rawServer.auth !== "oauth") {
     return false;
@@ -35,7 +30,6 @@ export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   return Boolean(resolveMcpAuthProfileId(rawServer) || typeof rawServer.url === "string");
 }
 
-// Keep profile discovery on credential demand; never memoize the store or bearer.
 const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
   () => import("./mcp-auth-profile.runtime.js"),
   (runtime) => runtime.resolveMcpAuthProfileBearerToken,
@@ -74,7 +68,6 @@ async function resolveMcpBearerToken(params: {
   });
 }
 
-/** Wraps HTTP MCP fetch with same-origin, refreshed bearer injection. */
 export function withMcpAuthProfileBearer(
   params: {
     fetchFn: FetchLike;
@@ -112,7 +105,6 @@ function buildTokenEnvVarName(serverName: string): string {
   return `OPENCLAW_MCP_AUTH_${hash.toUpperCase()}_TOKEN`;
 }
 
-/** Resolves OAuth-backed MCP servers into bearer headers for external runtimes. */
 export async function resolveMcpBearerBundleConfig(
   params: {
     config: BundleMcpConfig;
