@@ -260,8 +260,11 @@ with **Full access** and optional sandboxing off, without repeating the prompt.
 Enabling a native app does not sign you in to that app.
 
 In a **Full access** chat, including a chat that runs with Full access through
-remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. Remembered consent also covers the owner's
+remembered consent and an owner's chat that never chose a permission mode,
+OpenClaw approves the agent's ACP tool permission requests without an approval
+prompt. When the agent's tool restrictions keep it in a contained workspace,
+OpenClaw still approves calls to its own `openclaw` MCP tools, matched by
+exact tool name, and denies the agent's native tools. Remembered consent also covers the owner's
 scheduled automations on that agent, unless the automation limits its tools.
 A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
