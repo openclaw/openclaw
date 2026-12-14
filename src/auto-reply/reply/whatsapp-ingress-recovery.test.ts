@@ -27,7 +27,7 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
         onlyBob: boolean;
         mapping?: "unchanged" | "removed" | "changed";
       },
-      remapForEdit?: boolean,
+      editScenario?: "remapped" | "retry-checkpoint",
     ) => Promise<void>;
   }>;
 }>({ pluginId: "whatsapp", artifactBasename: "test-api.js" });
@@ -66,9 +66,9 @@ function promptFor(run: FollowupRun) {
 }
 
 describe("WhatsApp ingress recovery into model input", () => {
-  it.each([false, true])(
-    "uses the current original sender's correction after recovery (remapped: %s)",
-    async (remapForEdit) => {
+  it.each([undefined, "remapped", "retry-checkpoint"] as const)(
+    "uses the current original sender's correction after recovery (%s)",
+    async (editScenario) => {
       let queued: FollowupRun | undefined;
       let key = "";
       try {
@@ -79,7 +79,7 @@ describe("WhatsApp ingress recovery into model input", () => {
             expect(run.currentInboundContext?.text).toContain("The delivery is Thursday.");
             key = ctx.SessionKey!;
             if (!restart) {
-              capturePendingGroupHistory(run);
+              await capturePendingGroupHistory(run);
               return;
             }
             expect(
@@ -95,7 +95,7 @@ describe("WhatsApp ingress recovery into model input", () => {
             queued = run;
           },
           undefined,
-          remapForEdit,
+          editScenario,
         );
         const prompts: string[] = [];
         scheduleFollowupDrain(key, async (run) => {
@@ -139,7 +139,7 @@ describe("WhatsApp ingress recovery into model input", () => {
             if (mapping) {
               expect(promptFor(run)).toContain("The delivery is Thursday.");
             }
-            capturePendingGroupHistory(run);
+            await capturePendingGroupHistory(run);
           }
         },
         { initialLimit, limit, onlyBob, mapping },

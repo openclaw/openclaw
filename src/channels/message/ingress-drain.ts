@@ -325,10 +325,13 @@ export function createChannelIngressDrainOwner<
         : undefined;
     return {
       abortSignal: state.abortController.signal,
-      readLaneBacklog: async () => {
+      readLaneBacklog: async (readOptions) => {
         const { pending, claims } = await readUnsettled(state.laneKey);
         const waiting = [
-          ...pending.filter((row) => retry.delay(row, options.retryPolicy, now()) <= 0),
+          ...pending.filter(
+            (row) =>
+              readOptions?.includeRetryBackoff || retry.delay(row, options.retryPolicy, now()) <= 0,
+          ),
           ...claims.filter((claim) => {
             const active = activeByClaim.get(activeClaimKey(claim));
             return (

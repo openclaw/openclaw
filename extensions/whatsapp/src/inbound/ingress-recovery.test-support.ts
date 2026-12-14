@@ -8,6 +8,7 @@ import { createMonitorContext } from "../auto-reply/monitor/monitor.test-support
 import { createWebOnMessageHandler } from "../auto-reply/monitor/on-message.js";
 import {
   createWhatsAppIngressMonitor,
+  createWhatsAppDurableInboundMessageId,
   type WhatsAppDurableInboundQueue,
   type WhatsAppIngressMetadata,
 } from "./durable-receive.js";
@@ -18,7 +19,7 @@ function createQueue(stateDir: string) {
   return createChannelIngressQueueForTests<
     Parameters<WhatsAppDurableInboundQueue["enqueue"]>[1],
     WhatsAppIngressMetadata
-  >({ channelId: "whatsapp", accountId: "acct", stateDir });
+  >({ channelId: "whatsapp", accountId: "acct", stateDir, now: () => Date.now() });
 }
 
 export async function requeueWhatsAppQuestion(
@@ -30,9 +31,22 @@ export async function requeueWhatsAppQuestion(
     onlyBob: boolean;
     mapping?: "unchanged" | "removed" | "changed";
   },
-  remapForEdit = false,
+  editScenario?: "remapped" | "retry-checkpoint",
 ) {
+  const remapForEdit = editScenario === "remapped";
   const queue = createQueue(stateDir);
+  let failCheckpoint = false;
+  const writeFailure = new Error("edit checkpoint write failed");
+  if (editScenario === "retry-checkpoint") {
+    const refresh = queue.refreshClaim!.bind(queue);
+    vi.spyOn(queue, "refreshClaim").mockImplementation(async (claim, options) => {
+      if (failCheckpoint && options?.metadata) {
+        failCheckpoint = false;
+        throw writeFailure;
+      }
+      return refresh(claim, options);
+    });
+  }
   const group = "123@g.us";
   const authDir = policy?.mapping || remapForEdit ? path.join(stateDir, "auth") : undefined;
   const mappingPath = authDir && path.join(authDir, "lid-mapping-999_reverse.json");
@@ -57,6 +71,9 @@ export async function requeueWhatsAppQuestion(
       },
     });
   for (const restart of [false, true]) {
+    if (restart && editScenario === "retry-checkpoint") {
+      vi.useFakeTimers();
+    }
     if (restart && mappingPath) {
       if (policy?.mapping === "removed") {
         await fs.rm(mappingPath);
@@ -99,11 +116,13 @@ export async function requeueWhatsAppQuestion(
       dispatch: async ({ message: raw }, lifecycle) => {
         await handler(
           attachWhatsAppIngressLifecycle(
-            inbound(raw.key.id!, raw.message!.conversation!, policy?.mapping ? "111" : "222"),
+            raw.key.id === "edit"
+              ? inbound("note", raw.message!.conversation!, "111", true)
+              : inbound(raw.key.id!, raw.message!.conversation!, policy?.mapping ? "111" : "222"),
             lifecycle,
           ),
         );
-        return { kind: "deferred" };
+        return { kind: raw.key.id === "edit" ? "completed" : "deferred" };
       },
     });
     try {
@@ -160,9 +179,32 @@ export async function requeueWhatsAppQuestion(
         await handler(inbound("dock", "Dock 7", "111", true));
         await handler(inbound("manifest", "Manifest updated.", "111", true));
         await handler(inbound("gate", "Use gate B.", "111", true));
-        await handler(
-          inbound("note", "The delivery is Friday.", remapForEdit ? "222" : "111", true),
-        );
+        if (editScenario === "retry-checkpoint") {
+          failCheckpoint = true;
+          await monitor.admit({
+            message: {
+              key: { remoteJid: group, id: "edit" },
+              message: { conversation: "The delivery is Friday." },
+            },
+            receivedAt: Date.now(),
+          });
+          await monitor.waitForIdle();
+          const editId = createWhatsAppDurableInboundMessageId({ remoteJid: group, id: "edit" });
+          const [retry] = await queue.listPending();
+          expect(retry).toMatchObject({ id: editId, attempts: 1 });
+          expect(retry!.lastError).toContain(writeFailure.message);
+          const snapshot = async () =>
+            Object.values((await queue.listClaims())[0]!.metadata!.groupHistory!)[0]!;
+          expect((await snapshot()).entries[0]!.parts[0]!.body).toBe("The delivery is Thursday.");
+          await vi.advanceTimersByTimeAsync(1_000);
+          await monitor.waitForIdle();
+          expect((await snapshot()).entries[0]!.parts[0]!.body).toBe("The delivery is Friday.");
+          expect((await queue.enqueue(editId, retry!.payload)).kind).toBe("completed");
+        } else {
+          await handler(
+            inbound("note", "The delivery is Friday.", remapForEdit ? "222" : "111", true),
+          );
+        }
         await handler(
           inbound("note", "The delivery is Saturday.", remapForEdit ? "111" : "222", true),
         );
@@ -170,6 +212,7 @@ export async function requeueWhatsAppQuestion(
     } finally {
       await Promise.allSettled(context.backgroundTasks);
       await monitor.stop();
+      vi.useRealTimers();
     }
   }
 }

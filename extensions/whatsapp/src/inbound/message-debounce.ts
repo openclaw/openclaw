@@ -179,7 +179,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         return false;
       }
       const expected = pendingKeys.get(replay.debounceKey)?.expected;
-      const backlog = await replay.turnAdoptionLifecycle?.readLaneBacklog?.();
+      const backlog = await replay.turnAdoptionLifecycle?.readLaneBacklog?.({
+        includeRetryBackoff: true,
+      });
       return backlog?.some((row) => expected?.has(row.id)) ?? false;
     },
     onFlush: flushTurns((deliveries, createFlush) => {

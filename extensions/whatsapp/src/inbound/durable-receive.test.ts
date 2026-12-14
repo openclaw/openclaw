@@ -310,6 +310,15 @@ describe("WhatsApp durable receive", () => {
   });
   it.each([
     {
+      scenario: "a saved member in retry backoff",
+      batches: [["A1", "A2"]],
+      tied: true,
+      checkpoint: true,
+      retryBefore: "A2",
+      live: ["A1\nA2"],
+      replay: ["A1\nA2"],
+    },
+    {
       scenario: "uncheckpointed first with debounce disabled",
       batches: [["A1", "A2"], ["legacy-2"]],
       tied: true,
@@ -442,6 +451,7 @@ describe("WhatsApp durable receive", () => {
     ]);
     const onError = vi.fn();
     let recovering = false;
+    let retried = false;
     const debouncer = createWhatsAppInboundMessageDebouncer({
       resolveDebounceMs: () => (recovering && tied && !scenario.debounceOnRestart ? 0 : 60_000),
       shouldDebounce: (msg) =>
@@ -490,6 +500,10 @@ describe("WhatsApp durable receive", () => {
     });
     const dispatch: Parameters<typeof monitor>[0] = async (inbound, lifecycle) => {
       const id = transportId(inbound);
+      if (recovering && id === scenario.retryBefore && !retried) {
+        retried = true;
+        throw new Error("transient member preparation failure");
+      }
       if (recovering) {
         recoveredIds.push(id);
       }
@@ -526,12 +540,12 @@ describe("WhatsApp durable receive", () => {
         }),
         receiveOrder: inbound.receiveOrder,
         turnAdoptionLifecycle:
-          recovering && scenario.holdBeforeOwner && id === "A1"
+          recovering && (scenario.holdBeforeOwner || scenario.retryBefore) && id === "A1"
             ? {
                 ...lifecycle,
-                readLaneBacklog: async () => {
-                  const backlog = await lifecycle.readLaneBacklog!();
-                  if (recoveredIds.at(-1) === "A2") {
+                readLaneBacklog: async (options) => {
+                  const backlog = await lifecycle.readLaneBacklog!(options);
+                  if (scenario.retryBefore || recoveredIds.at(-1) === "A2") {
                     beforeOwnerDecision.resolve();
                   }
                   return backlog;
@@ -579,7 +593,7 @@ describe("WhatsApp durable receive", () => {
       }
     }
     recovering = true;
-    if (scenario.holdBeforeOwner) {
+    if (scenario.holdBeforeOwner || scenario.retryBefore) {
       vi.useFakeTimers();
     }
     try {
@@ -590,6 +604,22 @@ describe("WhatsApp durable receive", () => {
         admitLaterReceipt.resolve();
       }
       await active.waitForIdle();
+      if (scenario.retryBefore) {
+        expect(await queue.listPending()).toEqual([
+          expect.objectContaining({
+            id: eventId("A2"),
+            attempts: 1,
+            lastError: "transient member preparation failure",
+          }),
+        ]);
+        await vi.advanceTimersByTimeAsync(10);
+        await beforeOwnerDecision.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bodies).toEqual([]);
+        expect(recoveredIds).toEqual(["A1"]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await active.waitForIdle();
+      }
       if (scenario.holdBeforeOwner) {
         expect(beforeOwner).toEqual([]);
         expect(bodies[0]).toBe("A1\nA2");

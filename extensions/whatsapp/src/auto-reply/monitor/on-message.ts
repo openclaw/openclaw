@@ -275,9 +275,9 @@ export function createWebOnMessageHandler(params: {
         ? undefined
         : resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId });
     let recoveredBroadcast: ReturnType<typeof resolveBroadcast>;
-    let edit: ReturnType<typeof editGroupHistory>;
+    let edit: Awaited<ReturnType<typeof editGroupHistory>>;
     if (editId) {
-      edit = editGroupHistory(
+      edit = await editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
         account.authDir,

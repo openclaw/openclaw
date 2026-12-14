@@ -249,7 +249,7 @@ export function enqueueFollowupRun(
       retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
-    capturePendingGroupHistory(run);
+    void capturePendingGroupHistory(run);
     return true;
   } catch (error) {
     retireSessionControllerInput(input);
@@ -447,7 +447,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
     if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
         if (!queue.inFlight.has(item)) {
-          capturePendingGroupHistory(item);
+          void capturePendingGroupHistory(item);
         }
         item.controllerInput.payload = "ready";
       }

@@ -68,36 +68,36 @@ export function carryPendingGroupHistory(
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
     if (recipient?.controllerInput?.payload === "ready") {
-      capturePendingGroupHistory(recipient);
+      void capturePendingGroupHistory(recipient);
     }
   } catch {
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
 }
 
-export function capturePendingGroupHistory(run: InternalFollowupRun): void {
+export function capturePendingGroupHistory(run: InternalFollowupRun): void | Promise<void> {
   const history = run.pendingGroupHistory;
   if (!history?.capture) {
     return;
   }
-  void history
-    .capture({
-      entries: [...history.carried, ...history.own].flatMap(({ snapshot }) => {
-        if (!snapshot) {
-          return [];
-        }
-        try {
-          return snapshot(history.active?.readBody);
-        } catch {
-          diagnosticLogger.warn("followup queue kept captured group history after a read failure");
-          return snapshot();
-        }
-      }),
-      ...(history.truncated || history.ownTruncated ? { truncated: true } : {}),
-    })
-    .catch((error: unknown) => {
-      diagnosticLogger.warn("followup queue could not persist group history: " + String(error));
-    });
+  const capture = history.capture({
+    entries: [...history.carried, ...history.own].flatMap(({ snapshot }) => {
+      if (!snapshot) {
+        return [];
+      }
+      try {
+        return snapshot(history.active?.readBody);
+      } catch {
+        diagnosticLogger.warn("followup queue kept captured group history after a read failure");
+        return snapshot();
+      }
+    }),
+    ...(history.truncated || history.ownTruncated ? { truncated: true } : {}),
+  });
+  void capture.catch((error: unknown) => {
+    diagnosticLogger.warn("followup queue could not persist group history: " + String(error));
+  });
+  return capture;
 }
 
 function carriedHistoryBlock(history: QueuedGroupHistory) {

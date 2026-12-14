@@ -83,9 +83,12 @@ retention remains owned by the transport's existing retention policy, and pendin
 messages are not discarded to enforce the active limit.
 
 The dispatch lifecycle optionally exposes
-`readLaneBacklog(): Promise<readonly ChannelIngressQueueRecord<unknown, unknown>[]>`.
+`readLaneBacklog(options?: { includeRetryBackoff?: boolean }): Promise<readonly ChannelIngressQueueRecord<unknown, unknown>[]>`.
 It reads same-lane durable rows that have not yet been handed off, excluding the
 current event, retry-delayed pending rows, and locally released or ended claims.
+Pass `{ includeRetryBackoff: true }` when checking saved-batch membership rather
+than dispatch eligibility. This includes pending retries without changing their
+retry delay or admitting them early.
 Channel buffers can match their own payloads to wait for already-admitted input;
 the core drain remains the owner of lane state. The SDK inbound debouncer's
 optional `shouldHoldFlush(items)` hook can defer a quiet-timer flush until its

@@ -34,7 +34,7 @@ type PendingWindow = () => readonly HistoryEntry[];
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
-  windows: Map<string, Map<PendingWindow, (() => void) | undefined>>;
+  windows: Map<string, Map<PendingWindow, (() => void | Promise<void>) | undefined>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -80,8 +80,13 @@ export function groupHistoryScope(
     senders,
     restored: restored && { entries: restored, truncated: saved?.truncated },
     parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
-    retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: () => void) {
-      const active = windows.get(scope) ?? new Map<PendingWindow, (() => void) | undefined>();
+    retainQueuedRows(
+      pending: PendingWindow,
+      until: AbortSignal,
+      onEdit?: () => void | Promise<void>,
+    ) {
+      const active =
+        windows.get(scope) ?? new Map<PendingWindow, (() => void | Promise<void>) | undefined>();
       windows.set(scope, active);
       active.set(pending, onEdit);
       until.addEventListener(
@@ -121,7 +126,7 @@ function matchesGroupHistoryEdit(
   );
 }
 
-export function editGroupHistory(
+export async function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   authDir: string | undefined,
@@ -154,7 +159,7 @@ export function editGroupHistory(
       }
     }
     if (changed) {
-      onEdit?.();
+      await onEdit?.();
     }
   }
   const row = edited.values().next().value;
@@ -193,7 +198,7 @@ export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
-  edit?: ReturnType<typeof editGroupHistory>,
+  edit?: Awaited<ReturnType<typeof editGroupHistory>>,
 ) {
   const entries =
     histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
