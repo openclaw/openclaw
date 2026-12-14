@@ -39,8 +39,6 @@ import type { AnyAgentTool } from "../tools/common.js";
 
 type NamedTool = { name: string };
 type CatalogDiagnosticIdentity = { agentId?: string; sessionKey?: string; sessionId?: string };
-// Prompt policy is turn-owned. Keep bounded fingerprints, never executable objects;
-// FIFO eviction or process restart may repeat a previously seen warning.
 const largeCatalogWarnings = new Set<string>();
 
 function warnLargeCatalog(
@@ -91,7 +89,6 @@ function uniqueToolsByName<T extends NamedTool>(tools: readonly T[]): Map<string
   return unique;
 }
 
-/** Only the bound tool instance and an admitted catalog executor can attest a plugin route. */
 export function collectPluginToolRoutes(
   directTools: readonly NamedTool[],
   entries: readonly ToolSearchCatalogEntry[] = [],
@@ -142,7 +139,6 @@ export function collectPluginToolRoutes(
       }
     }
   }
-  // A verified direct binding takes precedence over its catalog entry.
   for (const tool of direct.values()) {
     if (tool) {
       add(tool, "direct");
@@ -237,7 +233,6 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       const catalogReachable =
         catalogCount > 0 &&
         tools.some((tool) => catalog.controlNames.has(normalizeToolPolicyName(tool.name)));
-      // Offered controls preserve the prompt prefix even when this turn cannot execute them.
       const diagnosticCatalogReachable =
         catalogReachable &&
         tools.some(

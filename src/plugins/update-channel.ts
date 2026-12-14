@@ -110,8 +110,6 @@ async function syncPluginsForUpdateChannelWithLease(
 
   let next = params.config;
   const loadHelpers = buildLoadPathHelpers(next.plugins?.load?.paths ?? [], env);
-  // Discovery loads packaged bundled roots without a load path, and Doctor removes
-  // these aliases (bundled-plugin-load-paths). Writing one would churn every update.
   const addBundledLoadPath = (localPath: string) => {
     if (buildBundledPluginLoadPathAliases(localPath).length === 0) {
       loadHelpers.addPath(localPath);
@@ -155,7 +153,6 @@ async function syncPluginsForUpdateChannelWithLease(
       continue;
     }
     if (buildBundledPluginLoadPathAliases(bundledInfo.localPath).length > 0) {
-      // Packaged bundles belong to the release, not a second path installation.
       retired.add(pluginId);
       summary.switchedToBundled.push(pluginId);
       continue;
@@ -225,8 +222,6 @@ async function syncPluginsForUpdateChannelWithLease(
         removeBridgeBundledLoadPaths({ bridge, loadPaths: loadHelpers, env });
         continue;
       }
-      // A registry record does not say whether the source was chosen explicitly.
-      // Only image-owned bundled paths authorize automatic source replacement.
       if (existing && !isBridgeBundledPathRecord({ bridge, record: existing.record, env })) {
         continue;
       }
@@ -276,10 +271,8 @@ async function syncPluginsForUpdateChannelWithLease(
         logger.warn?.(warning);
       };
       const install = async (source: "npm" | "clawhub", spec: string) => {
-        // A catalog digest authenticates only its original npm target, never another source/version.
         const expectedIntegrity =
           source === "npm" && spec === npmSpec ? bridge.expectedIntegrity?.trim() : undefined;
-        // Each source attempt owns its staged review; a registry fallback cannot inherit approval.
         const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
           config: next,
           env,
@@ -349,7 +342,6 @@ async function syncPluginsForUpdateChannelWithLease(
           if (source.source === "npm") {
             return await install("npm", source.spec);
           }
-          // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
           channelClawHubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
             spec: source.spec,
             updateChannel: params.channel,
@@ -472,8 +464,6 @@ async function syncPluginsForUpdateChannelWithLease(
       if (!userPathsEqual(record.sourcePath, bundledInfo.localPath, env)) {
         continue;
       }
-      // Keep explicit bundled installs on release channels. Replacing them with
-      // npm installs can reintroduce duplicate-id shadowing and packaging drift.
       addBundledLoadPath(bundledInfo.localPath);
       if (userPathsEqual(record.installPath, bundledInfo.localPath, env)) {
         continue;

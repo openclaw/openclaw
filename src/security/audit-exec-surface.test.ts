@@ -51,7 +51,6 @@ function expectPresence(findings: SecurityAuditFinding[], checkId: string, prese
 }
 
 describe("security audit exec surface findings", () => {
-  // Redirect every home source so approvals never touch the real host state.
   const tempDirs = useAutoCleanupTempDirTracker(afterAll);
   let envSnapshot: ReturnType<typeof captureEnv> | undefined;
 
@@ -126,8 +125,6 @@ describe("security audit exec surface findings", () => {
     }
   });
 
-  // The audit must judge host exec the way the runtime runs it. An
-  // unsandboxed agent with unset security runs security=full, ask=off.
   const defaultFullAgents = (
     researcher?: { tools: { exec: { ask: "off" } } },
     sandbox?: { mode: "non-main" | "all" },
@@ -485,6 +482,20 @@ describe("security audit exec surface findings", () => {
     expect(report.suppressedFindings).toEqual([dangerousDetail(gmailFlag)]);
     expect(report.findings).toContainEqual(
       dangerousDetail("tools.exec.applyPatch.workspaceOnly=false"),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ checkId: "security.audit.suppressions.active" }),
+    );
+  });
+
+  it("does not report configured suppressions as a dangerous flag", async () => {
+    const report = await auditConfig({
+      agents: { entries: { main: {} } },
+      security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } },
+    });
+
+    expect(report.findings).not.toContainEqual(
+      expect.objectContaining({ checkId: "config.insecure_or_dangerous_flags" }),
     );
     expect(report.findings).toContainEqual(
       expect.objectContaining({ checkId: "security.audit.suppressions.active" }),

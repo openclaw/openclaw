@@ -14,7 +14,6 @@ export type DistributionPackageManifest = {
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 };
 
-/** Shared dependency ownership for release packages and private node distributions. */
 export function composePackagePlugins<T extends DistributionPackageManifest>(
   packageJson: T,
   plugins: readonly { id: string; packageJson: DistributionPackageManifest }[],
@@ -52,7 +51,6 @@ export function composePackagePlugins<T extends DistributionPackageManifest>(
     composed.bundleDependencies = [...bundled].toSorted();
     delete composed.bundledDependencies;
   }
-  // A required dependency cannot stay optional when another selected owner needs it.
   for (const name of Object.keys(composed.dependencies ?? {})) {
     delete composed.optionalDependencies?.[name];
   }

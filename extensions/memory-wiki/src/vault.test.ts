@@ -1,4 +1,3 @@
-// Memory Wiki tests cover vault plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,7 +9,7 @@ const { configureCompiledCacheStore, createVault } = createMemoryWikiTestHarness
 
 describe("initializeMemoryWikiVault", () => {
   it("creates the wiki layout and seed files", async () => {
-    const { rootDir, config } = await createVault({
+    const { rootDir, config, read } = await createVault({
       prefix: "memory-wiki-",
       config: {
         vault: {
@@ -30,24 +29,13 @@ describe("initializeMemoryWikiVault", () => {
         expect(dirStat.isDirectory()).toBe(true);
       }),
     );
-    await expect(fs.readFile(path.join(rootDir, "AGENTS.md"), "utf8")).resolves.toContain(
-      "Memory Wiki Agent Guide",
-    );
-    await expect(fs.readFile(path.join(rootDir, "WIKI.md"), "utf8")).resolves.toContain(
-      "Render mode: `obsidian`",
-    );
-    await expect(fs.readFile(path.join(rootDir, "WIKI.md"), "utf8")).resolves.toContain(
-      "snapshots live in OpenClaw plugin state",
-    );
-    await expect(fs.access(path.join(rootDir, ".openclaw-wiki", "cache"))).rejects.toThrow(
-      /ENOENT/,
-    );
-    await expect(fs.access(path.join(rootDir, ".openclaw-wiki", "state.json"))).rejects.toThrow(
-      /ENOENT/,
-    );
-    await expect(fs.access(path.join(rootDir, ".openclaw-wiki", "locks"))).rejects.toThrow(
-      /ENOENT/,
-    );
+    await expect(read("AGENTS.md")).resolves.toContain("Memory Wiki Agent Guide");
+    const wiki = await read("WIKI.md");
+    expect(wiki).toContain("Render mode: `obsidian`");
+    expect(wiki).toContain("snapshots live in OpenClaw plugin state");
+    for (const name of ["cache", "state.json", "locks"]) {
+      await expect(fs.access(path.join(rootDir, ".openclaw-wiki", name))).rejects.toThrow(/ENOENT/);
+    }
   });
 
   it("is idempotent when the vault already exists", async () => {
@@ -64,21 +52,20 @@ describe("initializeMemoryWikiVault", () => {
   });
 
   it("reactivates an existing vault without recreating scaffold or rewriting source pages", async () => {
-    const { rootDir, config } = await createVault({
+    const { rootDir, config, read, write } = await createVault({
       prefix: "memory-wiki-",
       initialize: true,
     });
-    const sourcePath = path.join(rootDir, "sources", "preserved.md");
     const source = "# Preserved\n";
     const removedScaffoldPath = path.join(rootDir, "AGENTS.md");
-    await fs.writeFile(sourcePath, source, "utf8");
+    await write("sources/preserved.md", source);
     await fs.rm(removedScaffoldPath);
     configureMemoryWikiCompiledCacheStore(undefined);
     configureCompiledCacheStore();
 
     await activateExistingMemoryWikiVault(config);
 
-    await expect(fs.readFile(sourcePath, "utf8")).resolves.toBe(source);
+    await expect(read("sources/preserved.md")).resolves.toBe(source);
     await expect(fs.access(removedScaffoldPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

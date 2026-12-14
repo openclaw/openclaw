@@ -14,11 +14,6 @@ import {
 import { resolveFirstBoundAccountId } from "../routing/bound-account-read.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 
-// Delivery targets often carry a transport wrapper (e.g. Matrix `room:<id>` or
-// LINE `line:group:<id>`), while route bindings commonly store raw peer ids on
-// `match.peer.id`. Peel wrappers for those lookups, and separately pass the
-// original target as an exact-match alias for channels whose canonical peer ids
-// intentionally include prefixes such as `channel:` or `thread:`.
 const KIND_PREFIX_TO_CHAT_TYPE: ReadonlyMap<string, ChatType> = new Map([
   ["room:", "channel"],
   ["channel:", "channel"],
@@ -33,7 +28,6 @@ const KIND_PREFIX_TO_CHAT_TYPE: ReadonlyMap<string, ChatType> = new Map([
   ["pm:", "direct"],
 ]);
 
-// Matches one leading `<alpha-token>:` wrapper at a time.
 const GENERIC_PREFIX_PATTERN = /^[a-z][a-z0-9_-]*:/i;
 
 function inferPeerKindFromBareId(value: string): ChatType | undefined {
@@ -78,9 +72,6 @@ function extractRequesterPeer(
   }
   const bareIdKind = value ? inferPeerKindFromBareId(value) : undefined;
   if (bareIdKind && (!inferredKind || allowBareIdKindOverride)) {
-    // Id-embedded kind markers (Matrix `!`/`@`, IRC `#`) are more specific
-    // than transport wrapper text such as Matrix `room:@user`, which is a
-    // direct peer. Explicit kind prefixes like `channel:` still win.
     inferredKind = bareIdKind;
   }
   return { peerId: value || undefined, peerKind: inferredKind };
@@ -162,9 +153,6 @@ export function resolveRequesterOriginForChild(params: {
     Boolean(normalizeOptionalString(params.requesterAccountId)) &&
     isTelegramPrivateTopic(params);
   const rawPeerIdAlias = params.requesterTo?.trim();
-  // Same-agent spawns must keep the caller's active inbound account, not
-  // re-resolve via bindings that may select a different account for the same
-  // agent/channel.
   const boundAccountId =
     params.requesterChannel &&
     params.targetAgentId !== params.requesterAgentId &&
@@ -199,7 +187,6 @@ export type SpawnRequesterConversationSource = {
   currentConversationOrigin?: McpCurrentConversationOrigin;
 };
 
-/** Keep each requester destination paired with its own thread. */
 export function resolveSpawnRequesterConversationTarget(source: SpawnRequesterConversationSource): {
   to?: string;
   threadId?: string | number;
@@ -209,7 +196,6 @@ export function resolveSpawnRequesterConversationTarget(source: SpawnRequesterCo
   if (to || threadId !== undefined) {
     return { to, threadId };
   }
-  // Generic MCP bearer headers can guide delivery, but cannot authorize a binding target.
   if (source.currentConversationOrigin === "caller-token") {
     return {};
   }
@@ -221,7 +207,6 @@ export function resolveSpawnRequesterConversationTarget(source: SpawnRequesterCo
   };
 }
 
-/** Thread for delayed requester delivery; a top-level Slack message's reply anchor is not a thread. */
 export function resolveRequesterDeliveryThreadId(source: {
   agentChannel?: string;
   agentThreadId?: string | number;

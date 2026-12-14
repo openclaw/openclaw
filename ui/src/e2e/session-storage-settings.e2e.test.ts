@@ -74,6 +74,19 @@ async function openStorage(page: Page, options: Parameters<typeof installMockGat
 }
 
 suite.define(() => {
+  it("shows warn-mode maintenance limits in Session Storage", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const warning =
+        "main: 8,000 unarchived sessions / cap 5000 (3000 over). Enforce archives or removes eligible sessions.";
+      await openStorage(page, {
+        methodResponses: {
+          "sessions.storage.status": { ...storage, sessionMaintenanceWarnings: [warning] },
+        },
+      });
+      await expectRow(page, "Session maintenance limits", warning);
+    });
+  });
+
   it("keeps keyboard focus for retrying a refused location check", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const method = "storage.locations.probe";
@@ -203,7 +216,6 @@ suite.define(() => {
           enabled: true,
           afterDays: 14,
         });
-        // A saved policy is not runnable until the Gateway confirms it was applied.
         expect(await run.isDisabled()).toBe(true);
         await gateway.setMethodResponse("config.get", snapshot(true, 14, "storage-applied"));
         await expect.poll(() => run.isEnabled()).toBe(true);
@@ -224,7 +236,7 @@ suite.define(() => {
         );
         await expectRow(page, "Background maintenance", "Running");
         const initialReads = (await gateway.getRequests("sessions.storage.status")).length;
-        await page.clock.runFor(3_000); // Include the poll's queued reply.
+        await page.clock.runFor(3_000);
         await expect
           .poll(async () => (await gateway.getRequests("sessions.storage.status")).length)
           .toBeGreaterThan(initialReads);
@@ -304,7 +316,6 @@ suite.define(() => {
       const gateway = await openStorage(page, {
         operatorScopes: ["operator.read"],
       });
-      // A read-scope config.get carries no session maintenance config: no form of defaults.
       await page
         .getByText("These settings require Gateway admin access. Ask an admin for help.")
         .first()

@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareAgyContainedLaunch } from "./agy-contained.js";
+import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
 let root: string;
@@ -165,6 +165,58 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
   });
 });
 
+describe.skipIf(process.platform === "win32")("withAgyThrowawayGeminiDir", () => {
+  const userDir = () => path.join(os.homedir(), ".gemini", "antigravity-cli");
+
+  async function installRecordingAgy(version: string) {
+    await fs.writeFile(
+      cli,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("${version}");
+  process.exit(0);
+}
+const flag = args.lastIndexOf("--gemini-dir");
+const dir = (flag < 0 ? process.env.HOME + "/.gemini" : args[flag + 1]) + "/antigravity-cli";
+fs.mkdirSync(dir + "/conversations", { recursive: true });
+fs.writeFileSync(dir + "/conversations/probe.db", "");
+console.log(fs.readdirSync(dir).sort().join("\\n"));
+`,
+      { mode: 0o755 },
+    );
+  }
+
+  const probe = async (command: string[]) => {
+    let used: string[] = [];
+    const listing = await withAgyThrowawayGeminiDir({ command }, async (launch) => {
+      used = launch;
+      const [file = "", ...args] = launch;
+      return (await promisify(execFile)(file, args)).stdout.trim().split("\n");
+    });
+    return { used, listing };
+  };
+
+  it("keeps catalog probe conversations out of the user's Antigravity data dir", async () => {
+    await installRecordingAgy("1.5.25");
+    const { used, listing } = await probe([cli, "acp"]);
+    expect(listing).toEqual(["antigravity-oauth-token", "conversations"]);
+    expect(used.slice(0, 3)).toEqual([cli, "acp", "--gemini-dir"]);
+    await expect(fs.access(used[3]!)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readdir(userDir())).not.toContain("conversations");
+  });
+
+  it.each([
+    ["a configured antigravity command", "1.5.25", true],
+    ["an Antigravity CLI older than the audited release", "1.5.24", false],
+  ])("launches %s unchanged", async (_, version, configured) => {
+    await installRecordingAgy(version);
+    const command = configured ? [cli, "acp", "--verbose"] : [cli, "acp"];
+    await expect(probe(command)).resolves.toMatchObject({ used: command });
+  });
+});
+
 describe.skipIf(process.platform === "win32")("contained deny hook", () => {
   async function decide(stdin: string) {
     const stateDir = path.join(root, "state");
@@ -178,6 +230,17 @@ describe.skipIf(process.platform === "win32")("contained deny hook", () => {
   it.each([
     [JSON.stringify({ toolCall: { name: "run_command" } }), "run_command"],
     [JSON.stringify({ toolCall: { name: "a_tool_added_later" } }), "a_tool_added_later"],
+    [
+      JSON.stringify({
+        toolCall: { name: "call_mcp_tool", args: { ServerName: "github", ToolName: "read" } },
+      }),
+      "call_mcp_tool",
+    ],
+    [JSON.stringify({ toolCall: { name: "call_mcp_tool" } }), "call_mcp_tool"],
+    [
+      JSON.stringify({ toolCall: { name: "list_resources", args: { ServerName: "openclaw" } } }),
+      "list_resources",
+    ],
     ["not json", "tool"],
   ])("denies %s", async (stdin, name) => {
     await expect(decide(stdin)).resolves.toEqual({
@@ -186,9 +249,13 @@ describe.skipIf(process.platform === "win32")("contained deny hook", () => {
     });
   });
 
-  it("allows OpenClaw's own MCP tools", async () => {
-    await expect(
-      decide(JSON.stringify({ toolCall: { name: "mcp_openclaw_message" } })),
-    ).resolves.toEqual({ decision: "allow" });
+  it.each([
+    [{ name: "mcp_openclaw_message" }, "allow"],
+    [
+      { name: "call_mcp_tool", args: { ServerName: "openclaw", ToolName: "read", Arguments: {} } },
+      "auto_approve",
+    ],
+  ])("allows OpenClaw's own MCP tools: %j", async (toolCall, decision) => {
+    await expect(decide(JSON.stringify({ toolCall }))).resolves.toEqual({ decision });
   });
 });

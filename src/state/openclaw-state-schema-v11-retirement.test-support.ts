@@ -1,8 +1,3 @@
-// Exact schema of the two tables retired by state schema 11, matching the
-// documented 11→10 downgrade recipe in docs/reference/database-schemas.md.
-// Tests use it to rebuild v10-shaped databases: the v11 retirement regression
-// seeds a pre-migration file, and pinned older readers project a current
-// database back to the schema era they were built against.
 export const STATE_SCHEMA_11_TO_10_TABLES_SQL = `
 CREATE TABLE IF NOT EXISTS skill_lifecycle (
   skill_file TEXT NOT NULL PRIMARY KEY,

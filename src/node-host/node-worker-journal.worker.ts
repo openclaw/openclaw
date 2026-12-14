@@ -25,7 +25,6 @@ import {
   type SavedNodeHostOpenClawIdTarget,
 } from "./openclaw-id-target.js";
 
-/** Trust advances independently of startup endpoint selection and display/command updates. */
 function mergeTargetTrust(
   current: SavedNodeHostOpenClawIdTarget,
   candidate: SavedNodeHostOpenClawIdTarget,

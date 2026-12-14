@@ -100,7 +100,6 @@ function expectJsonFailure({ stdout, stderr }: MemoryRootFixture, message: strin
 }
 
 async function withMemoryRoot(run: (fixture: MemoryRootFixture) => Promise<void>) {
-  // A later invocation must not adopt roots retained after failed owner drainage.
   const tempDirs = createTempDirTracker();
   const root = tempDirs.make("openclaw-entry-memory-json-");
   const workspaceDir = path.join(root, "workspace");
@@ -117,7 +116,6 @@ async function withMemoryRoot(run: (fixture: MemoryRootFixture) => Promise<void>
     })) {
       vi.stubEnv(name, value);
     }
-    // The real early-diagnostic dotenv loader must see only this empty fixture.
     vi.spyOn(process, "cwd").mockReturnValue(root);
     for (const stream of ["stdout", "stderr"] as const) {
       vi.spyOn(process[stream], "write").mockImplementation((chunk) => {
@@ -173,7 +171,6 @@ async function withMemoryRoot(run: (fixture: MemoryRootFixture) => Promise<void>
       } finally {
         await closeOpenClawAgentDatabasesAsync();
         closeOpenClawAgentDatabasesForTest();
-        // Agent releases can reopen shared state, so close that owner last.
         await closeOpenClawStateDatabaseAsync();
         resetPluginStateStoreForTests();
       }
@@ -259,7 +256,6 @@ describe("memory command failures at the root JSON boundary", () => {
           }
           await realRm(target, options);
         });
-        // Observe rejection before racing cleanup so early failures cannot go unhandled.
         const settled = invoke(args);
         void settled.catch(() => {});
         try {
@@ -272,7 +268,6 @@ describe("memory command failures at the root JSON boundary", () => {
           cleanupRelease.resolve();
           await expect(settled).resolves.toBeUndefined();
 
-          // Parsing the whole stream rejects a success document followed by a failure document.
           expectJsonFailure(fixture, cleanupError.message);
           expect({
             beforeRemovalSettled,
@@ -280,7 +275,6 @@ describe("memory command failures at the root JSON boundary", () => {
             history: await fs.readFile(historyPath, "utf8"),
           }).toEqual({ beforeRemovalSettled: "", cleanupAttempts: 1, history });
         } finally {
-          // Restoring the spy cannot settle work already waiting on this promise.
           cleanupRelease.resolve();
           await settled.catch(() => {});
           if (scratchDir !== undefined) {
@@ -385,7 +379,6 @@ it(
           );
           const background = new Uint8Array(new Float32Array(vector(1.57)).buffer);
           db.exec("BEGIN");
-          // Wide vectors make repeated KNN work expensive without a large chunk scan after the fix.
           for (let index = documents.length; index < 4096; index += 1) {
             const id = `padding-${index}`;
             insert.run(id);
@@ -482,11 +475,9 @@ async function prepareReleasedIndex(
   const fixture = new URL("../test/fixtures/llama-cpp-upgrade/", import.meta.url);
   const dirs = createTempDirTracker();
   onTestFinished(() => dirs.cleanup());
-  // Doctor loads bundled repair surfaces outside the configured plugin allowlist.
   const runtime = createBuiltRuntime(dirs.make("openclaw-llama-upgrade-"), undefined, {
     copyDirectories: true,
   });
-  // The isolated package's dependency realpath hook requires Node, even in a Bun Vitest shard.
   const node = resolveTestNodeExecPath();
   await fs.symlink(
     path.resolve("skills"),
@@ -535,7 +526,6 @@ async function prepareReleasedIndex(
   for (const dir of [path.dirname(old), cacheDir, path.dirname(notePath), path.dirname(dbPath)]) {
     await fs.mkdir(dir, { recursive: true });
   }
-  // Doctor cold-starts this command; the fallback matrix supplies a healthy listener instead.
   if (process.platform === "win32") {
     await fs.copyFile(node, old);
   } else {
@@ -546,7 +536,6 @@ async function prepareReleasedIndex(
     preset,
     `version = 1\n\n[${slot}]\nmodel = ${modelPath}\nembedding = true\nctx-size = 2048\nubatch-size = 2048\nparallel = 1\n`,
   );
-  // Actual v2026.12.2 memory index, not produced using the candidate's identity resolver.
   const prior = gunzipSync(await fs.readFile(new URL("index-v2026.12.2.sqlite.gz", fixture)));
   expect(createHash("sha256").update(prior).digest("hex")).toBe(
     "58741b5a8b6f7e87d2a027e14f2d1e63f2c1112800ff4d736ad5f828afef289a",
@@ -556,7 +545,6 @@ async function prepareReleasedIndex(
   await fs.utimes(notePath, 1796427515.065238, 1796427515.065238);
   const retainedRows = () => {
     using db = openNodeSqliteDatabase(dbPath, { readOnly: true });
-    // The released fixture has six base and twelve FTS tables, including the raw vectors.
     const tables = db
       .prepare(
         "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'memory_index_*' ORDER BY name",
@@ -605,7 +593,6 @@ async function prepareReleasedIndex(
     agents: {
       ownership: "explicit",
       defaults: { workspace: state.workspaceDir, systemAgent: { agentId: "main" } },
-      // Shipped local cache alias: no real GGUF weights are needed for the wire fixture.
       entries: {
         main: { workspace: state.workspaceDir, memory: { search: { local: { modelPath } } } },
       },
@@ -643,7 +630,6 @@ async function prepareReleasedIndex(
     return result;
   };
   const assertRetained = (phase?: string) => expect(retainedRows(), phase).toEqual(before);
-  // Each case owns a fresh copy of the released database. Read-only memory commands do not migrate it.
   await state.writeConfig(config);
   await cli("doctor", "--fix", "--non-interactive", "--no-workspace-suggestions");
   assertRetained("Doctor migration");
@@ -690,8 +676,6 @@ it(
     expect(await fs.readFile(instance.configPath, "utf8")).toBe(saved);
     assertRetained();
 
-    // Status needs no GGUF bytes. Remove only the fixture's explicit cache alias from a copy:
-    // now the same main agent must be compatible via the URI Doctor actually persisted.
     const alias = repaired.agents?.entries?.main?.memory?.search?.local;
     const rootSelection = repaired.memory?.search?.local;
     if (!alias || !rootSelection) {
@@ -715,7 +699,6 @@ it(
         },
       },
     ]);
-    // A deliberate EG2 opt-in is the only change from the compatible status control.
     rootSelection.modelPath = eg2;
     await state.writeJson("status-control.json", repaired);
     expect(await status()).toMatchObject([
@@ -761,7 +744,6 @@ it(
     const receipts: Array<{ phase: string; localGets: number; embeddings: WireEvent[] }> = [];
     const { config, instance, dbPath, modelPath, preset, assertRetained, tableDigests, cli } =
       await prepareReleasedIndex(context, (event) => wire.push({ side: "local", ...event }));
-    // Account for Doctor separately: inspecting the local service is OK; embedding documents is not.
     for (const event of wire.splice(0)) {
       expect(event, "Doctor migration").toMatchObject({
         side: "local",
@@ -781,7 +763,7 @@ it(
     const prefix = "task: search result | query: ";
     const reason = "published memory index uses the configured fallback provider";
     const mismatch = `index was built for model ${legacy}, expected ${primary}`;
-    const query = "savannasignal"; // Absent from the retained note; the literal control is present.
+    const query = "savannasignal";
     for (const variant of ["direct", "match", "wrong-model", "wrong-document-key"] as const) {
       const matched = variant === "match";
       config.agents.entries.main.memory.search.local.modelPath =
@@ -812,15 +794,12 @@ it(
             fallback: variant === "direct" ? "none" : "local",
             local: { modelPath: legacy },
             queryInstruction: prefix,
-            // queryInstruction wins in both cases. Only the *document* key changes.
             ...(variant === "wrong-document-key"
               ? { inputFormat: { query: prefix, document: "other document format: " } }
               : {}),
           },
         },
       } satisfies OpenClawConfig);
-      // Never index. Each CLI starts fresh on the same v2026.12.2 database. Capture every
-      // request (including failed/retried ones) in its phase, before moving to the next.
       const run = async (operation: "search" | "status", term: string) => {
         const phase = `${variant} ${operation} ${term}`;
         const probe = operation === "status";
@@ -836,9 +815,7 @@ it(
         const embeddings = events.filter(
           (e) => e.method !== "GET" || e.status !== 200 || e.side !== "local" || !matched,
         );
-        // Report unexpected traffic by count before comparing a bounded request sample.
         expect(embeddings.length, phase).toBe(probe || matched ? 1 : 0);
-        // Only a matched fallback may even health-check or inspect the local service.
         expect(embeddings, phase).toEqual(
           probe || matched
             ? [
@@ -869,8 +846,6 @@ it(
         });
         return JSON.parse(stdout);
       };
-      // A real no-fallback primary ping calibrates these exact credentials, adapter and store.
-      // A fresh deep status must choose the index-compatible route, not substitute a probe fallback.
       const status = await run("status", "ping");
       expect(status, variant).toMatchObject([
         {
@@ -910,8 +885,6 @@ it(
         const result = await run("search", term);
         if (matched) {
           expectReleasedHit(result);
-          // The initial primary mismatch can leave pending source sync even after valid adoption.
-          // Only this published-index notice is benign; never accept an identity/provider warning.
           if (result.stale === true) {
             expect(result.warning).toBe(
               "Memory index has pending updates. Results use the last published index.",

@@ -42,8 +42,6 @@ export function buildManifestChannelMeta(params: {
     ...(params.channel.markdownCapable !== undefined
       ? { markdownCapable: params.channel.markdownCapable }
       : {}),
-    // Exposure defaults and validation live in the shared exposure helper so setup and catalog
-    // metadata stay aligned across bundled and external channels.
     exposure: resolveChannelExposure(params.channel),
     ...(params.channel.quickstartAllowFrom !== undefined
       ? { quickstartAllowFrom: params.channel.quickstartAllowFrom }

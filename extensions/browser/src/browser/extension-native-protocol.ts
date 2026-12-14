@@ -43,7 +43,6 @@ function isCanonicalNonce(value: unknown): value is string {
   return bytes.length >= 16 && bytes.length <= 32 && bytes.toString("base64url") === value;
 }
 
-/** Strictly validate one decoded native bootstrap request. */
 function parseBrowserNativeRequest(raw: string): BrowserNativeBootstrapRequest | null {
   const record = parseStrictJsonObject(raw);
   if (record?.v !== 1 || !isCanonicalNonce(record.nonce)) {
@@ -88,7 +87,6 @@ export function decodeBrowserNativeFrame(
   return request ? { ok: true, request } : { ok: false, code: "invalid_request" };
 }
 
-/** Read exactly one small frame without allocating from an untrusted length. */
 export async function readBrowserNativeFrame(input: AsyncIterable<Buffer>): Promise<Buffer> {
   let buffered = Buffer.alloc(0);
   let expected = 4;

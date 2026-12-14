@@ -7,10 +7,8 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 
-/** Resolve default provider/model plus alias index for directive parsing. */
 export function resolveDefaultModel(params: { cfg: OpenClawConfig; agentId?: string }): {
   defaultProvider: string;
-  /** Undefined when the agent has no configured model. */
   defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
 } {

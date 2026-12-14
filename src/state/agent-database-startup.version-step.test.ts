@@ -47,7 +47,6 @@ const day = 24 * 60 * 60 * 1_000;
 
 type PriorProcess = "version-step" | "crash" | "crash-then-step" | "expired" | "replaced";
 
-/** Leave the agent store as a prior process would: closed, with or without its seal. */
 async function preparePriorProcess(source: PriorProcess) {
   const stateDir = fs.realpathSync(tempDirs.make("startup-version-step-"));
   const env = {
@@ -62,10 +61,8 @@ async function preparePriorProcess(source: PriorProcess) {
   await closeOpenClawStateDatabaseAsync();
   const crashed = source === "crash" || source === "crash-then-step";
   if (crashed) {
-    // The prior process wrote after its last clean close, then died before closing cleanly.
     using agent = openNodeSqliteDatabase(pathname);
     agent.exec("INSERT INTO cache_entries (scope, key, updated_at) VALUES ('crash', 'k', 1)");
-    // The first admitted write unlinks the seal before its effect.
     expect(fs.existsSync(`${pathname}.seal`)).toBe(false);
   }
   retireSqliteDatabaseAdmissionForPath(pathname);
@@ -73,7 +70,6 @@ async function preparePriorProcess(source: PriorProcess) {
     return { env, pathname, verifiedAt: seal.verifiedAt };
   }
   {
-    // The prior release's file: one version behind, closed with its own seal.
     using agent = new DatabaseSync(pathname);
     agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
       UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
@@ -99,7 +95,6 @@ async function preparePriorProcess(source: PriorProcess) {
     await lock?.release();
   }
   if (source === "replaced") {
-    // A restore puts a different physical file at the same path after the step committed.
     const copy = `${pathname}.restored`;
     fs.copyFileSync(pathname, copy);
     fs.renameSync(copy, pathname);
@@ -113,7 +108,6 @@ it.each(["version-step", "crash", "crash-then-step", "expired", "replaced"] as c
     const { env, pathname, verifiedAt } = await preparePriorProcess(source);
     const verifyIntegrity = vi.fn(verifyAgentDatabaseStartupIntegrity);
     await withAgentDatabaseStartupAdmission(async (admission) => {
-      // The foreground budget expired before this store's inspection finished.
       const refusals = admission.defer({
         env,
         reason: "foreground budget expired",
@@ -139,7 +133,6 @@ it.each(["version-step", "crash", "crash-then-step", "expired", "replaced"] as c
         verifyIntegrity,
       });
       try {
-        // Preparation schedules the background verifier; join it before stopping the owner.
         while (admission.pendingPreparation) {
           await admission.pendingPreparation;
         }
@@ -152,7 +145,6 @@ it.each(["version-step", "crash", "crash-then-step", "expired", "replaced"] as c
       expect(verifyIntegrity).not.toHaveBeenCalled();
       expect(readSqliteDatabaseIntegrityVerification(pathname)).toEqual({ verifiedAt });
     } else {
-      // The whole-file scan stays owed: no proof survived to this file and process.
       expect(verifyIntegrity).toHaveBeenCalledOnce();
     }
   },

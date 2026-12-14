@@ -34,7 +34,6 @@ vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
   resolveUpdateRoot: mocks.root,
 }));
-// This boundary test never inspects or changes an operator's service.
 vi.mock("./update-command-service-plan.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-service-plan.js")>()),
   resolveManagedServicePackageUpdatePlan: async () => ({ rootRedirect: null }),
@@ -229,7 +228,6 @@ describe("managed post-core root handoff", () => {
         await withEnvAsync({ [CONTROL_PLANE_UPDATE_SENTINEL_META_ENV]: metaPath }, async () => {
           mocks.root.mockResolvedValue(root);
           await prepareUpdateCommand({ json: true });
-          // pnpm keeps the global link name while replacing its versioned target.
           await fs.unlink(root);
           await fs.symlink(next, root, linkType);
           const foreign = await packageAt(state.path("different-install"), "2.0.0");

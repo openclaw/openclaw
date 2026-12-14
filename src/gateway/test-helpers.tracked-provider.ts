@@ -3,7 +3,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { promisify } from "node:util";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 
-/** Own the provider's in-flight handlers until shutdown, including aborted test requests. */
 export function createTrackedProvider(
   handle: (raw: string, response: ServerResponse, request: IncomingMessage) => void | Promise<void>,
   options: {

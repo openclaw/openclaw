@@ -170,7 +170,6 @@ suite.define(() => {
         const collapsed = await heights();
         expect(new Set(collapsed).size).toBe(1);
         expect(collapsed[0]).toBeLessThan(68);
-        // The longest status and its time keep to one line, without clipping the status.
         const clipped = await log.evaluate((list) =>
           [...list.querySelectorAll(".settings-status > :last-child")].some(
             (label) => label.scrollWidth > label.clientWidth,

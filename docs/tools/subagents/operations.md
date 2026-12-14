@@ -250,6 +250,14 @@ unrelated turns or clear unrelated session-wide queues. A stopped child keeps th
 text it had streamed in its own session history, like any stopped reply (see
 [Stop semantics](/concepts/session-controller#stop-semantics)).
 
+A tool call left without a result by the stop is answered with a result that says
+who stopped the run (the requester session for `subagents` cancel, or the user for
+Stop), that the commands it was still waiting on were ended, and that the agent
+should not resume the stopped work unless a newer message asks for it. The child
+reads this on its next turn, for example after a follow-up from its requester.
+Whether the call took effect is still reported as unknown. A Gateway restart or
+crash keeps the generic interrupted-call result.
+
 The caller's authority to stop is checked once, while the Stop selects its runs.
 A caller who loses control before then is refused and nothing stops. After that
 the Stop finishes, even if the caller loses control or the Stop itself ends the
@@ -372,7 +380,7 @@ timeout. Those events do not automatically cancel them.
 - `sessions_spawn` returns `{ status: "accepted", runId, childSessionKey }` when startup is accepted, without waiting for the child task to finish. Cloud-worker spawns can wait for provisioning before returning this receipt.
 - OpenClaw sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents can inherit the parent thread's developer instructions, which include shared persona, skills, and memory guidance; a selected personal `users/<profile-id>/USER.md` overlay stays parent-only and is not inherited.
 - Recursive spawning is enabled through depth `5` by default. Set `maxSpawnDepth` from `1` through `5` to lower the boundary.
-- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-20`).
+- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-100`).
 
 Subagent lifecycle warnings retain the error name, message, code, and full stack
 in file logs; console output includes the first six stack lines. Direct announce

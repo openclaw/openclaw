@@ -7,8 +7,6 @@ export function createMobileSheetScrollFadeConnection(
   shell: HTMLElement,
   presentation?: PresentationBinding,
 ): MobileSheetScrollFadeConnection {
-  // Scroll boundaries belong to the host. These overlays never mask a scrollbar,
-  // header, or the independently positioned action pills.
   const layer = document.createElement("div");
   layer.className = "chat-mobile-host__scroll-fades";
   layer.setAttribute("aria-hidden", "true");
@@ -64,7 +62,6 @@ export function createMobileSheetScrollFadeConnection(
         edges.set(port, pair);
         resizeObserver.observe(port);
       }
-      // Ref order differs from document order for nested and lazily mounted ports.
       for (const edge of [pair.top, pair.bottom]) {
         if (edge === next) {
           next = next.nextSibling;

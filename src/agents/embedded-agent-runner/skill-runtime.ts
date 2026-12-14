@@ -18,9 +18,7 @@ import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import { prepareRuntimeSkillEntries } from "./skills-prompt.js";
 
-/** Prepares readable skills and owns environment rollback until the caller takes custody. */
 export async function prepareEmbeddedSkills(params: {
-  /** Prompt-only callers can skip process-wide environment overrides. */
   applySkillEnvironment?: boolean;
   assertCurrent?: () => void;
   attempt: Pick<
@@ -42,9 +40,6 @@ export async function prepareEmbeddedSkills(params: {
   includeCodeModeSkills: boolean;
 }) {
   const executionAllow = params.attempt.toolExecutionAllow;
-  // Retained schemas are not execution permission. An unreadable skill catalog
-  // creates impossible prerequisites and exposes an ungated Code Mode reader.
-  // Detached tool-free raw requests consume neither skills nor their environment.
   if (
     params.attempt.operation === "settled-tool-finalization" ||
     (params.attempt.sessionPersistence === "detached" &&
@@ -120,8 +115,6 @@ export async function prepareEmbeddedSkills(params: {
           ),
     ] as const);
     params.assertCurrent?.();
-    // Preparation may yield to abort/revocation. Apply process-wide overrides only
-    // once all filesystem work has settled and this caller can take custody.
     restoreSkillEnv =
       params.applySkillEnvironment === false
         ? () => {}
@@ -141,8 +134,6 @@ export async function prepareEmbeddedSkills(params: {
       assertCurrent: params.assertCurrent,
     });
     const codeModeSkills = params.includeCodeModeSkills ? installedSkills : [];
-    // Host read exceptions use exact eligible resources without changing model visibility.
-    // Sandboxes keep their existing materialized paths; never resolve host library pins there.
     const skillReadResources = params.sandbox?.enabled
       ? undefined
       : prepareSkillReadResources(skillsSnapshot, libraryEntries);
@@ -161,7 +152,6 @@ export async function prepareEmbeddedSkills(params: {
   }
 }
 
-/** Prepares prompt-only plugin skill inputs from delivered mounts or sandbox copies. */
 export async function preparePluginHarnessSkills(
   params: Pick<
     Parameters<typeof prepareEmbeddedSkills>[0],

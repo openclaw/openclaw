@@ -5,13 +5,11 @@ import type { RealtimeTranscriptionProviderId } from "./provider-types.js";
 
 export { normalizeCapabilityProviderId as normalizeRealtimeTranscriptionProviderId };
 
-/** Realtime transcription uses targeted lookup to avoid broad capability discovery. */
 export const {
   listProviders: listRealtimeTranscriptionProviders,
   getProvider: getRealtimeTranscriptionProvider,
 } = createMediaProviderRegistry("realtimeTranscriptionProviders", { directLookup: true });
 
-/** Canonicalizes a configured provider id while preserving unknown ids. */
 export function canonicalizeRealtimeTranscriptionProviderId(
   providerId: string | undefined,
   cfg?: OpenClawConfig,

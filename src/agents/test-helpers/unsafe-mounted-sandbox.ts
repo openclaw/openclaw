@@ -28,8 +28,6 @@ export function createUnsafeMountedSandbox(params: {
 
   const resolvePath = (filePath: string, cwd?: string): SandboxResolvedPath => {
     const normalizedRelativePath = path.posix.normalize(filePath.replace(/\\/g, "/"));
-    // Intentionally unsafe: simulate a sandbox FS bridge that maps /agent/* into a host path
-    // outside the workspace root (e.g. an operator-configured bind mount).
     const hostPath =
       remap(filePath, "/agent", agentHostRoot) ??
       (skillsHostRoot

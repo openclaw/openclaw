@@ -12,11 +12,7 @@ import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
-// Native settings can enable these tools outside OpenClaw's control. Admission
-// must cover the reachable tool set, including provider-conditional tools.
 const NATIVE_TOOL_REQUIREMENTS = {
-  // Audited xai-org/grok-build@2bdd1d6a: crates/codegen/xai-grok-agent/src/{config,builder}.rs.
-  // Include alternate presets and conditional tools, not only the default model's tools.
   "grok-build": [
     ...LOCAL_TOOL_REQUIREMENTS,
     "apply_patch",
@@ -94,8 +90,6 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "view_image",
     "ask_user",
   ],
-  // Qoder CLI 1.1.81: createToolRegistry and the qoder-tools built-in plugin,
-  // https://unpkg.com/@qoder-ai/qodercli@1.1.81/bundle/qodercli.js
   qoder: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "process",
@@ -111,8 +105,6 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "image_generate",
     "video_generate",
   ],
-  // Antigravity ACP server 1.5.2 (agy-acp-server, darwin-arm64): tool configuration in its
-  // localharness_external helper, including the browser, scheduling and subagent tools.
   antigravity: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "process",
@@ -131,8 +123,6 @@ const NATIVE_TOOL_REQUIREMENTS = {
   ],
 } as const;
 
-// ACP SDK RequestError.authRequired reserves this code/message pair;
-// a generic JSON-RPC server error with the same code is not an auth rejection.
 function isAuthRequiredError(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -183,6 +173,23 @@ export function createAcpAgentHarness(params: {
           : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
     };
   };
+  const inspectModels = async <T>(
+    options: ReturnType<typeof modelInspectionOptions>,
+    run: (options: ReturnType<typeof modelInspectionOptions>) => Promise<T>,
+  ): Promise<T> => {
+    if (!contained) {
+      return await run(options);
+    }
+    const { withAgyThrowawayGeminiDir } = await import("./agy-contained.js");
+    return await withAgyThrowawayGeminiDir(
+      {
+        command: options.agentCommand,
+        agentProcessEnvAllow: options.agentProcessEnvAllow,
+        agentProcessEnvBlock: options.agentProcessEnvBlock,
+      },
+      async (agentCommand) => await run({ ...options, agentCommand }),
+    );
+  };
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
   const findOwnedSessions = async (
@@ -204,7 +211,12 @@ export function createAcpAgentHarness(params: {
       if (handle) {
         handles.push({
           ...handle,
-          bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
+          bridgeSession: {
+            sessionKey: input.sessionKey,
+            agentId: input.agentId,
+            native: true,
+            ...(variant === ":contained" ? { contained: true } : {}),
+          },
         });
       }
     }
@@ -221,6 +233,47 @@ export function createAcpAgentHarness(params: {
     );
     for (const handle of handles) {
       await runtime.prepareFreshSession({ handle });
+    }
+  };
+  type SessionRetirementMutation = Parameters<
+    Parameters<NonNullable<AgentHarnessV2["withSessionDeletion"]>>[1]
+  >[0];
+  const withSessionRetirement = async <T>(
+    input: {
+      agentId: string;
+      sessionId: string;
+      previousSessionId?: string;
+      sessionKey: string;
+      assertCurrent: () => void;
+    },
+    run: (mutation: SessionRetirementMutation) => Promise<T>,
+  ): Promise<T> => {
+    input.assertCurrent();
+    const { createNativeSessionCommitFinalizer } =
+      await import("openclaw/plugin-sdk/agent-harness-session-runtime");
+    let committed = false;
+    try {
+      const mutation = {
+        commit: () => {
+          committed = true;
+        },
+        rollback: () => {
+          committed = false;
+        },
+      };
+      return await run(createNativeSessionCommitFinalizer(mutation));
+    } finally {
+      if (committed) {
+        for (const sessionId of new Set([
+          input.sessionId,
+          input.previousSessionId ?? input.sessionId,
+        ])) {
+          await retire(
+            { agentId: input.agentId, sessionId, sessionKey: input.sessionKey },
+            input.assertCurrent,
+          );
+        }
+      }
     }
   };
   return {
@@ -275,13 +328,14 @@ export function createAcpAgentHarness(params: {
       }
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
-        const entries = await inspectNativeModelCatalog(
-          params.agent,
+        const entries = await inspectModels(
           modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
-          (value) => params.api.runtime.agent.normalizeThinkingLevel(value),
+          async (options) =>
+            await inspectNativeModelCatalog(params.agent, options, (value) =>
+              params.api.runtime.agent.normalizeThinkingLevel(value),
+            ),
         );
         generation.signal.throwIfAborted();
-        // A settings change takes effect on the next catalog request.
         return {
           entries,
           outcomes: [{ provider: id, status: "ready" as const }],
@@ -302,8 +356,6 @@ export function createAcpAgentHarness(params: {
       }
     },
     async signIn(ctx) {
-      // Only the agent's own CLI launch has a sign-in OpenClaw can run; a configured
-      // command or the registry runtime signs in outside OpenClaw.
       const configured = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig });
       const cli = Object.hasOwn(configured.agents, params.agent)
         ? undefined
@@ -315,7 +367,10 @@ export function createAcpAgentHarness(params: {
       const signedIn = async () => {
         try {
           const { inspectAgentModels } = await import("acpx/runtime");
-          await inspectAgentModels(modelInspectionOptions(cli.argv, signal));
+          await inspectModels(
+            modelInspectionOptions(cli.argv, signal),
+            async (options) => await inspectAgentModels(options),
+          );
           return true;
         } catch (error) {
           signal.throwIfAborted();
@@ -381,6 +436,7 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
+        logger: params.api.logger,
       });
     },
     async compact(input: AgentHarnessCompactParams<2>) {
@@ -444,26 +500,8 @@ export function createAcpAgentHarness(params: {
         );
       }
     },
-    async withSessionDeletion(input, run) {
-      const { createNativeSessionCommitFinalizer } =
-        await import("openclaw/plugin-sdk/agent-harness-session-runtime");
-      let committed = false;
-      try {
-        const mutation = {
-          commit: () => {
-            committed = true;
-          },
-          rollback: () => {
-            committed = false;
-          },
-        };
-        return await run(createNativeSessionCommitFinalizer(mutation));
-      } finally {
-        if (committed) {
-          await retire(input, input.assertCurrent);
-        }
-      }
-    },
+    withSessionContextReset: withSessionRetirement,
+    withSessionDeletion: withSessionRetirement,
     async dispose() {
       generation.abort();
       await params.shutdown();

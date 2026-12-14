@@ -30,7 +30,6 @@ import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
-/** Parse channel, allowing extension channels not in core registry. */
 function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel {
   const value = normalizeLowercaseStringOrEmpty(normalizeStringifiedOptionalString(raw) ?? "");
   if (!value) {
@@ -49,7 +48,6 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
     return normalized;
   }
 
-  // Allow extension channels: validate format but don't require registry
   if (/^[a-z][a-z0-9_-]{0,63}$/.test(value)) {
     return value as PairingChannel;
   }
@@ -60,8 +58,6 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
 
 function resolveAccountId(raw: unknown): string | undefined {
   const accountId = normalizeStringifiedOptionalString(raw);
-  // Omission intentionally leaves pairing unscoped; an explicit blank must not
-  // silently remove the account restriction.
   if (raw !== undefined && !accountId) {
     throwExpectedCliError("--account must not be blank");
   }
@@ -70,7 +66,6 @@ function resolveAccountId(raw: unknown): string | undefined {
 
 export function registerPairingCli(program: Command) {
   const channels = listPairingChannels();
-  // Avoid rendering a bare "()" enum when no channels are configured.
   const channelHint = channels.length > 0 ? channels.join(", ") : "none configured";
   const pairing = program
     .command("pairing")
@@ -88,7 +83,6 @@ export function registerPairingCli(program: Command) {
       const channelRaw = opts.channel ?? channelArg ?? (channels.length === 1 ? channels[0] : "");
       if (!channelRaw) {
         if (channels.length === 0) {
-          // `pairing` is chat DM only; TUI/device approvals live under `openclaw devices`.
           throwExpectedCliError(
             `No chat DM pairing channels are configured. To approve a TUI or device request, ` +
               `use ${formatCliCommand("openclaw devices approve")} instead.`,
@@ -198,9 +192,13 @@ export function registerPairingCli(program: Command) {
           accountId: approved.entry.meta?.accountId ?? accountId,
           id: approved.id,
         });
-        if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {
+        if (ownerBootstrap.status === "configured") {
           defaultRuntime.log(
             `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          );
+        } else if (ownerBootstrap.status === "already-configured") {
+          defaultRuntime.log(
+            terminalText`No command owner added because one is already configured. ${ownerBootstrap.hint}`,
           );
         }
       } else if (!hasConfiguredCommandOwners(await captureRuntimeConfigAsyncReader()())) {
@@ -215,8 +213,6 @@ export function registerPairingCli(program: Command) {
       const approvedAccountId =
         accountId || normalizeStringifiedOptionalString(approved.entry?.meta?.accountId);
       try {
-        // The notice is sent from this process, so resolve the channel's SecretRefs (a store-held
-        // bot token) first, as `openclaw message send` does.
         const config = await captureRuntimeConfigAsyncReader()();
         const secretTargets = getScopedChannelsCommandSecretTargets({
           config,

@@ -178,8 +178,6 @@ describe("assembled Gateway update capability", () => {
     },
   ])("preserves the $name boundary", async ({ options }) => {
     const tools = createTools({ tools: { profile: "coding" } }, options);
-    // A non-owner turn or a per-turn allowlist keeps the session's definition and is gated
-    // when it calls the tool; a subagent session never lists it.
     const senderIsOwner = "senderIsOwner" in options ? options.senderIsOwner : undefined;
     const gateway = tools.find((tool) => tool.name === "gateway");
     expect(gateway !== undefined).toBe(senderIsOwner !== true);

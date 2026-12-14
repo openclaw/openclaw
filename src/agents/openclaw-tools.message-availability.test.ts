@@ -36,7 +36,6 @@ it.each([
     });
     expect(tool.name).toBe("message");
     expect(available).toBe(true);
-    // Unknown discovery does not prepare config or grant an invocation authority.
     await expect(
       tool.execute("unprepared-send", {
         action: "send",
@@ -67,7 +66,6 @@ it("omits unsupported routes without turning presentation into a child or cron d
       (tool) => tool.name === "message",
     ),
   ).toBe(false);
-  // An internal wake is not evidence of a new source transport or prompt capability.
   expect(
     createOpenClawCodingTools({
       config,

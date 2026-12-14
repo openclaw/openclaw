@@ -333,6 +333,78 @@ describe("Talk device and voice wake settings", () => {
     expect(triggerAlert(page)).toBeNull();
   });
 
+  it("coalesces a pending trigger read retry and allows another after failure", async () => {
+    const retryRead = createDeferred<TriggerReply>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial read failed"))
+      .mockReturnValueOnce(retryRead.promise)
+      .mockResolvedValue({ triggers: ["paper comet"] });
+    const { page } = createTalkMutationHarness({ voiceWakeRequest: request });
+    const retryButton = () => triggerAlert(page)?.querySelector<HTMLButtonElement>("button");
+    const retry = await waitForSolid(() => {
+      const button = retryButton();
+      expect(button).toBeInstanceOf(HTMLButtonElement);
+      return button!;
+    });
+    retry.focus();
+    retry.click();
+    retry.click();
+    expect(request.mock.calls).toEqual([
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+    ]);
+    await waitForSolid(() => {
+      expect(retryButton()).toBe(retry);
+      expect(retry.textContent).toBe(t("common.retry"));
+      expect(retry.getAttribute("aria-busy")).toBe("true");
+      expect(retry.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(retry);
+    });
+    retryRead.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Try later" }));
+    await waitForSolid(() => {
+      expect(triggerAlert(page)?.textContent).toContain("Try later");
+      expect(retryButton()?.hasAttribute("aria-busy")).toBe(false);
+    });
+    retryTrigger(page);
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("paper comet"));
+    expect(triggerAlert(page)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith("voicewake.get", {});
+  });
+
+  it.each(["success", "failure"])("ignores a retired Gateway's read retry %s", async (outcome) => {
+    const retired = createDeferred<TriggerReply>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial read failed"))
+      .mockReturnValueOnce(retired.promise)
+      .mockResolvedValueOnce({ triggers: ["replacement gateway phrase"] });
+    const { page, setGatewayConnection } = createTalkMutationHarness({ voiceWakeRequest: request });
+    await waitForSolid(() => expect(triggerAlert(page)?.querySelector("button")).toBeTruthy());
+    retryTrigger(page);
+    await waitForSolid(() =>
+      expect(triggerAlert(page)?.querySelector("button")?.getAttribute("aria-busy")).toBe("true"),
+    );
+
+    setGatewayConnection(true, "wss://replacement-gateway.example.test");
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("replacement gateway phrase"));
+    if (outcome === "failure") {
+      retired.reject(new Error("retired Gateway read failed"));
+    } else {
+      retired.resolve({ triggers: ["retired gateway phrase"] });
+    }
+    vi.useFakeTimers();
+    await tick();
+    expect(triggerInput(page)?.value).toBe("replacement gateway phrase");
+    expect(triggerAlert(page)).toBeNull();
+    expect(request.mock.calls).toEqual([
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+    ]);
+  });
+
   it("redacts the Gateway's reason when trigger words fail to load", async () => {
     const voiceWakeRequest = vi.fn(async () => {
       throw new GatewayRequestError({
@@ -940,7 +1012,6 @@ describe("Talk settings page revamp", () => {
       expect(modeCard()?.textContent).toContain(t("talkPage.revamp.hearingVoice")),
     );
     expect(modeCard()?.textContent).toContain(t("talkPage.status.ready"));
-    // The Live card no longer repeats the status.
     expect(
       [...page.querySelectorAll(".settings-row__title")].map((row) => row.textContent),
     ).not.toContain("Status");
@@ -1000,7 +1071,6 @@ describe("Talk settings page revamp", () => {
   });
 
   it("keeps Model and Speaker voice editable when the catalog cannot list them", async () => {
-    // A saved provider the catalog does not know.
     const unlisted = createTalkMutationHarness({ provider: "acme-voice", model: "acme-1" });
     const input = (label: string) =>
       unlisted.page.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);

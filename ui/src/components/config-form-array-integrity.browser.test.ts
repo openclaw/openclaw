@@ -1,4 +1,3 @@
-// Control UI tests cover array draft recovery and repeated-item constraints.
 import { describe, expect, it, vi } from "vitest";
 import { expectElement, renderArrayFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { flush } from "../test-helpers/solid-settle.ts";
@@ -51,102 +50,39 @@ describe("config form array integrity", () => {
   it("applies safe whole-array composition candidates atomically", () => {
     const onPatch = vi.fn();
     const container = document.createElement("div");
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        items: { type: "string" },
-        allOf: [{ const: ["a", "b"] }],
-      },
-      value: undefined,
-      path: ["values"],
-      isRequired: true,
-      onPatch,
-    });
-    expectElement(findAddButton(container), "whole-array composition add").click();
-    expect(onPatch).toHaveBeenCalledWith(["values"], ["a", "b"]);
+    function add(
+      label: string,
+      constraints: JsonSchema,
+      value: string[] | undefined,
+      expected: string[],
+    ) {
+      onPatch.mockClear();
+      renderArrayFixture(container, {
+        schema: { type: "array", items: { type: "string" }, ...constraints },
+        value,
+        path: ["values"],
+        isRequired: true,
+        onPatch,
+      });
+      const button = expectElement(findAddButton(container), label);
+      if (constraints.maxItems === 0) {
+        expect(button.disabled).toBe(false);
+      }
+      button.click();
+      expect(onPatch, label).toHaveBeenCalledWith(["values"], expected);
+    }
 
-    onPatch.mockClear();
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        items: { type: "string" },
-        enum: [[], ["a", "b"]],
-      },
-      value: [],
-      path: ["values"],
-      isRequired: true,
-      onPatch,
-    });
-    expectElement(findAddButton(container), "valid constrained array extension").click();
-    expect(onPatch).toHaveBeenCalledWith(["values"], ["a", "b"]);
-
-    onPatch.mockClear();
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        items: { type: "string", default: "item" },
-        default: ["a", "b"],
-      },
-      value: [],
-      path: ["values"],
-      isRequired: true,
-      onPatch,
-    });
-    expectElement(findAddButton(container), "explicit empty array add").click();
-    expect(onPatch).toHaveBeenCalledWith(["values"], ["item"]);
-
-    onPatch.mockClear();
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        items: { type: "string" },
-        const: ["a", "b"],
-      },
-      value: [],
-      path: ["values"],
-      isRequired: true,
-      onPatch,
-    });
-    expectElement(findAddButton(container), "explicit invalid constrained array add").click();
-    expect(onPatch).toHaveBeenCalledWith(["values"], ["a", "b"]);
-
-    onPatch.mockClear();
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        items: { type: "string" },
-        const: [],
-        maxItems: 0,
-      },
-      value: undefined,
-      path: ["values"],
-      isRequired: true,
-      onPatch,
-    });
-    const emptyConstAdd = expectElement(findAddButton(container), "empty const array add");
-    expect(emptyConstAdd.disabled).toBe(false);
-    emptyConstAdd.click();
-    expect(onPatch).toHaveBeenCalledWith(["values"], []);
-
-    onPatch.mockClear();
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        items: { type: "string" },
-        maxItems: 0,
-      },
-      value: undefined,
-      path: ["values"],
-      isRequired: true,
-      onPatch,
-    });
-    const requiredEmptyAdd = expectElement(
-      findAddButton(container),
-      "required empty-only array add",
+    add("whole-array composition", { allOf: [{ const: ["a", "b"] }] }, undefined, ["a", "b"]);
+    add("valid constrained extension", { enum: [[], ["a", "b"]] }, [], ["a", "b"]);
+    add(
+      "explicit empty array",
+      { items: { type: "string", default: "item" }, default: ["a", "b"] },
+      [],
+      ["item"],
     );
-    expect(requiredEmptyAdd.disabled).toBe(false);
-    requiredEmptyAdd.click();
-    expect(onPatch).toHaveBeenCalledWith(["values"], []);
+    add("explicit invalid array", { const: ["a", "b"] }, [], ["a", "b"]);
+    add("empty const array", { const: [], maxItems: 0 }, undefined, []);
+    add("required empty-only array", { maxItems: 0 }, undefined, []);
   });
 
   it("preserves unquoted strings and decodes quoted strings in string-number arrays", () => {
@@ -202,66 +138,52 @@ describe("config form array integrity", () => {
     const onPatch = vi.fn();
     const container = document.createElement("div");
     document.body.append(container);
-    const renderSchema = (schema: JsonSchema) => {
+    const renderSchema = (constraints: JsonSchema, value?: string[]) => {
       renderArrayFixture(container, {
-        schema,
-        value: undefined,
+        schema: { type: "array", items: { type: "string" }, ...constraints },
+        value,
         path: ["codes"],
         onPatch,
       });
     };
+    function enterDraft(host: Element, text: string) {
+      expectElement(findAddButton(container), "open array draft").click();
+      flush();
+      const input = expectElement(
+        host.querySelector<HTMLInputElement>("[data-collection-draft-value]"),
+        "array draft value",
+      );
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flush();
+      return input;
+    }
+    function submitDraft(text: string) {
+      const host = expectElement(
+        container.querySelector("openclaw-config-form-collection-draft"),
+        "array draft",
+      );
+      flush();
+      const input = enterDraft(host, text);
+      const commit = expectElement(findAddButton(host), "array draft commit");
+      commit.click();
+      flush();
+      return { host, input, commit };
+    }
 
-    renderSchema({
-      type: "array",
-      minItems: 101,
-      items: { type: "string" },
-    });
+    renderSchema({ minItems: 101 });
     const largeMinimumAdd = expectElement(findAddButton(container), "large minimum array add");
     expect(largeMinimumAdd.disabled).toBe(false);
     largeMinimumAdd.click();
     expect(onPatch).toHaveBeenCalledWith(["codes"], [""]);
 
     onPatch.mockClear();
-    renderSchema({
-      type: "array",
-      minItems: 2,
-      uniqueItems: true,
-      items: { type: "string" },
-    });
-    const draftHost = expectElement(
-      container.querySelector("openclaw-config-form-collection-draft"),
-      "unique array draft",
-    );
-    flush();
-    expectElement(findAddButton(container), "unique array add").click();
-    flush();
-    const draftValue = expectElement(
-      draftHost.querySelector<HTMLInputElement>("[data-collection-draft-value]"),
-      "unique array draft value",
-    );
-    draftValue.value = "first";
-    draftValue.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    expectElement(findAddButton(draftHost), "unique array draft commit").click();
+    renderSchema({ minItems: 2, uniqueItems: true });
+    const { host: draftHost } = submitDraft("first");
     expect(onPatch).toHaveBeenCalledWith(["codes"], ["first"]);
 
-    // An autosave ack clones the form: identity churn with identical content
-    // must not close an open draft mid-typing.
-    expectElement(findAddButton(container), "reopened unique array add").click();
-    flush();
-    const typedDraft = expectElement(
-      draftHost.querySelector<HTMLInputElement>("[data-collection-draft-value]"),
-      "typed unique array draft",
-    );
-    typedDraft.value = "in-progress";
-    typedDraft.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    renderSchema({
-      type: "array",
-      minItems: 2,
-      uniqueItems: true,
-      items: { type: "string" },
-    });
+    enterDraft(draftHost, "in-progress");
+    renderSchema({ minItems: 2, uniqueItems: true });
     flush();
     const survivingDraft = draftHost.querySelector<HTMLInputElement>(
       "[data-collection-draft-value]",
@@ -269,67 +191,13 @@ describe("config form array integrity", () => {
     expect(survivingDraft?.value).toBe("in-progress");
 
     onPatch.mockClear();
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        minItems: 2,
-        uniqueItems: true,
-        items: { type: "string" },
-      },
-      value: ["first"],
-      path: ["codes"],
-      onPatch,
-    });
-    const duplicateDraft = expectElement(
-      container.querySelector("openclaw-config-form-collection-draft"),
-      "duplicate array draft",
-    );
-    flush();
-    expectElement(findAddButton(container), "duplicate array add").click();
-    flush();
-    const duplicateValue = expectElement(
-      duplicateDraft.querySelector<HTMLInputElement>("[data-collection-draft-value]"),
-      "duplicate array draft value",
-    );
-    duplicateValue.value = "first";
-    duplicateValue.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    expectElement(findAddButton(duplicateDraft), "duplicate array draft commit").click();
-    flush();
-    expect(duplicateValue.getAttribute("aria-invalid")).toBe("true");
+    renderSchema({ minItems: 2, uniqueItems: true }, ["first"]);
+    const duplicate = submitDraft("first");
+    expect(duplicate.input.getAttribute("aria-invalid")).toBe("true");
     expect(onPatch).not.toHaveBeenCalled();
 
-    renderArrayFixture(container, {
-      schema: {
-        type: "array",
-        minItems: 2,
-        items: { type: "string" },
-        allOf: [{ items: { type: "string", pattern: "^[0-9]+$" } }],
-      },
-      value: undefined,
-      path: ["codes"],
-      onPatch,
-    });
-    const composedDraft = expectElement(
-      container.querySelector("openclaw-config-form-collection-draft"),
-      "composed item draft",
-    );
-    flush();
-    expectElement(findAddButton(container), "composed item add").click();
-    flush();
-    const composedValue = expectElement(
-      composedDraft.querySelector<HTMLInputElement>("[data-collection-draft-value]"),
-      "composed item draft value",
-    );
-    composedValue.value = "abc";
-    composedValue.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    const composedCommit = expectElement(
-      findAddButton(composedDraft),
-      "composed item draft commit",
-    );
-    composedCommit.click();
-    flush();
+    renderSchema({ minItems: 2, allOf: [{ items: { type: "string", pattern: "^[0-9]+$" } }] });
+    const { input: composedValue, commit: composedCommit } = submitDraft("abc");
     expect(composedValue.getAttribute("aria-invalid")).toBe("true");
     expect(onPatch).not.toHaveBeenCalled();
 
@@ -370,72 +238,43 @@ describe("config form array integrity", () => {
   });
 
   it("resets scalar and JSON drafts when the first equal primitive row is removed", () => {
-    const scalarContainer = document.createElement("div");
-    let scalarValue: unknown[] = ["same", "same"];
-    const renderScalarValue = () => {
-      renderArrayFixture(scalarContainer, {
-        schema: {
-          type: "array",
-          items: { type: "string", minLength: 2 },
-        },
-        value: scalarValue,
-        path: ["values"],
-        onPatch: (_path, nextValue) => {
-          scalarValue = nextValue as unknown[];
-          renderScalarValue();
-        },
-      });
-    };
-    renderScalarValue();
-    const scalarInput = expectElement(
-      scalarContainer.querySelector<HTMLInputElement>("input"),
-      "first equal scalar row",
-    );
-    scalarInput.value = "x";
-    scalarInput.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(scalarInput.getAttribute("aria-invalid")).toBe("true");
-    expectElement(
-      scalarContainer.querySelector<HTMLButtonElement>("button[aria-label='Remove item']"),
-      "first equal scalar row remove",
-    ).click();
-    const remainingScalar = expectElement(
-      scalarContainer.querySelector<HTMLInputElement>("input"),
-      "remaining equal scalar row",
-    );
-    expect(remainingScalar.value).toBe("same");
-    expect(remainingScalar.getAttribute("aria-invalid")).toBe("false");
-
-    const jsonContainer = document.createElement("div");
-    let jsonValue: unknown[] = [true, true];
-    const renderJsonValue = () => {
-      renderArrayFixture(jsonContainer, {
-        schema: { type: "array", items: {} },
-        value: jsonValue,
-        path: ["values"],
-        onPatch: (_path, nextValue) => {
-          jsonValue = nextValue as unknown[];
-          renderJsonValue();
-        },
-      });
-    };
-    renderJsonValue();
-    const jsonDraft = expectElement(
-      jsonContainer.querySelector<HTMLTextAreaElement>("textarea"),
-      "first equal JSON row",
-    );
-    jsonDraft.value = "{";
-    jsonDraft.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(jsonDraft.getAttribute("aria-invalid")).toBe("true");
-    expectElement(
-      jsonContainer.querySelector<HTMLButtonElement>("button[aria-label='Remove item']"),
-      "first equal JSON row remove",
-    ).click();
-    const remainingJson = expectElement(
-      jsonContainer.querySelector<HTMLTextAreaElement>("textarea"),
-      "remaining equal JSON row",
-    );
-    expect(remainingJson.value).toBe("true");
-    expect(remainingJson.getAttribute("aria-invalid")).toBe("false");
+    for (const { selector, items, value, invalid, expected } of [
+      {
+        selector: "input",
+        items: { type: "string", minLength: 2 },
+        value: "same",
+        invalid: "x",
+        expected: "same",
+      },
+      { selector: "textarea", items: {}, value: true, invalid: "{", expected: "true" },
+    ]) {
+      const container = document.createElement("div");
+      const render = (rows: unknown) => {
+        renderArrayFixture(container, {
+          schema: { type: "array", items },
+          value: rows,
+          path: ["values"],
+          onPatch: (_path, next) => render(next),
+        });
+      };
+      render([value, value]);
+      const first = () =>
+        expectElement(
+          container.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector),
+          selector,
+        );
+      const input = first();
+      input.value = invalid;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expectElement(
+        container.querySelector<HTMLButtonElement>("button[aria-label='Remove item']"),
+        "first equal row remove",
+      ).click();
+      const remaining = first();
+      expect(remaining.value).toBe(expected);
+      expect(remaining.getAttribute("aria-invalid")).toBe("false");
+    }
   });
 
   it("adds null through nullable scalar collection drafts", () => {

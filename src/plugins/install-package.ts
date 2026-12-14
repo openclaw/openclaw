@@ -474,7 +474,6 @@ export async function installPluginFromPath(
   return await processPluginPath(params);
 }
 
-/** Run the native dependency and policy phases in isolation, without publishing an install. */
 export async function preparePluginFromPath(
   params: { path: string; extensionsDir: string } & Omit<
     PackageInstallCommonParams,

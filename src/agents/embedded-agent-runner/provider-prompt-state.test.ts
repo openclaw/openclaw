@@ -279,8 +279,6 @@ describe("provider prompt state", () => {
     };
     const prepared = prepareProviderPrompt({ payload, encode: false });
     const entries = vi.spyOn(Array.prototype, "entries");
-    // A prior file can own the pool through an earlier module evaluation;
-    // replace only its transport so admission and payload observation stay real.
     const pool = resolveGlobalSingleton<
       WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
     >(Symbol.for("openclaw.providerPromptHashPool"), () => {

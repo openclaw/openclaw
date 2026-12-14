@@ -48,12 +48,10 @@ function runSession(): void {
       return;
     }
     stopping = true;
-    // Pending imports and copies must settle before releasing their native tokens.
     const retire = async () => {
       if (orphaned) {
         for (const [directory, token] of stagingTokens) {
           registerSnapshotTempDirectory(directory, token);
-          // A surviving copy holds a read token and finishes its own retirement.
           await removeTempDirectoryAsync(directory);
         }
       }
@@ -87,7 +85,6 @@ function runSession(): void {
       stop(true);
       return;
     }
-    // A terminal reply closes admission now, but IPC stays owned until its write drains.
     retiring ||= failed;
     try {
       process.send({ id, result }, (error) => {
@@ -217,7 +214,6 @@ function runSession(): void {
           send(id, { type: "start", handle });
           return;
         }
-        // Domain code stays child-only; importing it from the host would reverse storage ownership.
         const { readAuthProfileRowsReadOnly } =
           await import("../agents/auth-profiles/sqlite-json.js");
         const openReadOnlyDatabase: AuthProfileReadDatabaseOpener =
@@ -286,7 +282,6 @@ function runSession(): void {
     const args = message.args;
     const staging = isSqliteSnapshotStagingMode(args[0]);
     let prepared: PreparedSqliteReadOnlyLocation | undefined;
-    // Admission covers the import too. Disconnect must join the accepted work before releasing tokens.
     activeWork = import("./sqlite-readonly-location.inspection.js")
       .then(({ inspectSqliteReadOnlyLocation }) =>
         inspectSqliteReadOnlyLocation(args, stagingTokens, (snapshot) => {
@@ -298,7 +293,6 @@ function runSession(): void {
           Buffer.byteLength(JSON.stringify(inspected)) > SQLITE_READONLY_WORKER_MAX_BUFFER
             ? { ok: false, message: "exceeded its output buffer" }
             : inspected;
-        // Failed private recovery must retire this process, never admit another read.
         send(id, result, !result.ok && !staging, () => {
           if (prepared) {
             releaseSnapshotTempDirectory(prepared.cleanupRoot ?? path.dirname(prepared.location));
@@ -323,15 +317,12 @@ function runSession(): void {
 }
 
 if (process.argv[2] === SQLITE_READONLY_CHILD_ARG) {
-  // One-shot stdout is the JSON result, and sessions may inherit a JSON caller's stdout.
   routeLogsToStderr();
   useConnectionScopedSqliteDatabaseAdmissionFacts();
   if (process.argv[3] === "session" && process.send) {
     runSession();
   } else {
-    process.stdout.on("error", () => {
-      // The write callback owns delivery failure, including a vanished parent.
-    });
+    process.stdout.on("error", () => {});
     const args = process.argv.slice(3);
     void import("./sqlite-readonly-location.inspection.js")
       .then(({ runSqliteReadOnlyInspection }) => runSqliteReadOnlyInspection(args))
