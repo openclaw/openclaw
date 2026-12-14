@@ -125,6 +125,62 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-32 (node)",
       "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.12-beta.2; this job failed only on decision-inference.google.integration (Google deadline), and the release owner verifies each FRV that no non-Google case failed."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-2 (bun)",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-46 (bun)",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-46 (node)",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (1/13)",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-4 (node)",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.3",
+      "targetSha": "c8f49e5c6ef04905fd7ee0bba2eb6298641520e9",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Operator-approved recovery of the exact beta.3 FRV job failure."
     }
   ]
 }
