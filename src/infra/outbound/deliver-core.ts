@@ -373,7 +373,7 @@ export async function deliverOutboundPayloadsCore(
     let textOnly: RoutedDeliveryEvidence["textOnly"];
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
-    let captionGapStart: number | undefined;
+    let captionPlan: RoutedDeliveryEvidence["captionPlan"];
     let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
     let captionPages: RoutedDeliveryEvidence["captionPages"];
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
@@ -395,7 +395,7 @@ export async function deliverOutboundPayloadsCore(
           textOnly,
           caption,
           captionRemainder,
-          captionGapStart,
+          captionPlan,
           captionPages,
           embeddedCaption,
         });
@@ -751,21 +751,36 @@ export async function deliverOutboundPayloadsCore(
             content !== payloadSummary.text
           ) {
             caption = "missing";
-            const gap = mediaProgress.captionGapStart;
             const source = payloadSummary.text;
+            const reportedPages = mediaProgress.captionPages;
             if (
               content &&
-              gap !== undefined &&
-              Number.isSafeInteger(gap) &&
-              gap >= 0 &&
-              gap < content.length &&
-              content.length < source.length &&
-              source.startsWith(content.slice(0, gap)) &&
-              source.endsWith(content.slice(gap))
+              Array.isArray(reportedPages) &&
+              reportedPages.length &&
+              reportedPages.every(
+                (part) =>
+                  Number.isSafeInteger(part?.length) &&
+                  part.length > 0 &&
+                  typeof part.accepted === "boolean",
+              )
             ) {
-              captionGapStart = gap;
-              captionRemainder = source.slice(gap, gap + source.length - content.length);
-            } else if (content && source.startsWith(content)) {
+              let offset = 0;
+              const plan = mediaProgress.captionPages?.map(({ length, accepted }) => {
+                const text = source.slice(offset, offset + length);
+                offset += length;
+                return { text, accepted };
+              });
+              if (
+                offset === source.length &&
+                plan
+                  ?.filter((part) => part.accepted)
+                  .map((part) => part.text)
+                  .join("") === content
+              ) {
+                captionPlan = plan;
+              }
+            }
+            if (content && !captionPlan && source.startsWith(content)) {
               captionRemainder = payloadSummary.text.slice(content.length);
             }
           }
@@ -780,7 +795,7 @@ export async function deliverOutboundPayloadsCore(
               mediaProgress,
               fileCount: payloadSummary.mediaUrls.length,
               priorMedia: mediaResults,
-              caption: captionRemainder ? content : payloadSummary.text,
+              caption: captionPlan || captionRemainder ? content : payloadSummary.text,
             });
             if (resolved) {
               if (permanent && accepted + replaced === attempted) {

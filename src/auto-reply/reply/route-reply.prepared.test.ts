@@ -494,6 +494,7 @@ describe("prepared reply routing", () => {
   );
 
   it.each<[string, string, string[], number[], string | undefined, string?]>([
+    ["uncertain D", "ABCD", ["A", "B", "D"], [1], "BCD", "ABD"],
     ["repeat gap", "ABB", ["file", "A", "B"], [], "B", "AB"],
     ["mixed gap", "ABC", ["file", "A", "C"], [2], "BC", "AC"],
     ["embedded", "ABC", ["A", "B", "C"], [2], "C"],
@@ -514,6 +515,7 @@ describe("prepared reply routing", () => {
       const success = mode === "group" || mode === "success";
       const results = chunks.map((content, i) => ({
         ...message(String(i + 1), misplaced.includes(i) ? otherRoom : room.to),
+        ...(mode === "uncertain D" && i === 2 ? { roomId: undefined } : {}),
         content,
       }));
       const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
@@ -541,7 +543,14 @@ describe("prepared reply routing", () => {
             mediaProgress: {
               accepted: 1,
               attempted: accepted ? 1 : 2,
-              ...(mode.endsWith("gap") ? { captionGapStart: 1 } : {}),
+              ...(mode === "uncertain D" || mode.endsWith("gap")
+                ? {
+                    captionPages: (mode === "uncertain D"
+                      ? [true, true, false, true]
+                      : [true, false, true]
+                    ).map((sent) => ({ length: 1, accepted: sent })),
+                  }
+                : {}),
             },
           });
         },

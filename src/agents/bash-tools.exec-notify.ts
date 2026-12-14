@@ -39,6 +39,7 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  beginNotifyOnExit,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -46,6 +47,7 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
@@ -118,15 +120,20 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-export function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string): boolean {
+export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+  const writes: Promise<void>[] = [];
   const awaited = runId ? SessionFollowupCompletion.armCommandWake(runId, sessions) : sessions;
   for (const session of awaited) {
-    markProcessAwaitedByYield(session);
+    const write = markProcessAwaitedByYield(session, runId);
+    if (write) {
+      writes.push(write);
+    }
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  await Promise.all(writes);
   return awaited.length > 0;
 }
 
@@ -291,6 +298,7 @@ function prepareExecExitWake(
   if (
     !session.backgrounded ||
     !session.notifyOnExit ||
+    session.resumesYieldedRun === false ||
     session.requestCancelled ||
     readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
     session.terminalPollObserved ||
@@ -531,6 +539,7 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          beginNotifyOnExit(session);
           const settled = wakeOwedExec(
             owed,
             {
@@ -542,7 +551,7 @@ async function notifyOnExit(
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
           ).finally(() => {
-            delete session.notifyOnExitRemoval;
+            settleNotifyOnExit(session);
             release?.();
           });
           return { settled };

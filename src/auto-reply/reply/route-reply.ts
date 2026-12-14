@@ -249,6 +249,7 @@ async function routeReplyOperation(
   }).responsePrefix;
   const transformReplyPayload = createChannelReplyTransform({ messaging, cfg, accountId });
   const normalization = normalizeReplyPayloadOutcome(payload, {
+    providerNotice: { cfg, channel: normalizedChannel },
     preserveLeadingSourceBoundary:
       params.replyKind === "block" &&
       getReplyPayloadMetadata(payload)?.streamedSourceBoundary === true,
@@ -416,26 +417,30 @@ async function routeReplyOperation(
       const complete = prefixHere && captionRoute && !evidence.caption;
       let captionRanges: [number, number][] | undefined;
       let remainder = prefixHere && captionRoute ? evidence.captionRemainder : undefined;
-      if (embedded && pageHere && !complete && evidence.caption !== "rejected") {
+      if (evidence.captionPlan && pageHere && evidence.caption === "missing") {
+        const here = embedded?.prefix ? [prefixHere, ...pageHere] : pageHere;
+        const accepted = evidence.captionPlan.filter((chunk) => chunk.accepted);
+        if (
+          accepted.length === here.length &&
+          (!embedded?.prefix || accepted[0]?.text === embedded.prefix)
+        ) {
+          let index = 0;
+          ({ captionRemainder: remainder, captionRanges } = missingCaption(
+            evidence.captionPlan.map((chunk) => chunk.text),
+            evidence.captionPlan.map((chunk) => chunk.accepted && Boolean(here[index++])),
+          ));
+        }
+      } else if (embedded && pageHere && !complete && evidence.caption !== "rejected") {
         const tail = evidence.captionRemainder ?? "";
         if (
           embedded.pages &&
           !pages?.includes("unknown") &&
           embedded.pages.join("") === embedded.rest
         ) {
-          const chunks = [embedded.prefix, ...embedded.pages];
-          const here = [prefixHere, ...pageHere];
-          if (tail) {
-            let offset = evidence.captionGapStart ?? embedded.rest.length + embedded.prefix.length;
-            const index = chunks.findIndex((chunk) => {
-              offset -= chunk.length;
-              return offset < 0;
-            });
-            const at = index < 0 ? chunks.length : index;
-            chunks.splice(at, 0, tail);
-            here.splice(at, 0, false);
-          }
-          ({ captionRemainder: remainder, captionRanges } = missingCaption(chunks, here));
+          ({ captionRemainder: remainder, captionRanges } = missingCaption(
+            [embedded.prefix, ...embedded.pages, tail],
+            [prefixHere, ...pageHere],
+          ));
         } else if (!prefixHere && captionRoute && !evidence.caption) {
           remainder = embedded.prefix.trimEnd();
         } else if (prefixHere && embedded.prefix && !captionRoute) {

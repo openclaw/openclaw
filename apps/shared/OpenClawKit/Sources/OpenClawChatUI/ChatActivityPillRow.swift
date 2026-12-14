@@ -154,7 +154,6 @@ private struct ChatActivityPillButton: View {
         case .goal: "chat-activity-pill-goal"
         case .progress: "chat-activity-pill-progress"
         case let .pullRequest(id): "chat-activity-pill-pr-\(id)"
-        case .approvalWaiting: "chat-activity-pill-approval-waiting"
         case let .suggestion(id): "chat-activity-pill-suggestion-\(id)"
         }
     }
@@ -163,6 +162,8 @@ private struct ChatActivityPillButton: View {
     private var leadingMark: some View {
         if !self.pill.avatarKeys.isEmpty {
             ChatSubagentAvatarStack(keys: self.pill.avatarKeys, canWave: self.canWave)
+        } else if let person = self.pill.person {
+            ChatActivityPillPersonMark(person: person)
         } else if let symbol = self.pill.symbol {
             ChatActivityCutoutGlyph(badge: self.pill.badge) { self.glyph(symbol) }
                 .accessibilityHidden(true)
@@ -340,21 +341,29 @@ private struct ChatActivityVisibleMotion<Content: View>: View {
     }
 }
 
+/// The person a pill is about, as the same colored initials the chat shows beside their messages.
+private struct ChatActivityPillPersonMark: View {
+    let person: OpenClawSessionPerson
+    @ScaledMetric(relativeTo: .subheadline) private var size: CGFloat = 20
+
+    var body: some View {
+        OpenClawChatPersonInitials(
+            name: self.person.displayName,
+            hue: OpenClawChatParticipantColors.hue(for: self.person.id),
+            size: self.size)
+    }
+}
+
 /// The composer's own surface, as a capsule: glass on iOS 26, a material before it.
 /// A pill that reports status and opens nothing: same face and place as the others, no button.
 private struct ChatActivityPillNotice: View {
     let pill: ChatActivityPill
     @ScaledMetric(relativeTo: .subheadline) private var height = ChatActivityPillMetrics.height
-    @ScaledMetric(relativeTo: .subheadline) private var initialSize: CGFloat = 20
 
     var body: some View {
         HStack(spacing: 8) {
-            if let initial = self.pill.personInitial {
-                Text(verbatim: initial)
-                    .font(OpenClawChatTypography.avatar(size: 10))
-                    .foregroundStyle(.white)
-                    .frame(width: self.initialSize, height: self.initialSize)
-                    .background(Circle().fill(OpenClawChatTheme.muted))
+            if let person = self.pill.person {
+                ChatActivityPillPersonMark(person: person)
             } else if let symbol = self.pill.symbol {
                 Image(systemName: symbol)
                     .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))

@@ -7,9 +7,11 @@ import {
 } from "../../../test/helpers/sqlite-parent-observer.js";
 import {
   observeHostDataSql,
+  observeSqliteReadSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -251,20 +253,27 @@ it("propagates selection failure without a mutation or synchronous fallback", as
   expectHistoryUnchanged();
 });
 
-function selectColdWindowBatch(beforeMs = 100, databaseOptions = fixture.options) {
-  return selectSessionColdBatch({
-    databaseOptions,
-    admissionIdentities: [],
-    liveSessionKeys: [],
-    cooledSessionIds: [],
-    beforeMs,
-    maxTranscripts: 1,
-    maxBytes: 64 * 1024 * 1024,
-  });
+function selectColdWindowBatch(
+  beforeMs = 100,
+  databaseOptions = fixture.options,
+  assertCurrent?: () => void,
+) {
+  return selectSessionColdBatch(
+    {
+      databaseOptions,
+      admissionIdentities: [],
+      liveSessionKeys: [],
+      cooledSessionIds: [],
+      beforeMs,
+      maxTranscripts: 1,
+      maxBytes: 64 * 1024 * 1024,
+    },
+    assertCurrent,
+  );
 }
 
-function selectSingleColdWindow(beforeMs = 100) {
-  const selected = selectColdWindowBatch(beforeMs);
+function selectSingleColdWindow(beforeMs = 100, assertCurrent?: () => void) {
+  const selected = selectColdWindowBatch(beforeMs, fixture.options, assertCurrent);
   return selected.found && selected.value.plans.map((plan) => plan.sessionId);
 }
 
@@ -404,8 +413,66 @@ it("fills an archive slot past an older window protected by another session", ()
     updatedAt: 1,
     previousSessionId: historicalId,
   });
-  expect(selectSingleColdWindow()).toEqual([currentId]);
+  replaceSessionEntrySync(
+    { ...fixture.scope, sessionKey: "agent:main:eventless" },
+    { sessionId: "eventless", updatedAt: 1 },
+  );
+  const checkProtection = vi.fn();
+  expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+  expect(checkProtection).toHaveBeenCalledTimes(2);
 });
+
+it.each([128, 2048])(
+  "carries incoming references past %i busy windows with tied timestamps",
+  (count) => {
+    const busyKey = "agent:main:busy";
+    const reference = {
+      ...fixture.scope,
+      sessionKey: "agent:main:reference",
+      sessionId: "reference",
+    };
+    replaceSessionEntrySync(reference, {
+      sessionId: reference.sessionId,
+      updatedAt: 1,
+      previousSessionId: historicalId,
+    });
+    setTranscriptActivity(fixture.options, currentId, 1);
+    const database = fixture.database();
+    database
+      .prepare(
+        "INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at) VALUES (?, 'busy', ?, 1)",
+      )
+      .run(busyKey, JSON.stringify({ sessionId: "busy", updatedAt: 1, resumeAfterRestart: {} }));
+    const window = database.prepare(
+      "INSERT INTO session_windows (session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES (?, ?, 1, 1, 1)",
+    );
+    const event = database.prepare(
+      "INSERT INTO transcript_events (session_id,seq,event_json,event_utf8_bytes,created_at) VALUES (?, 0, '{}', 2, 1)",
+    );
+    for (let index = 0; index < count; index++) {
+      const id = `blocked-${index}`;
+      window.run(id, busyKey);
+      event.run(id);
+    }
+    const checkProtection = vi.fn();
+    const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+    try {
+      expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+      const ordered = observer.queries.filter(
+        (sql) =>
+          sql.includes('from "session_windows" as "window"') &&
+          sql.includes('order by "window"."transcript_updated_at"'),
+      );
+      if (count === 128) {
+        expect(checkProtection).toHaveBeenCalledTimes(3);
+      }
+      expect(ordered.length).toBeGreaterThan(0);
+      expect(ordered.length).toBeLessThanOrEqual(3);
+    } finally {
+      observer.restore();
+    }
+  },
+);
 
 it("fills a batch past a recently touched window without returning the recent history", () => {
   setTranscriptActivity(fixture.options, currentId, 2);

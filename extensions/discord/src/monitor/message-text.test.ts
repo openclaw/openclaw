@@ -6,7 +6,6 @@ import { createInternalTestClient } from "../internal/test-builders.test-support
 import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
 import {
   resolveDiscordMessageBatchCommandSource,
-  resolveDiscordMessageHistoryText,
   resolveDiscordMessageText,
 } from "./message-text.js";
 
@@ -29,24 +28,26 @@ function forwardedText(message: Record<string, unknown>) {
   );
 }
 
-function asReferencedForwardMessage(content: string, type: MessageReferenceType) {
+function asReferencedForwardMessage(message: Record<string, unknown>, type: MessageReferenceType) {
   return asMessage({
     content: "",
     messageReference: { type },
     referencedMessage: asMessage({
-      content,
+      ...message,
       author: { id: "u2", username: "Bob", discriminator: "0" },
     }),
   });
 }
 
 describe("resolveDiscordMessageText", () => {
-  it("renders definitive video MIME as video on history text carriers", () => {
-    const message = asMessage({
-      content: "",
-      attachments: [{ filename: "clip.mp4", content_type: "video/mp4" }],
-    });
-    expect(resolveDiscordMessageHistoryText(message)).toBe("<media:video>");
+  it("renders definitive video MIME as video in a forwarded reference", () => {
+    const message = asReferencedForwardMessage(
+      { content: "", attachments: [{ filename: "clip.mp4", content_type: "video/mp4" }] },
+      MessageReferenceType.Forward,
+    );
+    expect(resolveDiscordMessageText(message, { includeForwarded: true })).toBe(
+      "[Forwarded message from @Bob]\n<media:video>",
+    );
   });
 
   it.each([
@@ -56,7 +57,7 @@ describe("resolveDiscordMessageText", () => {
     "includes only forwarded reference text (type=%s)",
     (messageReferenceType, expected) => {
       const result = resolveDiscordMessageText(
-        asReferencedForwardMessage("forwarded", messageReferenceType),
+        asReferencedForwardMessage({ content: "forwarded" }, messageReferenceType),
         { includeForwarded: true },
       );
       expect(result).toBe(expected);

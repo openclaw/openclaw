@@ -74,7 +74,7 @@ export function createRequesterYieldCallback(params: {
     return async () => {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
-        awaitExecsForYield(execs);
+        await awaitExecsForYield(execs);
         return isCronRunSessionKey(params.requesterSessionKey)
           ? { resumesInPlace: true }
           : { execWakeArmed: true };
@@ -178,7 +178,7 @@ export function createRequesterYieldCallback(params: {
     }
     if (completionClaimed || taskChildrenPending) {
       const execs = listYieldAwaitableExecs(requesterChat);
-      if (execs.length > 0 && awaitExecsForYield(execs, params.requesterTurnRunId)) {
+      if (execs.length > 0 && (await awaitExecsForYield(execs, params.requesterTurnRunId))) {
         return { execWakeArmed: true };
       }
       if (taskChildrenPending || runtimeClaim === true || registryClaimed) {
