@@ -53,7 +53,7 @@ struct ChatPlacementNotices: Equatable {
             ? String(localized: "Installing the update…")
             : String(
                 format: String(localized: "Preparing session · %@ of %@"),
-                Self.bytes(install.transferredBytes),
+                Self.transferred(install.transferredBytes, of: install.totalBytes),
                 Self.bytes(install.totalBytes))
         return OpenClawChatStatus(
             id: Self.preparingID,
@@ -92,18 +92,56 @@ struct ChatPlacementNotices: Equatable {
     private static func bytes(_ count: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
     }
+
+    /// The transferred amount drops the unit it shares with the total: "42 of 100 MB".
+    static func transferred(_ count: Int64, of total: Int64) -> String {
+        let amount = self.bytes(count)
+        let unit = self.bytes(total).split(separator: " ").last
+        guard let unit, amount.hasSuffix(" " + unit) else { return amount }
+        return String(amount.dropLast(unit.count + 1))
+    }
+}
+
+/// The low-disk toast shows once per chat visit. Leaving the chat or the warning takes that toast away, and
+/// only that one; a warning that comes back during the same visit does not show it again.
+struct ChatDiskWarningVisit: Equatable {
+    private var sessionKey: String?
+    private var toastID: Int?
+
+    /// What to do for the chat now open and whether its disk is at the warning level.
+    mutating func update(sessionKey: String, warning: Bool) -> (dismiss: Int?, post: Bool) {
+        var dismiss: Int?
+        if self.sessionKey != sessionKey || !warning {
+            dismiss = self.toastID
+            self.toastID = nil
+        }
+        if self.sessionKey != sessionKey { self.sessionKey = nil }
+        guard warning, self.sessionKey == nil else { return (dismiss, false) }
+        self.sessionKey = sessionKey
+        return (dismiss, true)
+    }
+
+    mutating func posted(toastID: Int?) {
+        self.toastID = toastID
+    }
 }
 
 #if os(iOS)
 /// Feeds the open chat's cloud session into its status strip. Its owner clears each line, so a chat switch
 /// can't leave one behind.
 struct ChatPlacementStrip: ViewModifier {
+    private struct Warning: Equatable {
+        let sessionKey: String
+        let active: Bool
+    }
+
     let viewModel: OpenClawChatViewModel
+    @State private var visit = ChatDiskWarningVisit()
 
     func body(content: Content) -> some View {
         let notices = ChatPlacementNotices(self.viewModel.activeSessionEntry()?.placement)
         let strip = self.viewModel.statusStrip
-        let warningChat = notices.disk?.status == "warning" ? self.viewModel.sessionKey : nil
+        let warning = Warning(sessionKey: self.viewModel.sessionKey, active: notices.disk?.status == "warning")
         return content
             .onChange(of: notices.preparingStatus, initial: true) { _, status in
                 if let status { strip.post(status) } else { strip.clear(ChatPlacementNotices.preparingID) }
@@ -111,10 +149,12 @@ struct ChatPlacementStrip: ViewModifier {
             .onChange(of: notices.diskStatus, initial: true) { _, status in
                 if let status { strip.post(status) } else { strip.clear(ChatPlacementNotices.diskID) }
             }
-            // Once per chat, when it opens or first reports the warning.
-            .onChange(of: warningChat, initial: true) { _, key in
-                guard key != nil, let toast = notices.diskWarningToast else { return }
+            .onChange(of: warning, initial: true) { _, warning in
+                let step = self.visit.update(sessionKey: warning.sessionKey, warning: warning.active)
+                if let id = step.dismiss { strip.toasts?.dismiss(id: id) }
+                guard step.post, let toast = notices.diskWarningToast else { return }
                 strip.toasts?.post(toast)
+                self.visit.posted(toastID: strip.toasts?.current?.id)
             }
     }
 }

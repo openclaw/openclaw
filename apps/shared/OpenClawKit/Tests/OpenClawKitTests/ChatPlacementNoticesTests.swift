@@ -64,4 +64,36 @@ struct ChatPlacementNoticesTests {
         #expect(OpenClawChatStatusPriority.preparingSession < OpenClawChatStatusPriority.reconnecting)
         #expect(OpenClawChatStatusPriority.diskCritical < OpenClawChatStatusPriority.preparingSession)
     }
+
+    @Test func `the transferred amount drops the unit it shares with the total`() {
+        let mb = ChatPlacementNotices.transferred(42_000_000, of: 100_000_000)
+        #expect(mb == "42")
+        let mixed = ChatPlacementNotices.transferred(900_000, of: 2_000_000_000)
+        #expect(mixed.hasSuffix("KB"))
+    }
+
+    @Test func `the low-disk toast shows once per chat visit and leaves with the chat or the warning`() {
+        var visit = ChatDiskWarningVisit()
+        let opened = visit.update(sessionKey: "a", warning: true)
+        #expect(opened.post)
+        #expect(opened.dismiss == nil)
+        visit.posted(toastID: 7)
+
+        let critical = visit.update(sessionKey: "a", warning: false)
+        #expect(!critical.post)
+        #expect(critical.dismiss == 7)
+        let backToWarning = visit.update(sessionKey: "a", warning: true)
+        #expect(!backToWarning.post)
+
+        visit.posted(toastID: nil)
+        _ = visit.update(sessionKey: "a", warning: true)
+        visit.posted(toastID: 9)
+        let healthyChat = visit.update(sessionKey: "b", warning: false)
+        #expect(!healthyChat.post)
+        #expect(healthyChat.dismiss == 9)
+
+        let newVisit = visit.update(sessionKey: "a", warning: true)
+        #expect(newVisit.post)
+        #expect(newVisit.dismiss == nil)
+    }
 }
