@@ -188,7 +188,9 @@ it("does not replace a legacy profile unit based on a different file", async () 
   const before = await fs.readFile(legacy);
   await expect(
     stageSystemdService({ ...installArgs, env: profile, programArguments }),
-  ).rejects.toThrow("Check the service command");
+  ).rejects.toThrow(
+    "A different service file is in use. OpenClaw left this file unchanged. Run openclaw --profile work gateway status to see the active file.",
+  );
   expect(await fs.readFile(legacy)).toEqual(before);
 });
 

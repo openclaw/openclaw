@@ -6,6 +6,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { buildParseArgv } from "../cli/argv.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import {
@@ -390,8 +391,14 @@ export async function resolveLegacySystemdInstallEnvironment(
   const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
   const unverified =
     "OpenClaw couldn’t verify how this service starts. Check the service command and try again.";
-  if (!command || entry === undefined || command.sourcePath !== target.unitPath) {
+  if (!command?.sourcePath || entry === undefined) {
     throw new Error(unverified);
+  }
+  if (command.sourcePath !== target.unitPath) {
+    const status = formatCliCommand("openclaw gateway status", env);
+    throw new Error(
+      `A different service file is in use. OpenClaw left this file unchanged. Run ${status} to see the active file.`,
+    );
   }
   if (!isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)])) {
     throw new Error("The service was left unchanged because its command doesn’t start a Gateway.");
