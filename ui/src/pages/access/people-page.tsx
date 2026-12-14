@@ -68,9 +68,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = props.host;
   const [connection, setConnection] = createSignal({ ...host.connection });
   const motion = createPeopleMotion();
-  const [state, setState] = createSignal<(StatusResult & { isCurrent: () => boolean }) | null>(
-    null,
-  );
+  const [state, setState] = createSignal<
+    (StatusResult & { isCurrent: () => boolean; inviteRevision: number }) | null
+  >(null);
+  let inviteRevision = 0;
   const [ownerDevice, setOwnerDevice] = createSignal<{ devicePub: string; verified: boolean }>();
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -85,6 +86,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let refreshedError: PeopleOperationError | null = null;
 
   const read = async (isCurrent: () => boolean) => {
+    const revision = inviteRevision;
     try {
       const summary = await host.request<StatusResult>("openclawId.status", {});
       if (!isCurrent()) {
@@ -127,7 +129,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         setOwnerDevice(device ? { devicePub: device.devicePub, verified: !ownerError } : undefined);
         setFingerprints(nextFingerprints);
         setNowMs(Date.now());
-        setState({ ...next, isCurrent });
+        setState({ ...next, isCurrent, inviteRevision: revision });
         setReadError(ownerError ?? null);
         if (refreshedError) {
           const previousError = refreshedError;
@@ -183,7 +185,11 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       if (disposed || !host.connection.connected || !host.connection.canAdmin) {
         return undefined;
       }
-      return await action(link, gateway, gatewayUrl);
+      const result = await action(link, gateway, gatewayUrl);
+      if (operation === "invite") {
+        inviteRevision++;
+      }
+      return result;
     } catch (failure) {
       if (!disposed) {
         motion.update(() => setError({ target, ...peopleError(failure, kind, host.redact) }));
@@ -384,6 +390,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                         setError((failure) => (failure?.target === "invite" ? null : failure))
                       }
                       isCurrent={inviteCurrent}
+                      invitesCurrent={current().inviteRevision === inviteRevision}
                       onCreate={(email, role: MemberRole, confirmedAdmin, existingProfileId) =>
                         run("invite", (link, gateway, gatewayUrl) =>
                           createInvite(

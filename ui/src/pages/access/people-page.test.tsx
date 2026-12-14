@@ -351,10 +351,12 @@ describe("Access page", () => {
 
   it("keeps node controls usable while only the invite card is creating", async () => {
     const pending = Promise.withResolvers<object>();
+    const invites = [pendingInvite];
     const { container, request } = await mountPage(
       [
         linked({
           rootPub: pendingInvite.pending!.devicePub,
+          invites,
           nodes: [
             {
               peerKey: "iroh:node",
@@ -408,6 +410,20 @@ describe("Access page", () => {
         statement: { signed: { op: "remove_node", peer_key: "iroh:node" } },
       }),
     );
+    const { signAsOwner } = await import("./owner-signing.ts");
+    const cap = vi.mocked(signAsOwner).mock.lastCall![2];
+    if (!("audience" in cap)) {
+      throw new Error("Expected an invitation capability");
+    }
+    invites.push({
+      inviteId: cap.invite_id,
+      label: cap.label,
+      audience: cap.audience,
+      role: cap.role,
+      createdAt: cap.created_at,
+      expiresAt: cap.expires_at,
+      status: "open",
+    });
     pending.resolve({});
     await vi.waitFor(() => expect(container.textContent).toContain("Send this link privately."));
     expect(button(container, "Add node")?.disabled).toBe(false);

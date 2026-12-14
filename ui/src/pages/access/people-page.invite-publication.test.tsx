@@ -397,6 +397,18 @@ it("keeps the saved Access invitation across live changes and reconnect without 
   expect(message()).toBeUndefined();
   expect(container.querySelector(".ocid-access__url")?.textContent).toBe(url);
   expect(button(container, "Retry")).toBeUndefined();
+  const staleCopy = button(container, "Copy link")!;
+  staleCopy.focus();
+  connect(false);
+  flush();
+  status.link = { ...status.link, invites: [pendingInvite] };
+  connect(true);
+  await vi.waitFor(() => expect(button(container, "Deny")).toBeDefined());
+  expect(container.querySelector(".ocid-access__url")).toBeNull();
+  expect(button(container, "Copy link")).toBeUndefined();
+  expect(button(container, "Retry")).toBeUndefined();
+  expect(message()).toContain("no longer available");
+  expect(button(container, "Invite someone")?.disabled).toBe(false);
   expect(authority).toHaveLength(4);
 });
 

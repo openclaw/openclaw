@@ -27,6 +27,7 @@ export function InviteForm(props: {
   redact?: (text: string) => string;
   existingProfiles?: ExistingProfile[];
   isCurrent: (invite: CreatedInvite) => boolean | undefined;
+  invitesCurrent?: boolean;
   onRetry: (invite: CreatedInvite) => Promise<CreatedInvite | undefined>;
   onReset?: () => void;
   onCreate: (
@@ -56,7 +57,24 @@ export function InviteForm(props: {
   };
   const link = createInviteLinkState(
     created,
-    () => props.error,
+    () => {
+      const invite = created();
+      if (
+        invite?.publication === "ready" &&
+        props.invitesCurrent &&
+        props.isCurrent(invite) &&
+        invite.expiresAt * 1000 > Date.now() &&
+        props.invites?.some((row) => row.inviteId === invite.registration.inviteId) === false
+      ) {
+        return {
+          inviteEnded: true,
+          message:
+            "This invitation is no longer available. Select Invite someone to create a new one.",
+          diagnostic: "",
+        };
+      }
+      return props.error;
+    },
     () => inviteAgain,
     () => (wrongTarget() ? undefined : props.invites),
   );
