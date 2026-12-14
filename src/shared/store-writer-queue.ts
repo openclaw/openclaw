@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { runWithAsyncStore } from "./async-store.js";
 import { createDeferredCore } from "./deferred.js";
 import { runInDetachedAsyncContext } from "./detached-async-context.js";
@@ -20,10 +21,32 @@ type StoreWriterTask = {
 export type StoreWriterQueue = {
   pending: StoreWriterTask[];
   drainPromise: Promise<void> | null;
+  drainWaiters?: Set<() => void>;
   wake?: () => void;
 };
 
 type StoreWriterQueues = Map<string, StoreWriterQueue>;
+
+export async function waitForStoreWriterDrain(
+  queue: StoreWriterQueue,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const drained = createDeferredCore();
+  const waiters = (queue.drainWaiters ??= new Set());
+  waiters.add(drained.resolve);
+  try {
+    await raceWithTimeout(drained.promise, timeoutMs, () => undefined, {
+      ref: false,
+      signal,
+      onAbort: (aborted) => {
+        throw aborted.reason;
+      },
+    });
+  } finally {
+    waiters.delete(drained.resolve);
+  }
+}
 
 /** Request-owned monotonic timestamps; queued work may be rejected without entering. */
 export type StoreWriterTiming = { startedAt?: number; finishedAt?: number; reentrant?: boolean };
@@ -229,6 +252,9 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
     // No enqueue can interleave with this synchronous empty-queue cleanup.
     queues.delete(storePath);
     drain.resolve();
+    for (const notify of queue.drainWaiters ?? []) {
+      notify();
+    }
   }
 }
 
