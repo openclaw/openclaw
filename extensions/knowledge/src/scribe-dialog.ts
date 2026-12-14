@@ -394,7 +394,7 @@ function memoryFields(
   changed: () => void,
 ) {
   const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
-  const combined = !sources.has("memory-md") || sources.has("lancedb");
+  const combined = sources.has("lancedb");
   const toggle =
     (...keys: MemorySource[]) =>
     (checked: boolean) => {
@@ -426,7 +426,7 @@ function memoryFields(
         "scribe-memory-saved",
         t("knowledge.scribeDialog.memory.includeSaved"),
         t("knowledge.scribeDialog.memory.includeSavedHint"),
-        false,
+        !sources.has("memory-md"),
         toggle("lancedb"),
       );
   picks.append(

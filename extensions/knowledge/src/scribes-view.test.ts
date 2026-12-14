@@ -857,7 +857,7 @@ it.each([
 it("requires a new choice when only the editable memory prompt survived", async () => {
   const label = "Scribe · Learn from Memory";
   const text = setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"));
-  const { render, ui, page } = fixture({
+  const { render, ui, page, calls } = fixture({
     sessions: { [label]: { key: "s-mem", displayName: label } },
     history: { "s-mem": [userText(text), statusLine("failed", "Interrupted")] },
   });
@@ -870,8 +870,18 @@ it("requires a new choice when only the editable memory prompt survived", async 
   edit.dispatchEvent(new Event("input"));
   const submit = buttonNamed(dialog, "Copy to Knowledge");
   expect(submit.disabled).toBe(true);
-  dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
+  const daily = dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!;
+  daily.click();
   expect(submit.disabled).toBe(false);
+  daily.click();
+  dialog.querySelector<HTMLInputElement>("#scribe-memory-md")!.click();
+  submit.click();
+  await vi.waitFor(() =>
+    expect(calls.at(-1)).toMatchObject([
+      "chat.send",
+      { toolBindings: { knowledge_scribe: { sources: ["memory-md"] } } },
+    ]),
+  );
 });
 
 it.each([
