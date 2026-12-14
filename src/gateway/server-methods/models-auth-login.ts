@@ -15,6 +15,7 @@ import { ProviderCredentialsSavedError } from "../../shared/provider-auth-result
 import { WizardSession } from "../../wizard/session.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
+import { createProviderAuthNodes } from "../server-plugins.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -155,6 +156,9 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                   openUrl,
                   browserAuthorization: browser?.available ? browser.authorize : undefined,
                   assertCurrent: assertFlowCurrent,
+                  nodes: !params.expectedOwnerId
+                    ? createProviderAuthNodes(browser?.signal ?? signal, assertFlowCurrent)
+                    : undefined,
                   beforePersistentEffect: () => {
                     assertFlowCurrent();
                     runner.lockCancellationForPreparation();

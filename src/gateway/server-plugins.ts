@@ -16,6 +16,7 @@ import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
 import { loadPluginLookUpTable, type PluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginModuleLoaderStats } from "../plugins/plugin-module-loader-cache.js";
+import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistryParams } from "../plugins/registry-types.js";
@@ -216,6 +217,7 @@ type GatewayRuntimeNodes = Awaited<ReturnType<PluginRuntime["nodes"]["list"]>>["
 export function createGatewayNodesRuntime(
   resolveGatewayContext?: GatewayContextResolver,
   runtimeLifetime?: AbortSignal,
+  requireScopedClient = false,
 ): PluginRuntime["nodes"] {
   const invokeNode = async (
     params: Parameters<PluginRuntime["nodes"]["invoke"]>[0],
@@ -261,6 +263,7 @@ export function createGatewayNodesRuntime(
         ...(stream || syntheticScopes ? { forceSyntheticClient: true } : {}),
         ...(stream ? { nodeInvokeStream: stream } : {}),
         ...(signal ? { signal } : {}),
+        ...(requireScopedClient ? { disableSyntheticClient: true } : {}),
         resolveGatewayContext,
       },
     );
@@ -274,6 +277,7 @@ export function createGatewayNodesRuntime(
         {},
         {
           resolveGatewayContext: () => context,
+          ...(requireScopedClient ? { disableSyntheticClient: true, signal: runtimeLifetime } : {}),
         },
       );
       const nodes = Array.isArray(payload?.nodes) ? payload.nodes : [];
@@ -290,6 +294,54 @@ export function createGatewayNodesRuntime(
     invoke: invokeNode,
     openDuplex: (params) =>
       openGatewayNodeDuplex({ params, invokeNode, resolveGatewayContext, runtimeLifetime }),
+  };
+}
+
+/** Bind only the wizard's live operator; never fall back to a synthetic node caller. */
+export function createProviderAuthNodes(
+  signal: AbortSignal,
+  assertCurrent: () => void,
+): ProviderAuthContext["nodes"] {
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const client = scope?.client;
+  if (
+    !client ||
+    (client.internal?.syntheticClient && !client.internal.operatorRunAuthority) ||
+    !hasInProcessGatewayContext()
+  ) {
+    return undefined;
+  }
+  const check = () => {
+    signal.throwIfAborted();
+    assertCurrent();
+    if (getPluginRuntimeGatewayRequestScope()?.client !== client) {
+      throw new Error("Provider sign-in node authority is no longer active.");
+    }
+  };
+  const nodes = createGatewayNodesRuntime(undefined, signal, true);
+  return {
+    list: async (params?: Parameters<PluginRuntime["nodes"]["list"]>[0]) => {
+      check();
+      return nodes.list(params);
+    },
+    invoke: async ({
+      nodeId,
+      command,
+      params,
+      timeoutMs,
+      idempotencyKey,
+      signal: requestSignal,
+    }) => {
+      check();
+      return nodes.invoke({
+        nodeId,
+        command,
+        params,
+        timeoutMs,
+        idempotencyKey,
+        signal: requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
+      });
+    },
   };
 }
 

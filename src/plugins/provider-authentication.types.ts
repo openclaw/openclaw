@@ -17,6 +17,7 @@ import type {
   SecretInputMode,
 } from "./provider-auth-types.js";
 import type { createVpsAwareOAuthHandlers } from "./provider-oauth-flow.js";
+import type { PluginRuntime } from "./runtime/types.js";
 
 export type ProviderAuthProfile = {
   profileId: string;
@@ -111,6 +112,16 @@ export type ProviderAuthContext = {
   allowSecretRefPrompt?: boolean;
   isRemote: boolean;
   openUrl: (url: string) => Promise<void>;
+  /** Paired nodes supplied by the Gateway under the active sign-in caller's authority. */
+  nodes?: {
+    list: PluginRuntime["nodes"]["list"];
+    invoke: (
+      params: Omit<
+        Parameters<PluginRuntime["nodes"]["invoke"]>[0],
+        "scopes" | "sessionKey" | "assertCurrent"
+      >,
+    ) => Promise<unknown>;
+  };
   oauth: {
     createVpsAwareHandlers: typeof createVpsAwareOAuthHandlers;
     authorize?: (params: {

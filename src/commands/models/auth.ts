@@ -26,7 +26,6 @@ import {
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../../plugins/provider-auth-persistence.js";
-import type { ProviderAuthContext } from "../../plugins/provider-authentication.types.js";
 import { applyPrimaryModel } from "../../plugins/provider-model-primary.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
@@ -57,6 +56,7 @@ import {
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { tryImportProviderCredential } from "./auth-credential-import.js";
+import type { LoginOptions, ModelsAuthLoginFlowOptions } from "./auth-login-host.types.js";
 import {
   looksLikeOpenAIApiKey,
   normalizeManualAuthProvider,
@@ -289,6 +289,7 @@ async function runProviderAuthMethod(
     signal: params.signal,
     openUrl: params.openUrl,
     browserAuthorization: params.browserAuthorization,
+    nodes: params.nodes,
   });
   params.signal?.throwIfAborted();
   const connectionResult: ProviderAuthResult = params.credentialOnly
@@ -692,20 +693,7 @@ export async function modelsAuthAddCommand(opts: { agent?: string }, runtime: Ru
   );
 }
 
-type LoginOptions = {
-  signal?: AbortSignal;
-  assertCurrent?: () => void;
-  /** A host running the login can publish credentials into its own runtime. */
-  refreshAfterLogin?: (agentId: string) => Promise<void>;
-  provider?: string;
-  method?: string;
-  profileId?: string;
-  setDefault?: boolean;
-  yes?: boolean;
-  agent?: string;
-  /** Discard cached provider profiles before starting a replacement login. */
-  force?: boolean;
-};
+export type { ModelsAuthLoginFlowOptions } from "./auth-login-host.types.js";
 
 export type ModelsAuthLoginFlowResult = {
   providerId: string;
@@ -720,19 +708,6 @@ export type ModelsAuthLoginFlowResult = {
   }>;
   /** Set when saving the credential added the provider to the model allowlist. */
   modelAccess?: ProviderModelAccess;
-};
-
-export type ModelsAuthLoginFlowOptions = LoginOptions & {
-  ownerPluginId?: string;
-  credentialOnly?: boolean;
-  config?: OpenClawConfig;
-  runtime: RuntimeEnv;
-  prompter: WizardPrompter;
-  env?: NodeJS.ProcessEnv;
-  isRemote?: boolean;
-  openUrl?: (url: string) => Promise<void>;
-  browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
-  beforePersistentEffect?: () => void | Promise<void>;
 };
 
 export async function runModelsAuthLoginFlowCore(
