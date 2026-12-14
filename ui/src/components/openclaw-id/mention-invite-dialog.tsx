@@ -87,6 +87,7 @@ export function showMentionInviteDialog(params: {
         const state = readState();
         return state === "refreshing" ? visible : Boolean(state);
       });
+      let heading: HTMLHeadingElement | undefined;
       let emailInput: HTMLInputElement | undefined;
       let updateButton: HTMLButtonElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
@@ -226,6 +227,13 @@ export function showMentionInviteDialog(params: {
           throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
         }
         setCreated({ invite, lookup: "refreshing" });
+        if (latest(busy)) {
+          onSettled(() => {
+            if (!modal.settled && document.activeElement === document.body) {
+              heading?.focus();
+            }
+          });
+        }
         if (!peopleCurrent?.() || (personLookup && !resume)) {
           return;
         }
@@ -263,7 +271,11 @@ export function showMentionInviteDialog(params: {
         }
         setBusy(false);
         onSettled(() => {
-          if (document.activeElement === document.body && (retryButton || inviteLink.ended())) {
+          const active = document.activeElement;
+          if (
+            active === heading ||
+            (active === document.body && (retryButton || inviteLink.ended()))
+          ) {
             (retryButton?.isConnected ? retryButton : completionButton())?.focus();
           }
         });
@@ -390,7 +402,14 @@ export function showMentionInviteDialog(params: {
           onModal-cancel={() => modal.finish(undefined)}
         >
           <div class="exec-approval-card chat-mention-invite__card">
-            <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
+            <h2
+              class="exec-approval-title"
+              ref={(element) => (heading = element)}
+              tabindex={-1}
+              style={{ width: "fit-content" }}
+            >
+              {t("chat.mentions.inviteTitle")}
+            </h2>
             <OperationError error={readError()} page />
             <Show when={link() && showUpdate()}>
               <button

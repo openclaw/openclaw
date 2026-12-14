@@ -491,6 +491,7 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   clock.mockReturnValue(new Date(2026, 11, 7, 12).getTime());
   const directory = Promise.withResolvers<typeof dana>();
   resolvePerson.mockImplementationOnce(() => directory.promise);
+  button("Retry")!.focus();
   button("Retry")!.click();
   await vi.waitFor(() => expect(copy()).not.toBeNull());
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")?.textContent).toBe(
@@ -498,6 +499,7 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   );
   expect(button("Retry")).toBeUndefined();
   expect(button("Mention them")).toBeUndefined();
+  expect(document.activeElement?.closest(".chat-mention-invite__card")).not.toBeNull();
   directory.resolve(dana);
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(document.activeElement).toBe(button("Mention them"));
