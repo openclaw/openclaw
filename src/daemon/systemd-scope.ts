@@ -388,22 +388,24 @@ export async function resolveLegacySystemdInstallEnvironment(
 ) {
   const command = await readSystemdGatewayCommand(env, target);
   const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
+  const unverified =
+    "OpenClaw couldn’t verify how this service starts. Check the service command and try again.";
+  if (!command || entry === undefined) {
+    throw new Error(unverified);
+  }
+  if (!isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)])) {
+    throw new Error("The service was left unchanged because its command doesn’t start a Gateway.");
+  }
   if (
-    !command ||
-    entry === undefined ||
-    !isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)]) ||
     (await systemdInstallationIdentity(command.environment)) !==
-      (await systemdInstallationIdentity({ ...env, ...environment }))
+    (await systemdInstallationIdentity({ ...env, ...environment }))
   ) {
     throw new Error("The service was left unchanged. Check the selected profile and try again.");
   }
   const executable = command.programArguments[0] ?? "";
   const standalone = entry === 0 && resolveStandaloneSidecarRoot(executable);
   if (!standalone || command.sourcePath !== target.unitPath) {
-    await inspectSystemdGatewayCommandLayout(
-      command,
-      "OpenClaw couldn’t verify how this service starts. Check the service command and try again.",
-    );
+    await inspectSystemdGatewayCommandLayout(command, unverified);
   } else {
     const runtime = await fs.stat(standalone).catch(ignoreMissingPath);
     const file = await fs.stat(executable).catch(ignoreMissingPath);

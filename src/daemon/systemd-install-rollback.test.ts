@@ -171,7 +171,7 @@ it("leaves a legacy profile client command untouched", async () => {
   const before = await fs.readFile(legacy);
   await expect(
     stageSystemdService({ ...installArgs, env: profile, programArguments }),
-  ).rejects.toThrow("service was left unchanged");
+  ).rejects.toThrow("The service was left unchanged because its command doesn’t start a Gateway.");
   expect(await fs.readFile(legacy)).toEqual(before);
 });
 
