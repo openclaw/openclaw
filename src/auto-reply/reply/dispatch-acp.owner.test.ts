@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { bindTestChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
 import { getAcpSessionManager, testing } from "../../acp/control-plane/manager.js";
 import { disposeAcpSessionManagerInstance } from "../../acp/control-plane/manager.lifecycle.js";
 import {
@@ -11,12 +12,15 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import * as embeddedAgent from "../../agents/embedded-agent.js";
 import { expectPendingQuestionAnswerClaimable } from "../../agents/harness/gateway-question-claim.test-support.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
+import { createChannelAdmissionAudit } from "../../channels/message-access/admission-evidence.js";
 import {
   listSessionPendingInputs,
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
@@ -40,7 +44,14 @@ import {
   setActivePluginRegistry,
 } from "../../plugin-sdk/plugin-test-runtime.js";
 import { createReplyDispatcher, dispatchInboundMessage } from "../../plugin-sdk/reply-runtime.js";
-import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../../plugins/legacy-sdk-resource-host.js";
+import {
+  withPluginRuntimePluginScope,
+  withPluginRuntimeRegistryScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -54,18 +65,6 @@ import { buildTestCtx } from "./test-ctx.js";
 
 const steerTargets = vi.hoisted(() => new Set<string>());
 const missingSteerTargets = vi.hoisted(() => new Set<string>());
-
-// mock-isolation: an authorized automations call reaches the scheduler without a hosted Gateway.
-vi.mock("../../gateway/call.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../gateway/call.js")>();
-  return {
-    ...actual,
-    callGateway: (async (...args: Parameters<typeof actual.callGateway>) =>
-      args[0]?.method === "cron.status"
-        ? { enabled: true }
-        : await actual.callGateway(...args)) as typeof actual.callGateway,
-  };
-});
 
 // mock-isolation: `/acp steer --session` resolves its target through a hosted Gateway.
 vi.mock("../../agents/tools/in-process-gateway.js", async (importOriginal) => {
@@ -827,56 +826,79 @@ it.each(loopbackOwnerScenarios)(
         api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
         setActivePluginRegistry(registryBuilder.registry);
         initializeGlobalHookRunner(registryBuilder.registry);
+        const schedulerCalls: string[] = [];
+        const audit = createChannelAdmissionAudit({ enabled: true });
+        const gateway = createContext(
+          [
+            [
+              "cron.status",
+              "operator.read",
+              "cron",
+              ({ respond }: GatewayRequestHandlerOptions) => {
+                schedulerCalls.push("cron.status");
+                respond(true, { enabled: true });
+              },
+            ],
+          ],
+          () => cfg,
+        );
+        gateway.resolveGatewayContext = () => gateway;
+        gateway.channelAdmissionAudit = audit;
+        const sdkHost = new LegacyPluginSdkResourceHost();
+        bindLegacyPluginSdkResourceHost(gateway.resolveGatewayContext, sdkHost);
         const outcomes: Array<{ sessionKey: string; outcome: string }> = [];
         const details: string[] = [];
-        registerAcpRuntimeBackend({
-          id: backendId,
-          runtime: {
-            ownerAwareSessions: 1,
-            async ensureSession(input) {
-              return {
-                ...input,
-                backend: backendId,
-                runtimeSessionName: `${input.agentId}/${input.sessionKey}`,
-              };
-            },
-            async *runTurn({ handle, host }) {
-              let outcome = "not-offered";
-              const loopback = await host?.openToolLoopback?.({ tools: "openclaw" });
-              if (loopback) {
-                const client = new Client({ name: "acp-loopback-owner", version: "1" });
-                try {
-                  await client.connect(
-                    new StreamableHTTPClientTransport(new URL(loopback.url), {
-                      requestInit: { headers: { ...loopback.headers } },
-                    }),
-                  );
-                  const result = await client.callTool({
-                    name: "dispatch_action",
-                    arguments: { id: "automations", args: { action: "status" } },
-                  });
-                  const text = JSON.stringify(result.content);
-                  outcome = text.includes("I did not run automations")
-                    ? "refused"
-                    : text.includes("Tool not available")
-                      ? "unavailable"
-                      : (result.isError !== true && /enabled\W+(true|yes)/i.test(text)) ||
-                          text.includes("gateway cron.status requires credentials")
-                        ? "allowed"
-                        : "failed";
-                  details.push(text.slice(0, 300));
-                } finally {
-                  await client.close();
+        withPluginRuntimePluginScope({ pluginId: "acpx" }, () =>
+          registerAcpRuntimeBackend({
+            id: backendId,
+            runtime: {
+              ownerAwareSessions: 1,
+              async ensureSession(input) {
+                return {
+                  ...input,
+                  backend: backendId,
+                  runtimeSessionName: `${input.agentId}/${input.sessionKey}`,
+                };
+              },
+              async *runTurn({ handle, host }) {
+                let outcome = "not-offered";
+                const loopback = await host?.openToolLoopback?.({ tools: "openclaw" });
+                if (loopback) {
+                  const client = new Client({ name: "acp-loopback-owner", version: "1" });
+                  try {
+                    await client.connect(
+                      new StreamableHTTPClientTransport(new URL(loopback.url), {
+                        requestInit: { headers: { ...loopback.headers } },
+                      }),
+                    );
+                    const result = await client.callTool({
+                      name: "dispatch_action",
+                      arguments: { id: "automations", args: { action: "status" } },
+                    });
+                    const text = JSON.stringify(result.content);
+                    outcome = text.includes("I did not run automations")
+                      ? "refused"
+                      : text.includes("Tool not available")
+                        ? "unavailable"
+                        : result.isError !== true &&
+                            schedulerCalls.length > 0 &&
+                            /enabled\W+(true|yes)/i.test(text)
+                          ? "allowed"
+                          : "failed";
+                    details.push(text.slice(0, 300));
+                  } finally {
+                    await client.close();
+                  }
                 }
-              }
-              outcomes.push({ sessionKey: handle.sessionKey, outcome });
-              yield { type: "text_delta", text: "loopback turn completed" };
-              yield { type: "done" };
+                outcomes.push({ sessionKey: handle.sessionKey, outcome });
+                yield { type: "text_delta", text: "loopback turn completed" };
+                yield { type: "done" };
+              },
+              async cancel() {},
+              async close() {},
             },
-            async cancel() {},
-            async close() {},
-          },
-        });
+          }),
+        );
         testing.resetAcpSessionManagerForTests();
         const manager = getAcpSessionManager();
         const model = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async () => {
@@ -965,6 +987,14 @@ it.each(loopbackOwnerScenarios)(
           if (scenario.route === "steer-unbound") {
             Object.assign(ctx, { CommandTargetSessionKey: sessionKey });
           }
+          bindTestChannelParticipantAdmissionEvidence({
+            audit,
+            context: ctx,
+            channelId: "webchat",
+            accountId: "default",
+            participantId: "synthetic-user",
+            gateway,
+          });
           const admin = createTestOperatorAuthority({
             profileId: "operator",
             scopes: ["operator.admin"],
@@ -1035,6 +1065,7 @@ it.each(loopbackOwnerScenarios)(
           unregisterAcpRuntimeBackend(backendId);
           unregisterSessionBindingAdapter({ channel: "webchat", accountId: "default", adapter });
           await disposePluginRegistryInstances(registryBuilder.registry);
+          await sdkHost.close();
           resetPluginRuntimeStateForTest();
           resetInboundDedupe();
           model.mockRestore();

@@ -32,7 +32,10 @@ import { updateSessionEntry } from "../../../config/sessions/session-accessor.js
 import { getGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getSessionBindingService } from "../../../infra/outbound/session-binding-service.js";
-import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   captureSessionTarget,
   runSessionMutation,
@@ -50,6 +53,7 @@ import {
 import { prepareChannelRunAdmission } from "../channel-run-admission.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
+import { inboundRequesterRestrictsTools } from "../reply-tool-authority-inbound.js";
 import {
   bindSpawnedAcpSession,
   resolveBoundReplyPayload,
@@ -378,24 +382,35 @@ export async function handleAcpSteerAction(
           const requestId = `${resolveCommandRequestId(params)}:steer`;
           const steeringManager = getAcpSessionManager();
           let output = "";
+          const ctx = params.rootCtx ?? params.ctx;
+          const sameChatTarget =
+            parsed.value.sessionToken === undefined &&
+            isChatBoundToTargetSession(ctx, (bound, boundAgentId) => {
+              const target = resolveAcpSessionTarget({
+                cfg: params.cfg,
+                sessionKey: bound,
+                agentId: boundAgentId,
+              });
+              return target.agentId === agentId && target.sessionKey === sessionKey;
+            });
           const admittedRunContext = await prepareChannelRunAdmission({
             cfg: params.cfg,
             runId: requestId,
             agentId,
             ingressKind: "acp",
             boundary: "acp.command.steer",
-            evidence: readChannelContextAdmissionEvidence(params.rootCtx ?? params.ctx),
-            gatewayLocalUserIngress: getGatewayLocalUserIngress(params.rootCtx ?? params.ctx),
+            evidence: readChannelContextAdmissionEvidence(ctx),
+            gatewayLocalUserIngress: getGatewayLocalUserIngress(ctx),
+            operatorAuthority: sameChatTarget
+              ? resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority)
+              : undefined,
+            onAdmitted: (context) =>
+              bindGatewayContextResolver(
+                context,
+                readChannelContextGatewayContextResolver(ctx) ??
+                  getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+              ),
           }).admit("acp");
-          const ctx = params.rootCtx ?? params.ctx;
-          const sameChatTarget =
-            parsed.value.sessionToken === undefined &&
-            isChatBoundToTargetSession(
-              ctx,
-              (bound) =>
-                resolveAcpSessionTarget({ cfg: params.cfg, sessionKey: bound }).sessionKey ===
-                sessionKey,
-            );
           const approvals = createAcpTurnApprovals({
             admittedRunContext,
             agentId,
@@ -409,25 +424,32 @@ export async function handleAcpSteerAction(
             isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
             chatGrants: sameChatTarget,
           });
-          const toolLoopback = createAcpTurnToolLoopback({
-            admittedRunContext,
-            runId: requestId,
-            config: params.cfg,
-            agentId,
-            sessionKey,
-            inputProvenance: ctx.InputProvenance,
-            sameChatOperatorAuthority: sameChatTarget
-              ? resolveChatOperatorAuthority(ctx, params.opts?.operatorAuthority)
-              : undefined,
-            requester: {
-              channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
-              accountId: normalizeOptionalString(ctx.AccountId),
-              to: ctx.OriginatingTo ?? ctx.To,
-              threadId: ctx.MessageThreadId,
-              senderId: ctx.SenderId,
-            },
-            isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
-          });
+          const toolsDisabled =
+            params.opts?.disableTools === true ||
+            inboundRequesterRestrictsTools({
+              ctx,
+              config: params.cfg,
+              sessionKey: params.sessionKey,
+            });
+          const toolLoopback = toolsDisabled
+            ? undefined
+            : createAcpTurnToolLoopback({
+                admittedRunContext,
+                runId: requestId,
+                config: params.cfg,
+                agentId,
+                sessionKey,
+                toolsAllow: params.opts?.toolsAllow,
+                inputProvenance: ctx.InputProvenance,
+                requester: {
+                  channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
+                  accountId: normalizeOptionalString(ctx.AccountId),
+                  to: ctx.OriginatingTo ?? ctx.To,
+                  threadId: ctx.MessageThreadId,
+                  senderId: ctx.SenderId,
+                },
+                isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+              });
           try {
             await steeringManager.runTurn({
               admittedRunContext,

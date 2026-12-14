@@ -5,7 +5,6 @@ import type {
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
-  type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import type { HarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -26,7 +25,6 @@ type AcpTurnToolFacts = {
   toolsAllow?: readonly string[];
   inputProvenance?: InputProvenance;
   spawnedBy?: string;
-  sameChatOperatorAuthority?: AdmittedRunOperatorAuthority;
   requester: {
     channel?: string;
     accountId?: string;
@@ -55,9 +53,7 @@ export type AcpTurnToolLoopbackBinder = {
 
 export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolLoopbackBinder {
   const { requester } = facts;
-  const senderIsOwner = (
-    readAdmittedRunOperatorAuthority(facts.admittedRunContext) ?? facts.sameChatOperatorAuthority
-  )?.grant.owner;
+  const senderIsOwner = readAdmittedRunOperatorAuthority(facts.admittedRunContext)?.grant.owner;
   const attemptFacts = Object.freeze({
     admittedRunContext: facts.admittedRunContext,
     runId: facts.runId,

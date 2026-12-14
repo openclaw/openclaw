@@ -19,10 +19,12 @@ export function resolveChatOperatorAuthority(
 
 export function isChatBoundToTargetSession(
   ctx: Parameters<typeof readConversationBindingRouteFacts>[0],
-  isTargetSession: (boundSessionKey: string) => boolean,
+  isTargetSession: (boundSessionKey: string, boundAgentId: string) => boolean,
 ): boolean {
   const binding = readConversationBindingRouteFacts(ctx);
-  return binding?.kind === "agent" && isTargetSession(binding.targetSessionKey);
+  return (
+    binding?.kind === "agent" && isTargetSession(binding.targetSessionKey, binding.observedAgentId)
+  );
 }
 
 export function bindReplyDispatchChatOperatorAuthority<T extends object>(

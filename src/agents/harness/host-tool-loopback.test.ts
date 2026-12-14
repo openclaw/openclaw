@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { PluginToolMcpMeta } from "../../plugins/tool-metadata.js";
+import type { AnyAgentTool } from "../tools/common.js";
 
 const state = vi.hoisted(() => ({
   capture: undefined as
@@ -260,21 +262,31 @@ describe("openHarnessToolLoopback", () => {
   });
 
   it("serves each selection only its own tools and mints nothing for an empty one", async () => {
-    const tool = (name: string) => ({
+    const tool = (name: string): AnyAgentTool => ({
       name,
+      label: name,
       description: name,
       parameters: { type: "object", properties: {} },
+      execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
     });
     const plugin = tool("skill_workshop");
-    setPluginToolMeta(plugin as never, { pluginId: "skill-workshop", optional: false });
+    setPluginToolMeta(plugin, { pluginId: "skill-workshop", optional: false });
     const pluginMcp = tool("remote_search");
-    setPluginToolMeta(pluginMcp as never, {
-      pluginId: "bundle",
-      optional: false,
-      mcp: { serverName: "remote", toolName: "search" } as never,
-    });
+    const mcp: PluginToolMcpMeta = {
+      serverName: "remote",
+      safeServerName: "remote",
+      toolName: "search",
+      operation: "tool",
+    };
+    setPluginToolMeta(pluginMcp, { pluginId: "bundle", optional: false, mcp });
     state.extraTools = [tool("automations"), plugin, pluginMcp];
-    state.bundleMcpTools = [tool("bundled_lookup")];
+    state.bundleMcpTools = [
+      {
+        name: "bundled_lookup",
+        description: "bundled_lookup",
+        parameters: { type: "object", properties: {} },
+      },
+    ];
     const openSelection = async (selection: "plugin" | "openclaw") => {
       const loopback = await openHarnessToolLoopback({
         attempt: {

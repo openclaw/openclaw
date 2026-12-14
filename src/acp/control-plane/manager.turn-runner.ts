@@ -488,7 +488,7 @@ export async function runManagerTurn(params: {
                         }),
                     })
                   : undefined;
-              toolLoopback = input.toolLoopback?.bind({
+              toolLoopback = (ownerPluginId === "acpx" ? input.toolLoopback : undefined)?.bind({
                 signal: AbortSignal.any([signal, attemptHost.signal]),
                 assertCurrent: () => {
                   assertActorCurrent();

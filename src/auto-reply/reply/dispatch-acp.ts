@@ -33,7 +33,10 @@ import {
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
-import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
+import {
+  readChannelContextAdmissionEvidence,
+  readChannelContextGatewayContextResolver,
+} from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { logVerbose } from "../../globals.js";
@@ -42,6 +45,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
+import {
+  bindGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -593,6 +600,20 @@ export async function tryDispatchAcpReplyCore(
       boundary: "auto-reply.acp",
       evidence: readChannelContextAdmissionEvidence(params.ctx),
       gatewayLocalUserIngress: getGatewayLocalUserIngress(params.ctx),
+      operatorAuthority:
+        !resolveCommandTurnTargetSessionKey(params.ctx) &&
+        isChatBoundToTargetSession(
+          params.ctx,
+          (bound) => bound === sessionKey || bound === canonicalSessionKey,
+        )
+          ? params.chatOperatorAuthority
+          : undefined,
+      onAdmitted: (context) =>
+        bindGatewayContextResolver(
+          context,
+          readChannelContextGatewayContextResolver(params.ctx) ??
+            getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+        ),
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
@@ -638,14 +659,6 @@ export async function tryDispatchAcpReplyCore(
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
       toolsAllow: params.toolsAllow,
       inputProvenance: params.ctx.InputProvenance,
-      sameChatOperatorAuthority:
-        !resolveCommandTurnTargetSessionKey(params.ctx) &&
-        isChatBoundToTargetSession(
-          params.ctx,
-          (bound) => bound === sessionKey || bound === canonicalSessionKey,
-        )
-          ? params.chatOperatorAuthority
-          : undefined,
       requester: {
         channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
         accountId: effectiveDispatchAccountId,

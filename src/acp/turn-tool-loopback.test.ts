@@ -5,7 +5,8 @@ import { createAcpTurnToolLoopback } from "./turn-tool-loopback.js";
 
 const opened = vi.hoisted(() => [] as Array<{ senderIsOwner?: boolean }>);
 
-vi.mock("../agents/harness/host-tool-loopback.js", () => ({
+vi.mock("../agents/harness/host-tool-loopback.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/harness/host-tool-loopback.js")>()),
   openHarnessToolLoopback: async (params: { attempt: { senderIsOwner?: boolean } }) => {
     opened.push({ senderIsOwner: params.attempt.senderIsOwner });
     return undefined;
@@ -22,14 +23,12 @@ const write = () =>
   createTestOperatorAuthority({ profileId: "operator", scopes: ["operator.write"] });
 
 it.each([
-  ["its own owner grant", admin, undefined, true],
-  ["its own non-owner grant over a same-chat owner", write, admin, false],
-  ["a delegated admission without its own grant", undefined, undefined, false],
-  ["a same-chat owner beside an admission without its own grant", undefined, admin, true],
-  ["a same-chat non-owner beside an admission without its own grant", undefined, write, false],
+  ["an owner grant", admin, true],
+  ["a non-owner grant", write, false],
+  ["a delegated admission without its own grant", undefined, false],
 ] as const)(
-  "derives loopback owner status from %s",
-  async (_name, admitted, sameChat, expected) => {
+  "derives loopback owner status only from the admitted run with %s",
+  async (_name, admitted, expected) => {
     const admission = prepareSystemAgentRunAdmission(
       {},
       "acp-loopback-owner",
@@ -46,7 +45,6 @@ it.each([
         config: {},
         agentId: "main",
         sessionKey: "agent:main:acp:chat",
-        sameChatOperatorAuthority: sameChat?.(),
         requester: { channel: "webchat" },
         isActive: () => true,
       });
