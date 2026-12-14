@@ -202,11 +202,13 @@ export function enqueueSessionEventForHost(
       target?.deliveryContext?.channel,
     ]);
   });
-  const accept = () => {
+  const accept = (source?: "cli") => {
     if (accepted || settlement === "finished") {
       return;
     }
-    assertCurrent();
+    if (source !== "cli") {
+      assertCurrent();
+    }
     accepted = true;
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
@@ -239,16 +241,21 @@ export function enqueueSessionEventForHost(
     assertCurrent();
   };
   let stopRestartTyping: (() => void) | undefined;
-  const start = (runId?: string) => {
-    assertCurrent();
+  const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
     }
-    options.scheduledAutomation?.onStarted?.();
-    input.claim.ownership.start();
+    if (source === "cli") {
+      options.scheduledAutomation?.onStarted?.("cli");
+      input.claim.ownership.settleStarted();
+    } else {
+      assertCurrent();
+      options.scheduledAutomation?.onStarted?.();
+      input.claim.ownership.start();
+    }
     input.configPolicy.start();
     startedAtMs = Date.now();
-    accept();
+    accept(source);
     const progress = options.restartProgress;
     if (!progress || options.source !== "restart" || !runId) {
       return;
@@ -654,7 +661,9 @@ export function enqueueSessionEventForHost(
             }
           },
           beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+          ...(options.scheduledAutomation
+            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
+            : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
