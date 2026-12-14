@@ -69,7 +69,7 @@ it(
         });
       });
     const activity = transcriptBackfill.readVisibleSessionActivityAt;
-    using _pressure = vi
+    using _ = vi
       .spyOn(transcriptBackfill, "readVisibleSessionActivityAt")
       .mockImplementation((params) => {
         if (params.sessionKey === sessionKey && !pressureStarted) {
