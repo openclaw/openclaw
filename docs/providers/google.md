@@ -381,10 +381,27 @@ See [Image Generation](/tools/image-generation) for shared tool parameters, prov
 The bundled `google` plugin also registers video generation through the shared
 `video_generate` tool.
 
-- Default video model: `google/veo-3.1-fast-generate-preview`
-- Modes: text-to-video, image-to-video, and single-video reference flows
-- Supports `aspectRatio` (`16:9`, `9:16`) and `resolution` (`720P`, `1080P`); audio output is not supported by Veo today
-- Supported durations: **4, 6, or 8 seconds** (other values snap to the nearest allowed value)
+- Default video model: `google/gemini-omni-1.2-flash` (Gemini Omni Flash through the Interactions API)
+- Modes: text-to-video and image-to-video with one local image. The image is
+  the starting frame by default (`first_frame`) or a style and subject guide
+  with the `reference_image` role. Other roles such as `last_frame`, remote
+  image URLs, and video inputs are rejected.
+- Supports `aspectRatio` (`16:9`, `9:16`) and `resolution` (`360P`, `720P`, `1080P`, `4K`)
+- Supported durations: **3 to 15 seconds** (other values snap to the nearest allowed value; Omni defaults to 10 seconds)
+- Videos always include generated audio. The `audio` toggle is reported as ignored.
+- Each request creates a stored interaction on Google's side, because the
+  video is delivered by URI and Google requires storage for that. Google keeps
+  the prompt and any reference image you send, not only the generated video,
+  for its [interaction retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention),
+  which you can shorten or delete in AI Studio. If that doesn't work for you,
+  use another video provider.
+- A custom `models.providers.google.baseUrl` must serve both the Gemini
+  Interactions API and the Files API (file status and download). Endpoints
+  that only serve the retired Veo `predictLongRunning` API don't work; use one
+  that serves both, or choose another video provider.
+- Google shut down the Veo 3.1 Preview models on October 22, 2026. Requests for
+  `google/veo-*` models fail before any request is sent; switch to
+  `google/gemini-omni-1.2-flash`.
 
 To use Google as the default video provider:
 
@@ -394,7 +411,7 @@ To use Google as the default video provider:
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "google/gemini-omni-1.2-flash",
         },
       },
     },

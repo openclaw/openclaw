@@ -47,7 +47,7 @@ active mode before submission and reports supported modes in `action=list`.
   </Step>
   <Step title="Pick a default model (optional)">
     ```bash
-    openclaw config set agents.defaults.mediaModels.video.primary "google/veo-3.1-fast-generate-preview"
+    openclaw config set agents.defaults.mediaModels.video.primary "google/gemini-omni-1.2-flash"
     ```
   </Step>
   <Step title="Ask the agent">
@@ -322,9 +322,9 @@ OpenClaw does not append auto-detected providers.
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "google/gemini-omni-1.2-flash",
           fallbacks: ["runway/gen4.5", "qwen/wan2.6-t2v"],
-          timeoutMs: 180000, // optional per-tool provider request timeout override
+          timeoutMs: 600000, // optional per-tool provider request timeout override
         },
       },
     },
@@ -404,10 +404,17 @@ OpenClaw does not append auto-detected providers.
     models accept up to 9 images, 3 videos, and 3 audio references, with
     at most 12 total reference files.
   </Accordion>
-  <Accordion title="Google (Gemini / Veo)">
-    Supports one image or one video reference. Generated-audio requests are
-    ignored with a warning on the Gemini API path because that API rejects
-    the `generateAudio` parameter for current Veo video generation.
+  <Accordion title="Google (Gemini Omni Flash)">
+    Uses Gemini Omni Flash through the Interactions API. Supports one local
+    image, used as the starting frame by default (`first_frame`) or as a guide
+    with the `reference_image` role. Other image roles such as `last_frame`,
+    remote image URLs, and video inputs are rejected. Durations run from 3 to 15 seconds. Omni always
+    generates audio, so the `audio` toggle is reported as ignored. Retired
+    `google/veo-*` models fail before any request is sent. Google stores each
+    request, including the prompt and any reference image, as an interaction
+    for its [retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention).
+    A custom Google base URL must serve both the Interactions API and the
+    Files API; Veo-only endpoints don't work.
   </Accordion>
   <Accordion title="Kie AI">
     Uses Kie's market task API for Kling, Grok Imagine, Wan, Hailuo, and
