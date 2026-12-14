@@ -21,6 +21,7 @@ vi.mock("../channels/plugins/index.js", () => ({ getLoadedChannelPlugin: () => u
 type BindingPlugin = Pick<ChannelPlugin, "id" | "meta" | "capabilities" | "config"> & {
   setupContract?: Pick<NonNullable<ChannelPlugin["setupContract"]>, "resolveBindingAccountId">;
 };
+// mock-isolation: Synthetic channel setup plugins keep account inference independent of bundled adapters.
 vi.mock("../channels/plugins/bundled.js", () => ({
   getBundledChannelSetupPlugin: (channel: string): BindingPlugin | undefined => {
     const id = channel.trim().toLowerCase();
@@ -54,7 +55,7 @@ vi.mock("../channels/plugins/bundled.js", () => ({
               ],
         defaultAccountId: (cfg: OpenClawConfig) =>
           (cfg.channels as Record<string, { defaultAccount?: string }> | undefined)?.[id]
-            ?.defaultAccount,
+            ?.defaultAccount ?? "default",
         resolveAccount: () => ({}),
       },
       ...(id === "signal"
