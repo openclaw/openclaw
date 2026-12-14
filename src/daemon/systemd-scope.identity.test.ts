@@ -154,7 +154,7 @@ it("keeps the selected user unit but checks its current system name before write
     system: { unitPath: systemPath(current) },
   });
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-  vi.spyOn(systemdExec, "execSystemctl").mockResolvedValue(nativeExit("loaded"));
+  const systemctl = vi.spyOn(systemdExec, "execSystemctl").mockResolvedValue(nativeExit("loaded"));
   const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValueOnce();
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     ownership: { unitName: `${current}.service` },
@@ -181,6 +181,9 @@ it("keeps the selected user unit but checks its current system name before write
     reason: "systemd-competing-managers",
   });
   files = [userPath(legacy)];
+  check.mockResolvedValueOnce();
+  systemctl.mockResolvedValueOnce(nativeExit("", "permission denied", 1));
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("Both user and system");
   for (const selector of [undefined, legacy]) {
     await expect(
       findSystemdGatewayInstallation({ ...env, OPENCLAW_SYSTEMD_UNIT: selector }),

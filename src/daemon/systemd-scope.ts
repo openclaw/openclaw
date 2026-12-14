@@ -225,17 +225,22 @@ export async function assertSystemdGatewayUnitUnowned(
   const deadline = timeoutMs && timeoutMs > 0 ? now() + timeoutMs : undefined;
   const alternate = unit !== selected && unit === systemdGatewayOwnershipUnits(env, selected)[1];
   let loadedOwner: ServiceOwnershipRefusalError | undefined;
+  let unverifiable: ServiceOwnershipRefusalError | undefined;
   try {
     await assertNoSystemSystemdOwnership(unit, timeoutMs, ...(options ? [options] : []));
   } catch (error) {
     if (
       !alternate ||
       !isSystemSystemdOwnershipError(error) ||
-      error.ownership.status !== "loaded"
+      error.ownership.status === "installed"
     ) {
       throw error;
     }
-    loadedOwner = error;
+    if (error.ownership.status === "loaded") {
+      loadedOwner = error;
+    } else {
+      unverifiable = error;
+    }
   }
   if (!alternate) {
     return;
@@ -248,6 +253,9 @@ export async function assertSystemdGatewayUnitUnowned(
   }
   if (system) {
     throw new ServiceOwnershipRefusalError("systemd-competing-managers");
+  }
+  if (unverifiable) {
+    throw unverifiable;
   }
 }
 
