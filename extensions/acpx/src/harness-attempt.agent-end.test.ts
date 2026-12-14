@@ -1408,6 +1408,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       // Antigravity answers background wake-ups inside one prompt with extra replies that
       // carry no message id, tool or thought between them.
       name: "silent replies appended inside one visible segment",
+      agent: "antigravity",
       events: [
         chunk("Opened "),
         chunk("the PR."),
@@ -1430,22 +1431,32 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         ["Say\n\nNO_REPLY when idle. ", "Say\n\nNO_REPLY when idle. "],
         ["```\nprint()\n\nNO_REPLY\n```\n", "```\nprint()\n\nNO_REPLY\n```\n"],
         ["~~~\nprint()\n\nNO_REPLY\n~~~\n", "~~~\nprint()\n\nNO_REPLY\n~~~\n"],
+        ["````md\n```\n\nNO_REPLY\n\n```\n````", "````md\n```\n\nNO_REPLY\n\n```\n````"],
         ["NO_REPLY\n\nNO_REPLY", "NO_REPLY", ""],
       ] satisfies ([string, string] | [string, string, string])[]
     ).flatMap(([raw, text, visible = text]) =>
       Array.from({ length: raw.length }, (_, split) => ({
         name: `${JSON.stringify(raw)} split at ${split}`,
+        agent: "antigravity",
         events: split ? [chunk(raw.slice(0, split)), chunk(raw.slice(split))] : [chunk(raw)],
         text,
         visible,
       })),
     ),
-    {
-      name: "paragraphs inside one identified message",
-      events: [chunk("Example:\n\nNO_REPLY", "m1"), chunk("\n\nEnd.", "m1")],
+    ...[
+      {
+        agent: "antigravity",
+        events: [chunk("Example:\n\nNO_REPLY", "m1"), chunk("\n\nEnd.", "m1")],
+      },
+      { agent: "antigravity", events: [chunk("Example:"), chunk("\n\nNO_REPLY\n\nEnd.", "m1")] },
+      { agent: "fixture", events: [chunk("Example:"), chunk("\n\nNO_REPLY\n\nEnd.")] },
+    ].map(({ agent, events }) => ({
+      name: `literal paragraphs from ${agent} (${events.length} chunks)`,
+      agent,
+      events,
       text: "Example:\n\nNO_REPLY\n\nEnd.",
       visible: "Example:\n\nNO_REPLY\n\nEnd.",
-    },
+    })),
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
       async (params: {
@@ -1461,7 +1472,12 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     );
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
-    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+    const result = await runAttempt(
+      makeInput({ onAgentEvent, onPartialReply }),
+      makeRuntime(),
+      ["fixture"],
+      "agent" in scenario ? scenario.agent : "fixture",
+    );
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);
     expect(result.lastAssistant?.content).toEqual([

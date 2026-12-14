@@ -52,6 +52,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -402,67 +403,69 @@ function buildReplayMessages(entries: SessionEntry[], previousIndex: number, cur
   return buildSessionContext(replay).messages;
 }
 
-const FENCE_LINE = /(?:^|\n) {0,3}(?:```|~~~)/gu;
-
-// One anonymous ACP segment can carry several agent replies: Antigravity answers background-task
-// wake-ups inside the same prompt with extra replies that start with "\n\n" and have no message id,
-// tool or thought between them. A later reply drops the silent token the way the terminal reply
-// contract drops it from a whole reply: a reply that is only NO_REPLY, or one leading "NO_REPLY\n"
-// line (stripMixedSilentReplyTokens). The first reply, fenced code and identified messages stay
-// as sent. While streaming, a reply that can still become such a control is held back so the
-// published text only grows.
-function createAcpSegment(anonymous: boolean) {
+// Antigravity answers background-task wake-ups inside the same prompt with extra replies that
+// start with "\n\n" and have no message id, tool or thought between them, so one segment can carry
+// several replies. A later reply drops the silent token the way the terminal reply contract drops
+// it from a whole reply: a reply that is only NO_REPLY, or one leading "NO_REPLY\n" line
+// (stripMixedSilentReplyTokens). The first reply, Markdown code and identified messages stay as
+// sent. While streaming, a reply that can still become such a control is held back so published
+// text only grows. Accepted edge: a reply already dropped stays dropped if a message id arrives
+// later in the same segment; Antigravity sends no message ids.
+function createAcpSegment(split: boolean) {
   const control = `${SILENT_REPLY_TOKEN}\n`;
   let raw = "";
   let completed = "";
   let open = 0;
   let first = true;
-  let fenced = false;
+  let identified = !split;
   let scanned = 0;
   const show = (reply: string, final: boolean): string | undefined => {
-    if (first || fenced) {
-      return first ? reply : `\n\n${reply}`;
+    if (first) {
+      return reply;
     }
-    if (!final && SILENT_REPLY_TOKEN.startsWith(reply.trimStart().toUpperCase())) {
+    const silent = isSilentReplyText(reply);
+    const leading = reply.slice(0, control.length).toUpperCase() === control;
+    if (
+      !identified &&
+      !final &&
+      (silent || SILENT_REPLY_TOKEN.startsWith(reply.trimStart().toUpperCase()))
+    ) {
       return undefined;
     }
-    if (isSilentReplyText(reply)) {
-      return final ? "" : undefined;
+    if (identified || !(silent || leading) || isInsideCode(open, findCodeRegions(raw))) {
+      return `\n\n${reply}`;
     }
-    const leading = reply.slice(0, control.length).toUpperCase() === control;
-    return `\n\n${leading ? reply.slice(control.length) : reply}`;
+    return silent ? "" : `\n\n${reply.slice(control.length)}`;
   };
   return {
     get raw() {
       return raw;
     },
-    push(chunk: string) {
+    push(chunk: string, messageId: string | undefined) {
       raw += chunk;
-      while (anonymous) {
+      identified ||= Boolean(messageId);
+      while (!identified) {
         const from = Math.max(scanned, first ? raw.length - raw.trimStart().length : open);
         const boundary = raw.indexOf("\n\n", from);
         if (boundary < 0) {
           scanned = Math.max(open, raw.length - 1);
           return;
         }
-        const reply = raw.slice(open, boundary);
-        completed += show(reply, true) ?? "";
-        fenced = (reply.match(FENCE_LINE)?.length ?? 0) % 2 === 1 ? !fenced : fenced;
+        completed += show(raw.slice(open, boundary), true) ?? "";
         first = false;
         open = boundary + 2;
         scanned = open;
       }
     },
     text(done: boolean) {
-      if (!anonymous) {
-        return raw;
-      }
       const tail = show(raw.slice(open), done);
       if (tail === undefined) {
         return completed;
       }
       // A trailing newline may still become the boundary before a silent reply.
-      return !done && raw.endsWith("\n") ? (completed + tail).slice(0, -1) : completed + tail;
+      return !done && !identified && raw.endsWith("\n")
+        ? (completed + tail).slice(0, -1)
+        : completed + tail;
     },
   };
 }
@@ -1372,8 +1375,8 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            segment ??= createAcpSegment(!event.messageId);
-            segment.push(event.text);
+            segment ??= createAcpSegment(params.agent === "antigravity");
+            segment.push(event.text, event.messageId);
             if (segmentMayBeSilent) {
               const shown = segment.text(false);
               const candidate = shown.trimStart();
