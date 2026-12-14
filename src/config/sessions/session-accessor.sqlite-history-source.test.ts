@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { requireNativeSqliteDatabase } from "../../infra/sql-connection.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readSessionTranscriptSourcePageFromProjection } from "./session-accessor.sqlite-history-source.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
