@@ -10,7 +10,21 @@ import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version
 import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
-function observedStableTag(observations: unknown, version: string) {
+function checkStableCarry(
+  evidence: unknown,
+  tag: string,
+  targetSha: string,
+  currentLatest: string | null,
+  historyRoot = process.cwd(),
+  toolingRoot?: string,
+  candidateRoot = historyRoot,
+  fetchHistory = false,
+) {
+  if (currentLatest === tag) {
+    return;
+  }
+  const admission = isRecord(evidence) && evidence.publicationAdmission;
+  const observations = isRecord(admission) && admission.observations;
   const rows = isRecord(observations) && observations.npm;
   const core = Array.isArray(rows)
     ? rows
@@ -19,7 +33,7 @@ function observedStableTag(observations: unknown, version: string) {
           (row) =>
             row.name === "openclaw" &&
             row.required === true &&
-            row.version === version &&
+            row.version === tag.slice(1) &&
             row.outcome === "observed",
         )
     : undefined;
@@ -28,29 +42,37 @@ function observedStableTag(observations: unknown, version: string) {
   if (!parsed || classifyReleaseTrain(parsed) !== "stable") {
     throw new Error("Publication evidence has no observed previous stable for openclaw@latest.");
   }
-  return `v${parsed.version}`;
-}
-
-function checkStableCarry({
-  tag,
-  targetSha,
-  previous,
-  previousSha,
-  historyRoot,
-  toolingRoot,
-  candidateRoot,
-  fetchHistory,
-}: Record<"tag" | "targetSha" | "previous" | "historyRoot" | "candidateRoot", string> & {
-  previousSha?: string;
-  toolingRoot?: string;
-  fetchHistory: boolean;
-}) {
+  const previous = "v" + parsed.version;
+  let previousSha: string | undefined;
+  if (currentLatest === null) {
+    const ref = encodeURIComponent("refs/tags/" + previous);
+    previousSha = runReleaseToolingGh([
+      "api",
+      "repos/" + process.env.GITHUB_REPOSITORY + "/commits/" + ref,
+      "--jq",
+      ".sha",
+    ]).trim();
+    if (!/^[a-f0-9]{40}$/u.test(previousSha)) {
+      throw new Error(
+        "The observed stable tag " + previous + " did not resolve to an exact commit.",
+      );
+    }
+    if (previous === tag) {
+      if (previousSha !== targetSha) {
+        throw new Error("The already-promoted stable tag does not match the exact candidate.");
+      }
+      return;
+    }
+  } else if (currentLatest !== previous) {
+    throw new Error(
+      `npm latest moved from ${previous} to ${currentLatest}. Refresh publication evidence.`,
+    );
+  }
   const notes = loadPublicationReleaseNotes({
     rootDir: candidateRoot,
     targetSha,
     tag,
     toolingRoot,
-    allowLazyFetch: previousSha !== undefined,
   });
   const record = notes.record ?? notes.section;
   frozenStableBaseline(tag, record, previous);
@@ -67,104 +89,58 @@ function checkStableCarry({
   }
 }
 
-export function checkPublishedStableCarry(
-  manifest: unknown,
+export { checkStableCarry as checkPublishedStableCarry };
+
+function checkQualificationStableCarry(
+  record: { sourceAdmission: PublicationSourceFact },
   tag: string,
   targetSha: string,
-  currentLatest: string,
-  historyRoot = process.cwd(),
-  toolingRoot?: string,
-  candidateRoot = historyRoot,
-  fetchHistory = false,
+  root: string,
 ) {
-  if (currentLatest === tag) {
-    return;
-  }
-  const admission = isRecord(manifest) && manifest.publicationAdmission;
-  const previous = observedStableTag(isRecord(admission) && admission.observations, tag.slice(1));
-  if (currentLatest !== previous) {
-    throw new Error(
-      `npm latest moved from ${previous} to ${currentLatest}. Refresh publication evidence.`,
-    );
-  }
-  checkStableCarry({
-    tag,
-    targetSha,
-    previous,
-    historyRoot,
-    toolingRoot,
-    candidateRoot,
-    fetchHistory,
-  });
-}
-
-function checkQualificationStableCarry(path: string, tag: string, targetSha: string, root: string) {
-  const record: { sourceAdmission: PublicationSourceFact } = JSON.parse(readFileSync(path, "utf8"));
   const admission = validatePublicationAdmissionBinding(record, {
     publicationAdmissionContract: "1",
     targetSha,
   });
-  const { repository, publicationSelection, projection } = record.sourceAdmission;
+  const { repository, publicationSelection, projection, workflow } = record.sourceAdmission;
   if (publicationSelection?.npmDistTag !== "latest" || !publicationSelection.publishOpenclawNpm) {
     return;
   }
-  if (!admission || !projection || repository !== process.env.GITHUB_REPOSITORY) {
-    throw new Error("Stable carry requires bound publication source and observations.");
+  if (
+    !admission ||
+    !projection ||
+    repository !== process.env.GITHUB_REPOSITORY ||
+    workflow.sha !== process.env.GITHUB_SHA ||
+    tag !== "v" + projection.version
+  ) {
+    throw new Error(
+      "Stable carry requires publication admission bound to this repository, workflow and tag.",
+    );
   }
-  const previous = observedStableTag(admission.observations, projection.version);
-  const ref = encodeURIComponent("refs/tags/" + previous);
-  const previousSha = runReleaseToolingGh([
-    "api",
-    "repos/" + repository + "/commits/" + ref,
-    "--jq",
-    ".sha",
-  ]).trim();
-  if (!/^[a-f0-9]{40}$/u.test(previousSha)) {
-    throw new Error("The observed stable tag " + previous + " did not resolve to an exact commit.");
-  }
-  if (previous === "v" + projection.version) {
-    if (previousSha !== targetSha) {
-      throw new Error("The already-promoted stable tag does not match the exact candidate.");
-    }
-    return;
-  }
-  checkStableCarry({
-    tag,
-    targetSha,
-    previous,
-    previousSha,
-    historyRoot: root,
-    candidateRoot: root,
-    toolingRoot: process.cwd(),
-    fetchHistory: true,
-  });
+  checkStableCarry(record, tag, targetSha, null, root, process.cwd(), root, true);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  if (args[0] === "--qualify") {
-    const [, path, tag, sha, root] = args;
-    if (!path || !tag || !sha || !root) {
-      throw new Error("Pass the publication admission, release tag, target SHA and target root.");
-    }
-    checkQualificationStableCarry(path, tag, sha, root);
-  } else {
-    const fetchHistory = args[0] === "--fetch-history";
-    const [path, tag, sha, latest, historyRoot, toolingRoot, candidateRoot] = args.slice(
-      fetchHistory ? 1 : 0,
+  const mode = process.argv[2];
+  const [path, tag, sha, latestOrRoot, historyRoot, toolingRoot, candidateRoot] =
+    process.argv.slice(mode === "--qualify" || mode === "--fetch-history" ? 3 : 2);
+  if (!path || !tag || !sha || !latestOrRoot) {
+    throw new Error(
+      "Pass publication evidence, release tag, target SHA and npm latest tag (or FRV target root with --qualify).",
     );
-    if (!path || !tag || !sha || !latest) {
-      throw new Error("Pass the manifest, release tag, target SHA and current npm latest tag.");
-    }
-    checkPublishedStableCarry(
-      JSON.parse(readFileSync(path, "utf8")),
+  }
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  if (mode === "--qualify") {
+    checkQualificationStableCarry(record, tag, sha, latestOrRoot);
+  } else {
+    checkStableCarry(
+      record,
       tag,
       sha,
-      latest,
+      latestOrRoot,
       historyRoot,
       toolingRoot,
       candidateRoot,
-      fetchHistory,
+      mode === "--fetch-history",
     );
   }
 }

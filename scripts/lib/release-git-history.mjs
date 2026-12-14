@@ -54,7 +54,10 @@ export function fetchCompleteReleaseRange(
   ) {
     throw new Error("Could not establish a bounded stable release history window.");
   }
-  if (git("rev-parse", "--is-shallow-repository").trim() === "true") {
+  if (
+    git("rev-parse", "--is-shallow-repository").trim() === "true" ||
+    !git("rev-list", "--no-walk", "--ignore-missing", base).trim()
+  ) {
     git(
       "fetch",
       "--no-tags",

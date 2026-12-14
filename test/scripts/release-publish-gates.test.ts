@@ -203,30 +203,33 @@ it("refuses promotion when the record predates the observed npm latest", () => {
     manifestPath,
     JSON.stringify({ publicationAdmission: { observations: { npm: [core] } } }),
   );
-  const result = spawnSync(
-    process.execPath,
-    [
-      resolve("scripts/check-release-stable-carry.mts"),
-      manifestPath,
-      "v2099.1.3",
-      git("rev-parse", "HEAD"),
-      "v2099.1.2",
-    ],
-    { cwd: root, encoding: "utf8" },
-  );
+  const check = (latest: string) =>
+    spawnSync(
+      process.execPath,
+      [
+        resolve("scripts/check-release-stable-carry.mts"),
+        manifestPath,
+        "v2099.1.3",
+        git("rev-parse", "HEAD"),
+        latest,
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+  const result = check("v2099.1.2");
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("contribution record does not name v2099.1.2");
+  expect(check("v2099.1.1").stderr).toContain("npm latest moved from v2099.1.2 to v2099.1.1");
+  expect(check("v2099.1.3").status).toBe(0);
 });
 
 it("checks the admitted stable predecessor against the frozen candidate in FRV", () => {
   const root = tempRoots.make("frv-stable-carry-");
   const remote = join(root, "remote");
-  mkdirSync(remote);
+  mkdirSync(join(remote, "src"), { recursive: true });
   const git = fixtureGit(remote, "Release Fixture", "fixture@example.com", true);
   git("init", "-q");
   git("config", "uploadpack.allowFilter", "true");
   git("config", "uploadpack.allowReachableSHA1InWant", "true");
-  mkdirSync(join(remote, "src"));
   writeFileSync(join(remote, "src/example.ts"), "export const fixed = false;\n");
   writeFileSync(join(remote, "package.json"), '{"files":["src/"]}\n');
   git("add", ".");
@@ -240,19 +243,13 @@ it("checks the admitted stable predecessor against the frozen candidate in FRV",
   git("checkout", "-qb", "candidate", base);
   mkdirSync(join(remote, "CHANGELOG/records"), { recursive: true });
   writeFileSync(join(remote, "CHANGELOG.md"), "<!-- openclaw:split-changelog -->\n");
-  const notes = join(remote, "CHANGELOG/2026.9.9.md");
-  const recordPath = join(remote, "CHANGELOG/records/2026.9.9.md");
   const freeze = (baseline: string, exception = "") => {
-    const record =
-      "### Complete contribution record\n\n" +
-      "This audited record covers the complete " +
-      baseline +
-      ".." +
-      base +
-      " history: 0 merged PRs.\n" +
-      exception;
-    writeFileSync(notes, "## 2026.9.9\n\nRelease notes.\n\n" + record);
-    writeFileSync(recordPath, "## 2026.9.9\n\n" + record);
+    const record = `### Complete contribution record
+
+This audited record covers the complete ${baseline}..${base} history: 0 merged PRs.
+${exception}`;
+    writeFileSync(join(remote, "CHANGELOG/2026.9.9.md"), "## 2026.9.9\n\n" + record);
+    writeFileSync(join(remote, "CHANGELOG/records/2026.9.9.md"), "## 2026.9.9\n\n" + record);
     git("add", "CHANGELOG", "CHANGELOG.md");
     git("commit", "-qm", "freeze notes");
     return git("rev-parse", "HEAD").trim();
@@ -263,33 +260,41 @@ it("checks the admitted stable predecessor against the frozen candidate in FRV",
   mkdirSync(join(root, "bin"));
   writeFileSync(
     join(root, "bin/gh"),
-    [
-      "#!/bin/sh",
-      'case "$2" in',
-      '  repos/openclaw/openclaw/commits/refs%2Ftags%2Fv2026.9.8) echo "$PREVIOUS" ;;',
-      '  "repos/openclaw/openclaw/compare/$PREVIOUS...$PUBLICATION_TARGET_SHA?per_page=1&page=2") echo "$COMPARISON" ;;',
-      "  *) exit 64 ;;",
-      "esac",
-    ].join("\n"),
+    `#!/bin/sh
+case "$2" in
+  "repos/openclaw/openclaw/commits/refs%2Ftags%2Fv$LATEST") echo "$LATEST_SHA" ;;
+  "repos/openclaw/openclaw/compare/$LATEST_SHA...$PUBLICATION_TARGET_SHA?per_page=1&page=2") echo "$COMPARISON" ;;
+  *) exit 64 ;;
+esac
+`,
     { mode: 0o700 },
   );
   const workflow: { jobs: { resolve_target: { steps: Array<{ name: string; run?: string }> } } } =
     parse(readFileSync(".github/workflows/full-release-validation.yml", "utf8"));
-  const run = workflow.jobs.resolve_target.steps.find(
-    ({ name }) => name === "Check previous stable patch carry",
-  )?.run;
-  if (!run) {
-    throw new Error("Missing required stable carry workflow step");
-  }
+  const commands = ["Acquire selected contract objects", "Check previous stable patch carry"].map(
+    (name) => {
+      const run = workflow.jobs.resolve_target.steps.find((step) => step.name === name)?.run;
+      if (!run) {
+        throw new Error("Missing workflow step: " + name);
+      }
+      return run;
+    },
+  );
+  writeFileSync(join(root, "frozen-admission-selection.json"), '{"sourcePaths":[]}');
 
-  const qualify = (candidate: string, label: string, admittedSha = candidate) => {
+  const qualify = (
+    candidate: string,
+    label: string,
+    { admittedSha = candidate, shallow = true, latest = "2026.9.8", latestSha = previous } = {},
+  ) => {
     const target = join(root, label);
     git("branch", label, candidate);
     git(
       "clone",
       "-q",
       "--no-tags",
-      "--depth=1",
+      "--single-branch",
+      ...(shallow ? ["--depth=1"] : []),
       "--filter=blob:none",
       "--sparse",
       "--branch=" + label,
@@ -301,7 +306,14 @@ it("checks the admitted stable predecessor against the frozen candidate in FRV",
     const { binding, observations } = record.publicationAdmission;
     const npm = observations.npm.map((row) =>
       row.outcome === "observed"
-        ? { ...row, state: { ...row.state, latestVersion: "2026.9.8" } }
+        ? {
+            ...row,
+            state: {
+              ...row.state,
+              latestVersion: latest,
+              selectedVersionExists: latest === row.version,
+            },
+          }
         : row,
     );
     record.publicationAdmission = createPublicationAdmission(
@@ -312,17 +324,22 @@ it("checks the admitted stable predecessor against the frozen candidate in FRV",
     );
     writeFileSync(join(root, "publication-admission.json"), JSON.stringify(record));
     const ahead = Number(git("rev-list", "--count", previous + ".." + candidate));
-    return spawnSync("bash", ["-e", "-c", run], {
+    return spawnSync("bash", ["-e", "-c", commands.join("\n")], {
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: join(root, "bin") + delimiter + process.env.PATH,
         GITHUB_REPOSITORY: "openclaw/openclaw",
+        GITHUB_SHA: source.workflow.sha,
         RUNNER_TEMP: root,
         RELEASE_TAG: "v2026.9.9",
+        PUBLICATION_REQUIRED: "true",
+        ADMISSION_SELECTED_ROOT: target,
+        ADMISSION_SELECTED_SHA: candidate,
         PUBLICATION_TARGET_ROOT: target,
         PUBLICATION_TARGET_SHA: candidate,
-        PREVIOUS: previous,
+        LATEST: latest,
+        LATEST_SHA: latestSha,
         COMPARISON: JSON.stringify({
           ahead_by: ahead,
           behind_by: 1,
@@ -337,9 +354,16 @@ it("checks the admitted stable predecessor against the frozen candidate in FRV",
   expect(omitted.stderr).toContain("- #42 fix: preserve previous behavior");
   const recorded = qualify(excepted, "excepted");
   expect(recorded.status, recorded.stderr).toBe(0);
-  const mismatch = qualify(excepted, "wrong-sha", missing);
+  const unshallowed = qualify(excepted, "nonshallow", { shallow: false });
+  expect(unshallowed.status, unshallowed.stderr).toBe(0);
+  const mismatch = qualify(excepted, "wrong-sha", { admittedSha: missing });
   expect(mismatch.status).toBe(1);
   expect(mismatch.stderr).toMatch(/candidate|target/i);
+  const promoted = qualify(excepted, "promoted", { latest: "2026.9.9", latestSha: excepted });
+  expect(promoted.status, promoted.stderr).toBe(0);
+  const wrongTagTarget = qualify(excepted, "retagged", { latest: "2026.9.9" });
+  expect(wrongTagTarget.status).toBe(1);
+  expect(wrongTagTarget.stderr).toContain("does not match the exact candidate");
 });
 
 it("runs without installed dependencies", () => {
