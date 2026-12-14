@@ -130,3 +130,49 @@ it("refuses with named HOLD on EIO or invalid JSON when reading plan.json (never
     }),
   ).rejects.toThrow(/HOLD:.*unreadable:.*EIO/u);
 });
+
+it("points historical HOLD messages at an existing docs file and verified heading anchor", () => {
+  const stateDir = dirs.make("state-upgrade-replay-doc-anchor-");
+  const workDir = path.join(stateDir, `${UPGRADE_WORK_PREFIX}2026.11.10-doc`);
+  fs.mkdirSync(workDir, { recursive: true });
+  const planPath = path.join(workDir, "plan.json");
+
+  const assertDocAnchorExists = (message: string | undefined) => {
+    expect(message).toBeDefined();
+    const match = message?.match(/\b(docs\/[^\s#)]+)#([a-z0-9-]+)\b/u);
+    expect(match).not.toBeNull();
+    const docRelPath = match?.[1];
+    const anchor = match?.[2];
+    expect(docRelPath).toBeDefined();
+    expect(anchor).toBeDefined();
+    if (!docRelPath || !anchor) {
+      throw new Error("Expected doc path and anchor in HOLD message");
+    }
+    const docAbsPath = path.join(process.cwd(), docRelPath);
+    expect(fs.existsSync(docAbsPath)).toBe(true);
+    const markdown = fs.readFileSync(docAbsPath, "utf8");
+    const headingSlugs = new Set(
+      markdown
+        .split(/\r?\n/u)
+        .map((line) => line.match(/^#{1,6}\s+(.+?)\s*$/u)?.[1])
+        .filter((heading): heading is string => typeof heading === "string")
+        .map((heading) =>
+          heading
+            .toLowerCase()
+            .replace(/[^a-z0-9\s-]/gu, "")
+            .trim()
+            .replace(/\s+/gu, "-"),
+        ),
+    );
+    const hasExplicitAnchor = markdown.includes(`id="${anchor}"`);
+    expect(headingSlugs.has(anchor) || hasExplicitAnchor).toBe(true);
+  };
+
+  // Readable plan HOLD message
+  fs.writeFileSync(planPath, JSON.stringify({ appVersion: "2026.11.10", ops: [] }));
+  assertDocAnchorExists(inspectPendingHistoricalUpgradePlanHold(stateDir));
+
+  // Unreadable/malformed plan HOLD message
+  fs.writeFileSync(planPath, "{ invalid json");
+  assertDocAnchorExists(inspectPendingHistoricalUpgradePlanHold(stateDir));
+});

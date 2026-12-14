@@ -17,7 +17,7 @@ type HistoricalPlanInspection =
   | { kind: "unreadable"; dir: string; planPath: string; reason: string };
 
 const MANUAL_OFFLINE_RECOVERY_DOC =
-  "docs/cli/doctor/sqlite-maintenance.md#ambiguous-paired-upgrade-recovery";
+  "docs/cli/doctor/sqlite-maintenance.md#historical-upgrade-plan-recovery";
 
 function inspectHistoricalPlanWorkDir(workDir: string): HistoricalPlanInspection | undefined {
   const planPath = path.join(workDir, "plan.json");

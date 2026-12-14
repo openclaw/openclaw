@@ -279,3 +279,38 @@ If you upgrade again, run `inspect` and `dry-run` before importing.
 - [Legacy state migration](/cli/doctor/state-migrations)
 - [Database schemas](/reference/database-schemas)
 - [Update cleanup](/cli/update#update-cleanup)
+
+## Historical upgrade plan recovery
+
+Older OpenClaw releases used a copy-and-swap work tree under
+`<state-dir>/.upgrade-<version>-<id>/plan.json` during state upgrades. Current
+releases do not create those work trees and refuse to replay them automatically:
+if Gateway startup or `openclaw doctor` detects a pending `.upgrade-*/plan.json`
+(or an unreadable or malformed `plan.json`), it exits with a `HOLD:` refusal
+before opening or renaming any database.
+
+Follow this offline procedure when that hold triggers:
+
+1. **Keep all writers stopped.** Do not start the Gateway, rerun `openclaw update`,
+   or attempt to force or re-run historical copy-and-swap replay. Verify no
+   OpenClaw Gateway, Doctor, or SQLite maintenance processes remain running.
+2. **Preserve the state directory untouched.** Keep `<state-dir>/.upgrade-*`
+   (including `plan.json` and any staged files) together with the live shared-state
+   (`<state-dir>/state/openclaw.sqlite`) and every agent database family
+   (`agents/<id>/agent/openclaw-agent.sqlite` plus any `-wal`, `-shm`, and
+   `-journal` sidecars). Do not delete `.upgrade-*` to silence the hold, and do
+   not manually rename staged files over live databases.
+3. **Inspect the plan read-only.** Read `<state-dir>/.upgrade-*/plan.json` with
+   a read-only viewer (for example `cat` or `jq`) to record `appVersion` and the
+   listed `ops` (`live`, `next`, `kind`). If `plan.json` cannot be read or parsed,
+   record the exact I/O or parse error and preserve the raw file as forensic evidence.
+4. **Restore from a verified stopped-set image.** Restore the state directory
+   from the verified pre-upgrade stopped-set backup or snapshot captured before
+   the interrupted upgrade (for example via `openclaw backup` or your deployment's
+   stopped-set restore workflow), then verify SQLite integrity offline before
+   restarting the Gateway.
+5. **Escalate if no verified backup exists.** Leave the state directory frozen
+   and contact your Gateway operator or OpenClaw maintainers with the exact
+   `HOLD:` message, the `.upgrade-*` directory listing, and the read-only
+   `plan.json` metadata. Keep session transcripts, raw state contents, and
+   credentials private.
