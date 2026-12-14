@@ -70,22 +70,15 @@ export async function startRequesterWaitTyping(params: {
       entry.requesterStorePath &&
       lifecycleRuntimeOf(entry)?.startTyping,
   );
-  const origin = anchor?.requesterOrigin;
   const runtime = anchor && lifecycleRuntimeOf(anchor);
-  if (
-    !anchor?.requesterAgentId ||
-    !anchor.requesterStorePath ||
-    !origin?.channel ||
-    !origin.to ||
-    !runtime?.startTyping ||
-    !getLoadedChannelPluginById(origin.channel)?.heartbeat?.sendTypingGuarded
-  ) {
+  if (!anchor?.requesterAgentId || !anchor.requesterStorePath || !runtime?.startTyping) {
     return;
   }
   const requesterAgentId = anchor.requesterAgentId;
   let stopped = false;
   let stopTyping: (() => void) | undefined;
   let session: PreparedSessionSourceAuthority | undefined;
+  let origin: DeliveryContext | undefined;
   const lease: RequesterWaitTyping = { isCurrent: () => false };
   const stop = () => {
     if (stopped) {
@@ -104,7 +97,8 @@ export async function startRequesterWaitTyping(params: {
       stopped ||
       !listWaitedChildren(requesterSessionKey, requesterAgentId).some(
         (entry) =>
-          sameOrigin(entry.requesterOrigin, origin) && lifecycleRuntimeOf(entry) === runtime,
+          (!origin || sameOrigin(entry.requesterOrigin, origin)) &&
+          lifecycleRuntimeOf(entry) === runtime,
       )
     ) {
       throw new Error("Requester is no longer waiting on a child with this route");
@@ -141,17 +135,36 @@ export async function startRequesterWaitTyping(params: {
     };
     const requester = await readSessionEntryReadOnlyInWorker(scope, assertHostCurrent);
     const route = deliveryContextFromSession(requester);
+    const current = listWaitedChildren(requesterSessionKey, requesterAgentId).find((entry) => {
+      const candidate = entry.requesterOrigin;
+      return (
+        entry.requesterStorePath === anchor.requesterStorePath &&
+        lifecycleRuntimeOf(entry) === runtime &&
+        candidate?.channel &&
+        candidate.to &&
+        sourceDeliveryTargetsMatch(
+          {
+            ...candidate,
+            provider: candidate.channel,
+            threadId: stringifyRouteThreadId(candidate.threadId),
+          },
+          route ?? {},
+        ) &&
+        normalizeAccountId(route?.accountId) === normalizeAccountId(candidate.accountId)
+      );
+    });
+    const currentOrigin = current?.requesterOrigin;
     if (
       !requester ||
-      !sourceDeliveryTargetsMatch(
-        { ...origin, provider: origin.channel, threadId: stringifyRouteThreadId(origin.threadId) },
-        route ?? {},
-      ) ||
-      normalizeAccountId(route?.accountId) !== normalizeAccountId(origin.accountId)
+      !current ||
+      !currentOrigin?.channel ||
+      !currentOrigin.to ||
+      !getLoadedChannelPluginById(currentOrigin.channel)?.heartbeat?.sendTypingGuarded
     ) {
       stop();
       return;
     }
+    origin = currentOrigin;
     const prepared = await captureSessionEntrySourceAssertion({
       scope,
       expected: requester,
@@ -169,11 +182,11 @@ export async function startRequesterWaitTyping(params: {
     session = prepared;
     assertHostCurrent();
     stopTyping = runtime.startTyping({
-      ...origin,
-      channel: origin.channel,
-      to: origin.to,
+      ...currentOrigin,
+      channel: currentOrigin.channel,
+      to: currentOrigin.to,
       agentId: requesterAgentId,
-      runId: anchor.runId,
+      runId: current.runId,
       key,
       isCurrent,
       onStop: stop,

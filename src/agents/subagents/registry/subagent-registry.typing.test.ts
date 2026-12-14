@@ -261,7 +261,7 @@ it.each([
   });
 });
 
-it.each(["adopted", "yielded"] as const)(
+it.each(["adopted", "yielded", "spawned after rebind"] as const)(
   "starts requester wait typing when a %s worker owes the requester",
   async (trigger) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -316,33 +316,34 @@ it.each(["adopted", "yielded"] as const)(
         updatedAt: Date.now(),
         delivery: normalizeSessionDeliveryState({ context: { ...origin, to } }),
       });
+      const target = trigger === "spawned after rebind" ? "rebound" : "-100123";
+      const registration = {
+        runId: "worker",
+        childAgentId: "main",
+        childSessionKey: "agent:main:subagent:worker",
+        sessionEntry: { sessionId: "child-worker" },
+        requesterSessionKey,
+        requesterAgentId: "main",
+        requesterDisplayKey: "source",
+        requesterOrigin: origin,
+        completionRequesterSessionId: "parent",
+        gatewayContextResolver: fixture.resolveGatewayContext,
+        expectsCompletionMessage: true,
+        task: "long work",
+        cleanup: "keep",
+      } satisfies Parameters<typeof registerSubagentRun>[0];
       await upsertSessionEntryCore(scope, route("elsewhere"));
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       try {
         await withPluginRuntimeGatewayRequestScope(
           { ...fixture, isWebchatConnect: () => false },
-          () =>
-            registerSubagentRun({
-              runId: "worker",
-              childAgentId: "main",
-              childSessionKey: "agent:main:subagent:worker",
-              sessionEntry: { sessionId: "child-worker" },
-              requesterSessionKey,
-              requesterAgentId: "main",
-              requesterDisplayKey: "source",
-              requesterOrigin: origin,
-              completionRequesterSessionId: "parent",
-              gatewayContextResolver: fixture.resolveGatewayContext,
-              expectsCompletionMessage: true,
-              task: "long work",
-              cleanup: "keep",
-            }),
+          () => registerSubagentRun(registration),
         );
         await vi.dynamicImportSettled();
         await vi.advanceTimersByTimeAsync(2000);
         expect(sends).toEqual([]);
 
-        await upsertSessionEntryCore(scope, route("-100123"));
+        await upsertSessionEntryCore(scope, route(target));
         if (trigger === "adopted") {
           const expected = subagentRuns.get("worker")!;
           await withPluginRuntimeGatewayRequestScope(
@@ -356,14 +357,26 @@ it.each(["adopted", "yielded"] as const)(
                 assertCurrent: () => {},
               }),
           );
-        } else {
+        } else if (trigger === "yielded") {
           const claim = createRequesterYieldCallback({
             requesterSessionKey,
             requesterAgentId: "main",
           });
           expect(await claim?.()).toMatchObject({ pendingChildren: [{ runId: "worker" }] });
+        } else {
+          await withPluginRuntimeGatewayRequestScope(
+            { ...fixture, isWebchatConnect: () => false },
+            () =>
+              registerSubagentRun({
+                ...registration,
+                runId: "new-worker",
+                childSessionKey: "agent:main:subagent:new-worker",
+                sessionEntry: { sessionId: "child-new-worker" },
+                requesterOrigin: { ...origin, to: target },
+              }),
+          );
         }
-        await vi.waitFor(() => expect(sends).toEqual(["-100123"]), { timeout: 10_000 });
+        await vi.waitFor(() => expect(sends).toEqual([target]), { timeout: 10_000 });
         await vi.advanceTimersByTimeAsync(3000);
         expect(sends).toHaveLength(4);
 
@@ -373,20 +386,21 @@ it.each(["adopted", "yielded"] as const)(
         sends.length = 0;
         await vi.advanceTimersByTimeAsync(2000);
         expect(sends).toEqual([]);
-        if (trigger === "adopted") {
+        if (trigger !== "yielded") {
           startRequesterWaitTypingSafely({ requesterSessionKey, requesterAgentId: "main" });
         } else {
           await createRequesterYieldCallback({ requesterSessionKey, requesterAgentId: "main" })?.();
         }
-        await vi.waitFor(() => expect(sends).toEqual(["-100123"]), { timeout: 10_000 });
+        await vi.waitFor(() => expect(sends).toEqual([target]), { timeout: 10_000 });
 
-        await mutateSubagentRuns(["worker"], (rows) => {
-          const row = rows.get("worker")!;
+        const settling = trigger === "spawned after rebind" ? "new-worker" : "worker";
+        await mutateSubagentRuns([settling], (rows) => {
+          const row = rows.get(settling)!;
           return {
             value: undefined,
             postimages: new Map([
               [
-                "worker",
+                settling,
                 {
                   ...row,
                   execution: {
