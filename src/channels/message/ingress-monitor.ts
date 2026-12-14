@@ -10,6 +10,7 @@ import {
   waitForGatewayRestartFenceSettlement,
 } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { getLoadedChannelPluginForRead } from "../plugins/registry-loaded.js";
 import {
   createChannelIngressDrainOwner,
   DEFAULT_INGRESS_START_LIMIT,
@@ -43,6 +44,24 @@ export type {
 } from "./ingress-monitor-types.js";
 
 export { CHANNEL_INGRESS_RETENTION_DEFAULTS } from "./ingress-monitor-owner.js";
+
+function canClaimDuringTrial(
+  event: { channelId: string; laneKey?: string; metadata?: unknown },
+  laneKey: string,
+) {
+  if (event.metadata !== undefined || event.laneKey !== laneKey) {
+    return false;
+  }
+  try {
+    return (
+      getLoadedChannelPluginForRead(event.channelId)?.messaging?.inferTargetChatType?.({
+        to: laneKey,
+      }) === "direct"
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetadata = unknown>(
   params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata>,
@@ -397,6 +416,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
           recoveryRequested = false;
           return activeDrain.drainOnce({
             recoverStaleClaims,
+            canClaim: unsubscribeTrial ? canClaimDuringTrial : undefined,
             shouldStop: () =>
               shouldStopDispatch() ||
               activeDeliveries.size + activeInspections.size - deferredStartCapacity >= startLimit,
@@ -458,13 +478,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
   );
 
   const requestDrain = (): void => {
-    if (
-      !running ||
-      unsubscribeTrial ||
-      isAborted() ||
-      isPluginQuiesced() ||
-      getGatewayRestartDrainSignal().aborted
-    ) {
+    if (!running || isAborted() || isPluginQuiesced() || getGatewayRestartDrainSignal().aborted) {
       requested = false;
       releaseRestartFenceWake();
       publishActivity();
@@ -537,7 +551,6 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
 
   const shouldStopDispatch = () =>
     !running ||
-    Boolean(unsubscribeTrial) ||
     isPluginQuiesced() ||
     isAborted() ||
     isGatewayRestartDraining() ||
@@ -555,6 +568,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     getQueue,
     pruneBeforeAdmission: () => monitorOwner.pruneIfDue("admission").catch(reportError),
     getIdleDrain: () =>
+      !unsubscribeTrial &&
       !options.runPumpTask &&
       (!options.drain?.reconcileStoredLaneKey || options.reuseAdmissionFactsForFreshClaims) &&
       !waitForDeliveryIdleBeforeRepump &&

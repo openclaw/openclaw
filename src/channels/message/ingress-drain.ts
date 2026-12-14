@@ -555,6 +555,7 @@ export function createChannelIngressDrainOwner<
   const drainOnce = async (drainOptions?: {
     shouldStop?: () => boolean;
     recoverStaleClaims?: boolean;
+    canClaim?: (event: ChannelIngressQueueRecord<TPayload, TMetadata>, laneKey: string) => boolean;
   }): Promise<{ started: number }> => {
     if (disposed) {
       return { started: 0 };
@@ -630,6 +631,10 @@ export function createChannelIngressDrainOwner<
       }
       const selectedLaneKey = laneKeyFor(event);
       if (retryDelayed[index] === 1 || blockedLaneKeys.has(selectedLaneKey)) {
+        continue;
+      }
+      if (drainOptions?.canClaim && !drainOptions.canClaim(event, selectedLaneKey)) {
+        blockedLaneKeys.add(selectedLaneKey);
         continue;
       }
       const claimLaneKey =

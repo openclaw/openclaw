@@ -312,7 +312,7 @@ keep the existing synchronous fallback.
 
     Release preserves the metadata. Completion clears it. Opted-in queues also clear it in the terminal failure write, including when recovering a malformed claim. Other openers retain diagnostic metadata on failure. Check for the optional method when using a custom queue.
 
-    During a release trial identified by the resident launcher, `createChannelIngressMonitor` keeps accepting durable events on queues that provide `updateMetadata`. It waits for the launcher to confirm the release before claiming and delivering them. Direct dispatch and queues without this method continue as usual.
+    During a release trial identified by the resident launcher, `createChannelIngressMonitor` keeps accepting durable events on queues that provide `updateMetadata`. The monitor can claim a message without metadata if its stored lane matches the resolved lane and the loaded channel’s `messaging.inferTargetChatType` identifies that lane as a direct chat. Other lanes wait for the launcher to confirm the release. Direct dispatch and queues without this method continue as usual.
 
     Sources with revocable per-event authority require `queue.enqueueAuthorized(id, payload, { assertCurrent, receivedAt?, laneKey?, metadata? })`. Its synchronous assertion is composed with the queue owner at transaction and final commit admission; the callback never crosses into stored JSON. The method is optional only for existing external queue implementations. A source requiring it must refuse when it is absent, not fall back to unguarded `enqueue`. Revoking one source does not retire the shared account queue.
 

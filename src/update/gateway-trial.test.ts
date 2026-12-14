@@ -15,6 +15,7 @@ import {
   type StoredEvent,
 } from "../channels/message/ingress-monitor.test-harness.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
+import * as channelRegistry from "../channels/plugins/registry-loaded.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
@@ -56,6 +57,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
 import { announceReady } from "./gateway-trial.js";
@@ -698,9 +700,16 @@ it.each(["acknowledgement", "disconnect", "rollback", "superseded", "mismatched 
       stateDir,
       clearMetadataOnTerminalFailure: true,
     });
+    vi.spyOn(channelRegistry, "getLoadedChannelPluginForRead").mockReturnValue({
+      ...createChannelTestPluginBase({ id: "test" }),
+      messaging: {
+        inferTargetChatType: ({ to }) => (to === "lane:dm" ? "direct" : "group"),
+      },
+    });
     const deliver = vi.fn(async () => ({ kind: "completed" as const }));
     const monitor = createMonitor(queue, deliver, { admissionMode: "while-running" });
     const question = { id: "question", lane: "one", text: "When?" };
+    const direct = { id: "direct", lane: "dm", text: "Hello" };
     const fallbackReads: Array<Promise<Trial | null>> = [];
     const readCurrentTrial = trialStore.readTrial;
     vi.spyOn(trialStore, "readTrial").mockImplementation((...args) => {
@@ -724,6 +733,10 @@ it.each(["acknowledgement", "disconnect", "rollback", "superseded", "mismatched 
       await monitor.admit(question);
       await monitor.waitForIdle();
       expect(deliver).not.toHaveBeenCalled();
+      await monitor.admit(direct);
+      await monitor.waitForIdle();
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(direct, expect.anything(), expect.anything());
+      deliver.mockClear();
       expect(await queue.listClaims()).toEqual([]);
       const [pending] = await queue.listPending();
       expect(pending?.payload.rawEvent).toBe(JSON.stringify(question));
