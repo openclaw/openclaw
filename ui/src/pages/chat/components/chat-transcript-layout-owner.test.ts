@@ -117,7 +117,7 @@ describe("transcript layout callbacks", () => {
       scheduled.takeFrame()();
       expect(writeRows).toHaveBeenCalledTimes(1);
       const persisted = writeRows.mock.calls[0]![0];
-      layout.rowLayout = { readRows: () => persisted, writeRows };
+      layout.rowLayout = { ...layout.rowLayout!, readRows: () => persisted, writeRows };
       expect(layout.rowMinimum(0)).toBe(250);
 
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 640 });

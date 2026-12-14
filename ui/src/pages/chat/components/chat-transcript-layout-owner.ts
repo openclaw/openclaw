@@ -93,7 +93,7 @@ export class TranscriptLayoutOwner {
   private rowLayoutKey(index: number): string | undefined {
     const row = this.rows[index];
     return this.rowWidth > 0 && this.paneWidth > 0 && row?.revision
-      ? `row:v2:${this.rowWidth}:${this.paneWidth}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
+      ? `row:v1:${this.rowWidth}:${this.paneWidth}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
       : undefined;
   }
 
