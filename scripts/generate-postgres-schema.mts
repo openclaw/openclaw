@@ -261,7 +261,7 @@ export async function generatePostgresSchemas(
         "utf8",
       );
       db.exec(
-        name === "state" && OPENCLAW_STATE_SCHEMA_VERSION === 42
+        name === "state" && Number(OPENCLAW_STATE_SCHEMA_VERSION) === 42
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );

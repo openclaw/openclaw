@@ -256,7 +256,7 @@ function createStatePortDescriptor(
     version: sourceVersion,
     minimumPostgresVersion: manifest.minimumPostgresVersion,
     retainedSqliteTables: RETAINED_STATE_TABLES,
-    ...(OPENCLAW_STATE_SCHEMA_VERSION === 42
+    ...(sourceVersion === 42
       ? { sqliteSourceOnlyColumns: { subagent_runs: ["maintenance_protected"] } }
       : {}),
     ...eager,
@@ -281,7 +281,7 @@ function createStatePortDescriptor(
         migrationRequired: false,
         pendingColumns: pendingSqliteColumns(
           db,
-          OPENCLAW_STATE_SCHEMA_VERSION === 42
+          sourceVersion === 42
             ? CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.filter(
                 (col) =>
                   !(
