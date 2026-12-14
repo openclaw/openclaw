@@ -1,7 +1,7 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
-    func testSavedChatMenuEndsWithDeleteAndLeavesArchiveToInfo() throws {
+    func testSavedChatMenuOffersArchiveInsteadOfDelete() throws {
         self.continueAfterFailure = true
         for appearance in ["light", "dark"] {
             self.launchApp(
@@ -16,8 +16,8 @@ extension OpenClawSnapshotUITests {
             app.buttons["Chat actions"].tap()
             XCTAssertTrue(app.buttons["Move to Group"].waitForExistence(timeout: 5))
             self.attachScreenshot(named: "chat-actions-" + appearance)
-            XCTAssertTrue(app.buttons["Delete…"].exists)
-            XCTAssertFalse(app.buttons["Archive"].exists)
+            XCTAssertTrue(app.buttons["Archive"].exists)
+            XCTAssertFalse(app.buttons["Delete…"].exists)
         }
     }
 

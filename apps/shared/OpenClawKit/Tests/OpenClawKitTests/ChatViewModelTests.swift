@@ -14773,6 +14773,33 @@ struct ChatViewModelSessionManagementTests {
         #expect(queries.contains(TestSessionListQuery(limit: 200, search: "trip", archived: false)))
     }
 
+    @Test func `an archived chat can be restored and nothing is deleted`() async {
+        let chat = sessionEntry(key: "agent:main:topic-b", updatedAt: 100, sessionId: "session-topic-b")
+        let main = sessionEntry(key: "agent:main:topic-a", updatedAt: 200)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: [
+                sessionsResponse([main, chat]),
+                sessionsResponse([main]),
+                sessionsResponse([main, chat]),
+            ])
+
+        await MainActor.run { vm.refreshSessions() }
+        await waitForObservedState { vm.sessions.count >= 2 }
+
+        await MainActor.run { vm.setSessionArchived(chat, archived: true) }
+        #expect(await MainActor.run { vm.sessions.map(\.key) } == ["agent:main:topic-a"])
+        await transport.waitForState { $0.archivedChanges.count >= 1 }
+
+        let archived = sessionEntry(key: chat.key, updatedAt: 100, sessionId: "session-topic-b", archived: true)
+        #expect(await vm.restoreSession(archived))
+        await waitForObservedState { vm.sessions.contains { $0.key == chat.key } }
+        let changes = await transport.archivedChanges()
+        #expect(changes.map(\.key) == [chat.key, chat.key])
+        #expect(changes.map(\.archived) == [true, false])
+        #expect(changes.allSatisfy { $0.expectedSessionID == "session-topic-b" })
+    }
+
     @Test func `restore session only reports success when the patch lands`() async {
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload()],

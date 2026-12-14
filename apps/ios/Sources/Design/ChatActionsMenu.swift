@@ -14,27 +14,24 @@ struct ChatActionsMenu: View {
         case hiddenPullRequests
         case contextUsage
         case archive
-        case delete
     }
 
     /// The menu's sections, in order. A chat the server doesn't have yet (a new chat before its first message)
-    /// has nothing to pin, rename, move, archive or delete. Rename, context usage and Archive live on the chat's
-    /// info page when it has one.
+    /// has nothing to pin, rename, move or archive. Rename and context usage live on the chat's info page when it
+    /// has one.
     nonisolated static func sections(
         isMainChat: Bool,
         isSaved: Bool,
         hasInfoPage: Bool,
         hasContextUsage: Bool,
         canArchive: Bool,
-        canDelete: Bool = false,
         canShare: Bool = false) -> [[Item]]
     {
         let sections: [[Item]] = [
             (isMainChat ? [] : [.newChat]) + (isSaved && canShare ? [.share] : []),
             isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
-            isSaved && !hasInfoPage && canArchive ? [.archive] : [],
-            isSaved && !isMainChat && canDelete ? [.delete] : [],
+            isSaved && canArchive ? [.archive] : [],
         ]
         return sections.filter { !$0.isEmpty }
     }
@@ -56,7 +53,6 @@ struct ChatActionsMenu: View {
     @State private var editor: Editor?
     @State private var draftText = ""
     @State private var errorText: String?
-    @State private var confirmsDelete = false
 
     private var session: OpenClawChatSessionEntry? {
         guard let viewModel, !viewModel.isNewChatDraft else { return nil }
@@ -73,8 +69,6 @@ struct ChatActionsMenu: View {
             hasInfoPage: self.hasInfoPage,
             hasContextUsage: self.viewModel?.contextUsage != nil,
             canArchive: session.map { ChatSessionSidebarModel.canArchiveSession($0, mainSessionKey: mainKey) }
-                ?? false,
-            canDelete: session.map { ChatSessionSidebarModel.canDeleteSession(key: $0.key, mainSessionKey: mainKey) }
                 ?? false,
             canShare: self.share != nil)
     }
@@ -109,16 +103,6 @@ struct ChatActionsMenu: View {
             }
             .disabled(self.editor == .newGroup && self.draftText.trimmedNonEmpty == nil)
             Button(String(localized: "Cancel"), role: .cancel) { self.editor = nil }
-        }
-        .confirmationDialog(Text("Delete Session?"), isPresented: self.$confirmsDelete, titleVisibility: .visible) {
-            Button(role: .destructive) {
-                if let session = self.session {
-                    self.viewModel?.deleteSession(session.key, agentID: session.agentId)
-                }
-            } label: { Text("Delete Session") }
-            Button(role: .cancel) {} label: { Text("Cancel") }
-        } message: {
-            Text("This permanently deletes the session and its chat history.")
         }
         .alert(String(localized: "Couldn’t update this chat"), isPresented: self.errorBinding) {
             Button(String(localized: "OK"), role: .cancel) { self.errorText = nil }
@@ -187,11 +171,6 @@ struct ChatActionsMenu: View {
                 }
             } label: {
                 Label("Archive", systemImage: "archivebox")
-            }
-            .disabled(self.isDisabled)
-        case .delete:
-            Button(role: .destructive) { self.confirmsDelete = true } label: {
-                Label("Delete…", systemImage: "trash")
             }
             .disabled(self.isDisabled)
         }
