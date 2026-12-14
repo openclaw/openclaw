@@ -23,6 +23,9 @@ control. Report storage-worker assertion round trips, attachment calls, elapsed
 and CPU time, RSS, median/p95/min/max, and exact retained bytes/hash/partition.
 A 20% regression stops qualification. This is source-runtime native-MCP proof,
 not a model turn, Control UI, cold-disk, or 32 MiB throughput claim.
+For a separate diagnostic run, add `--cpu-profile-dir <new-output-directory>`
+to record main-thread and worker CPU profiles with the existing Gateway bench
+preload. Do not mix those instrumented timings into the unprofiled comparison.
 
 ## Audit retention page reads
 

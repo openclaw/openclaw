@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
@@ -20,17 +20,27 @@ const { values } = parseArgs({
     "state-dir": { type: "string" },
     expect: { type: "string" },
     samples: { type: "string", default: "5" },
+    "cpu-profile-dir": { type: "string" },
   },
 });
 const script = fileURLToPath(import.meta.url);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const git = (root, ref) =>
-  execFileSync("git", ["rev-parse", ref], {
+const git = (root, ...args) =>
+  execFileSync("git", args, {
     cwd: root,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
 const load = (root, relative) => import(pathToFileURL(path.join(root, relative)).href);
+function pin(source, head) {
+  assert.match(head ?? "", /^[a-f0-9]{40}$/);
+  assert.equal(git(source, "rev-parse", "HEAD"), head);
+  assert.equal(
+    git(source, "status", "--porcelain=v1", "--untracked-files=no"),
+    "",
+    "Selected source must be clean",
+  );
+}
 async function settle(work) {
   try {
     return { result: await work };
@@ -50,11 +60,12 @@ if (values.base || values.candidate) {
   assert(Number.isSafeInteger(samples) && samples >= 5);
   const pinnedMain = values["base-head"],
     pinnedCandidate = values["candidate-head"];
-  assert.match(pinnedMain ?? "", /^[a-f0-9]{40}$/);
-  assert.match(pinnedCandidate ?? "", /^[a-f0-9]{40}$/);
-  assert.equal(git(base, "HEAD"), pinnedMain);
-  assert.equal(git(candidate, "HEAD"), pinnedCandidate);
-  const { summarizeNumbers } = await load(candidate, "scripts/lib/gateway-bench-runtime.ts");
+  pin(base, pinnedMain);
+  pin(candidate, pinnedCandidate);
+  const { summarizeNumbers, gatewayBenchCpuProfileArgs } = await load(
+    candidate,
+    "scripts/lib/gateway-bench-runtime.ts",
+  );
   const reports = [];
   for (let sample = 0; sample < samples; sample++) {
     for (const [name, source, expected, head] of [
@@ -62,9 +73,12 @@ if (values.base || values.candidate) {
       ["candidate", candidate, "passes", pinnedCandidate],
     ]) {
       const output = path.join(directory, `${sample}-${name}`);
-      const child = spawn(
+      execFileSync(
         process.execPath,
         [
+          ...gatewayBenchCpuProfileArgs(
+            values["cpu-profile-dir"] && path.join(values["cpu-profile-dir"], `${sample}-${name}`),
+          ),
           "--import",
           path.join(source, "scripts/tsx.mjs"),
           script,
@@ -83,11 +97,6 @@ if (values.base || values.candidate) {
           env: { ...process.env, TSX_TSCONFIG_PATH: path.join(source, "tsconfig.json") },
         },
       );
-      const code = await new Promise((resolve, reject) => {
-        child.once("error", reject);
-        child.once("exit", resolve);
-      });
-      assert.equal(code, 0, `${name} sample ${sample} failed`);
       reports.push({
         name,
         sample,
@@ -123,17 +132,7 @@ if (values.base || values.candidate) {
 }
 
 async function run(source) {
-  assert.match(values["source-head"] ?? "", /^[a-f0-9]{40}$/);
-  assert.equal(git(source, "HEAD"), values["source-head"]);
-  assert.equal(
-    execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=no"], {
-      cwd: source,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim(),
-    "",
-    "Selected source must be clean",
-  );
+  pin(source, values["source-head"]);
   const setupStarted = performance.now(),
     setupCpu = process.cpuUsage();
   const { getFreePort } = await load(source, "scripts/lib/gateway-bench-probes.ts");
@@ -199,18 +198,12 @@ async function run(source) {
   const probe = workerProbe();
   const { startGatewayServer } = await load(source, "src/gateway/server.ts");
   const server = await startGatewayServer(port, { bind: "loopback", controlUiEnabled: false });
-  const { GatewayClient } = await load(source, "src/gateway/client.ts");
-  const ready = Promise.withResolvers();
-  const peer = new GatewayClient({
-    url: `ws://127.0.0.1:${port}`,
-    token,
-    clientName: "gateway-client",
-    mode: "backend",
-    scopes: ["operator.admin"],
-    requestTimeoutMs: 120_000,
-    onHelloOk: ready.resolve,
-    onConnectError: ready.reject,
-  });
+  const { acquireGatewayTestClient } = await load(source, "test/helpers/gateway-client.ts");
+  const { awaitGateBeforeSettlement, withTestTimeout } = await load(
+    source,
+    "test/helpers/promise.ts",
+  );
+  let peer;
   const { ensureMcpLoopbackServer, closeMcpLoopbackServer } = await load(
     source,
     "src/gateway/mcp-http.ts",
@@ -235,8 +228,8 @@ async function run(source) {
   );
   const report = {
     revision: values["source-head"],
-    transportHead: git(source, "HEAD"),
-    tree: git(source, "HEAD^{tree}"),
+    transportHead: git(source, "rev-parse", "HEAD"),
+    tree: git(source, "rev-parse", "HEAD^{tree}"),
     workloadSha256: hash(readFileSync(script)),
     accessSha256: hash(readFileSync(path.join(source, "extensions/knowledge/src/access.ts"))),
     bytes: bytes.length,
@@ -278,12 +271,7 @@ async function run(source) {
       }),
     );
     if (committed) {
-      await Promise.race([
-        committed,
-        pending.then((early) => {
-          throw new Error(`Grant ended before its registry commit: ${JSON.stringify(early)}`);
-        }),
-      ]);
+      await awaitGateBeforeSettlement(committed, pending, "Grant ended before its registry commit");
       release();
     }
     const outcome = await pending;
@@ -438,19 +426,11 @@ async function run(source) {
     const gate = probe.arm(requestId, true);
     const pending = settle(current.invoke("knowledge_attach_file", { ...input, requestId }));
     try {
-      const first = await Promise.race([
-        gate.hit,
-        pending.then((early) => {
-          throw new Error(`Import ended before the durable chunk: ${JSON.stringify(early)}`);
-        }),
-        new Promise((_, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error("Durable chunk deadline exceeded")),
-            120_000,
-          );
-          timer.unref();
-        }),
-      ]);
+      const first = await withTestTimeout(
+        awaitGateBeforeSettlement(gate.hit, pending, "Import ended before the durable chunk"),
+        120_000,
+        "Durable chunk deadline exceeded",
+      );
       assert.equal(first.receivedBytes, 48 * 1024);
       assert.deepEqual(
         upload(status.vault, requestId).map((row) => [row.scope, row.received, row.receipt]),
@@ -498,8 +478,21 @@ async function run(source) {
     }
   }
   try {
-    peer.start();
-    await ready.promise;
+    peer = await acquireGatewayTestClient(
+      {
+        url: `ws://127.0.0.1:${port}`,
+        token,
+        clientName: "gateway-client",
+        mode: "backend",
+        scopes: ["operator.admin"],
+        requestTimeoutMs: 120_000,
+      },
+      {
+        timeoutMs: 120_000,
+        timeoutMessage: "Knowledge proof Gateway connect timeout",
+        closeMessage: "Knowledge proof Gateway closed",
+      },
+    );
     await server.startupSettled;
     const { getActivePluginRegistry } = await load(source, "src/plugins/runtime.ts");
     report.pluginSource = getActivePluginRegistry()?.plugins.find(
@@ -516,7 +509,7 @@ async function run(source) {
     for (const close of active) {
       await close();
     }
-    peer.stop();
+    await peer?.stopAndWait({ timeoutMs: 1_000 });
     await closeMcpLoopbackServer();
     await server.close({ reason: "Knowledge import proof complete" });
     probe.restore();
@@ -526,21 +519,17 @@ async function run(source) {
 function workerProbe() {
   const post = Reflect.get(Worker.prototype, "postMessage"),
     emit = Reflect.get(Worker.prototype, "emit");
-  const pending = new WeakMap(),
-    grants = new WeakMap();
+  const pending = new WeakMap();
   let armed, grant;
   Worker.prototype.postMessage = function (message, ...rest) {
+    let call;
     if (
       grant &&
       message?.op === "grant" &&
       message.args?.[0] === grant.sessionKey &&
       message.args?.[1] === grant.access
     ) {
-      let calls = grants.get(this);
-      if (!calls) {
-        grants.set(this, (calls = new Map()));
-      }
-      calls.set(message.id, grant);
+      call = { grant };
     }
     if (
       armed &&
@@ -548,19 +537,21 @@ function workerProbe() {
       message.op === "attach" &&
       message.input?.requestId === armed.requestId
     ) {
-      let calls = pending.get(this);
-      if (!calls) {
-        pending.set(this, (calls = new Map()));
-      }
-      calls.set(message.id, { gate: armed, offset: message.input.offset });
+      call = { gate: armed, offset: message.input.offset };
       armed.counts.attachCalls++;
+    }
+    if (call) {
+      let calls = pending.get(this);
+      if (!calls) pending.set(this, (calls = new Map()));
+      calls.set(message.id, call);
     }
     return post.call(this, message, ...rest);
   };
   Worker.prototype.emit = function (event, message, ...rest) {
-    const committed = event === "message" && grants.get(this)?.get(message?.id);
+    const call = event === "message" && pending.get(this)?.get(message?.id);
+    const committed = call?.grant;
     if (committed && typeof message.ok === "boolean") {
-      grants.get(this).delete(message.id);
+      pending.get(this).delete(message.id);
       const emitted = emit.call(this, event, message, ...rest);
       if (message.ok) {
         committed.resolve();
@@ -569,11 +560,10 @@ function workerProbe() {
       }
       return emitted;
     }
-    const call = event === "message" && pending.get(this)?.get(message?.id);
-    if (call && message.type === "assert") {
+    if (call?.gate && message.type === "assert") {
       call.gate.counts.authorityChecks++;
     }
-    if (call && typeof message.ok === "boolean") {
+    if (call?.gate && typeof message.ok === "boolean") {
       pending.get(this).delete(message.id);
       if (message.ok && call.offset === 0 && !call.gate.released && !call.gate.deliver) {
         call.gate.deliver = () => emit.call(this, event, message, ...rest);
