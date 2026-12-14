@@ -87,6 +87,7 @@ export function showMentionInviteDialog(params: {
         const state = readState();
         return state === "refreshing" ? visible : Boolean(state);
       });
+      let heading: HTMLHeadingElement | undefined;
       let emailInput: HTMLInputElement | undefined;
       let updateButton: HTMLButtonElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
@@ -154,6 +155,7 @@ export function showMentionInviteDialog(params: {
         return true;
       };
       const read = async (isCurrent: () => boolean) => {
+        const inviteAtStart = latest(created)?.invite;
         if (latest(readState)) {
           peopleCurrent = undefined;
           setPeopleState("refreshing");
@@ -184,10 +186,20 @@ export function showMentionInviteDialog(params: {
             return;
           }
           peopleCurrent = isCurrent;
-          if (invite?.publication === "ready" && (resume || made?.lookup)) {
-            setCreated({ invite, lookup: "refreshing" });
-            if (resume || !personLookup) {
-              void refreshPerson(invite, isCurrent);
+          if (invite?.publication === "ready") {
+            if (
+              invite === inviteAtStart &&
+              next.invites?.every((row) => row.inviteId !== invite.registration.inviteId) &&
+              inviteLink.canUse()
+            ) {
+              setError({
+                message: t("chat.mentions.inviteUnavailable"),
+                diagnostic: "",
+                inviteEnded: true,
+              });
+            }
+            if (resume || made?.lookup) {
+              void retainInvite(invite, resume);
             }
           } else if (resume && !invite) {
             emailInput?.focus();
@@ -216,45 +228,60 @@ export function showMentionInviteDialog(params: {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
-      const retainInvite = async (invite: CreatedInvite, isCurrent = () => !modal.settled) => {
+      const retainInvite = (invite: CreatedInvite, resume = false) => {
         if (modal.settled) {
           return;
         }
-        let person: MentionPerson | undefined;
-        let lookupError: PeopleError | undefined;
         if (invite.publication !== "ready") {
           setError(inviteGuidance(invite.publication, (text) => text));
-        } else {
-          if (!invite.profileId) {
-            throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
-          }
-          try {
-            person = await params.resolvePerson(invite.email, invite.profileId);
-          } catch (failure) {
-            if (isUnconfirmedInviteError(peopleErrorCode(failure))) {
-              lookupError = peopleError(failure, "refresh", host.redact);
+          setCreated({ invite });
+          return;
+        }
+        if (!invite.profileId) {
+          throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
+        }
+        setCreated({ invite, lookup: "refreshing" });
+        if (latest(busy)) {
+          onSettled(() => {
+            if (!modal.settled && document.activeElement === document.body) {
+              heading?.focus();
             }
+          });
+        }
+        if (!peopleCurrent?.() || (personLookup && !resume)) {
+          return;
+        }
+        return refreshPerson(invite, invite.profileId, peopleCurrent);
+      };
+      const refreshPerson = async (
+        invite: CreatedInvite,
+        profileId: string,
+        isCurrent: () => boolean,
+      ) => {
+        personLookup = isCurrent;
+        let person: MentionPerson | undefined;
+        let lookup: PeopleError | undefined;
+        try {
+          person = await params.resolvePerson(invite.email, profileId);
+        } catch (failure) {
+          if (isUnconfirmedInviteError(peopleErrorCode(failure))) {
+            lookup = peopleError(failure, "refresh", host.redact);
           }
         }
         if (isCurrent()) {
-          setCreated({ invite, person, lookup: lookupError });
-        }
-      };
-      const refreshPerson = async (invite: CreatedInvite, isCurrent: () => boolean) => {
-        personLookup = isCurrent;
-        try {
-          await retainInvite(invite, isCurrent);
-        } catch (failure) {
-          if (isCurrent()) {
-            setPeopleState(peopleError(failure, "refresh", host.redact));
-          }
+          setCreated({ invite, person, lookup });
+          onSettled(() => {
+            if (isCurrent() && document.activeElement === heading) {
+              (lookup ? updateButton : completionButton())?.focus();
+            }
+          });
         }
         if (personLookup !== isCurrent) {
           return;
         }
         personLookup = undefined;
         if (peopleCurrent !== isCurrent && peopleCurrent?.()) {
-          void refreshPerson(invite, peopleCurrent);
+          void refreshPerson(invite, profileId, peopleCurrent);
         }
       };
       const finishAttempt = () => {
@@ -263,7 +290,11 @@ export function showMentionInviteDialog(params: {
         }
         setBusy(false);
         onSettled(() => {
-          if (document.activeElement === document.body && (retryButton || inviteLink.ended())) {
+          if (
+            !ready() &&
+            document.activeElement === document.body &&
+            (retryButton || inviteLink.ended())
+          ) {
             (retryButton?.isConnected ? retryButton : completionButton())?.focus();
           }
         });
@@ -390,7 +421,14 @@ export function showMentionInviteDialog(params: {
           onModal-cancel={() => modal.finish(undefined)}
         >
           <div class="exec-approval-card chat-mention-invite__card">
-            <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
+            <h2
+              class="exec-approval-title"
+              ref={(element) => (heading = element)}
+              tabindex={-1}
+              style={{ width: "fit-content" }}
+            >
+              {t("chat.mentions.inviteTitle")}
+            </h2>
             <OperationError error={readError()} page />
             <Show when={link() && showUpdate()}>
               <button
