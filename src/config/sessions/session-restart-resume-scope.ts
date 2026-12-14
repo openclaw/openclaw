@@ -16,6 +16,20 @@ export function hasAdmittedRestartSource(
   return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
+export function isCompletedRequesterSettleTurn(
+  entry: Pick<
+    InternalSessionEntry,
+    "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
+  >,
+): boolean {
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
+  );
+}
+
 /**
  * Whether a live shutdown selection already owns the session's retained requester run
  * (for example, a yielded child carrying its own exact run identity).
