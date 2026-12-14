@@ -113,7 +113,7 @@ function computeReplacements(
     }
     if (search.kind === "missing") {
       const applied =
-        detectApplied && newSlice.length > 0 && newSlice.join("\n") !== pattern.join("\n")
+        detectApplied && chunk.contextOldIndexes.includes(undefined)
           ? seekSequence(originalLines, newSlice, lineIndex, chunk.isEndOfFile, true)
           : undefined;
       const hintStart = chunk.isEndOfFile

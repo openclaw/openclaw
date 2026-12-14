@@ -77,6 +77,9 @@ describe("apply_patch ambiguous hunk matching", () => {
     await expect(
       applyTo("def f():\n    return 1\n", "@@\n-        return 0\n+        return 1"),
     ).rejects.not.toThrow(/may already be applied/);
+    await expect(applyTo("section\n\nobsolete\n", "@@\n section\n-obsolete")).rejects.not.toThrow(
+      /may already be applied/,
+    );
   });
 
   it("does not call a change from an earlier section of the same patch already applied", async () => {
