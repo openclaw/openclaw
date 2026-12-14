@@ -8,10 +8,6 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import {
-  persistedUserTurnKey,
-  turnHoldsToolFailureInstruction,
-} from "../../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -19,7 +15,11 @@ import { agentSessionQueuePromptContext } from "../../sessions/agent-session-pro
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,

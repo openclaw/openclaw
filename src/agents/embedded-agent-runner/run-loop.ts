@@ -12,13 +12,13 @@ import {
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
-import {
-  persistedUserTurnKey,
-  turnHoldsToolFailureInstruction,
-} from "../internal-runtime-context.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
+import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../tool-outcome-instructions.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";

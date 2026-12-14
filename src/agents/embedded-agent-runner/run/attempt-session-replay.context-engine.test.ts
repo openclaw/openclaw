@@ -2,7 +2,6 @@ import { assert, expect, it } from "vitest";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import type { Context } from "../../../llm/types.js";
 import { readSessionTranscriptReplayGroups } from "../../../plugin-sdk/context-engine-transcript-runtime.js";
-import { persistedUserTurnKey } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
   createAssistant,
@@ -14,7 +13,7 @@ import {
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { persistedUserTurnKey, TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import {
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,

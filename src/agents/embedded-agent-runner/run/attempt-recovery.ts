@@ -676,7 +676,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     const continuation = {
       unsettledTail: !rejectedWithoutOutput,
-      ...(sessionPromptState.activePrompt.includeToolFailureInstruction
+      ...(sessionPromptState.activePrompt.includeToolFailureInstruction &&
+      !turnHoldsToolFailureInstruction(
+        attempt.messagesSnapshot,
+        persistedUserTurnKey(params.userTurnTranscriptRecorder),
+      )
         ? { includeToolFailureInstruction: true }
         : {}),
     };
