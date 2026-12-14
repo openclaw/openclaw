@@ -1067,7 +1067,8 @@ private struct ChatActivityChildRow: View {
     @ViewBuilder
     private var rowMetadata: some View {
         if self.child.state.isFinished {
-            self.metadata(time: self.runLength.flatMap { ChatWorkingDurationFormatter.completed(milliseconds: $0) })
+            self.metadata(time: ChatActivityChildFacts.elapsedMs(self.child)
+                .flatMap { ChatWorkingDurationFormatter.completed(milliseconds: $0) })
         } else if let started = self.child.startedAt {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 self.metadata(time: ChatWorkingDurationFormatter.compact(
@@ -1076,12 +1077,6 @@ private struct ChatActivityChildRow: View {
         } else {
             self.metadata(time: nil)
         }
-    }
-
-    private var runLength: Double? {
-        if let runtime = self.child.runtimeMs { return runtime }
-        guard let started = self.child.startedAt, let ended = self.child.endedAt else { return nil }
-        return ended - started
     }
 
     /// Every state but Working is named first, so each finished row says how it ended. Only Failed is red.
@@ -1139,10 +1134,14 @@ enum ChatActivityChildFacts {
     }
 
     static func duration(_ child: ChatActivityChild, now: Date = Date()) -> String? {
-        if let runtime = child.runtimeMs, child.state != .working { return ChatActivityFormat.duration(ms: runtime) }
+        self.elapsedMs(child, now: now).map { ChatActivityFormat.duration(ms: $0) }
+    }
+
+    static func elapsedMs(_ child: ChatActivityChild, now: Date = Date()) -> Double? {
+        if let runtime = child.runtimeMs, child.state != .working { return runtime }
         guard let started = child.startedAt else { return nil }
         let end = child.endedAt ?? (child.state == .working ? now.timeIntervalSince1970 * 1000 : nil)
-        return end.map { ChatActivityFormat.duration(ms: $0 - started) }
+        return end.map { $0 - started }
     }
 }
 
