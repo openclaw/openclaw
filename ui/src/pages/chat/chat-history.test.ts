@@ -114,7 +114,7 @@ it("preserves prepared quiet activity through older pages", async () => {
     activity: [{ messageId: "wait-result", items: [] }],
   });
   const expected = [{ ...result, activity: [] }];
-  expect((await loadOlderChatHistoryPage(state, { cursor: "older-1" }))?.messages).toEqual(
+  expect((await loadOlderChatHistoryPage(state, { cursor: "older-1" }))?.result.messages).toEqual(
     expected,
   );
   expect(result).not.toHaveProperty("activity");

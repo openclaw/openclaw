@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { PluginCandidate } from "./discovery.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
+import { loadPluginManifest } from "./manifest.js";
+import { pluginCacheExistsSync } from "./plugin-cache-files.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { mkdirSafeDir } from "./test-helpers/fs-fixtures.js";
 
 vi.unmock("../version.js");
@@ -80,6 +83,50 @@ describe("loadPluginManifestRegistry compatibility diagnostics", () => {
     }
   });
 });
+
+it.each(["missing", "cached-missing", "malformed"] as const)(
+  "keeps deterministic %s manifests distinct from inspection failures",
+  (kind) => {
+    const root = tempDirs.make("openclaw-manifest-absence-");
+    const manifestPath = path.join(root, "openclaw.plugin.json");
+    if (kind === "malformed") {
+      fs.writeFileSync(manifestPath, "{");
+    }
+    withPluginCache(createPluginCache(), () => {
+      if (kind === "cached-missing") {
+        expect(pluginCacheExistsSync(manifestPath)).toBe(false);
+      }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = loadPluginManifest(root);
+        expect(result.ok).toBe(false);
+        expect(result).not.toHaveProperty("diagnosticCode", "plugin-manifest-inspection-failed");
+      }
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["hardlink", "loop"] as const)(
+  "retains typed %s manifest inspection failures through registry projection",
+  (kind) => {
+    const plugin = candidate("config", {});
+    const manifestPath = path.join(plugin.rootDir, "openclaw.plugin.json");
+    if (kind === "hardlink") {
+      fs.linkSync(manifestPath, path.join(plugin.rootDir, "other.json"));
+    } else {
+      fs.unlinkSync(manifestPath);
+      fs.symlinkSync("openclaw.plugin.json", manifestPath);
+    }
+    withPluginCache(createPluginCache(), () => {
+      expect(loadPluginManifest(plugin.rootDir)).toMatchObject({
+        ok: false,
+        diagnosticCode: "plugin-manifest-inspection-failed",
+      });
+      expect(loadPluginManifestRegistryCore({ candidates: [plugin] }).diagnostics).toContainEqual(
+        expect.objectContaining({ code: "plugin-manifest-inspection-failed" }),
+      );
+    });
+  },
+);
 
 const authChoice = (provider: string, method = "api-key") => ({
   provider,
