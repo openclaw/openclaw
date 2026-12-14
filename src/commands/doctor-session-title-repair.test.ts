@@ -6,9 +6,9 @@ import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { createGatewaySession } from "../gateway/session-create-service.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
-import { createGatewaySession } from "../gateway/session-create-service.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   changedStoreFiles,

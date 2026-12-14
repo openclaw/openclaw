@@ -23,8 +23,6 @@ import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../state/opencl
 import { runDoctorAgentDatabaseOperation } from "./doctor-agent-database-operation.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 
-// Snapshot of the title formatter before internal wakes were excluded (#179219).
-// Its exec title collapsed whitespace and truncated at the preceding word boundary.
 const legacyWakeTitleByPrompt = new Map<string, string>(
   Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS).map((prompt) => [
     prompt,
@@ -129,8 +127,6 @@ export async function repairLegacySessionTitles(params: {
         scanDoctorSessionEntriesTolerant(
           scope,
           ({ entry, sessionKey, recoveredFromProjections }) => {
-            // A matching name only selects a candidate; the first transcript input must
-            // corroborate the same historical wake before Doctor may clear it.
             const legacyWakeTitle = legacyWakeTitles.has(entry.displayName ?? "")
               ? entry.displayName
               : undefined;
