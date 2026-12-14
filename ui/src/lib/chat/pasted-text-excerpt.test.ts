@@ -10,7 +10,9 @@ describe("derivePastedTextExcerpt", () => {
       expect(derivePastedTextExcerpt("<p data-paste-preview-sentinel>Preview</p>")).toBe("Preview");
       const changed = observer
         .takeRecords()
-        .flatMap(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes]);
+        .flatMap(({ addedNodes, removedNodes }) =>
+          Array.from(addedNodes).concat(Array.from(removedNodes)),
+        );
       expect(
         changed.some(
           (node) =>
