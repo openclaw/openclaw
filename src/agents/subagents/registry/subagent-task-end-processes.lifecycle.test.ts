@@ -671,3 +671,120 @@ it("a later publication of an ended child's row leaves a replacement session's p
     }
   }
 }, 60_000);
+
+it.skipIf(process.platform === "win32")(
+  "retains unread result and stops adopted child after late launch settles",
+  async () => {
+    const { getFinishedSession, waitForExecSession } =
+      await import("../../bash-process-registry.js");
+    const runId = "short-root-late-binding";
+    const key = "agent:main:subagent:short-root-late-binding";
+    const storePath = await writeChildSession(fixture.stateDir, key, runId, "short-root-lifecycle");
+    const { operation } = await admitRequesterTurnForTest(parentKey, storePath);
+    recordOperationBackendRunId(operation, "short-root-parent");
+    onTestFinished(async () => {
+      operation.complete();
+      await operation.ownerSettlement;
+    });
+    const sessionEntry = loadSessionEntry({ storePath, sessionKey: key });
+    expect(sessionEntry).toBeDefined();
+    await registerSubagentRun({
+      runId,
+      childSessionKey: key,
+      childAgentId: "main",
+      sessionEntry,
+      requesterSessionKey: parentKey,
+      requesterAgentId: "main",
+      requesterDisplayKey: parentKey,
+      task: "Short command with a released child",
+      cleanup: "keep",
+      spawnMode: "session",
+      requesterTurnRunId: "short-root-parent",
+      completionTarget: "parent",
+      expectsCompletionMessage: true,
+    });
+    const input = createDeferredCore<[]>();
+    const lookup = createDeferredCore();
+    let passedLaunch = false;
+    let pid: number | undefined;
+    const service = await import("../../../infra/outbound/session-binding-service.js");
+    const list = service.listSessionBindingsBySessionAsync;
+    using _ = vi
+      .spyOn(service, "listSessionBindingsBySessionAsync")
+      .mockImplementation(async (k) => {
+        if (k !== key) {
+          return list(k);
+        }
+        if (!passedLaunch) {
+          lookup.resolve();
+          return input.promise;
+        }
+        return [];
+      });
+    const started = Date.now();
+    try {
+      const initial = await withEnvAsync(
+        {
+          OPENCLAW_SERVICE_MARKER: "task-end-test",
+          OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
+          SHELL: "/bin/sh",
+        },
+        async () => {
+          const exec = createExecTool({
+            host: "gateway",
+            mode: "full",
+            ask: "off",
+            allowBackground: true,
+            notifyOnExit: false,
+            scopeKey: key,
+            runId,
+            sessionKey: key,
+            sessionId: subagentRuns.get(runId)?.childSessionIdentity?.sessionId,
+            cwd: mkdtempSync(path.join(os.tmpdir(), "short-root-exec-")),
+          });
+          return exec.execute("short-root", {
+            command: "sleep 60 >/dev/null 2>&1 & echo SURVIVOR=$!; sleep 0.15; exit 7",
+            background: true,
+          });
+        },
+      );
+      passedLaunch = true;
+      const id = (initial.details as { sessionId: string }).sessionId;
+      const root = getSession(id) ?? getFinishedSession(id)!;
+      expect(root).toBeDefined();
+      await lookup.promise;
+      expect(Date.now() - started).toBeGreaterThanOrEqual(500);
+      await waitForExecSession(root);
+      expect(root.exited).toBe(true);
+      expect(root.exitCode).toBe(7);
+      expect(root.sessionKey).toBeUndefined();
+      pid = Number(/SURVIVOR=(\d+)/.exec(root.aggregated)?.[1]);
+      expect(pid > 1).toBe(true);
+      expect(isPidAlive(pid)).toBe(true);
+      const survivor = liveInScope(key).find((process) => process.pid === pid);
+      expect(survivor?.adopted).toBeDefined();
+      lifecycle(runId, key, { phase: "end" });
+      await vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.endedAt).toBeDefined(), {
+        timeout: 9000,
+      });
+      await fixture.settle();
+      expect(root.pendingSubagentTask).toBeDefined();
+      expect(survivor?.pendingSubagentTask).toBe(root.pendingSubagentTask);
+      expect(isPidAlive(pid)).toBe(true);
+      input.resolve([]);
+      await vi.waitFor(() => expect(root.pendingSubagentTask).toBeUndefined(), { timeout: 5000 });
+      await fixture.settle();
+      const notice = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
+      expect(notice).toContain("code 7");
+      expect(root.startedByTaskRunId).toBe(runId);
+      expect(survivor?.startedByTaskRunId).toBe(runId);
+      await vi.waitFor(() => expect(isPidAlive(pid!)).toBe(false), { timeout: 7000 });
+    } finally {
+      input.resolve([]);
+      if (pid && isPidAlive(pid)) {
+        process.kill(pid, "SIGKILL");
+      }
+    }
+  },
+  35_000,
+);

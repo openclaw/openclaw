@@ -300,7 +300,7 @@ export async function captureSubagentProcessTask(
 }
 
 export function settlePendingSubagentProcessTask(session: ProcessSession) {
-  const pendingTask = session.pendingSubagentTask;
+  const { pendingSubagentTask: pendingTask, sessionKey, agentId } = session;
   if (!pendingTask) {
     return;
   }
@@ -308,7 +308,6 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
     void pendingTask
       .then((confirmedTask) =>
         runWithGatewayDetachedWorkContinuation(async () => {
-          const { sessionKey, agentId } = session;
           const currentTask = () =>
             confirmedTask && sessionKey
               ? latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId), (run) =>
@@ -325,7 +324,7 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
           if (taskRunId) {
             await session.durable?.setTaskRunId?.(taskRunId).catch((error: unknown) => {
               log.warn("failed to persist a subagent command's task owner", {
-                sessionKey: session.sessionKey,
+                sessionKey,
                 error,
               });
             });
