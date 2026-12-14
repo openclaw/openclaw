@@ -381,7 +381,7 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
-  it.each(["failed", "interrupted", "edited"])(
+  it.each(["failed", "interrupted", "edited", "other error"])(
     "resumes only the requested full message after reconnect: %s",
     async (action) => {
       const preview = {
@@ -411,11 +411,18 @@ describe("chat pane connection lifecycle", () => {
       disconnect(pane);
       if (action === "edited") {
         state.handleChatDraftChange("New text");
+      } else if (action === "other error") {
+        state.lastError = "Another request failed";
+      } else if (action === "failed") {
+        expect(await press("ArrowUp")).toBe(false);
       }
       pane.applyGatewaySnapshot(connected);
       await waitForSolid(() => expect(state.chatLoading).toBe(false));
-      if (action === "edited") {
-        expect(state.chatMessage).toBe("New text");
+      if (action === "edited" || action === "other error") {
+        expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
+        if (action === "other error") {
+          expect(state.lastError).toBe("Another request failed");
+        }
         expect(load).toHaveBeenCalledTimes(1);
         return;
       }

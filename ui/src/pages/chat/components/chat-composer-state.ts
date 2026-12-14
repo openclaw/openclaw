@@ -6,6 +6,7 @@ import { withoutMemberInvitations } from "../../../lib/chat/human-mentions.ts";
 import {
   adjustTextareaHeight,
   disconnectComposerPopoverAnchorObserver,
+  restoreHistoryCaret,
 } from "./chat-composer-dom.ts";
 import { createComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
 import { createHumanMentionMenu } from "./chat-composer-mention-menu-state.ts";
@@ -88,6 +89,31 @@ export function composerDraftKey(
   props: Pick<ChatComposerProps, "currentAgentId" | "sessionKey">,
 ): string {
   return `${props.currentAgentId}\u0000${props.sessionKey}`;
+}
+
+export function trackComposerRecall(
+  state: ChatComposerState,
+  key: "ArrowUp" | "ArrowDown",
+  handled: boolean | Promise<boolean>,
+  target = state.composerTextarea,
+) {
+  if (!handled) {
+    return;
+  }
+  const revision = ++state.editRevision;
+  if (handled instanceof Promise) {
+    state.pendingRecallRevision = revision;
+    void handled.then((recalled) => {
+      if (state.pendingRecallRevision === revision) {
+        state.pendingRecallRevision = null;
+      }
+      if (recalled && target && state.editRevision === revision) {
+        restoreHistoryCaret(target, key);
+      }
+    });
+  } else if (target) {
+    restoreHistoryCaret(target, key);
+  }
 }
 
 export function commitComposerDraft(

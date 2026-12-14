@@ -2,12 +2,11 @@ import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.t
 import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
 import { isComposingKeyboardEvent } from "../../../lib/ime.ts";
 import { steerableQueuedMessage } from "../chat-queue.ts";
-import { restoreHistoryCaret } from "./chat-composer-dom.ts";
 import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
 import type { HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
 import type { SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenuHost } from "./chat-composer-slash-menu-state.ts";
-import { commitComposerDraft } from "./chat-composer-state.ts";
+import { commitComposerDraft, trackComposerRecall } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
 type ComposerKeyDownDeps = {
@@ -155,23 +154,8 @@ export function createComposerKeyDownHandler({
         selectionEnd: target.selectionEnd,
       });
       if (handled) {
-        state.editRevision += 1;
         event.preventDefault();
-        const revision = state.editRevision;
-        const key = event.key;
-        if (handled instanceof Promise) {
-          state.pendingRecallRevision = revision;
-          void handled.then((recalled) => {
-            if (state.pendingRecallRevision === revision) {
-              state.pendingRecallRevision = null;
-            }
-            if (recalled && state.editRevision === revision) {
-              restoreHistoryCaret(target, key);
-            }
-          });
-        } else {
-          restoreHistoryCaret(target, key);
-        }
+        trackComposerRecall(state, event.key, handled, target);
         return;
       }
     }

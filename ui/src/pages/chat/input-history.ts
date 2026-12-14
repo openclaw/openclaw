@@ -38,7 +38,7 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
   connected: boolean;
-  chatError?: string | null;
+  lastError?: string | null;
   currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
@@ -167,7 +167,6 @@ export function handleChatInputHistoryKey(
     index: -1,
     draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
-  round.pending = undefined;
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {
     index += up ? 1 : -1;
@@ -200,7 +199,7 @@ export function handleChatInputHistoryKey(
           }
           if (full === null) {
             recovery.onError();
-            round.pending = { input, error: state.chatError };
+            round.pending = { input, error: state.lastError };
             return false;
           }
           round.pending = undefined;
@@ -214,6 +213,7 @@ export function handleChatInputHistoryKey(
       round.pending = { input, request: pending };
       return pending;
     }
+    round.pending = undefined;
     round.index = index;
     state.chatInputRecall = round;
     state.chatMessage = text;
