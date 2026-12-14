@@ -596,35 +596,37 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
-  it("protects an offline MCP name from direct and deferred clients with an empty listing", async () => {
-    const { input, prepare, appendCustomEntryAsync } = createHistoryFixture();
-    const alias = "weather__probe";
-    await appendCustomEntryAsync("openclaw.system-prompt", {
-      historyId: null,
-      tools: [],
-      unresolvedToolNames: [alias],
-    });
-    input.bundleTools.clientTools = [createClientToolDefinition(alias)];
-    await prepare();
-    const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
-    expect(() => prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt })).toThrow(
-      `client tool name conflict: ${alias}`,
-    );
-    const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };
-    const catalogRef = createToolSearchCatalogRef();
-    onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-    const tools = createToolSearchTools({ config, runtimeConfig: config, catalogRef });
-    applyToolSearchCatalog({ tools, config, catalogRef });
-    prepareEmbeddedAttemptClientTools({
-      ...clientToolPreparation,
-      attempt,
-      toolSearchCatalogRef: catalogRef,
-      toolSearchConfig: resolveToolSearchConfig(config),
-    });
-    const catalog = expectDefined(catalogRef.current, "client catalog");
-    expect(() => findToolSearchCatalogEntry(catalog, alias)).toThrow("Ambiguous tool name");
-    expect(findToolSearchCatalogEntry(catalog, `client:client:${alias}`).source).toBe("client");
-  });
+  it.each(["weather__probe", "remote_echo"])(
+    "protects an offline MCP name from direct and deferred clients with an empty listing (%s)",
+    async (alias) => {
+      const { input, prepare, appendCustomEntryAsync } = createHistoryFixture();
+      await appendCustomEntryAsync("openclaw.system-prompt", {
+        historyId: null,
+        tools: [],
+        unresolvedToolNames: [alias],
+      });
+      input.bundleTools.clientTools = [createClientToolDefinition(alias)];
+      await prepare();
+      const { clientToolPreparation, attempt } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
+      expect(() =>
+        prepareEmbeddedAttemptClientTools({ ...clientToolPreparation, attempt }),
+      ).toThrow(`client tool name conflict: ${alias}`);
+      const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };
+      const catalogRef = createToolSearchCatalogRef();
+      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+      const tools = createToolSearchTools({ config, runtimeConfig: config, catalogRef });
+      applyToolSearchCatalog({ tools, config, catalogRef });
+      prepareEmbeddedAttemptClientTools({
+        ...clientToolPreparation,
+        attempt,
+        toolSearchCatalogRef: catalogRef,
+        toolSearchConfig: resolveToolSearchConfig(config),
+      });
+      const catalog = expectDefined(catalogRef.current, "client catalog");
+      expect(() => findToolSearchCatalogEntry(catalog, alias)).toThrow("Ambiguous tool name");
+      expect(findToolSearchCatalogEntry(catalog, `client:client:${alias}`).source).toBe("client");
+    },
+  );
 
   it("keeps a client function callable when a legacy MCP name needs a new suffix", async () => {
     const { input, prepare } = createFixture();

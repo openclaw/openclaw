@@ -4,6 +4,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { isKnownCoreToolId } from "../core-tool-facts.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
@@ -236,7 +237,7 @@ export function listSessionForkTools(
       }
       const identity = sessionToolMcpIdentity(tool);
       return identity === null
-        ? !(unresolved?.has(tool.name) && isUnverifiedMcpName(tool.name))
+        ? !unresolved?.has(tool.name) || isKnownCoreToolId(tool.name)
         : !pinned.has(identity) && !unresolved?.has(tool.name);
     }),
   ];

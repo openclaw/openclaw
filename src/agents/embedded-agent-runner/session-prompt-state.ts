@@ -20,6 +20,7 @@ import {
   getAgentToolNodeInvocation,
 } from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
+import { isKnownCoreToolId } from "../core-tool-facts.js";
 import { getOpenClawSystemUpdateKind } from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
@@ -319,7 +320,8 @@ export function readSessionToolSnapshot(params: ToolScope) {
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;
   let bindings: Map<string, string | undefined> | undefined;
   for (const name of pin.unresolvedToolNames ?? []) {
-    (bindings ??= new Map()).set(name, undefined);
+    const external = !isKnownCoreToolId(name) && !isUnverifiedMcpName(name);
+    (bindings ??= new Map()).set(name, external ? reservedMcpIdentity : undefined);
   }
   for (const { name, mcpIdentity } of pin.tools) {
     if (mcpIdentity === undefined || mcpIdentity === unavailableIdentity) {
@@ -348,7 +350,11 @@ export function readSessionToolReservations(
       }
       const saved = bindings.get(tool.name);
       const live = sessionToolMcpIdentity(tool);
-      if (isUnverifiedMcpName(tool.name, saved) || (live !== null && saved !== live)) {
+      if (
+        saved === reservedMcpIdentity ||
+        isUnverifiedMcpName(tool.name, saved) ||
+        (live !== null && saved !== live)
+      ) {
         (reserved ??= new Set()).add(tool.name);
       }
     }
