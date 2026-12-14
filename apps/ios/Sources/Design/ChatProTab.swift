@@ -54,10 +54,11 @@ struct ChatProTab: View {
         return {
             guard supported.generation == self.sideChatGeneration, self.viewModel === model else { return }
             self.sideChatVisits = self.sideChatVisits.filter { _, visit in
-                visit.client.route == supported.route && visit.transcript.pending != nil
+                visit.client.route == supported.route &&
+                    (visit.transcript.pending != nil || visit.transcript.failed != nil)
             }
-            if let pending = self.sideChatVisits[model.currentSessionTarget] {
-                self.sideChat = pending
+            if let unfinished = self.sideChatVisits[model.currentSessionTarget] {
+                self.sideChat = unfinished
                 return
             }
             let client = ChatSideChatClient(
