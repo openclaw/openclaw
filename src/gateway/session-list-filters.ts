@@ -144,7 +144,7 @@ export function resolveIndexedSessionListProfile(
   const viewerId =
     params.viewerProfileId && resolveSessionProfileId(params.viewerProfileId, identities);
   const checked = new Map<string, boolean>();
-  const allowed = params.restrictProfileReferences
+  const allowedProfileIds = params.restrictProfileReferences
     ? {
         has(id: string) {
           if (id === viewerId) {
@@ -183,7 +183,7 @@ export function resolveIndexedSessionListProfile(
     reference,
     visibleReferences(),
     identities,
-    allowed,
+    allowedProfileIds,
   );
   if (!result.ok) {
     throw new Error("Person link is ambiguous. Use a longer profile ID in the Activity URL.");

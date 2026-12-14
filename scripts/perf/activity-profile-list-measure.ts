@@ -81,27 +81,30 @@ for (const filename of [
 ]) {
   files.set(filename, []);
 }
-if (values["count-visits"] && !values["source-ref"]) {
-  const filename = "src/gateway/session-list-filters.ts";
-  files.set(filename, [
-    ...files.get(filename)!,
-    [
-      "for (const pair of index.entries(id)) {",
-      "for (const pair of index.entries(id)) { globalThis.activityProfileProbe.referenceRows++;",
-    ],
-    [
-      "for (const pair of candidateEntries) {",
-      "for (const pair of candidateEntries) { if (facetsOnly) globalThis.activityProfileProbe.facetRows++;",
-    ],
-  ]);
-}
 const sources = new Map<string, string>();
 for (const [filename, replacements] of files) {
   const url = new URL(`../../${filename}`, import.meta.url);
   let source = values["source-ref"]
     ? execFileSync("git", ["show", `${values["source-ref"]}:${filename}`], { encoding: "utf8" })
     : readFileSync(url, "utf8");
-  for (const [before, after] of replacements) {
+  const probes = [...replacements];
+  if (
+    values["count-visits"] &&
+    filename === "src/gateway/session-list-filters.ts" &&
+    source.includes("profilePass")
+  ) {
+    probes.push(
+      [
+        "for (const pair of index.entries(id)) {",
+        "for (const pair of index.entries(id)) { globalThis.activityProfileProbe.referenceRows++;",
+      ],
+      [
+        "for (const pair of candidateEntries) {",
+        "for (const pair of candidateEntries) { if (facetsOnly) globalThis.activityProfileProbe.facetRows++;",
+      ],
+    );
+  }
+  for (const [before, after] of probes) {
     assert(source.includes(before), `Missing probe anchor in ${filename}: ${before}`);
     source = source.replace(before, after);
   }
@@ -196,7 +199,7 @@ const random = () => {
   return rng / 2 ** 32;
 };
 for (let offset = 1; offset < inventory; offset += 200) {
-  const database = runOpenClawAgentWriteTransaction((database) => {
+  const committed = runOpenClawAgentWriteTransaction((database) => {
     for (let index = offset; index < Math.min(offset + 200, inventory); index++) {
       const key = `agent:main:activity-fixture-${index}`;
       const archived = index % 5 < 3;
@@ -220,7 +223,7 @@ for (let offset = 1; offset < inventory; offset += 200) {
     }
     return database;
   }, agent);
-  database.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  committed.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
 }
 assert.equal(liveKeys.length, 18_000);
 const { getSessionRowSelectionMetrics } = await import("../../src/infra/gateway-work-metrics.js");
@@ -353,12 +356,12 @@ try {
       return performance.now() - started;
     })(),
     (async () => {
-      const rounds = [];
+      const samples = [];
       for (let next = 5000; next <= seconds * 1000; next += 5000) {
         await waitUntil(next);
-        rounds.push(...(await round()));
+        samples.push(...(await round()));
       }
-      return rounds;
+      return samples;
     })(),
   ]);
   process.stdout.write(

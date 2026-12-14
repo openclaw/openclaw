@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -146,14 +147,14 @@ test("profile reads reuse roster facets and select only associated rows after me
     const selected = viewer("selected").authenticatedUserProfile!.profileId;
     const unrelated = viewer("unrelated").authenticatedUserProfile!.profileId;
     const now = 1_800_000_000_000;
-    using _clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    using _ = vi.spyOn(Date, "now").mockReturnValue(now);
     let random = 3034;
     const next = (size: number) => {
       random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
       return (random >>> 8) % size;
     };
     const store: Record<string, SessionEntry> = Object.fromEntries(
-      Array.from({ length: 1024 }, (_, index) => {
+      Array.from(Array(1024).keys(), (index) => {
         const sessionId = `activity-${index}`;
         const updatedAt = now - next(20) * 60_000;
         return [
@@ -176,13 +177,13 @@ test("profile reads reuse roster facets and select only associated rows after me
     let indexed = false;
     let rosterRows = 0;
     let candidateRows = 0;
-    using _selection = vi
+    using selectionSpy = vi
       .spyOn(rowSelection, "createSessionRowSelection")
       .mockImplementation((...args) => {
         const scope = create(...args);
-        const read = scope.read;
-        scope.read = (...args) => {
-          const selection = read(...args);
+        const read = scope.read.bind(scope);
+        scope.read = (...readArgs) => {
+          const selection = read(...readArgs);
           const entries = selection.entries;
           const index = selection.profileIndex;
           return {
@@ -196,7 +197,7 @@ test("profile reads reuse roster facets and select only associated rows after me
               indexed && index
                 ? {
                     activityFacetRevision: index.activityFacetRevision,
-                    references: index.references,
+                    references: (reference) => index.references(reference),
                     *entries(profileId) {
                       for (const pair of index.entries(profileId)) {
                         candidateRows++;
@@ -241,7 +242,7 @@ test("profile reads reuse roster facets and select only associated rows after me
         });
         const baselineVisits = rosterRows;
         expect(baseline.totalCount).toBeGreaterThan(0);
-        expect(baseline.sessions.every(({ visibility }) => visibility !== "draft")).toBe(true);
+        expect(baseline.sessions.every((row) => row.visibility !== "draft")).toBe(true);
         indexed = true;
         candidateRows = 0;
         const current = await listProjectedSessions({
@@ -258,10 +259,12 @@ test("profile reads reuse roster facets and select only associated rows after me
       const partitionMisses = () =>
         getSessionRowSelectionMetrics().partitions.reduce((sum, part) => sum + part.misses, 0);
       const misses = partitionMisses();
+      const selectionBuilds = selectionSpy.mock.calls.length;
       patchEntry(store, "agent:main:activity-20", { label: "Renamed" });
       candidateRows = 0;
       await listProjectedSessions({ projection: after, ...common });
       expect(partitionMisses()).toBe(misses);
+      expect(selectionSpy).toHaveBeenCalledTimes(selectionBuilds);
       expect(candidateRows).toBe(0);
 
       const changed = "agent:main:activity-new";
@@ -287,6 +290,7 @@ test("profile reads reuse roster facets and select only associated rows after me
       writeListEntry(changed, { ...newEntry, visibility: "draft" });
       const revoked = await listProjectedSessions({ projection: after, ...common });
       expect(revoked.sessions.some(({ key }) => key === changed)).toBe(false);
+      assert(current.totalCount !== undefined);
       expect(revoked.totalCount).toBe(current.totalCount - 1);
     } finally {
       before.dispose();
