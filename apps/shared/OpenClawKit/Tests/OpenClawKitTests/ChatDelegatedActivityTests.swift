@@ -117,4 +117,60 @@ struct ChatDelegatedActivityTests {
         """#))
         #expect(Self.activities(rows).isEmpty)
     }
+
+    @Test func `a wake recorded on a hidden row still explains the next visible reply`() throws {
+        let messages = try Self.messages(#"""
+        [
+          {"role":"user","timestamp":1000,"content":"Run the tests","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":2000,"content":"They are running.","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":20000,"stopReason":"toolUse","content":[
+            {"type":"toolCall","id":"r1","name":"read","arguments":{"path":"report.txt"}}],
+           "__openclaw":{"runId":"run-2","id":"carrier","continuation":{"source":"exec"}}},
+          {"role":"assistant","timestamp":25000,"content":"All tests passed.","__openclaw":{"runId":"run-2"}}
+        ]
+        """#)
+        let merged = ChatTranscriptRow.mergeToolResults(in: messages.flatMap(\.ingestedMessages))
+        let rows = ChatDelegatedActivity.inserting(in: ChatTranscriptRow.build(from: merged)) { message in
+            message.transcriptMessageID != "carrier"
+        }
+        let lines = Self.activities(rows)
+        #expect(lines.map(\.kind) == [.wake("exec")])
+        // Timed to the row the Gateway marked, not to the reply that followed it.
+        #expect(lines.map(\.elapsed) == [18000])
+        let line = try #require(lines.first)
+        let index = try #require(rows.firstIndex(of: .delegatedActivity(line)))
+        #expect(rows[index + 1].workMessage?.content.first?.text == "All tests passed.")
+    }
+
+    @Test func `a handoff picked up by a background command keeps both facts`() throws {
+        let rows = try Self.rows(Self.messages(#"""
+        [
+          {"role":"user","timestamp":1000,"content":"Build and report","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":2000,"stopReason":"toolUse","__openclaw":{"runId":"run-1"},"content":[
+            {"type":"toolCall","id":"y1","name":"sessions_yield","arguments":{}}]},
+          {"role":"toolResult","toolCallId":"y1","toolName":"sessions_yield","timestamp":3000,"content":"Yielded.",
+           "details":{"status":"yielded"},"__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":62000,"content":"The build finished.",
+           "__openclaw":{"runId":"run-2","continuation":{"source":"exec"}}}
+        ]
+        """#))
+        let lines = Self.activities(rows)
+        #expect(lines.map(\.kind) == [.wake("exec"), .resumed(yieldedAt: 2000, resumedAt: 62000)])
+        // One interval, on the pickup line.
+        #expect(lines.map(\.elapsed) == [nil, 60000])
+    }
+
+    @Test func `a partial child list names no handoff sessions`() {
+        let rows = [
+            OpenClawChatSessionEntry(key: "subagent:a", status: "running", startedAt: 1500),
+            OpenClawChatSessionEntry(key: "subagent:b", status: "running", startedAt: 1600),
+        ]
+        var partial = ChatActivityChildren()
+        partial.receive(OpenClawChatChildSessionsResult(rows: Array(rows.prefix(1)), isComplete: false))
+        #expect(ChatDelegatedActivity.handoffChildren(partial, from: 2000, to: 9000).isEmpty)
+        var complete = ChatActivityChildren()
+        complete.receive(OpenClawChatChildSessionsResult(rows: rows, isComplete: true))
+        #expect(Set(ChatDelegatedActivity.handoffChildren(complete, from: 2000, to: 9000).map(\.key)) ==
+            ["subagent:a", "subagent:b"])
+    }
 }

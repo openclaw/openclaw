@@ -173,17 +173,11 @@ struct ChatDelegatedActivityRow: View {
         }
     }
 
-    /// The chat's direct subagents whose run overlapped the wait, from the chat's own child query
-    /// (web listResumedHandoffSessions). Without both times, or before that query answers, it names none.
+    /// The chat's direct subagents whose run overlapped the wait, from the chat's own child query.
     private func handoffSessions(from yieldedAt: Double?, to resumedAt: Double?) -> [HandoffSession] {
         let children = self.viewModel.activityChildren
-        guard let yieldedAt, let resumedAt, children.load != .pending else { return [] }
-        let overlapping = children.rows.values.filter { row in
-            let started = row.startedAt ?? row.createdAt ?? 0
-            return started <= resumedAt &&
-                (!ChatActivityChild.state(of: row).isFinished || (row.endedAt ?? 0) >= yieldedAt)
-        }
-        return ChatActivityChild.roster(Array(overlapping)).map { child in
+        let overlapping = ChatDelegatedActivity.handoffChildren(children, from: yieldedAt, to: resumedAt)
+        return ChatActivityChild.roster(overlapping).map { child in
             let row = children.rows[child.key]
             let paused = row?.subagentRunState == "paused" || row?.status == "paused"
             let (status, order): (String, Int) = switch child.state {
