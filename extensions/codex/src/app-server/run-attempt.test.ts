@@ -2283,6 +2283,47 @@ describe("runCodexAppServerAttempt", () => {
     expect(secondInputText).not.toContain("is the previous message trustworthy?");
   });
 
+  it("keeps elided tool results out of an ordinary resume's switch view", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    await writeExistingBinding(sessionFile, workspaceDir, {
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const session = openRunSession(sessionFile);
+    const start = Date.now() - 30_000;
+    const other = { provider: "mock", model: "previous" };
+    session.appendMessage(userMessage("Audit the fixtures.", start));
+    session.appendMessage({ ...assistantMessage("Starting.", start + 1), ...other });
+    session.appendMessage(userMessage("MIDDLE_FACT: skip f7.txt", start + 2));
+    session.appendMessage({ ...assistantMessage("Noted.", start + 3), ...other });
+    session.appendMessage(userMessage("Read them all now.", start + 4));
+    for (let index = 0; index < 20; index += 1) {
+      const id = `read-${index}`;
+      session.appendMessage({
+        ...assistantMessage("", start + 5 + index * 2),
+        ...other,
+        content: [{ type: "toolCall", id, name: "read", arguments: { path: `f${index}.txt` } }],
+        stopReason: "toolUse",
+      });
+      session.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: "r".repeat(3_500) }],
+        isError: false,
+        timestamp: start + 6 + index * 2,
+      });
+    }
+    session.appendMessage({ ...assistantMessage("Audit done.", start + 100), ...other });
+    const harness = createResumeHarness();
+    await finishRun(
+      runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)),
+      harness,
+      "thread-existing",
+    );
+    expect(turnInput(harness.requests)).toContain("MIDDLE_FACT: skip f7.txt");
+  });
+
   registerCodexMemoryInstructionTests();
 
   it.each(["added", "removed", "edited", "overridden"])(

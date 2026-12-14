@@ -3939,9 +3939,34 @@ server.listen(0, "127.0.0.1", () => {
       expect(evaluateWorkflowExpression(setup.with?.["dependency-cache"], context)).toBe(
         dependencyCache,
       );
+      expect(evaluateWorkflowExpression(setup.with?.["probe-exact-store-cache"], context)).toBe(
+        platform === "macos" ? "true" : "false",
+      );
       expect(evaluateWorkflowExpression(install.env?.DEPENDENCY_CACHE, context)).toBe(
         dependencyCache,
       );
+      const installCondition = expectDefined(install.if, "publisher install condition");
+      const exactStore = {
+        "cache-mode": "read-write",
+        "dependency-cache-key": "",
+        "pnpm-store-cache-key": "store",
+        "pnpm-store-cache-hit": "true",
+      };
+      const installsWith = (outputs: Record<string, string>) =>
+        evaluateWorkflowCondition(installCondition, {
+          ...context,
+          steps: { "setup-node-env": { outputs } },
+        });
+      expect(installsWith(exactStore)).toBe(warmAssets);
+      for (const [field, value] of [
+        ["pnpm-store-cache-hit", "false"],
+        ["pnpm-store-cache-hit", ""],
+        ["pnpm-store-cache-key", ""],
+        ["dependency-cache-key", "deps"],
+        ["cache-mode", "restore"],
+      ] as const) {
+        expect(installsWith({ ...exactStore, [field]: value })).toBe(true);
+      }
       for (const name of ["Warm pinned Bun release assets", "Warm Playwright Chromium"]) {
         expect(
           evaluateWorkflowCondition(
@@ -3950,6 +3975,40 @@ server.listen(0, "127.0.0.1", () => {
           ),
         ).toBe(warmAssets);
       }
+    }
+  });
+
+  it("downloads a pnpm store only when the publisher lookup misses or is disabled", () => {
+    const action = readWorkflow(".github/actions/setup-pnpm-store-cache/action.yml");
+    const steps = action.runs.steps as WorkflowStep[];
+    const probe = requiredWorkflowStep(steps, "Check exact pnpm store cache");
+    const restore = requiredWorkflowStep(steps, "Restore pnpm store cache");
+    expect(probe.uses).toBe(restore.uses);
+    expect(probe.with).toEqual({
+      path: restore.with?.path,
+      key: restore.with?.key,
+      "lookup-only": true,
+    });
+    expect(restore.with?.["restore-keys"]).toBeTruthy();
+    const probeCondition = expectDefined(probe.if, "pnpm store lookup condition");
+    const restoreCondition = expectDefined(restore.if, "pnpm store restore condition");
+
+    for (const [enabled, cacheHit, probes, downloads] of [
+      ["true", "true", true, false],
+      ["true", "false", true, true],
+      ["true", "", true, true],
+      ["false", "", false, true],
+    ] as const) {
+      const context = {
+        repository: "openclaw/openclaw",
+        eventName: "schedule" as const,
+        runAttempt: 1,
+        runnerOs: "macOS" as const,
+        inputs: { "cache-mode": "restore", "probe-exact-store-cache": enabled },
+        steps: { "pnpm-store-cache-probe": { outputs: { "cache-hit": cacheHit } } },
+      };
+      expect(evaluateWorkflowCondition(probeCondition, context)).toBe(probes);
+      expect(evaluateWorkflowCondition(restoreCondition, context)).toBe(downloads);
     }
   });
 

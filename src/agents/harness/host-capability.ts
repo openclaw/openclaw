@@ -45,6 +45,7 @@ import {
 } from "../knowledge-conversation-scribe.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
@@ -498,6 +499,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const capabilities: AgentHarnessHostCapabilities = Object.freeze({
     kind: "agent-harness-host-capability" as const,
     version: 1 as const,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: attempt.permissionMode
+        ? { mode: attempt.permissionMode }
+        : undefined,
+      participationCeiling: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)
+        ?.participationCeiling,
+    }),
     assertActive,
     ...bindHostContinuationRetryCount(prepareContinuationRetryCount, assertActive),
     captureRequestCustody: () => {

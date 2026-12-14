@@ -9,16 +9,15 @@ import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
   admitRetainedConfigPaths,
   assertExpandedSessionStorePath,
-  isAnchoredCleanupPath,
-  listRetainedSecretFileProviderPaths,
 } from "./cleanup-config-paths.js";
+import { isAnchoredCleanupPath } from "./cleanup-path-shape.js";
 
 it("projects literal file providers without inventing env or exec storage", () => {
   const base = path.resolve("synthetic-user-base");
   const absolute = path.resolve("synthetic-file-store");
   withUserPathBaseDirectory(base, () => {
     expect(
-      listRetainedSecretFileProviderPaths({
+      admitRetainedConfigPaths({
         secrets: {
           providers: {
             absolute: { source: "file", path: absolute, mode: "json" },
@@ -28,7 +27,7 @@ it("projects literal file providers without inventing env or exec storage", () =
             command: { source: "exec", command: path.resolve("unused-command") },
           },
         },
-      }),
+      }).secretPaths,
     ).toEqual([absolute, path.join(absolute, "single")]);
   });
 });
@@ -42,7 +41,7 @@ it.each([
   "~\\retained-store",
 ])("refuses an ambiguous retained file provider path %j", (pathname) => {
   expect(() =>
-    listRetainedSecretFileProviderPaths({
+    admitRetainedConfigPaths({
       secrets: { providers: { retained: { source: "file", path: pathname } } },
     }),
   ).toThrow("Set a literal fully qualified path");
@@ -86,7 +85,7 @@ it.each(["${CLEANUP_SECRET_FILE}", "${CLEANUP_SECRET_FILE:-fallback}"])(
   "refuses authored provider path substitutions %s",
   (token) => {
     expect(() =>
-      listRetainedSecretFileProviderPaths({
+      admitRetainedConfigPaths({
         secrets: {
           providers: {
             retained: { source: "file", path: path.join(path.resolve("literal-prefix"), token) },
@@ -100,13 +99,13 @@ it.each(["${CLEANUP_SECRET_FILE}", "${CLEANUP_SECRET_FILE:-fallback}"])(
 it("materializes an escaped provider path without consulting the environment", () => {
   const directory = path.resolve("literal-prefix");
   expect(
-    listRetainedSecretFileProviderPaths({
+    admitRetainedConfigPaths({
       secrets: {
         providers: {
           retained: { source: "file", path: path.join(directory, "$${CLEANUP_LITERAL}") },
         },
       },
-    }),
+    }).secretPaths,
   ).toEqual([path.join(directory, "${CLEANUP_LITERAL}")]);
 });
 
