@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { resolveCatalogOwnedModelCompat } from "../../agents/model-thinking-compat.js";
 import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
@@ -149,6 +150,39 @@ it("resolves every row that owns its thinking profile to its recorded profile", 
     rows.map((row) => [`${row.provider}/${row.id}`, resolve(row, registry)]),
   );
   expect(actual).toEqual(EXPECTED);
+});
+
+it("preserves bundled Mistral choices when configuration lists the same wire efforts", () => {
+  const registry = {
+    providers: resolveProviderContractProvidersForPluginIds(["mistral"]).map((provider) => ({
+      provider,
+    })),
+  };
+  const route = { api: "openai-completions", baseUrl: "https://api.mistral.ai/v1" };
+  const rows = readRowsOwningThinking().filter((row) => row.provider === "mistral");
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    const supportedReasoningEfforts = [
+      ...new Set(
+        Object.values(row.thinkingLevelMap ?? {}).filter(
+          (value): value is string => typeof value === "string",
+        ),
+      ),
+    ];
+    const compat = resolveCatalogOwnedModelCompat({
+      catalogRoute: route,
+      configuredRoute: route,
+      catalogCompat: {
+        defaultThinkingLevel: row.compat?.defaultThinkingLevel,
+        thinkingLevels: row.compat?.thinkingLevels?.slice(),
+        adaptiveThinking: row.compat?.adaptiveThinking,
+        thinkingRequired: row.compat?.thinkingRequired,
+      },
+      configuredCompat: { supportedReasoningEfforts },
+    });
+    expect(compat?.defaultThinkingLevel).toBeUndefined();
+    expect(resolve({ ...row, compat }, registry), row.id).toEqual(EXPECTED[`mistral/${row.id}`]);
+  }
 });
 
 it("sends a row without a default thinking level to its provider hook", () => {

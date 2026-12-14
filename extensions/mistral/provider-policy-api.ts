@@ -114,38 +114,38 @@ export function resolveThinkingProfile(
     const accepted = context.compat?.supportedReasoningEfforts
       ?.map((effort) => effort.trim())
       .filter(Boolean);
+    const bundled = manifest.modelCatalog.providers.mistral.models.find(
+      (row) => row.id === context.modelId,
+    )?.compat;
+    if (bundled?.defaultThinkingLevel) {
+      const mapping = reasoningEffortMap ?? BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
+      const adaptive = context.compat?.adaptiveThinking ?? bundled.adaptiveThinking;
+      const candidates = ["off", ...ENABLED_THINKING_LEVELS, "adaptive"] as const;
+      const levels = candidates
+        .filter((level) => {
+          if (level === "adaptive" ? !adaptive : context.thinkingLevelMap?.[level] === null) {
+            return false;
+          }
+          if (bundled.thinkingLevels && !bundled.thinkingLevels.includes(level)) {
+            return false;
+          }
+          const effort = mapping?.[level];
+          return effort !== undefined && (!accepted?.length || accepted.includes(effort));
+        })
+        .map((id) => ({ id }));
+      if (levels.length) {
+        return {
+          levels,
+          defaultLevel:
+            levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id ?? levels.at(-1)?.id,
+        };
+      }
+    }
     if (accepted?.length) {
       const mapped = Object.entries(reasoningEffortMap ?? {})
         .filter(([, effort]) => accepted.includes(effort))
         .map(([level]) => level);
       return resolveEffortThinkingProfile([...accepted, ...mapped]);
-    }
-    const bundled = manifest.modelCatalog.providers.mistral.models.find(
-      (row) => row.id === context.modelId,
-    )?.compat;
-    if (bundled?.thinkingLevels) {
-      const levels = ENABLED_THINKING_LEVELS.filter((level) =>
-        bundled.thinkingLevels.includes(level),
-      ).map((id) => ({ id }));
-      return {
-        levels,
-        defaultLevel: levels.find(({ id }) => id === bundled.defaultThinkingLevel)?.id,
-      };
-    }
-    if (bundled?.defaultThinkingLevel === "off" && reasoningEffortMap) {
-      const enabled = ENABLED_THINKING_LEVELS.filter(
-        (level) => reasoningEffortMap[level] && context.thinkingLevelMap?.[level] !== null,
-      );
-      return {
-        levels: [
-          { id: "off" },
-          ...enabled.map((id) => ({ id })),
-          ...((context.compat?.adaptiveThinking ?? bundled.adaptiveThinking)
-            ? [{ id: "adaptive" as const }]
-            : []),
-        ],
-        defaultLevel: "off",
-      };
     }
     if (!reasoningEffortMap || ENABLED_THINKING_LEVELS.some((level) => reasoningEffortMap[level])) {
       return undefined;
