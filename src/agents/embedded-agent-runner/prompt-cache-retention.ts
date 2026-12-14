@@ -1,4 +1,8 @@
-import { isOpenAIResponsesApi, resolveOpenAIPromptCacheKeySupport } from "@openclaw/ai/transports";
+import {
+  isOpenAIResponsesApi,
+  resolveOpenAIPromptCacheKeySupport,
+  resolveCacheRetention as resolveDefaultCacheRetention,
+} from "@openclaw/ai/transports";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveAnthropicCacheRetentionFamily } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { OpenAICompletionsCompat } from "../../llm/types.js";
@@ -37,6 +41,7 @@ export function resolveCacheRetention(
   modelId?: string,
   compat?: Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "cacheControlFormat">,
   baseUrl?: string,
+  profileDefault?: CacheRetention,
 ): CacheRetention | undefined {
   const hasExplicitCacheConfig =
     extraParams?.cacheRetention !== undefined || extraParams?.cacheControlTtl !== undefined;
@@ -69,6 +74,10 @@ export function resolveCacheRetention(
   }
   if (legacy === "1h" && (family || googleEligible)) {
     return "long";
+  }
+
+  if (profileDefault !== undefined) {
+    return resolveDefaultCacheRetention(undefined, profileDefault);
   }
 
   return family === "anthropic-direct" ? "short" : undefined;

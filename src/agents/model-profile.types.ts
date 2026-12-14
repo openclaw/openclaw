@@ -28,6 +28,7 @@ export type ProviderModelProfileClassesContext = Readonly<{
 
 export type ProviderModelProfileExtraParamsContext = Readonly<{
   defaults?: Readonly<{
+    cache?: Readonly<{ retention?: "none" | "short" | "long" }>;
     generation?: Readonly<{ verbosity?: "low" | "medium" | "high" }>;
     tools?: Readonly<{ parallelCalls?: boolean }>;
   }>;
