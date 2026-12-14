@@ -26,6 +26,7 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
@@ -65,6 +66,7 @@ import {
   runAgentHarnessLifecycleAttempt,
   runAgentHarnessLifecycleFinalization,
 } from "./lifecycle.js";
+import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import {
@@ -336,11 +338,11 @@ export async function runAgentHarnessAttempt(
         async (attempt) => {
           registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
-            const currentConsent = await assertAgentHarnessExecutionEnvironment(harness, {
+            const current = await assertAgentHarnessExecutionEnvironment(harness, {
               ...params,
               config: readRuntimeConfig(),
             });
-            if (nativePermissionsConsented && !currentConsent) {
+            if (nativePermissionsConsented && !current.consented) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
               throw new AgentHarnessPreflightError(message, { desktopMessage: message });
@@ -454,10 +456,44 @@ export async function runAgentHarnessAttempt(
           const hostOpenClawAuthority =
             isHostScopedAgentToolActive("openclaw") &&
             isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-          nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-            harness,
-            params,
+          let nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, params);
+          const assertActive = resolveAdmittedRunActiveAssertion(
+            params.admittedRunContext,
+            params.abortSignal,
           );
+          if (
+            nativePermissions.canOfferConsent &&
+            selection.ownerPluginId &&
+            params.sessionKey &&
+            assertActive &&
+            (await offerNativeRuntimeConsent({
+              config: params.config,
+              harness,
+              ownerPluginId: selection.ownerPluginId,
+              agentId: resolveSessionAgentId({
+                config: params.config,
+                agentId: params.agentId,
+                sessionKey: params.sessionKey,
+              }),
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              admittedRunContext: params.admittedRunContext,
+              turnSource: {
+                channel: params.messageChannel ?? params.messageProvider,
+                to: params.currentMessagingTarget ?? params.currentChannelId,
+                accountId: params.agentAccountId,
+                threadId: params.currentThreadTs,
+              },
+              assertActive,
+              signal: params.abortSignal,
+            }))
+          ) {
+            nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, {
+              ...params,
+              config: readRuntimeConfig(),
+            });
+          }
+          nativePermissionsConsented = nativePermissions.consented;
           let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params

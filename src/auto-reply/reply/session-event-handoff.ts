@@ -239,7 +239,8 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
   };
-  const commitStart = () => {
+  let stopRestartTyping: (() => void) | undefined;
+  const commitStart = (runId?: string) => {
     assertCurrent();
     if (started) {
       return;
@@ -249,10 +250,41 @@ export function enqueueSessionEventForHost(
     input.configPolicy.start();
     started = true;
     accept();
+    const progress = options.restartProgress;
+    if (!progress || options.source !== "restart" || !runId) {
+      return;
+    }
+    const progressRoute = delivery.channelRoute;
+    if (!progressRoute?.channel || !progressRoute.to) {
+      return;
+    }
+    const { channel, to, accountId, threadId } = progressRoute;
+    const isCurrent = () => {
+      if (settlement) {
+        return false;
+      }
+      assertEffectCurrent();
+      return true;
+    };
+    const destination = { channel, to, accountId, threadId, isCurrent };
+    try {
+      assertEffectCurrent();
+      void progress
+        .sendNotice({
+          ...destination,
+          replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
+          text: "Resumed after gateway restart.",
+          idempotencyKey: `restart-resume:${runId}`,
+        })
+        .catch(() => log.warn("Could not deliver restart progress notice"));
+      stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
+    } catch {
+      log.warn("Restart progress unavailable; continuing the resumed turn");
+    }
   };
-  const start = () => {
+  const start = (runId?: string) => {
     if (!options.scheduledAutomation?.beforeNoticeExposure || started) {
-      commitStart();
+      commitStart(runId);
     }
   };
   const prepareStart = async (runId?: string) => {
@@ -263,14 +295,14 @@ export function enqueueSessionEventForHost(
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
     const handoff = runId ? options.scheduledAutomation?.beforeNoticeExposure : undefined;
     const bootstrapStart =
-      runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined;
+      runId && hasInternalHookListeners("agent", "bootstrap") ? () => start(runId) : undefined;
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: handoff ? () => handoff(assertCurrent).then(commitStart) : bootstrapStart,
+      onReady: handoff ? () => handoff(assertCurrent).then(() => commitStart(runId)) : bootstrapStart,
     });
   };
   const finish = () => {
@@ -278,6 +310,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     settlement = "settling";
+    stopRestartTyping?.();
     const complete = async () => {
       let inputSettled = true;
       try {
