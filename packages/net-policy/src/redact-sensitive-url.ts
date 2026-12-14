@@ -114,8 +114,9 @@ export function isSensitiveUrlConfigPath(path: string): boolean {
     path.endsWith(".baseUrl") ||
     path.endsWith(".httpUrl") ||
     path.endsWith(".cdpUrl") ||
-    path.endsWith(".proxy") ||
     path.endsWith(".request.proxy.url") ||
+    /^channels\.[^.]+(?:\.accounts\.[^.]+)?\.proxy$/.test(path) ||
+    /^(?:tts(?:\.personas\.[^.]+)?|talk)\.providers\.[^.]+\.proxy$/.test(path) ||
     /^(?:nodeHost\.)?mcp\.servers\.(?:\*|[^.]+)\.url$/.test(path)
   );
 }
