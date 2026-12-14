@@ -446,6 +446,31 @@ it.each([
   },
 );
 
+it.each(["allow-once", "deny"] as const)(
+  "retains the original Discord voice turn for a pre-resolved %s decision",
+  async (decision) => {
+    const calls = mockApproval(null, {
+      [requestApproval]: (params) => ({
+        id: requireRecord(params, "request").id,
+        decision,
+      }),
+    });
+    const tool = approvalTool(externalRoute("discord-voice"));
+    const result = await tool.execute("discord-voice", { command: "echo ok" });
+    if (decision === "allow-once") {
+      expect(result.details.status).toBe("completed");
+      expect(localSpawn).toHaveBeenCalledTimes(1);
+    } else {
+      expect(result.details).toMatchObject({ status: "failed", exitCode: null, durationMs: 0 });
+      expectText(result, "Exec denied", "Command did not run:", "an operator declined");
+      expect(localSpawn).not.toHaveBeenCalled();
+    }
+    expect(calls).not.toContain(waitDecision);
+    expect(gatewayParams("agent")).toHaveLength(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+  },
+);
+
 it("requires a separate approval for each elevated command after allow-once", async () => {
   mockApproval("allow-once");
   const tool = createExecTool({ ask: "on-miss", security: "allowlist", elevated });
