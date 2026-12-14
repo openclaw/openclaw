@@ -41,6 +41,7 @@ import {
   resolveSqliteTranscriptArchivePath,
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
+  SessionColdBatchInput,
   SqliteArchiveOneShotWorkerData,
   SqliteArchiveSessionRequest,
   SqliteArchiveSessionResponse,
@@ -54,6 +55,7 @@ import type {
   TranscriptArchiveWorkerPlan,
   TranscriptArchiveWorkerResult,
 } from "./session-accessor.sqlite-archive-types.js";
+import { SQLITE_COLD_PREPARATION_CHILD } from "./session-accessor.sqlite-archive-types.js";
 import type {
   SqliteCanonicalValidationTaskMessage,
   SqliteCanonicalValidationTaskResult,
@@ -67,8 +69,10 @@ import {
 import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-history-recency.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
 import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
+import type { ColdPreparationReply } from "./session-cold-storage-prepare-process.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
+import type { SessionColdSource } from "./session-cold-storage.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 
 type TranscriptArchiveDatabase = Pick<
@@ -384,6 +388,27 @@ export function publishTranscriptArchiveInWorker(
   }
 }
 
+async function prepareColdBatch(
+  input: SessionColdBatchInput & { source: SessionColdSource },
+  assertCurrent?: () => void,
+) {
+  const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
+  const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
+  const scope = new OpenClawAgentDatabaseReadOnlyScope();
+  try {
+    return await scope.run(
+      {
+        ...input.databaseOptions,
+        assertSourceCurrent: () =>
+          assertSessionColdSourceCurrent(input.databaseOptions.path, input.source),
+      },
+      () => prepareSessionColdBatchInWorker(input, assertCurrent),
+    );
+  } finally {
+    scope.close();
+  }
+}
+
 async function runArchiveSessionRequest(
   port: NonNullable<typeof parentPort>,
   env: NodeJS.ProcessEnv,
@@ -405,34 +430,16 @@ async function runArchiveSessionRequest(
   }
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
-    const { prepareSessionColdBatchInWorker } = await import("./session-cold-storage-prepare.js");
     const { assertSqliteReclamationAuthority } =
       await import("./session-accessor.sqlite-reclamation-commit.js");
-    const { assertSessionColdSourceCurrent } = await import("./session-cold-storage-worker.js");
-    const scope = new OpenClawAgentDatabaseReadOnlyScope();
-    try {
-      response = {
-        type: "cold-prepared",
-        results: [
-          await scope.run(
-            {
-              ...request.input.databaseOptions,
-              assertSourceCurrent: () =>
-                assertSessionColdSourceCurrent(
-                  request.input.databaseOptions.path,
-                  request.input.source,
-                ),
-            },
-            () =>
-              prepareSessionColdBatchInWorker(request.input, () =>
-                assertSqliteReclamationAuthority(request.commitGate, () => undefined),
-              ),
-          ),
-        ],
-      };
-    } finally {
-      scope.close();
-    }
+    response = {
+      type: "cold-prepared",
+      results: [
+        await prepareColdBatch(request.input, () =>
+          assertSqliteReclamationAuthority(request.commitGate, () => undefined),
+        ),
+      ],
+    };
   } else if (request.operation === "materialize") {
     const results: TranscriptArchiveWorkerResult[] = [];
     for await (const result of materializeTranscriptArchiveBatch(request.plans, env)) {
@@ -481,7 +488,22 @@ async function runArchiveSession(
   port.close();
 }
 
-if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") {
+if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
+  routeLogsToStderr();
+  const reply = (message: ColdPreparationReply) =>
+    process.send?.(message, (error) => {
+      if (error) {
+        process.exitCode = 1;
+      }
+      process.disconnect?.();
+    });
+  process.once("message", (input: SessionColdBatchInput & { source: SessionColdSource }) => {
+    void prepareColdBatch(input).then(
+      (result) => reply({ type: "cold-prepared", results: [result] }),
+      (error: unknown) => reply({ type: "error", message: toStringifiedError(error).message }),
+    );
+  });
+} else if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") {
   // SAFETY: The paired archive owner captures this immutable private boot selection.
   const { databaseEngineSelection } = workerData as {
     databaseEngineSelection?: DatabaseEngineSelection;

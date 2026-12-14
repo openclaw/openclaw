@@ -1,4 +1,3 @@
-// Opt-in proof that a real model continues authorized work after an unresolved assignee.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
