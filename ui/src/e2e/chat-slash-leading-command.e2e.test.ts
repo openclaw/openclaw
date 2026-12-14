@@ -88,7 +88,7 @@ suite.define(() => {
       );
       expect(sent.params).toMatchObject({ message: draft });
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      expect(await gateway.getRequests("sessions.goal")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.goal.update")).toHaveLength(0);
       expect(await page.locator(".agent-chat__goal-mode").count()).toBe(0);
       await composer.fill("");
     });
