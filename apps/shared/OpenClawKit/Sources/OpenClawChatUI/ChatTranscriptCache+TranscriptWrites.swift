@@ -11,12 +11,28 @@ extension OpenClawChatSQLiteTranscriptCache {
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>) async
     {
+        await self.storeCanonicalTranscript(
+            sessionKey: sessionKey,
+            agentID: agentID,
+            messages: messages,
+            canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+            confirmedOlderIDs: [])
+    }
+
+    func storeCanonicalTranscript(
+        sessionKey: String,
+        agentID: String?,
+        messages: [OpenClawChatMessage],
+        canonicalMessageIdempotencyKeys: Set<String>,
+        confirmedOlderIDs: Set<UUID>) async
+    {
         self.observeCanonicalMessageIdempotencyKeys(canonicalMessageIdempotencyKeys)
         // Every local user echo uses the `<runId>:user` convention. Requiring
         // explicit gateway proof also rejects a canceled echo captured by an
         // overlapping history reconciliation before its state row was deleted.
         guard !self.isRetired else { return }
         let canonicalOnly = Array(messages.reversed().lazy.filter { message in
+            if confirmedOlderIDs.contains(message.id) { return true }
             guard let key = message.idempotencyKey,
                   key.hasSuffix(":user"),
                   message.role.lowercased() == "user"
@@ -55,14 +71,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             try await self.databases.cacheQueue.write { db in
-                let rows = try Row.fetchAll(
-                    db, sql: Self.transcriptRowsSQL, arguments: [gatewayID, sessionKey, normalizedAgentID])
-                let decoder = JSONDecoder()
+                let scope = [gatewayID, sessionKey, normalizedAgentID]
+                let partition = scope.map { Data($0.utf8) }
+                let rows = try Row.fetchAll(db, sql: Self.transcriptRowsSQL, arguments: StatementArguments(scope))
+                let decoder = self.databases.cacheDecoder
                 var cached = rows.compactMap { row -> TranscriptRecord? in
                     let payload: Data = row["payload_json"]
-                    guard let stored = try? decoder.decode(OpenClawChatMessage.self, from: payload) else {
-                        return nil
-                    }
+                    guard let stored = try? self.databases.decodedTranscriptMessages.message(
+                        rowID: row["rowid"], partition: partition, json: payload, decoder: decoder) else { return nil }
                     return TranscriptRecord(
                         timestamp: stored.timestamp,
                         idempotencyKey: stored.idempotencyKey,

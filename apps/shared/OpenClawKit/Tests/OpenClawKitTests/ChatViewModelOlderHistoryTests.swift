@@ -318,6 +318,31 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `refresh keeps the questions from earlier pages with their cached answers`() async throws {
+        let (cache, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let question = AnyCodable([
+            "role": "user",
+            "content": [["type": "text", "text": "Question"]],
+            "timestamp": 1000,
+            "__openclaw": ["id": "m1", "seq": 1, "idempotencyKey": "turn:user"],
+        ])
+        let (_, model) = self.fixture(
+            newest: [historyPage([historyRow("Latest", id: "m3", seq: 3)], olderCursor: "before-m3")],
+            older: ["before-m3": historyPage([question, historyRow("Answer", id: "m2", seq: 2)])],
+            cache: cache)
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await model.pendingCacheWriteTask?.value
+
+        let saved = await cache.loadTranscript(sessionKey: "main")
+        #expect(Self.texts(model) == ["Question", "Answer", "Latest"])
+        #expect(saved.flatMap { $0.content.compactMap(\.text) } == ["Question", "Answer", "Latest"])
+    }
+
+    @Test @MainActor
     func `older page uses the returned cursor and prepends in order without duplicates`() async {
         let (log, model) = self.fixture(
             newest: [historyPage(
@@ -533,6 +558,69 @@ struct ChatViewModelOlderHistoryTests {
     private final class PublishGate {
         var open = false
         var checks = 0
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a scroll releases only the ready page with the cache as fallback`(offline: Bool) async throws {
+        let response = offline ? nil : historyPage([historyRow("edited", id: "m1", seq: 1)])
+        try await self.checkCachedPage(response, prepended: true, texts: [offline ? "old" : "edited", "latest"])
+    }
+
+    @Test @MainActor
+    func `a reset with a cached page waits for the reader before replacing the window`() async throws {
+        let reset = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: "off", windowReset: true)
+        try await self.checkCachedPage(reset, prepended: false, texts: ["new window"])
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `a finished page waits for the reader even without new rows`(repeatedCursor: Bool) async throws {
+        let response = historyPage([], olderCursor: repeatedCursor ? "page" : nil)
+        try await self.checkCachedPage(response, prepended: false, texts: ["latest"], revisions: 0)
+    }
+
+    @MainActor
+    private func checkCachedPage(
+        _ response: OpenClawChatHistoryPayload?,
+        prepended: Bool,
+        texts: [String],
+        revisions: UInt64 = 1) async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let cached = await OpenClawChatViewModel.decodeMessages([historyRow("old", id: "m1", seq: 1)])
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let (_, model) = self.fixture(
+            newest: [
+                historyPage([historyRow("latest", id: "m2", seq: 2)], olderCursor: "page"),
+                historyPage([historyRow("new window", id: "m3", seq: 3)]),
+            ],
+            older: response.map { ["page": $0] } ?? [:],
+            cache: cache)
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let gate = PublishGate()
+        model.olderHistoryCanPublish = { [weak model] in
+            #expect(model?.canLoadOlderHistory == true)
+            gate.checks += 1
+            gate.open = gate.checks > 1
+            return gate.open
+        }
+        var publications: [Bool] = []
+        model.olderHistoryWillPrepend = { publications.append(gate.open) }
+        model.olderHistoryWillFinishCachedPage = model.olderHistoryWillPrepend
+        let before = model.timelineRevision
+
+        #expect(await model.loadOlderHistory() == prepended)
+        #expect(gate.open)
+        #expect(publications == (prepended ? [true] : []))
+        #expect(model.timelineRevision == before + revisions)
+        #expect(model.canLoadOlderHistory == (response == nil))
+        #expect(Self.texts(model) == texts)
+        #expect(model.olderHistoryLoadFailed == (response == nil))
     }
 
     @Test @MainActor
@@ -873,6 +961,18 @@ struct ChatViewModelOlderHistoryTests {
         #expect(!Self.texts(model).contains("one"))
     }
 
+    @MainActor
+    private func loadAfterPreview(_ reader: OpenClawChatViewModel, reply: OlderHistoryGate) async throws -> Bool {
+        let load = Task { await reader.loadOlderHistory() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while reader.messages.count == 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(reader.messages.count == 2)
+        await reply.open()
+        return await load.value
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `discarding an invalid cached page waits for the reader`(reset: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -889,9 +989,11 @@ struct ChatViewModelOlderHistoryTests {
             thinkingLevel: "off",
             olderCursor: reset ? nil : "page",
             windowReset: reset)
+        let reply = OlderHistoryGate()
         let (_, reader) = self.fixture(
             newest: [historyPage([historyRow("latest", seq: 2)], olderCursor: "page")],
             older: ["page": invalid],
+            gate: reply,
             cache: cache)
         defer { reader.detachTransport() }
         #expect(await reader.refreshHistoryAfterRun().applied)
@@ -902,7 +1004,8 @@ struct ChatViewModelOlderHistoryTests {
             return gate.checks > 1
         }
 
-        #expect(await !(reader.loadOlderHistory()))
+        let loaded = try await self.loadAfterPreview(reader, reply: reply)
+        #expect(!loaded)
         #expect(gate.checks > 1)
         #expect(Self.texts(reader) == ["latest"])
         #expect(reader.canLoadOlderHistory == reset)
@@ -936,18 +1039,21 @@ struct ChatViewModelOlderHistoryTests {
         let cached = await OpenClawChatViewModel.decodeMessages([historyRow("expired", seq: 2)])
         await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "first", depth: 0)
         let latest = historyRow("latest", seq: 3)
+        let reply = OlderHistoryGate()
         let (log, reader) = self.fixture(
             newest: [historyPage([latest], olderCursor: "first")],
             older: [
                 "first": historyPage(overlap ? [latest] : [], olderCursor: "second"),
                 "second": historyPage([historyRow("earlier", seq: 1)], olderCursor: "more"),
             ],
+            gate: reply,
             cache: cache)
         defer { reader.detachTransport() }
         #expect(await reader.refreshHistoryAfterRun().applied)
         let held = try #require(reader.messages.first?.id)
 
-        #expect(await reader.loadOlderHistory())
+        let loaded = try await self.loadAfterPreview(reader, reply: reply)
+        #expect(loaded)
         #expect(await log.cursors == ["first", "second"])
         #expect(Self.texts(reader) == ["earlier", "latest"])
         #expect(reader.messages.last?.id == held)
