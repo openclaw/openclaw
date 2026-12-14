@@ -380,13 +380,13 @@ async function readSystemdManagerCommand(
       unsetEnvironment: unset,
       failOnUnavailable: opts?.requireEffective,
     });
-    opts?.checkDeadline?.();
+    const remaining = opts?.checkDeadline?.();
     if (
       systemScope &&
       typeof user === "string" &&
       !Object.hasOwn(snapshot.environment ?? {}, "HOME")
     ) {
-      const home = sameAccount ? account.homedir : await readSystemdAccountHome(user);
+      const home = sameAccount ? account.homedir : await readSystemdAccountHome(user, remaining);
       if (
         !home ||
         unset.some((assignment) => assignment === "HOME" || assignment === `HOME=${home}`)
