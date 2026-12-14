@@ -3373,14 +3373,16 @@ JS
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       ln -s "$PWD"/{node_modules,src,packages,tsconfig.json} "$repo/"
       printf '%s\\n' /dist /node_modules /src /packages /tsconfig.json /openclaw.mjs >> "$repo/.git/info/exclude"
-      printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ "$loaded" = yes ] && exit 0\\necho "Could not find service" >&2\\nexit 113\\n' "$UID" > "$HOME/.local/bin/launchctl"
+      printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "Could not find service" >&2\\nexit 113\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"
       unset OPENCLAW_LAUNCHD_LABEL OPENCLAW_PROFILE
       (
         checkout_git_openclaw_ref() { echo "Unexpected checkout after failed status"; exit 92; }
         bounded_probe_output() { return 124; }
-        (loaded=yes gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
+        touch "$HOME/loaded"
+        (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
+        rm "$HOME/loaded"
         bounded_probe_output() { echo '{'; }
         (gateway_before_install="" install_openclaw_from_git "$repo") && exit 1
         exit 0
