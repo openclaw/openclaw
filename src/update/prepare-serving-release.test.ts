@@ -822,8 +822,9 @@ describe("preparing the selected Git release", () => {
       }
       if (localPin) {
         const exitCode = process.exitCode;
-        const runtime = vi.replaceProperty(process, "execPath", node);
+        const execPath = process.execPath;
         try {
+          process.execPath = node;
           await runReleaseUpdateCli({
             runningRoot: fixture.updater,
             sha: fixture.targetSha,
@@ -832,7 +833,7 @@ describe("preparing the selected Git release", () => {
             storedChannel: "dev",
           });
         } finally {
-          runtime.restore();
+          process.execPath = execPath;
           process.exitCode = exitCode;
         }
         const [record] = await listUpdateRunsAsync();
