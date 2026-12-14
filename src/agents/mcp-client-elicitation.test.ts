@@ -113,12 +113,7 @@ it("shows the question in the chat that started the run", async () => {
       return { id: request.id };
     }
     if (method === "question.waitAnswer") {
-      await Promise.race([
-        delivered.promise,
-        new Promise((resolve) => {
-          setTimeout(resolve, 1000);
-        }),
-      ]);
+      await delivered.promise;
       if (!questionId) {
         throw new Error("Elicitation did not register a question");
       }
