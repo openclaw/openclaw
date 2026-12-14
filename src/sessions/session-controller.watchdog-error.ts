@@ -26,7 +26,6 @@ export class SessionWatchdogError extends Error {
   }
 }
 
-/** Project only controller-owned identities, including through lane error wrappers. */
 export function readSessionWatchdogFailure(error: unknown) {
   for (const candidate of collectNestedErrorCandidates(error)) {
     if (candidate instanceof SessionWatchdogError) {

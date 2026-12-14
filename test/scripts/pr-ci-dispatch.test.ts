@@ -92,7 +92,6 @@ esac
   for (const path of [pathGh, realGh]) {
     writeFileSync(path, fakeGhScript, { mode: 0o755 });
   }
-  // The GitHub fixture is synchronous; keep poll scheduling without real backoff waits.
   writeFileSync(
     pollingPreload,
     `const realSetTimeout = globalThis.setTimeout;
@@ -165,7 +164,6 @@ function runDispatch(fakeGh: ReturnType<typeof createFiles>, options: RunOptions
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
-    // This isolated child does not inherit the parent's notification pipe.
     "OPENCLAW_PR_LOCK_NOTIFY_FD",
   ]) {
     delete env[name];
@@ -201,8 +199,6 @@ function pendingText(fakeGh: ReturnType<typeof createFiles>) {
 }
 
 function writeCompleted(fakeGh: ReturnType<typeof createFiles>, provenance = "") {
-  // Literal receipt shape from the pre-resume gate writer, including its empty
-  // hosted stamp. New provenance is optional only as one complete group.
   writeFileSync(
     join(fakeGh.tempDir, ".local/gates.env"),
     `PR_NUMBER=12345

@@ -65,7 +65,6 @@ type SubagentCleanupAttempt = {
 };
 
 export function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
-  // Required cleanup continues under its admitted owner after ingress closes.
   return withoutGatewayToolCallerIdentity(() =>
     runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
   );
@@ -167,9 +166,6 @@ export function runDetachedCleanupAttempt(
       throw new Error("Subagent cleanup generation changed before persistence.");
     }
   };
-  // The registry owns the full detached attempt through its final durable write.
-  // Completion outlives the spawning attempt; inherited lock owners would
-  // reject requester transcript writes after that attempt is disposed.
   runWithoutOwnedSessionTranscriptWrites(() => {
     const execute = async (releasePreparation: () => void) => {
       try {
@@ -231,7 +227,6 @@ export function runDetachedCleanupAttempt(
         const remainingDeliveryMs = requiredDeliveryPending
           ? resolveAnnounceDeliveryDeadline(current, Date.now()) - Date.now()
           : 0;
-        // Expiry closes sending, not the pending obligation to record its disposition.
         if (requiredDeliveryPending || failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
           scheduleResumeSubagentRun(
             context,
@@ -277,7 +272,6 @@ export function beginSubagentCleanup(
   ) {
     return undefined;
   }
-  // Failed source capture must not leave a reservation without an admitted driver.
   const stateContext = captureOpenClawStateWorkerContext();
   context.cleanupReservations.add(getSubagentRunRuntimeKey(entry));
   return { cleanupGeneration: context.bumpCleanupGeneration(entry), stateContext };
@@ -297,8 +291,6 @@ export async function retireSupersededCleanupIfNeeded(
   ) {
     return false;
   }
-  // Cleanup can yield to attachment, mirror, or announce work. A successor
-  // registered while it was suspended owns every session-scoped side effect.
   await params.retireSupersededRun(current.runId, current);
   return true;
 }

@@ -1,3 +1,5 @@
 # Test Rules
 
-- Fake timers: call `vi.useFakeTimers()` directly in the test file; the unit-fast classifier routes on that call into `vitest.unit-fast-fake-timers`. Parallel `unit-fast` uses `isolate: false`; shared timer globals can hang real-timer tests.
+Follow the [source-comment rule](../AGENTS.md#design) in test code. Preserve upstream fixture bytes, including the [official Beam client](fixtures/beam-live-handoff-client/README.md).
+
+Call `vi.useFakeTimers()` directly in test files so classification selects `vitest.unit-fast-fake-timers`. Parallel `unit-fast` shares globals (`isolate: false`).

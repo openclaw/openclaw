@@ -25,7 +25,6 @@ import type {
 
 export type { PreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
 
-/** Lists message-action adapters from the caller's exact prepared registry. */
 export const listMessageActionDiscoveryChannels = (
   preparedMessageToolCatalog?: PreparedMessageToolCatalog,
 ) =>
@@ -92,7 +91,6 @@ function describeMessageToolSafely(params: {
 function reportDiscoveryError(pluginId: string, error: unknown) {
   const message = formatErrorMessage(error);
   const key = `${pluginId}:describeMessageTool:${message}`;
-  // Discovery runs while building tool schemas, so report each plugin/error pair once.
   if (!loggedMessageActionErrors.has(key)) {
     loggedMessageActionErrors.add(key);
     const detail =
@@ -158,8 +156,6 @@ export function resolveCurrentChannelMessageToolDiscoveryAdapter(
       return { pluginId: channelId, actions };
     }
   }
-  // Prefer the bundled public artifact before full plugin materialization so
-  // schema construction stays cheap on hot agent/tool paths.
   const bundledActions = resolveBundledChannelMessageToolDiscoveryAdapter(channelId);
   if (bundledActions) {
     return {
@@ -172,7 +168,6 @@ export function resolveCurrentChannelMessageToolDiscoveryAdapter(
   return actions ? { pluginId: channelId, actions } : null;
 }
 
-/** Registered send configuration is independent of transport health or action readiness. */
 export function resolveConfiguredOutboundMessageToolDiscoveryAdapter(
   channel: string,
   preparedMessageToolCatalog?: PreparedMessageToolCatalog,
@@ -212,7 +207,6 @@ export function runMessageActionDiscovery<T>(steps: MessageActionDiscoverySteps<
 export async function runMessageActionDiscoveryAsync<T>(
   steps: MessageActionDiscoverySteps<T>,
 ): Promise<T> {
-  // One complete descriptor supplies every projection within this assembly only.
   const descriptions = new Map<
     ChannelMessageToolDiscoveryAdapter,
     {
@@ -319,8 +313,6 @@ export function* listCrossChannelSchemaSupportedMessageActionsSteps(
   }
   const schemaBlockedActions = new Set<ChannelMessageActionName>();
   for (const contribution of resolved.schemaContributions) {
-    // Current-channel-only schema params are not safe for cross-channel tool
-    // calls unless the plugin explicitly leaves an action without that schema.
     if ((contribution.visibility ?? "current-channel") !== "current-channel") {
       continue;
     }
@@ -338,9 +330,6 @@ export function* listCrossChannelSchemaSupportedMessageActionsSteps(
   return resolved.actions.filter((action) => !schemaBlockedActions.has(action));
 }
 
-/**
- * Merges schema properties while preserving the first plugin to define a key.
- */
 function mergeToolSchemaProperties(
   target: Record<string, TSchema>,
   source: Record<string, TSchema> | undefined,
@@ -352,20 +341,13 @@ function mergeToolSchemaProperties(
     if (name in target) {
       continue;
     }
-    // Message-tool params dispatch on `action`; no contributed property may be
-    // object-level required. Type.Object treats schemas missing typebox's
-    // non-enumerable `~optional` marker (plain JSON or cloned/serialized plugin
-    // schemas) as required, which fails validation for every message call.
     target[name] = Type.IsOptional(schema) ? schema : Type.Optional(schema);
   }
 }
 
 type ChannelMessageToolSchemaParams = ChannelMessageActionDiscoveryParams & {
-  /** Core discovery selects the session channel set before merging plugin fields. */
   channels?: readonly { id: string; actions?: ChannelMessageToolDiscoveryAdapter }[];
-  /** Final action enum; fragments whose declared actions are all absent are omitted. */
   advertisedActions?: readonly string[];
-  /** Internal caller-owned account selection after the usual provider scoping. */
   resolveAccountIdForChannel?: (
     channel: string,
     contextualAccountId: ChannelMessageActionDiscoveryInput["accountId"],
@@ -378,8 +360,6 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
   const properties: Record<string, TSchema> = {};
   const currentChannel = resolveMessageActionDiscoveryChannelId(params.channel);
   const discoveryBase = createMessageActionDiscoveryContext(params);
-  // Account IDs belong to the current provider. Other plugins must discover
-  // schemas from their configured-account union, not a foreign account name.
   const contextForPlugin = (pluginId: string) => {
     const contextualAccountId =
       !currentChannel || resolveMessageActionDiscoveryChannelId(pluginId) === currentChannel
@@ -430,8 +410,6 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
     yield* mergePluginSchema(plugin.id, plugin.actions);
   }
   if (currentChannel && !seenPluginIds.has(currentChannel)) {
-    // The active channel may be bundled but not configured/registered yet; use
-    // its lightweight discovery artifact so current-channel schemas still work.
     const currentActions = resolveCurrentChannelMessageToolDiscoveryAdapter(
       currentChannel,
       params.preparedMessageToolCatalog,

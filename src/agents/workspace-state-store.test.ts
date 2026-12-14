@@ -66,7 +66,6 @@ it("adds deferred bootstrap custody only at the workspace writer on existing dat
     using legacy = new DatabaseSync(pathname);
     legacy.exec("ALTER TABLE workspace_setup_state DROP COLUMN bootstrap_deferred");
   }
-  // Offline replacement must acquire a new physical admission, not reuse cached schema facts.
   fs.copyFileSync(pathname, `${pathname}.legacy`);
   fs.renameSync(`${pathname}.legacy`, pathname);
   const { db } = openOpenClawStateDatabase();

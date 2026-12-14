@@ -139,7 +139,6 @@ it.each([
 it("keeps a large exclusion inventory within Node's compiled-pattern cache budget", () => {
   const candidates = Array.from({ length: 12 }, (_, index) => `src/keep-${index}.test.ts`);
   const exclude = Array.from({ length: 260 }, (_, index) => `src/excluded-${index}.test.ts`);
-  // Node's matcher cache evicts the oldest entry when its size reaches 250.
   const cache = new Set<string>();
   let compilations = 0;
   const matcher = (file: string, pattern: string) => {

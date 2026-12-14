@@ -1,7 +1,5 @@
-/** Source class for plugin registry snapshots used by diagnostics and cache decisions. */
 export type PluginRegistrySnapshotSource = "provided" | "persisted" | "derived";
 
-/** Which registry facts differ for one plugin; the sources alone can be identical. */
 export type PluginRegistryDifferenceFacet = "record" | "install" | "diagnostics";
 
 export type PluginRegistryDifference = {

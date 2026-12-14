@@ -12,7 +12,11 @@ function plugin(
   return createPluginManifestRecordFixture({ id, contextEngineIds, kind, origin: "global" });
 }
 const owner = plugin("vendor", ["MiXeD"]);
-function find(policy: OpenClawConfig["plugins"] = {}, records = [owner], selector = "vendor") {
+function find(
+  policy: OpenClawConfig["plugins"],
+  records: PluginManifestRecord[],
+  selector = "vendor",
+) {
   const plugins = {
     entries: { vendor: { enabled: true } },
     ...policy,

@@ -4,15 +4,8 @@ import type { CodexAppServerClient } from "./client.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
 
 const CODEX_APP_SERVER_STARTUP_TIMEOUT_FLOOR_MS = 100;
-// Startup issues several sequential app-server requests across up to three
-// attempts and may wait for a retired owner's exit. Observed startups take
-// seconds to a few minutes; ten request timeouts stays generous on slow hosts.
 const CODEX_APP_SERVER_STARTUP_REQUEST_TIMEOUT_MULTIPLE = 10;
-// Native terminal receipt must still reach local settlement; a blocked
-// projection must not retain the session lane indefinitely.
 export const TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS = 2 * 60_000;
-// Aborted/timed-out completions still join queued projection work; this grace
-// bounds a blocked handler tail so finalization cannot hang forever.
 export const TURN_FINALIZE_DRAIN_ABORT_GRACE_MS = 5_000;
 
 export const CODEX_APP_SERVER_INITIALIZE_TIMEOUT_MESSAGE = "codex app-server initialize timed out";
@@ -99,10 +92,6 @@ export async function withCodexStartupTimeout<T>(params: {
   }
 }
 
-/**
- * Bounds physical startup by a multiple of the configured request timeout.
- * Turn startup additionally respects its own remaining budget.
- */
 export function resolveCodexStartupTimeoutMs(params: {
   timeoutMs?: number;
   requestTimeoutMs?: number;

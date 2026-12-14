@@ -127,7 +127,6 @@ it.each([false, true])(
                 [{ sessionKey }, selectedHasCredentials],
                 [{}, !selectedHasCredentials],
               ] as const) {
-                // The first read for each agent answers with the catalog, not "warming".
                 expect(await call("talk.catalog", params)).toMatchObject({
                   ok: true,
                   error: undefined,

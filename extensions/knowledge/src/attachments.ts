@@ -11,8 +11,60 @@ import { PublicationFiles } from "./publication-files.js";
 import { describeSource, expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-/** Journal chunks before publishing files; settle only after durable publication.
- * The storage worker serializes uploads, and interrupted uploads retain their bytes. */
+export class AttachmentReplayMismatch extends Error {}
+
+function chunkIntent(input: AttachInput, bytes: Buffer) {
+  return {
+    metadata: JSON.stringify({
+      filename: input.filename,
+      mediaType: input.mediaType || "application/octet-stream",
+      attribution: input.attribution,
+    }),
+    hash: createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length,
+  };
+}
+
+function findUpload(db: DatabaseSync, scope: string, requestId: string) {
+  return db
+    .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
+    .get(scope, requestId);
+}
+
+function checkedChunk(
+  db: DatabaseSync,
+  scope: string,
+  input: AttachInput,
+  originalMetadata: unknown,
+  intent: ReturnType<typeof chunkIntent>,
+) {
+  if (originalMetadata !== intent.metadata) {
+    throw new AttachmentReplayMismatch("Attachment request ID belongs to different metadata");
+  }
+  const prior = db
+    .prepare(
+      "SELECT hash,size,final FROM attachment_chunks WHERE scope=? AND request=? AND offset=?",
+    )
+    .get(scope, input.requestId, input.offset);
+  if (
+    prior &&
+    (prior.hash !== intent.hash ||
+      prior.size !== intent.size ||
+      prior.final !== Number(input.final))
+  ) {
+    throw new AttachmentReplayMismatch("Attachment chunk differs from its original request");
+  }
+  return prior;
+}
+
+export function verifyRetainedChunk(db: DatabaseSync, scope: string, input: AttachInput): void {
+  const upload = findUpload(db, scope, input.requestId);
+  const intent = chunkIntent(input, Buffer.from(input.data, "base64"));
+  if (!upload || !checkedChunk(db, scope, input, upload.metadata, intent)) {
+    throw new Error("Original attachment chunk is unavailable");
+  }
+}
+
 export function attachChunk(
   db: DatabaseSync,
   root: string,
@@ -37,20 +89,14 @@ export function attachChunk(
   ) {
     throw new Error("Send a nonempty base64 chunk of at most 48 KiB, or a final empty chunk");
   }
-  const metadata = JSON.stringify({
-    filename: input.filename,
-    mediaType: input.mediaType || "application/octet-stream",
-    attribution: input.attribution,
-  });
-  const hash = createHash("sha256").update(bytes).digest("hex");
+  const intent = chunkIntent(input, bytes);
+  const { metadata, hash } = intent;
   current();
   const row = runSqliteImmediateTransactionSync(
     db,
     () => {
       validate();
-      let upload = db
-        .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
-        .get(scope, input.requestId);
+      let upload = findUpload(db, scope, input.requestId);
       if (!upload) {
         if (input.offset !== 0) {
           throw new Error("Attachment must start at byte offset 0");
@@ -62,21 +108,7 @@ export function attachChunk(
         );
         upload = { metadata, received: 0, receipt: null };
       }
-      if (upload.metadata !== metadata) {
-        throw new Error("Attachment request ID belongs to different metadata");
-      }
-      const prior = db
-        .prepare("SELECT * FROM attachment_chunks WHERE scope=? AND request=? AND offset=?")
-        .get(scope, input.requestId, input.offset);
-      if (prior) {
-        if (
-          prior.hash !== hash ||
-          prior.size !== bytes.length ||
-          prior.final !== Number(input.final)
-        ) {
-          throw new Error("Attachment chunk differs from its original request");
-        }
-      } else {
+      if (!checkedChunk(db, scope, input, upload.metadata, intent)) {
         const last = db
           .prepare(
             "SELECT final FROM attachment_chunks WHERE scope=? AND request=? ORDER BY offset DESC LIMIT 1",
@@ -120,8 +152,6 @@ export function attachChunk(
   const files = new PublicationFiles(root),
     relative = `artifacts/${input.requestId}/${input.filename}`;
   const destination = files.guard(`${scope}/${relative}`, true);
-  // Recover a process death between the no-clobber install and staging unlink.
-  // Only remove our own staging name when it is demonstrably the same inode.
   for (const name of fs
     .readdirSync(path.dirname(destination))
     .filter((n) => n.startsWith(".upload-"))) {
@@ -139,7 +169,6 @@ export function attachChunk(
       ) {
         fs.unlinkSync(staged);
         fs.rmdirSync(path.dirname(staged));
-        // Persist removal of the staging directory with the destination's parent.
         files.sync(path.dirname(destination));
       }
     } catch (e) {
@@ -149,15 +178,11 @@ export function attachChunk(
       }
     }
   }
-  // Random exclusive staging names are preserved on interruption; retry rebuilds
-  // from journaled chunks without trusting or overwriting a stale staging file.
   const stageDir = fs.mkdtempSync(path.join(path.dirname(destination), ".upload-"));
   const staging = path.join(stageDir, "original"),
     fd = fs.openSync(staging, "wx", 0o600);
   const digest = createHash("sha256");
   try {
-    // Finish each indexed read before touching the filesystem: a live cursor
-    // would otherwise retain a read lock throughout staging.
     const next = db.prepare(
       "SELECT offset,data FROM attachment_chunks WHERE scope=? AND request=? AND offset>? ORDER BY offset LIMIT 1",
     );
@@ -195,12 +220,10 @@ export function attachChunk(
     }
   }
   hook("attachment-after-link");
-  // Only our staging names are removed. Existing destinations must hash-match.
   fs.unlinkSync(staging);
   fs.rmdirSync(stageDir);
   files.sync(path.dirname(destination));
   inspectEvidence(path.join(root, scope), evidence);
-  // Install the immutable descriptor before discarding recoverable upload bytes.
   const source = describeSource(evidence),
     descriptorPath = `${scope}/${source.path}`;
   current();
@@ -246,7 +269,6 @@ export function attachChunk(
         scope,
         input.requestId,
       );
-      // Retain per-chunk digests for identical retries, not a second copy of the file.
       db.prepare("UPDATE attachment_chunks SET data=NULL WHERE scope=? AND request=?").run(
         scope,
         input.requestId,

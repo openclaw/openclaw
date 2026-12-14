@@ -1,4 +1,3 @@
-/** Shared fields for search providers whose tool accepts up to ten results. */
 export const WEB_SEARCH_QUERY_COUNT_PROPERTIES = {
   query: { type: "string", description: "Search query string." },
   count: {

@@ -185,7 +185,6 @@ it("separates retained owner authority across interleaved list and presence audi
         }
         expect(await list(equivalent)).toBe(rows);
         expect(project(equivalent)).toBe(watches);
-        // Reprepare the same client: its fast facts comparison must also retire the old key.
         broad.internal!.operatorRunAuthority = narrow.internal!.operatorRunAuthority;
         expect(audience(broad)).toBe(deniedKey);
         expect(await list(broad)).toEqual([]);
@@ -203,7 +202,6 @@ it("separates retained owner authority across interleaved list and presence audi
           acceptsSerializedJson: true,
           onResult: delivered,
         });
-        // Real selection preparation yields before consulting the populated page cache.
         expect(preparing).toHaveBeenCalledOnce();
         source.lifetime.abort(new Error("owner authority revoked"));
         expect((await pending).sessions).toBe(rows);

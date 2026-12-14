@@ -70,7 +70,6 @@ function fixture() {
   operations.copy.mockReset().mockImplementation(async (pathname) => pathname);
   operations.remove.mockReset().mockResolvedValue(undefined);
   const { port1, port2 } = new MessageChannel();
-  // This is the host policy boundary, not physical filesystem or process proof.
   const inventory = new Set<string>();
   const hostMessages: SqliteNativeOwnerRequest[] = [];
   const hostPolicy = vi.fn((_request: SqliteNativeOwnerRequest) => {});
@@ -105,7 +104,6 @@ function fixture() {
     try {
       if (cleanup.expectedFailure) {
         await expect(resource.close()).rejects.toThrow(cleanup.expectedFailure);
-        // A refused resource close still leaves the fixture's native producer to join.
         await cleanup.closeNative();
       } else {
         await resource.close();

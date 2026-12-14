@@ -50,6 +50,9 @@ test.each(
   "sessions.create fences $operation Git effects when its identity is $identity",
   async ({ operation, identity }) => {
     const git = await fixture({ setupRecipe: false });
+    const remote = path.join(git.root, "remote.git");
+    await requireGit(remote, ["config", "uploadpack.allowFilter", "true"]);
+    await requireGit(remote, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
     vi.stubEnv("OPENCLAW_STATE_DIR", git.root);
     vi.stubEnv("GH_TOKEN", "");
     vi.stubEnv("GITHUB_TOKEN", "");
@@ -72,8 +75,6 @@ test.each(
       if (argv[0] !== "git") {
         return runCommand(argv, options);
       }
-      // Translate HTTPS into this owned authenticated endpoint; the production
-      // Git command, selected credential, retry admission and object transfer remain real.
       const commandOptions = typeof options === "number" ? { timeoutMs: options } : options;
       return runCommand(
         argv.map((arg) => (arg === REPOSITORY_URL ? git.endpoint : arg)),
@@ -82,7 +83,7 @@ test.each(
           env: Object.fromEntries(
             Object.entries(commandOptions.env ?? {}).map(([key, value]) => [
               key,
-              // Test-only routing retains the selected auth header and its config index.
+
               // nosemgrep: security.opengrep.ghsa-j425-whc4-4jgc.openclaw-dangerous-host-env-override-pivots
               key.startsWith("GIT_CONFIG_KEY_") &&
               (value === `http.${new URL(REPOSITORY_URL).origin}/.extraHeader` ||

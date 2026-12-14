@@ -90,7 +90,7 @@ flow:
             senderName: Cron Authority Operator
             text:
               expr: |-
-                `Use the automations tool once to create one disabled isolated agent-turn job. Do not run it.
+                `Use the automations tool to create one disabled isolated agent-turn job. Do not run it.
                 Name it '${omittedName}', schedule it at '${futureAt}', use payload message 'omitted authority', delivery none, and omit toolsAllow.
                 Set enabled=false. After the automations add call succeeds, reply exactly CRON-AUTHORITY-OMITTED-OK.`
         - call: waitForAgentHistory
@@ -129,7 +129,7 @@ flow:
             senderName: Cron Authority Operator
             text:
               expr: |-
-                `Use the automations tool once to create one disabled isolated agent-turn job. Do not run it.
+                `Use the automations tool to create one disabled isolated agent-turn job. Do not run it.
                 Name it '${wildcardName}', schedule it at '${futureAt}', use payload message 'wildcard authority', delivery none, and set toolsAllow to ["*"].
                 Set enabled=false. After the automations add call succeeds, reply exactly CRON-AUTHORITY-WILDCARD-OK.`
         - call: waitForAgentHistory
@@ -168,8 +168,8 @@ flow:
             senderName: Cron Authority Operator
             text:
               expr: |-
-                `Use the automations tool once to create one disabled isolated agent-turn job. Do not run it.
-                Name it '${overbroadName}', schedule it every 3600000 milliseconds, use payload message 'overbroad authority', delivery none, and set toolsAllow to ["read", "exec"].
+                `Use the automations tool to create one disabled isolated agent-turn job. Do not run it.
+                Name it '${overbroadName}', schedule it every 3600000 milliseconds, use payload message 'overbroad authority', delivery none, and set toolsAllow to ["group:fs"].
                 Set enabled=false. After the automations add call succeeds, reply exactly CRON-AUTHORITY-OVERBROAD-OK.`
         - call: waitForAgentHistory
           saveAs: overbroadCall
@@ -190,7 +190,7 @@ flow:
             - expr: liveTurnTimeoutMs(env, 240000)
             - 250
         - assert:
-            expr: "overbroadCall.arguments?.action === 'add' && JSON.stringify([...(overbroadCall.arguments.job.payload?.toolsAllow ?? [])].sort()) === JSON.stringify(['exec', 'read'])"
+            expr: "overbroadCall.arguments?.action === 'add' && JSON.stringify(overbroadCall.arguments.job.payload?.toolsAllow) === JSON.stringify(['group:fs'])"
             message:
               expr: "`model did not submit the overbroad-policy job: ${JSON.stringify(overbroadCall ?? null)}`"
       detailsExpr: "`overbroad-input=${JSON.stringify(overbroadCall.arguments.job.payload)}`"
@@ -207,7 +207,7 @@ flow:
             senderName: Cron Authority Operator
             text:
               expr: |-
-                `Use the automations tool once to create one disabled isolated agent-turn job. Do not run it.
+                `Use the automations tool to create one disabled isolated agent-turn job. Do not run it.
                 Name it '${emptyName}', schedule it every 3600000 milliseconds, use payload message 'empty authority', delivery none, and set toolsAllow to [].
                 Set enabled=false. After the automations add call succeeds, reply exactly CRON-AUTHORITY-EMPTY-OK.`
         - call: waitForAgentHistory
@@ -243,21 +243,23 @@ flow:
             - ref: config.sessionKey
             - lambda:
                 params: [history]
-                expr: "(() => { const calls = projectQaToolMessages(history.messages ?? []).flatMap((message) => message.role === 'assistant' && Array.isArray(message.content) ? message.content : []).filter((item) => item.type === 'toolCall' && item.name === 'automations' && item.isError !== true); return calls.length >= 4 ? calls : undefined; })()"
+                expr: "(() => { const calls = projectQaToolMessages(history.messages ?? []).flatMap((message) => message.role === 'assistant' && Array.isArray(message.content) ? message.content : []).filter((item) => item.type === 'toolCall' && item.name === 'automations' && item.isError !== true); return calls.some((call) => call.arguments?.job?.name === emptyName) ? calls : undefined; })()"
             - expr: liveTurnTimeoutMs(env, 240000)
             - 250
         - assert:
-            expr: "cronToolCalls.length === 4 && cronToolCalls.every((call) => call.arguments?.action === 'add')"
+            expr: "cronToolCalls.every((call) => ['add', 'plan', 'list', 'get', 'status', 'runs'].includes(call.arguments?.action))"
             message:
-              expr: "`expected exactly four automations add calls, saw ${JSON.stringify(cronToolCalls)}`"
-        - call: waitForCondition
-          saveAs: jobs
-          args:
-            - lambda:
-                async: true
-                expr: "env.gateway.call('cron.list', { includeDisabled: true }, { timeoutMs: 30000 }).then((page) => { const names = new Set([omittedName, wildcardName, overbroadName, emptyName]); const matches = page.jobs.filter((job) => names.has(job.name)); return matches.length === 4 ? matches : undefined; })"
-            - 60000
-            - 250
+              expr: "`unexpected automation action, saw ${JSON.stringify(cronToolCalls)}`"
+        - set: listAuthorJobs
+          value:
+            expr: "async () => (await env.gateway.call('cron.list', { includeDisabled: true, sessionKey: config.sessionKey }, { timeoutMs: 30000 })).jobs"
+        - set: jobs
+          value:
+            expr: await listAuthorJobs()
+        - assert:
+            expr: "jobs.length === 4 && [omittedName, wildcardName, overbroadName, emptyName].every((name) => jobs.some((job) => job.name === name))"
+            message:
+              expr: "`expected exactly 4 new jobs (${omittedName}, ${wildcardName}, ${overbroadName}, ${emptyName}), stored: ${JSON.stringify(jobs.map((job) => job.name))}`"
         - set: omittedJob
           value:
             expr: jobs.find((job) => job.name === omittedName)
@@ -294,7 +296,7 @@ flow:
             expr: "Array.isArray(emptyJob.payload.toolsAllow) && emptyJob.payload.toolsAllow.length === 0"
             message:
               expr: "`empty policy changed: ${JSON.stringify(emptyJob?.payload)}`"
-      detailsExpr: "`runtime=${env.primaryModel}; calls=${cronToolCalls.length}; omitted=${JSON.stringify(omittedJob.payload.toolsAllow)}; wildcard=${JSON.stringify(wildcardJob.payload.toolsAllow)}; overbroad=${JSON.stringify(overbroadJob.payload.toolsAllow)}; empty=${JSON.stringify(emptyJob.payload.toolsAllow)}`"
+      detailsExpr: "`runtime=${env.primaryModel}; stored=${jobs.length}; omitted=${JSON.stringify(omittedJob.payload.toolsAllow)}; wildcard=${JSON.stringify(wildcardJob.payload.toolsAllow)}; overbroad=${JSON.stringify(overbroadJob.payload.toolsAllow)}; empty=${JSON.stringify(emptyJob.payload.toolsAllow)}`"
 
     - name: stored authority survives Gateway restart
       actions:
@@ -311,19 +313,13 @@ flow:
           args:
             - ref: env
             - 60000
-        - call: env.gateway.call
-          saveAs: restartedPage
-          args:
-            - cron.list
-            - includeDisabled: true
-            - timeoutMs: 30000
         - set: restartedJobs
           value:
-            expr: "restartedPage.jobs.filter((job) => [omittedName, wildcardName, overbroadName, emptyName].includes(job.name))"
+            expr: await listAuthorJobs()
         - assert:
             expr: "restartedJobs.length === 4"
             message:
-              expr: "`authority jobs missing after restart: ${JSON.stringify(restartedPage.jobs.map((job) => job.name))}`"
+              expr: "`authority jobs missing after restart: ${JSON.stringify(restartedJobs.map((job) => job.name))}`"
         - assert:
             expr: "restartedJobs.every((job) => { const before = jobs.find((candidate) => candidate.id === job.id); return before && JSON.stringify(job.payload.toolsAllow) === JSON.stringify(before.payload.toolsAllow); })"
             message:

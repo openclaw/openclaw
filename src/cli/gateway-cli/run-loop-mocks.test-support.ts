@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type * as CronActiveJobs from "../../cron/active-jobs.js";
+import type * as CronActiveRunCancellation from "../../cron/service/active-run-cancellation.js";
 import type { HostedGatewayStop } from "../../daemon/hosted-stop.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
@@ -39,7 +41,6 @@ vi.mock("node:child_process", async () => {
 });
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
-  // Foreground fixtures must not inherit the runner's systemd service or filesystem timing.
   const readFile = (...args: Parameters<typeof actual.readFile>) =>
     args[0] === "/proc/self/cgroup" ? readCgroup() : actual.readFile(...args);
   return { ...actual, readFile, default: { ...actual, readFile } };
@@ -159,7 +160,6 @@ async function drainedCronWork(_timeoutMs?: number) {
   return { drained: true, active: 0 };
 }
 
-// Delay registry access until invocation: hoisted module factories can run before m initializes.
 function forward<A extends unknown[], R>(get: () => (...args: A) => R) {
   return (...args: A) => get()(...args);
 }
@@ -246,13 +246,15 @@ vi.mock("../../infra/restart-handoff.js", async (original) => ({
   writeGatewayRestartHandoff: forward(() => m.writeGatewayRestartHandoff),
 }));
 // mock-isolation: Run-loop retirement must not reset process-global cron job tracking.
-vi.mock("../../cron/active-jobs.js", () => ({
+vi.mock("../../cron/active-jobs.js", async (original) => ({
+  ...(await original<typeof CronActiveJobs>()),
   advanceCronActiveJobGeneration: () => m.advanceCronActiveJobGeneration(),
   resetCronActiveJobs: () => m.resetCronActiveJobs(),
   waitForActiveCronJobs: forward(() => m.waitForActiveCronJobs),
 }));
 // mock-isolation: Cancellation and drain gates must not touch real cron task runs.
-vi.mock("../../cron/service/active-run-cancellation.js", () => ({
+vi.mock("../../cron/service/active-run-cancellation.js", async (original) => ({
+  ...(await original<typeof CronActiveRunCancellation>()),
   abortActiveCronTaskRuns: (reason?: string) => m.abortActiveCronTaskRuns(reason),
   retireActiveCronTaskRunTracking: () => m.retireActiveCronTaskRunTracking(),
   waitForActiveCronTaskRuns: forward(() => m.waitForActiveCronTaskRuns),
@@ -350,7 +352,6 @@ let supervisorEnvSnapshot: ReturnType<typeof captureEnv> | undefined;
 beforeEach(async () => {
   vi.useRealTimers();
   vi.clearAllMocks();
-  // mockReset restores vi.fn's initial implementation and drops queued one-shot results.
   Object.values(resettableMocks).forEach((mock) => mock.mockReset());
   spawnProcess
     .mockReset()

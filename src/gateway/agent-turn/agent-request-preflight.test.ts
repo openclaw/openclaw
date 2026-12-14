@@ -18,7 +18,6 @@ type PreflightParams = Parameters<typeof prepareAgentRequestPreflight>[0];
 async function runRequest(
   request: PreflightParams["request"],
   getRuntimeConfig: PreflightParams["context"]["getRuntimeConfig"] = () => ({}),
-  // true: handshake-attested local backend; "declared-backend": mode only, no server fact.
   backend?: boolean | "write-client" | "declared-backend",
   dedupe = new Map<string, DedupeEntry>(),
 ) {
@@ -389,7 +388,6 @@ it.each([
       expect(outcome.result).toBeDefined();
       expect(outcome.respond).not.toHaveBeenCalled();
     } else if (caller === true) {
-      // Later admission steps may refuse this bare request; only the reservation is under test.
       expect(outcome.respond).not.toHaveBeenCalledWith(
         false,
         undefined,

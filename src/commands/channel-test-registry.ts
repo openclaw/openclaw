@@ -1,4 +1,3 @@
-// Test helper for installing bundled channel plugins into the active plugin registry.
 import {
   listBundledChannelPlugins,
   setBundledChannelRuntime,
@@ -15,16 +14,13 @@ function createChannelTestRuntime(): PluginRuntime {
   } as PluginRuntime;
 }
 
-/** Reset the active plugin registry to bundled channel plugins for command tests. */
 export function setDefaultChannelPluginRegistryForTests(): void {
   const plugins = listBundledChannelPlugins();
   const runtime = createChannelTestRuntime();
   for (const plugin of plugins) {
     try {
       setBundledChannelRuntime(plugin.id, runtime);
-    } catch {
-      // Most bundled channels do not need a runtime setter for contract tests.
-    }
+    } catch {}
   }
 
   const channels = plugins.map((plugin) => ({

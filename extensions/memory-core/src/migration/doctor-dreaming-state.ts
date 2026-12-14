@@ -73,7 +73,6 @@ async function unsupportedDreamingSources(
       workspaceDir,
     });
     for (const source of sources) {
-      // Empty ingestion stores have no marker except an existing migration acknowledgement.
       if (
         acknowledgements.some((entry) => entry.key === `legacy-source:${source.label}`) ||
         (source.metaKey && metadata.some((entry) => entry.key === source.metaKey))

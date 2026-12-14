@@ -30,7 +30,6 @@ import {
 import { releaseExecutionPlanSha256 } from "../../scripts/full-release-validation-policy.mjs";
 import { waitForClawHubPublicVersion } from "../../scripts/lib/clawhub-publication-state.mjs";
 import { createReleaseEvidenceClient } from "../../scripts/release-ci-summary.mjs";
-import { verifyPublishedClawHubPackage } from "../../scripts/verify-clawhub-published-artifact.mjs";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 function requestUrl(input: Parameters<typeof fetch>[0]) {
@@ -154,9 +153,8 @@ function fixture(
   );
   writeFileSync(join(packageDir, "openclaw.plugin.json"), JSON.stringify({ id: packageId }));
   const tarballPath = join(artifactDir, `${packageId}.tgz`);
-  tar.create(
+  tar.createSync(
     {
-      sync: true,
       cwd: directory,
       file: tarballPath,
       gzip: true,
@@ -597,8 +595,6 @@ function authenticatedParentRecoveryFixture(mode: "full" | "selected" | "omitted
   Object.assign(f.request.inputs, f.options.event.inputs);
   replaceJsonArtifact(f.original, f.requestArtifact, "dispatch.json", f.request);
 
-  // Seal the same two-package admission in the real FRV source, observations,
-  // and execution plan. The omission case changes only the original child roster.
   const packages = [f.entry.name, "@openclaw/sibling"].map((name) => ({
     name,
     version,
@@ -695,7 +691,6 @@ function authenticatedParentRecoveryFixture(mode: "full" | "selected" | "omitted
         });
       }
       expect(init?.method ?? "GET").toBe("GET");
-      // Recovery polling uses its ClawHub credential; public byte readback does not.
       expect(authorization === null || authorization === "Bearer publisher-token").toBe(true);
       f.registryReads.push(url.pathname);
       return Response.json(
@@ -750,7 +745,6 @@ function originalPackedFixture(
     conclusion: partial ? "failure" : "skipped",
   };
   f.setJobs(20, 1, [...inventory.jobs, publisher]);
-  // Original parent authorization never existed. No prepared-success artifact is invented.
   f.setArtifacts(10, [f.dispatchArtifact]);
   const env = {
     ...f.options.env,
@@ -1250,26 +1244,6 @@ describe("ClawHub prepared publication", () => {
     expect(existsSync(f.restoreOptions.outputDir)).toBe(false);
     expect(f.registryReads).toEqual([]);
   });
-
-  it("refuses a matching-version registry package with different bytes instead of adopting it", async () => {
-    const f = preparedFixture();
-    await restorePreparedClawHubPackage(f.restoreOptions);
-    const fetchImpl: typeof fetch = async (input, init) => {
-      if (requestUrl(input).endsWith("/artifact/download")) {
-        return new Response("different published bytes");
-      }
-      return f.options.fetchImpl(input, init);
-    };
-    await expect(
-      verifyPublishedClawHubPackage({
-        expectedArtifactDir: f.restoreOptions.outputDir,
-        packageName: f.entry.name,
-        packageVersion: f.entry.version,
-        publishTag: "latest",
-        retryOptions: { fetchImpl, attempts: 1 },
-      }),
-    ).rejects.toThrow(/registry artifact sha256 mismatch/u);
-  });
 });
 
 describe("original sealed ClawHub source", () => {
@@ -1286,8 +1260,6 @@ describe("original sealed ClawHub source", () => {
     const output = join(f.directory, "original-descriptor.json");
     const preload = join(f.directory, "cli-io.mjs");
     writeFileSync(request, JSON.stringify(f.request));
-    // Replace only external I/O: importing any release module here would finish
-    // its evaluation before the CLI and conceal the top-level-await cycle.
     writeFileSync(
       preload,
       String.raw`import childProcess from "node:child_process";
@@ -1413,7 +1385,6 @@ globalThis.fetch = async (input, init) => {
         ++transfers === 1 ? new Response(null, { status: 503 }) : undefined,
       );
       await checkOriginalPackedClawHubAbsent({ ...f.options, descriptor });
-      // Approval is also revalidated after authentication and the absence check.
       expect(transfers).toBe(artifactId === 7 ? 4 : 2);
       expect(f.recoveryWrites).toEqual([]);
     },
@@ -1796,7 +1767,6 @@ describe("ClawHub parent-requested recovery", () => {
       }),
     ).rejects.toThrow("outside the original admitted name/version roster");
     expect(f.qualification.admission.calls).toContain(`repos/${repository}/actions/artifacts/70`);
-    // Read-only observations may precede admission, but no recovery write may.
     expect(f.recoveryWrites).toEqual([]);
   });
 

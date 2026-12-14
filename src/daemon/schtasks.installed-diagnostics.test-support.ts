@@ -79,7 +79,6 @@ export async function readInstalledUpdateProgress({
       typeof value === "string"
         ? redactSupportString(value, { env, stateDir }, { maxLength: 2_000 })
         : value;
-    // Retain only the facts needed to distinguish update progress from failed native verification.
     return {
       runId: record.runId,
       phase: record.phase,
@@ -126,7 +125,6 @@ export async function inspectInstalledUpdateFailure(params: {
   if (signal.aborted || commands.some((command) => !command.joined)) {
     return;
   }
-  // Inspect after the updater joins so diagnostics do not consume its execution allowance.
   await run(
     [task.entry, "--profile", task.profile, "gateway", "status", "--json", "--timeout", "5000"],
     task.env,
@@ -264,7 +262,6 @@ export async function runInstalledPublishedUpdate(params: {
               : undefined;
       if (snapshotReason && settlementProcesses.length < 2) {
         settlementProcesses.push(captureSettlementProcesses(progress, snapshotReason));
-        // Diagnostics wait for an ordinary proof write; they are not durable update progress.
         observations.updateSettlementProcesses = settlementProcesses;
       }
       const newSteps = progress.steps.filter((step) => {
@@ -289,7 +286,6 @@ export async function runInstalledPublishedUpdate(params: {
   let output = "";
   let failure: Error | undefined;
   try {
-    // Execute the unchanged published CLI; the observer neither injects markers nor changes state.
     output = await run(
       [task.entry, "--profile", task.profile, "update", "--yes", "--tag", input.tarball, "--json"],
       task.env,
@@ -303,7 +299,6 @@ export async function runInstalledPublishedUpdate(params: {
     failure = toErrorObject(error, "Installed published update failed");
   } finally {
     stopObservation.abort();
-    // Join an in-flight read or evidence write before final command recording and native cleanup.
     await observation;
   }
   if (observationFailure) {
@@ -485,7 +480,6 @@ export async function inspectDisabledDiscoveryTasks(params: {
       assert.ok(definition.includes("<AllowStartOnDemand>false</AllowStartOnDemand>"));
       const definitionPath = path.join(fixtureRoot, "task.xml");
       await fs.writeFile(definitionPath, `\uFEFF${definition}`, "utf16le");
-      // No trigger or on-demand launch is admitted for these diagnostic definitions.
       assert.equal(
         (await execSchtasks(["/Create", "/TN", taskName, "/XML", definitionPath])).code,
         0,
@@ -611,7 +605,6 @@ export async function inspectDisabledDiscoveryTasks(params: {
   };
 }
 
-/** Native installed-peer build admission; no source-checkout compile or successful build claim. */
 export async function assertInstalledSiblingBuildRefusal(params: {
   toolingEntry: string;
   startupEntry?: string;

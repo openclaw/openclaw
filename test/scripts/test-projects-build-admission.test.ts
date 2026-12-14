@@ -49,7 +49,6 @@ vi.mock("../../scripts/lib/vitest-shard-timings.mts", async (importOriginal) => 
 vi.mock("../../src/infra/control-ui-assets.ts", () => ({
   inspectControlUiRootAssets: commands.uiAssets,
 }));
-// Vitest owns source transforms here; native CLI cases cover tooling registration.
 vi.mock("../../scripts/lib/tsx-cli-shim.mjs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/lib/tsx-cli-shim.mjs")>()),
   registerToolingTsx: commands.sourceLoader,
@@ -205,7 +204,6 @@ beforeEach(() => {
   vi.spyOn(fs, "readFileSync").mockImplementation(
     (file, options?: BufferEncoding | fs.ReadFileSyncOptions | null) => {
       const readOptions = typeof options === "string" ? { encoding: options } : (options ?? {});
-      // Mocked builders publish fixture metadata, never borrow the checkout's dist.
       if (file === buildInfoPath && readOptions.encoding === "utf8") {
         return JSON.stringify({ buildId: commands.runtimeBuildId });
       }
@@ -356,7 +354,6 @@ syncFixtureBuiltinExports();\n`,
       onTestFinished(() => lifetime.cleanup());
       await lifetime.run(async () => {
         const outcomes = [0, 7, "SIGTERM"] as const;
-        // Rows share hooks and module state; only their independent process trees overlap.
         const results = await Promise.allSettled(
           outcomes.map(async (outcome) => {
             const root = lifetime.createTempDir("plugin-build-cli-");
@@ -378,8 +375,6 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 process.stdin.resume();
 process.stdout.write('fixture-build-ready\\n');\n`,
             );
-            // Keep the real managed process owner and CLI scheduler. Replace only
-            // heavyweight build/test executables at Node's child-process boundary.
             fs.writeFileSync(
               preload,
               `import cp from 'node:child_process';
@@ -484,7 +479,6 @@ syncFixtureBuiltinExports();\n`,
 
 async function start(args: string[]) {
   process.argv = [process.execPath, "scripts/test-projects.mts", ...args];
-  // Replay the command entry while retaining its immutable planner dependencies.
   const entryUrl = `${testProjectsUrl}?case=${startCount}`;
   startCount += 1;
   await import(entryUrl);
@@ -822,7 +816,6 @@ describe("automatic exact-target admission", () => {
       const actual = selections.map(({ config, include }) => ({ config, include }));
       expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(files.toSorted());
       const planned = specs.map((spec) => ({ config: spec.config, include: spec.includePatterns }));
-      // Explicit parallelism retains its timing order; automatic admission keeps native plan order.
       expect(
         parallel ? actual.toSorted((a, b) => a.config.localeCompare(b.config)) : actual,
       ).toEqual(parallel ? planned.toSorted((a, b) => a.config.localeCompare(b.config)) : planned);
@@ -878,7 +871,6 @@ describe("automatic exact-target admission", () => {
       ).toEqual(configs);
       if (mode !== "automatic") {
         vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", "3");
-        // Hold the ordinary/Gateway/ordinary order; timing weights have separate coverage.
         vi.spyOn(planner, "orderFullSuiteSpecsForParallelRun").mockImplementation((specs) => specs);
       }
       if (mode.endsWith("full suite")) {
@@ -973,7 +965,6 @@ describe("automatic exact-target admission", () => {
 
 describe("cache lease completion", () => {
   beforeEach(() => {
-    // The enclosing CI test worker owns its PATH; these fixtures exercise a new scheduler.
     vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", "");
     vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
   });
@@ -1237,7 +1228,6 @@ function createPreparationGate<T>(prepare: typeof commands.prepare) {
     started.resolve();
     return result.promise;
   });
-  // Import completion does not imply admission; observe the preparation owner.
   return { ...result, started: started.promise };
 }
 
@@ -1254,6 +1244,7 @@ describe("test-projects build admission", () => {
   it.each([
     "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
     "test/doctor-guest-session-upgrade.e2e.test.ts",
+    "test/doctor-legacy-whatsapp-ack-migration.e2e.test.ts",
   ])("prepares cold UI before admitting the real Doctor fixture %s", async (target) => {
     const runtime = createPreparationGate<NodeJS.ProcessEnv>(commands.prepareE2e);
     const ui = createPreparationGate<number>(commands.prepare);
@@ -1325,7 +1316,6 @@ describe("test-projects build admission", () => {
         await Promise.race([runtime.started, entry]);
         ui = createPreparationGate<number>(commands.prepare);
         if (mixed) {
-          // E2E reuse still needs the UI's stricter current-head preparation.
           commands.prepare.mockResolvedValueOnce(0);
         }
         expect(commands.reader).not.toHaveBeenCalled();
@@ -1498,7 +1488,6 @@ describe("test-projects build admission", () => {
       const selected: unknown[] = [];
       commands.reader.mockImplementation(({ env, pnpmArgs }) => {
         const wrapperArgv = process.argv;
-        // The config consumes the reader's CLI, not its parent wrapper's targets.
         process.argv = [
           process.execPath,
           ...pnpmArgs.slice(pnpmArgs.indexOf(resolveVitestCliEntry())),

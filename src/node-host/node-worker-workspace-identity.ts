@@ -1,11 +1,16 @@
-/** Validates node-owned placement workspace identities and canonical paths. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
+import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { tightenPrivateDirRootSync } from "../infra/private-dir-mode.js";
+import {
+  POSIX_INLINE_COMMAND_FLAGS,
+  resolveInlineCommandMatch,
+} from "../infra/shell-inline-command.js";
+import { POSIX_SHELLS_WITH_PLUS_OPTIONS } from "../infra/shell-wrapper-resolution.js";
 import type { OpenClawPluginNodeWorkspaceLease } from "../plugins/types.node-host.js";
 import type { NodeWorkerWorkspaceRetainInput } from "../worker/node-workspace-retain-protocol.js";
 import type { NodeWorkerPreparedWorkspaceRow } from "./node-worker-prepared-workspace-store.js";
@@ -81,7 +86,6 @@ export function resolveNodePreparedWorkspaceIdentity(
 }
 
 export type NodeWorkerManagedWorkspaceRequest = {
-  /** Required for device folders; managed paths already carry their gateway namespace. */
   gatewayNamespace?: string;
   workspaceDir: string;
   environmentId: string;
@@ -170,7 +174,6 @@ export function parseNodeWorkerWorkspaceTransferGeneration(name: string): number
   return generation === undefined ? undefined : parseNodeWorkerWorkspaceGeneration(generation);
 }
 
-/** Proves an existing workspace was derived from its exact node-owned placement identity. */
 export function resolveNodeManagedWorkspaceIdentity(
   root: string,
   request: NodeWorkerManagedWorkspaceRequest,
@@ -220,7 +223,6 @@ export function resolveNodeManagedWorkspaceIdentity(
   }
   return {
     workspaceDir,
-    // Workspace commands already use the session root as their retained HOME.
     homeDir: path.dirname(workspaceDir),
     gatewayNamespace,
     generationKey: nodeWorkerWorkspaceLaunchGenerationKey(placement),
@@ -268,11 +270,15 @@ function resolveArgumentPath(workspaceDir: string, arg: string): string | undefi
 }
 
 export function assertWorkspaceArgv(workspaceDir: string, argv: readonly string[]): void {
-  // This private transport owns cwd and direct path operands, separate from system.run policy.
   const { sourceIndices } = resolveRuntimeScriptPosition(argv);
+  const shellSourceIndex = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(
+    normalizeExecutableToken(argv[0] ?? ""),
+  )
+    ? resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true })
+        .valueTokenIndex
+    : null;
   for (const [index, arg] of argv.entries()) {
-    // Runtime eval source can contain slashes without representing a host path.
-    if (sourceIndices.includes(index)) {
+    if (sourceIndices.includes(index) || index === shellSourceIndex) {
       continue;
     }
     const candidate = resolveArgumentPath(workspaceDir, arg);

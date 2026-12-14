@@ -1,26 +1,3 @@
-/**
- * Retained cold-navigation storage and page-owner measurement; synthetic state only.
- * Prepare sequentially through the real cold archive producer and commit owner:
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cold-navigation.ts \
- *     --action prepare --state-dir "$PWD/.local/cold-navigation" --sessions 2048 --events 1024
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cold-navigation.ts \
- *     --action storage --state-dir "$PWD/.local/cold-navigation"
- * Storage compares ALL dbstat table/index pages before/after the old archival deletion
- * policy inside a rolled-back transaction. This is an exact retained-row policy delta,
- * not an old-build file-size measurement. Allocated files do not shrink on DELETE.
- * Archive bytes and all non-navigation state remain identical. Payload text is deliberately
- * repetitive synthetic user/assistant/tool history; costs are not a production estimate.
- *
- * Use a smaller separately prepared corpus for owner measurements, alternating >=5 runs:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-cold-navigation.ts \
- *     --action measure --state-dir "$PWD/.local/cold-navigation-owner" \
- *     --iterations 2000 [--allocation]
- * Navigation preparation is outside measurement; reads use normal read snapshots.
- * The former rollback-only restore arm cannot model bounded, durable restoration.
- * Use session-cold-writer.mjs --restore-flow on fresh closed fixtures for that workload.
- * This page-owner measurement does not cover subscription or built-Gateway transport.
- * Allocation runs are separate from timing, include collected objects, and cover this isolate.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -226,7 +203,6 @@ async function prepare() {
         }),
       );
     }, options);
-    // Archive immediately, bounding the amount of hot payload state on disk.
     const prepared = await prepareSessionColdBatchInWorker({
       databaseOptions: options,
       admissionIdentities: [],

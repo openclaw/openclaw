@@ -12,7 +12,6 @@ function openStore(env?: NodeJS.ProcessEnv) {
   return createCorePluginStateKeyedStore<ResponseSessionScope & { sessionKey: string }>({
     ownerId: "core:openresponses",
     namespace: "response-sessions",
-    // Match the default session maintenance age and count; response metadata stays bounded too.
     defaultTtlMs: 30 * 24 * 60 * 60_000,
     maxEntries: 5_000,
     overflowPolicy: "evict-oldest",

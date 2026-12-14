@@ -8,7 +8,6 @@ function readFavicon(
   colorScheme?: "light" | "dark",
   matchMedia: (query: string) => EventTarget & { matches: boolean } = () =>
     Object.assign(new EventTarget(), { matches: false }),
-  // One context is one document's script world; reads of the same document share it.
   page: object = {},
 ): Promise<string | null> {
   const context = createContext(
@@ -49,12 +48,9 @@ it("waits until the page sees an appearance that WebKit already applied before r
   const fetchIcon = vi.fn().mockResolvedValue(iconResponse());
   expect(await readFavicon(fetchIcon, "dark", media, page)).toBe("data:image/png;base64,eA==");
 
-  // WebKit evaluates the new appearance before it reports the change to page listeners.
   dark.matches = false;
   light.matches = true;
   const result = readFavicon(fetchIcon, "light", media, page);
-  // A zero-delay task runs after any read the script deferred by one task, so an early
-  // read would show here; fake timers would also stall jsdom's FileReader.
   await new Promise((resolve) => {
     setTimeout(resolve, 0);
   });

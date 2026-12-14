@@ -136,7 +136,6 @@ it.for([false, true])(
       expect(await store.lookup("key")).toBe("persisted");
     }
     const databasePath = resolveOpenClawStateSqlitePath(state.env);
-    // Deliberate disk corruption without a host reader: inspection must use private durable bytes.
     const writer = new DatabaseSync(databasePath);
     try {
       writer
@@ -183,7 +182,6 @@ it("checks cross-namespace leases in the write transaction", async ({ state }) =
       conditions: [{ namespace: "head", key: "writer", comparison }],
     });
 
-  // The released synchronous writer can replace a lease after async preparation.
   const legacy = syncKeyedStore<string>("lease-test", "head", { ...options });
   legacy.register("writer", "replacement-owner");
   expect(await link(lease.comparison)).toEqual({ status: "conflict", current: previous });
@@ -460,7 +458,6 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
         throw new Error("Plugin operation settled before worker dispatch");
       }),
     ]);
-    // The dispatched operation must revalidate authority after acquiring the native writer.
     owner.revoke();
     foreign.release();
     await expect(pending).resolves.toMatchObject({
@@ -477,7 +474,6 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
     owner.restore();
   }
   expect(await store.lookup("workspace")).toBe("owner");
-  // Claim the actual writer lock before closing the worker to prove refusal rolled back.
   const nextOwner = holdForeignWriter(captured);
   nextOwner.close();
   await expect(execute()).resolves.toEqual({ status: "applied" });
@@ -621,7 +617,6 @@ it.for(["created_at", "expires_at"] as const)(
     expect(() => sync.entries()).toThrowError(expect.objectContaining(corrupt));
     await expect(store.entries()).rejects.toMatchObject(corrupt);
 
-    // Raw fault injection starts a new owner lifecycle, outside the publication contract.
     await closeOpenClawStateDatabaseAsync();
     updateRow(pluginId, namespace, "unsafe", column, 9223372036854775807n);
     const { db } = openOpenClawStateDatabase();

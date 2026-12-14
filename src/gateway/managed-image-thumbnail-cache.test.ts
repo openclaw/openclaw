@@ -17,7 +17,6 @@ it("joins queued thumbnails at capacity while refusing new work", async () => {
     mimeType: "image/webp",
   };
   const create = vi.fn(() => ready.promise);
-  // Four active transforms and 128 queued transforms fill the admission budget.
   const admitted = Array.from({ length: 132 }, (_, index) =>
     resolveManagedImageThumbnail(`capacity-${index}`, create),
   );
@@ -46,7 +45,6 @@ it("joins queued thumbnails at capacity while refusing new work", async () => {
 
 it.each(["hevc", "msf1"])("refuses HEIF sequence brand %s before transcoding", async (brand) => {
   const source = await readFile(new URL("./fixtures/thumbnail-still.heic", import.meta.url));
-  // Change the file type brand without needing a platform codec for sequences.
   source.write(brand, 8, "ascii");
   await expect(encodeImageThumbnail(source)).rejects.toThrow(
     "Managed image thumbnail is unavailable for this image format",

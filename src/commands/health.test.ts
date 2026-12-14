@@ -173,6 +173,21 @@ describe("healthCommand", () => {
     );
   });
 
+  it("requests and prints session maintenance warnings even while health is pending", async () => {
+    const warning = "main: 7 unarchived sessions / cap 5 (2 over).";
+    const output = await renderHealth(
+      createHealthSummary({ ts: 0, sessionMaintenanceWarnings: [warning] }),
+    );
+    expect(rpc.callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "health",
+        params: { includeSessionMaintenanceWarnings: true },
+      }),
+    );
+    expect(output).toContain("Session maintenance: " + warning);
+    expect(output).toContain("Gateway health diagnostics are still pending.");
+  });
+
   it("preserves configured duration precision in heartbeat", async () => {
     const everyMs = 691_265_001;
     const snapshot = createHealthSummary();

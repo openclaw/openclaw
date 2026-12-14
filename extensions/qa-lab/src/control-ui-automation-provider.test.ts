@@ -11,7 +11,6 @@ it("retains original Responses failures and their request markers for automation
     expect(malformed.status).toBe(500);
     await malformed.text();
 
-    // Force a response-construction failure after the request marker is known.
     provider.requests.set("admin-update", { unsupported: 1n });
     const failedResponse = await fetch(`${provider.baseUrl}/responses`, {
       method: "POST",
@@ -87,7 +86,8 @@ it("advances scripted creation within a single Responses turn and records only t
       expect(provider.results.has("create")).toBe(false);
       input.push(call, { type: "function_call_output", call_id: call.call_id, output: result });
     }
-    expect(await request()).toMatchObject([{ type: "message", role: "assistant" }]);
+    const reply = await request();
+    expect(reply).toMatchObject([{ type: "message", role: "assistant" }]);
     expect(provider.results.get("create")).toBe(created);
   } finally {
     await provider.stop();

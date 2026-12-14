@@ -26,14 +26,16 @@ For fork branch edits, follow CONTRIBUTING.md.
 
 <!--
 Describe the concrete user, product, or operational problem.
-In 1–3 plain sentences, say who is affected, what happens today, and why it
-matters to them. For a bug, name the trigger if known. For a feature or internal
-work, describe the need in the actual workflow without inventing harm.
-Could a reader understand the problem without knowing your proposed fix?
+What prompted this PR? Write for a reviewer who wasn't there. If a report or
+incident led to the change, give just enough of the example to explain what
+someone was trying to do, what happened instead, and why that mattered. For a
+feature or preventive change, name the task or risk that motivated it without
+presenting a possible failure as something that already happened.
 
-Good: "Background checks can use up a new user's model allowance before they've
-asked the assistant to monitor anything."
-Bad: "Turn off periodic checks on fresh installs."
+Good: "I asked the agent to run a command I'd just tested in my terminal. It
+quoted an earlier CLI error as its reason for declining, so I never got to see
+whether the same command worked from the agent's shell."
+Too vague: "The CLI error can lead to unintended behavior."
 -->
 
 ## User Impact
@@ -47,8 +49,9 @@ work, describe the workflow outcome and say when there is no user-visible change
 ## Why This Change Was Made
 
 <!--
-Name the approach and why it fits this workflow. Explain a tradeoff if it
-matters; leave file lists in the diff rather than restating the problem or outcome.
+Why address the problem this way? Explain the decision the diff can't show.
+For example, why remove the instructions from an error but keep the check that
+refused the call? Mention an alternative only if it helps explain that choice.
 -->
 
 ## Evidence

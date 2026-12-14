@@ -9,7 +9,6 @@ export function canonicalEntryPath(value: string): string {
   );
 }
 
-/** Resolve only the symlinks recorded in a sealed capture, without consulting live state. */
 export function resolveCapturedRegistryPath(
   value: string,
   links: ReadonlyMap<string, string>,

@@ -1,12 +1,3 @@
-/**
- * Warm swarm-summary owner microbenchmark; no Gateway, database, or live state.
- * Native Node can load this owner because its imports are type-only.
- * node scripts/perf/gateway-fresh-array-measure.ts --root <revision> \
- *   --iterations 3000 --mode cpu --label base
- * Repeat with --mode allocation, counterbalancing base/candidate launch order.
- * Compare equal iterations and output hashes; CPU comes from the untraced pass,
- * allocation from a separate sampling pass including already-collected objects.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";

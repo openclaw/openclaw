@@ -179,7 +179,6 @@ describe("Solid shell chrome", () => {
       );
       setVisible(false);
       flush();
-      // Reconnect the retired node so isConnected filtering cannot hide a leaked registration.
       view.container.append(toggle);
       try {
         await waitForSolid(() =>

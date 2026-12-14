@@ -63,7 +63,6 @@ export type PluginNativeRecovery = {
   dispose(): void;
   disposeAsync(): Promise<void>;
 };
-/** Native roots cross a worker boundary as independently owned leases, never cache authority. */
 export type PluginNativeRecoverySnapshot = {
   receipt: NativeReceipt;
   references: Map<string, PluginNativeArtifactFact>;
@@ -103,7 +102,6 @@ export function restorePluginNativeRecovery(
     snapshot.roots,
   );
 }
-// Recovery custody contains copied paths and native roots, never the retired registry or instance.
 function createNativeRecovery(
   receipt: NativeReceipt,
   references: Map<string, PluginNativeArtifactFact>,
@@ -199,7 +197,6 @@ function isNativeArtifact(
   known: boolean,
 ): boolean {
   return (
-    // WASI libraries can use .so; their bytes do not need a native companion namespace.
     (/\.(?:node|so(?:\.\d+)*|dylib|dll|exe|bin)$/i.test(source) &&
       (known || !/\.so(?:\.\d+)*$/i.test(source) || !isPluginWasmModule(source, boundary))) ||
     ((stat.mode & 0o111n) !== 0n &&
@@ -208,7 +205,6 @@ function isNativeArtifact(
   );
 }
 
-/** Admission is shared below registration; each generation still owns its module graph. */
 export function createPluginNativeAdmission(
   rootDir: string,
   directory: string,
@@ -238,7 +234,6 @@ export function createPluginNativeAdmission(
   let hostRoot: string | undefined;
   let finalReceipt: NativeReceipt | undefined;
   const namespaces = () => [...new Set(selected.values())];
-  // A newer receipt can prune the shared map while this admission's generation is still live.
   const owned = new Map<string, PluginNativeNamespaceFact>(recovery?.namespaces);
   const namespaceById = (id: string) => owned.get(id) ?? state.namespaces.get(id);
   for (const [alias, id] of recovery?.directories ?? []) {
@@ -316,7 +311,6 @@ export function createPluginNativeAdmission(
         (file): file is string => Boolean(file),
       ),
     });
-    // Overlapping managed namespaces share inodes; a new hardlink changes earlier captures too.
     for (const namespace of state.namespaces.values()) {
       for (const [relative, indexed] of Object.entries(namespace.members)) {
         const identity = changed.get(indexed.source);
@@ -329,7 +323,6 @@ export function createPluginNativeAdmission(
         if (!identity || (!sourceChanged && !captureChanged)) {
           continue;
         }
-        // Only retired, entirely missing captures may be readmitted from installed bytes.
         if (
           !namespace.referenceRoot &&
           namespace !== previous &&
@@ -378,7 +371,6 @@ export function createPluginNativeAdmission(
       retainNativePath(state, path.join(fact.namespace, "content"));
     }
     const used = new Set([...files.values()].map((fact) => fact.namespace));
-    // A newer receipt may have pruned a namespace this admission still publishes.
     for (const id of used) {
       state.namespaces.set(id, namespaceById(id)!);
     }
@@ -446,7 +438,6 @@ export function createPluginNativeAdmission(
         try {
           linkedHost = fs.realpathSync(link);
         } catch (error) {
-          // An in-place package swap can remove the old versioned host path.
           if (!present.isSymbolicLink() || !hasErrnoCode(error, "ENOENT")) {
             throw error;
           }
@@ -459,7 +450,6 @@ export function createPluginNativeAdmission(
           namespace.managed,
           namespace,
         );
-        // Inputs already captured from the old SDK namespace retain its freshly verified identities.
         priorNamespaces.add(namespace);
         fs.mkdirSync(path.join(replacement.capturedRoot, "node_modules"), {
           recursive: true,
@@ -587,11 +577,7 @@ export function createPluginNativeAdmission(
       if (!namespace) {
         const tree = [...state.managedRoots].find(([root]) => isPathInside(root, resolvedSource));
         const managed = Boolean(tree);
-        // Managed installs retain native names without copying bytes. Mutable checkouts get one
-        // bounded namespace snapshot so old generations keep their native bytes after an edit.
         const admittedBoundary = tree?.[0] ?? boundary;
-        // Native loaders resolve companion libraries relative to the addon. Preserve its
-        // location within the owning package, alongside that package's dependencies.
         const packageRoot = resolvePluginModulePackageRoot(resolvedSource);
         alias = isPathInside(admittedBoundary, packageRoot)
           ? packageRoot
@@ -686,7 +672,6 @@ export function createPluginNativeAdmission(
       };
     },
     finish(receipt: NativeReceipt) {
-      // Preparation preserves admitted bytes. Only materialization adds native admission work.
       if (!pendingTargets.size) {
         return;
       }
@@ -702,7 +687,6 @@ export function createPluginNativeAdmission(
       pendingTargets.clear();
     },
     linkHost(selectedHost: string) {
-      // Explicit host selection is a new admission boundary, even without newly captured files.
       assertReference = createPluginNativeReferenceValidator(directory, owner?.pluginId ?? rootDir);
       linkHost(selectedHost);
       assertReferenceNamespaces(fileReferenceTargets);

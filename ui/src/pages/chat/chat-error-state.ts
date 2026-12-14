@@ -1,8 +1,5 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 
-/** Presentation-only marker set by the boundary that refuses an expected action. */
-export const EXPECTED_CHAT_REFUSAL = Symbol("expected-chat-refusal");
-
 export type ChatErrorState = ReturnType<typeof createChatErrorState>;
 
 export function createChatErrorState() {
@@ -46,13 +43,12 @@ export function createChatErrorState() {
         message,
         detail:
           detail instanceof GatewayRequestError && detail.gatewayCode === "FORBIDDEN"
-            ? EXPECTED_CHAT_REFUSAL
+            ? undefined
             : detail,
       };
       lastError = chatError = error;
       publish();
       return () => {
-        // Every assignment retires ownership, including another writer's identical message.
         let cleared = false;
         if (lastError === error) {
           lastError = { message: null };

@@ -1,24 +1,29 @@
-import type { CronJob } from "../../api/types.ts";
+import type { CronCompactJob, CronJob } from "../../api/types.ts";
 import type { buildCronViewProps } from "./view-props.ts";
 
 type CronViewProps = ReturnType<typeof buildCronViewProps>;
 type OptionalViewProp =
+  | "sessions"
+  | "conversationAgentId"
+  | "canLinkReport"
   | "ownerOptions"
+  | "toggleSavingJobId"
   | "reads"
+  | "statusError"
   | "eventSource"
   | "channelLabels"
   | "channelMeta"
   | "highlightedRunId"
-  | "onRunMount";
+  | "onRunMount"
+  | "onAcceptTransfer";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
   Partial<Pick<CronViewProps, OptionalViewProp>> & {
     gateway: CronViewProps["gateway"] | null;
     canCreate?: boolean;
-    /** No sidebar lists the automations (the native embed), so the page lists them itself. */
     listsJobs?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    toggleSavingJobId?: string | null;
+    runsInProgress?: CronCompactJob[];
   };
 
 export type CronPanelMode = "overview" | "create" | "job";

@@ -33,7 +33,6 @@ function AdmissionContent(props: Pick<AttachmentAdmissionProps, "render">): JSX.
   return <>{props.render(admission)}</>;
 }
 
-/** Keep a reader mounted while its source receives a fresh viewport admission. */
 export function createChatAttachmentAdmission(scope: () => string, immediate: () => boolean) {
   let element: Element | undefined;
   let admission: ReturnType<typeof createAdmission> | undefined;

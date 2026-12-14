@@ -131,7 +131,6 @@ function assertFixtureJoined() {
 }
 
 async function runFixtureModelFallback<T>(params: Parameters<typeof runWithModelFallback<T>>[0]) {
-  // A settled candidate still leaves the fallback owner able to read and write this fixture.
   unjoinedOwners++;
   try {
     return await runWithModelFallback(params);
@@ -176,7 +175,6 @@ async function launchProbe(
         history: visible(plan.assignment.initialMessages),
       };
       await onLaunch?.(request);
-      // Never call onDispatchReady: no remote turn or credential delivery occurs.
       throw deliberateStop;
     },
   });
@@ -263,7 +261,6 @@ async function withAsyncReadHook<T>(
 }
 
 function afterNextModelContextSnapshot(afterSnapshot: () => Promise<void>) {
-  // The concurrent writer must not borrow the reader's transcript admission fence.
   const mutate = AsyncResource.bind(afterSnapshot);
   const run = contextWorker.readSessionTranscriptModelContextInWorker;
   const read = vi
@@ -303,7 +300,6 @@ describe("worker detached model-context branch parity", () => {
       const runId = "worker-model-fallback";
       const inputRecorder = recorder();
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: sessionTarget.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const identity = { ...createTranscriptCommitIdentity(SESSION_ID, 3), runId };
@@ -372,12 +368,10 @@ describe("worker detached model-context branch parity", () => {
               if (candidate === 1) {
                 throw new FailoverError("rate limit", { reason: "rate_limit" });
               }
-              // Stop this probe without asking the launcher to retry an offline transport.
               throw commitComplete;
             },
           );
           if (candidate === 1) {
-            // Do not let fallback handling reinterpret an assertion failure as a candidate error.
             expect.soft(assertFixtureJoined).toThrow("prior worker fixture remains unjoined");
             if (launched.outcome.kind !== "rejected") {
               throw new Error("expected primary failure");
@@ -489,7 +483,6 @@ describe("worker detached model-context branch parity", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const { result } = await withAsyncReadHook(
-          // Readiness may arrive after the former fixture deadline on a loaded host.
           async () => {
             await vi.advanceTimersByTimeAsync(5_001);
           },
