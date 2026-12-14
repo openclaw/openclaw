@@ -437,6 +437,11 @@ A package-manager proxy can return its interruption status before the wrapper
 finishes. That status or remote lease completion alone does not establish that
 local cleanup finished.
 
+After a successful Linux command exit, the wrapper waits up to two minutes for the
+independent staging writer to finish and record its closure receipt. It returns
+as soon as the writer closes. A timeout or receipt failure leaves the source
+protected. If the receipt arrives later, use the per-ID recovery command below.
+
 Cleanup errors are reported and make an otherwise successful invocation fail;
 an existing nonzero command or cancellation status is preserved. If child
 termination cannot be verified, the wrapper retains its local inputs and reports

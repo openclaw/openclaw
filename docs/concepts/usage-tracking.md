@@ -69,10 +69,11 @@ requested time, it shows **Session n/a**. The CLI
 totals.
 
 The Control UI checks incomplete provider usage again after 5, 10, and 20 seconds.
-Session usage refreshes as its background projection publishes progress. Until a
-cold cache has any usage data, the page shows a loading placeholder instead of
-zero totals. Session rows without a usage summary show **—**, not zero; measured
-zero values remain visible as zero. Available partial totals stay visible; if a
+The background refresh commits completed session summaries in batches and
+carries remaining sessions forward when a batch reaches its read budget. Usage
+updates as each batch is published. Until a cold cache has any usage data, the
+page shows a loading placeholder. A session with no usage summary shows **—**,
+and measured zero values show zero. Available partial totals stay visible. If a
 refresh fails, select **Refresh** to try again. A refresh that exhausts worker
 memory leaves the affected totals incomplete and waits five minutes before
 accepting another refresh for the same sessions.
