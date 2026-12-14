@@ -1,4 +1,4 @@
-export const objectBatchCount = 32;
+export const objectBatchCount = 64;
 export const objectBatchBytes = 8 * 1024 * 1024;
 
 const oidPattern = /^[a-f0-9]{40}$/u;
