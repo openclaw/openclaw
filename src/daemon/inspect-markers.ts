@@ -3,6 +3,7 @@ import path from "node:path";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isHelpOrVersionInvocation } from "../cli/argv-invocation.js";
 import { resolveGatewayCommandPath } from "../cli/gateway-run-argv.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
@@ -73,7 +74,13 @@ function classifyGatewayCommand(
       ? (resolveServiceEntrypoint({ programArguments: args, workingDirectory }) ?? entry)
       : entry;
   const marker = detectGatewayEntrypointMarker(script, environment);
-  return marker && subcommand !== undefined && subcommand !== "run" ? "maintenance" : { marker };
+  if (
+    marker &&
+    (isHelpOrVersionInvocation(argv) || (subcommand !== undefined && subcommand !== "run"))
+  ) {
+    return "maintenance";
+  }
+  return { marker };
 }
 
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {

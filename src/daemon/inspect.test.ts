@@ -317,6 +317,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
       legacyMetadata,
   );
   await write(path.join(userDir, "clawdbot-gateway.service"), CLAWDBOT_GATEWAY_CONTENTS);
+  await writeCommand("help", "/opt/openclaw/bin/clawdbot gateway --help");
   await write(path.join(home, "current/openclaw/package.json"), "{");
   await writeCommand(
     "clawdbot-upgraded",
