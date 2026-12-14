@@ -611,8 +611,10 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     ],
   };
   native.probe.mockReturnValue(selected);
+  let running = false;
   vi.spyOn(processes, "readBoundedScheduledTaskProcess").mockImplementation(
-    async (_env, _deadline, command) => (command ? { port: 19437, pid: null, command } : null),
+    async (_env, _deadline, command) =>
+      command ? { port: 19437, pid: running ? 42 : null, command } : null,
   );
 
   vi.spyOn(process, "execPath", "get").mockReturnValue(installerNode);
@@ -689,6 +691,15 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(runtimePath);
     await fs.link(installerNode, runtimePath);
+    running = true;
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    await expect(fs.stat(doctorProof), "Doctor ran for a running Gateway").rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/stop.*gateway.*disabled.*retry/iu));
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    running = false;
     await fs.writeFile(doctorProof + ".fail", "");
     await writeLauncher(withState(state + path.sep));
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();

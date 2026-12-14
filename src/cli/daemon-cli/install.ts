@@ -344,6 +344,18 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   ) {
     return false;
   }
+  if (disabled) {
+    const runtime = await resolveGatewayService().readRuntime(invokingEnv, {
+      requireEffective: true,
+      commandInspection: { kind: "present", command },
+    });
+    if (runtime.status !== "stopped" || runtime.missingUnit || runtime.windowsStartupEntry) {
+      defaultRuntime.log(
+        "Stop the Gateway, leave its task disabled, and retry the switch to Git. Keeping npm.",
+      );
+      return false;
+    }
+  }
   if (
     disabled &&
     !sameFileIdentity(
