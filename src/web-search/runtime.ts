@@ -109,13 +109,17 @@ export function isWebSearchProviderConfigured(params: {
 
 export function listWebSearchProviders(params?: {
   config?: OpenClawConfig;
+  includeUnloadedCandidates?: boolean;
 }): PluginWebSearchProviderEntry[] {
   const config = resolveWebSearchRuntimeConfig({ config: params?.config });
-  return resolvePluginWebSearchProviders({ config });
+  return resolvePluginWebSearchProviders(
+    params?.includeUnloadedCandidates ? { config, includeUnloadedCandidates: true } : { config },
+  );
 }
 
 export async function listWebSearchProvidersAsync(params?: {
   config?: OpenClawConfig;
+  includeUnloadedCandidates?: boolean;
 }): Promise<PluginWebSearchProviderEntry[]> {
   await prepareBundledDiscoveryMode();
   return listWebSearchProviders(params);
@@ -209,7 +213,7 @@ function loadSortedWebSearchProviders(
     resolvePluginWebSearchProviders({
       config: params.config,
       sandboxed: params.sandboxed,
-      ...(pluginId ? { onlyPluginIds: [pluginId] } : {}),
+      ...(pluginId ? { onlyPluginIds: [pluginId], providerId } : {}),
     }),
   );
 }

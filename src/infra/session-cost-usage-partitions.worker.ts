@@ -135,6 +135,7 @@ export type SessionUsageRowsWrite = {
   removedDates?: readonly string[];
   replace: boolean;
   untimestamped: SessionUsageRows;
+  recount?: true;
 };
 
 export function writeSessionUsageRowsInDatabase(
@@ -176,6 +177,7 @@ export function writeSessionUsageRowsInDatabase(
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
     const ownedAppliedSeq =
+      !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&

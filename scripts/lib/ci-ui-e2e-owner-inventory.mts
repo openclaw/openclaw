@@ -205,7 +205,6 @@ function pageWatch(
 }
 
 const ownerWatches: readonly UiE2eOwnerWatch[] = [
-  pageWatch("ui/src/e2e/activity-current-work.e2e.test.ts", ["activity", "chat"]),
   pageWatch(
     "ui/src/e2e/activity-polish.e2e.test.ts",
     ["activity"],
@@ -228,6 +227,15 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/lib/session-pull-requests.ts",
       "ui/src/pages/activity/activity-page.tsx",
       "ui/src/pages/activity/session-activity-git.ts",
+    ],
+  ),
+  // Running and queued work on entry and reconnect, before browser events arrive.
+  pageWatch(
+    "ui/src/e2e/activity-session-refresh.e2e.test.ts",
+    ["activity", "chat"],
+    [
+      "ui/src/pages/activity/activity-page-state.ts",
+      "ui/src/pages/activity/session-activity-owner.ts",
     ],
   ),
   pageWatch("ui/src/e2e/activity-session-recaps.e2e.test.ts", ["activity"]),
