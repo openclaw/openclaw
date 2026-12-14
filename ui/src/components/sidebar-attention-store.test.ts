@@ -301,7 +301,10 @@ describe("sidebar attention source publication", () => {
         },
       ],
     });
-    const harness = gateway(inventoryRequest(() => cronPage(), auth), true);
+    const harness = gateway(
+      inventoryRequest(() => cronPage(), auth),
+      true,
+    );
     store = activate(harness);
     await waitLabels("OpenAI", "OpenAI");
     const work = store.entries[0]?.dismissal;
