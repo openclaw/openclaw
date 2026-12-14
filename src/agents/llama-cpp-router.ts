@@ -299,6 +299,39 @@ export async function checkLocalAiRouterHealth(
   }
 }
 
+export async function isLocalAiRouter(
+  route: LocalAiRoute,
+  authorization: string | undefined,
+): Promise<boolean> {
+  try {
+    const { response, release } = await sendLocalAiRouterCall(
+      { ...route, authorization, timeoutMs: HEALTH_TIMEOUT_MS },
+      "/models",
+      {
+        auditContext: "local-model-router-check",
+        timeoutMs: HEALTH_TIMEOUT_MS,
+        withoutCredential: route.keyless,
+      },
+    );
+    try {
+      const rows: unknown = response.ok
+        ? ((await response.json()) as { data?: unknown } | null)?.data
+        : undefined;
+      return (
+        Array.isArray(rows) &&
+        rows.some(
+          (row: { id?: unknown; status?: unknown } | null) =>
+            row?.id === route.model.id && typeof row.status === "object" && row.status !== null,
+        )
+      );
+    } finally {
+      await release();
+    }
+  } catch {
+    return false;
+  }
+}
+
 function isSuccessStatus(status: number): boolean {
   return status >= 200 && status < 300;
 }
@@ -368,17 +401,22 @@ export type LocalAiStopUnload = {
   generation?: RuntimeConfigSnapshotMetadata | null;
   authorization?: string;
   unloading?: Promise<boolean>;
+  router: Promise<boolean>;
 };
 
 export async function unloadLocalAiModelsAtStop(
   unloads: readonly LocalAiStopUnload[],
 ): Promise<void> {
   await Promise.all(
-    unloads.map(async ({ model, route, generation, authorization, unloading }) => {
+    unloads.map(async ({ model, route, generation, authorization, unloading, router }) => {
       const label = `${model.provider}/${model.id}`;
       const deadline = performance.now() + STOP_UNLOAD_TIMEOUT_MS;
       const remainingMs = () => Math.floor(deadline - performance.now());
       if (unloading && (await within(unloading, remainingMs())) !== false) {
+        return;
+      }
+      if (!(await within(router, remainingMs()))) {
+        log.debug(`Unloading local model ${label} at stop skipped: the server is not a router`);
         return;
       }
       const current = getRuntimeConfigSnapshotMetadata();

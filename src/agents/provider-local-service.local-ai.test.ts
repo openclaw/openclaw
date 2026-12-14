@@ -47,6 +47,19 @@ const guard = vi.hoisted(() => ({
   reached: vi.fn(),
 }));
 
+const routerChecks = vi.hoisted(() => [] as Promise<boolean>[]);
+
+vi.mock("./llama-cpp-router.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./llama-cpp-router.js")>();
+  return {
+    ...actual,
+    isLocalAiRouter: (...args: Parameters<typeof actual.isLocalAiRouter>) => {
+      const checked = actual.isLocalAiRouter(...args);
+      routerChecks.push(checked);
+      return checked;
+    },
+  };
+});
 vi.mock("../infra/host-power.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/host-power.js")>()),
   getHostPowerSource: () => power.source,
@@ -275,6 +288,7 @@ describe("Local AI router unload", () => {
     clearRuntimeConfigSnapshot();
     power.source = "ac";
     sent.length = 0;
+    routerChecks.length = 0;
     vi.clearAllMocks();
     for (const server of servers.splice(0)) {
       if (server instanceof http.Server) {
@@ -287,16 +301,24 @@ describe("Local AI router unload", () => {
   });
 
   /** A stand-in for the app's router; `answer.held` delays its answers until it settles. */
-  async function startRouter() {
+  async function startRouter({ models = routerModels }: { models?: () => unknown } = {}) {
     const answer: { status: number; silent: boolean; held?: Promise<unknown> } = {
       status: 200,
       silent: false,
     };
     const requests: string[] = [];
+    const checks: string[] = [];
     const server = http.createServer((req, res) => {
       let body = "";
       req.on("data", (chunk: Buffer) => (body += chunk.toString()));
       req.on("end", () => {
+        const list = req.method === "GET" && req.url === "/models" ? models() : undefined;
+        if (list !== undefined) {
+          res.on("finish", () => checks.push(req.headers.authorization ?? "no key"));
+          res.statusCode = typeof list === "number" ? list : 200;
+          res.end(JSON.stringify(list));
+          return;
+        }
         requests.push(`${req.method} ${req.url} ${body} ${req.headers.authorization ?? "no key"}`);
         const { status, silent, held } = answer;
         if (!silent) {
@@ -312,7 +334,14 @@ describe("Local AI router unload", () => {
       server.listen(0, "127.0.0.1", resolve);
     });
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    return { answer, requests, server, baseUrl, model: routerModel(baseUrl) };
+    return { answer, requests, checks, server, baseUrl, model: routerModel(baseUrl) };
+  }
+
+  function routerModels() {
+    return {
+      object: "list",
+      data: ["qwen", "big"].map((id) => ({ id, object: "model", status: { value: "loaded" } })),
+    };
   }
 
   function withUnloadTime(cfg: OpenClawConfig, unloadAfterMs: UnloadAfterMs): OpenClawConfig {
@@ -339,6 +368,7 @@ describe("Local AI router unload", () => {
       throw new Error("Expected a lease for the app's router model");
     }
     lease.dispatched?.();
+    await Promise.all(routerChecks.splice(0));
     return lease;
   }
 
@@ -547,6 +577,38 @@ describe("Local AI router unload", () => {
     lease.release();
 
     await expectUnloadAfter(router, MINUTE);
+  });
+
+  it.each([
+    {
+      name: "a single-model llama-server",
+      models: () => ({
+        object: "list",
+        data: [{ id: "qwen", object: "model", owned_by: "llamacpp", meta: {} }],
+      }),
+    },
+    { name: "a server whose model list does not answer", models: () => 404 },
+  ])("leaves $name alone after a reply: no unload at idle or at stop", async ({ models }) => {
+    const server = await startRouter({ models });
+    server.answer.status = 404;
+    publish(server.baseUrl, { pluggedIn: MINUTE });
+    const first = await request(server.model);
+    useIdleClock();
+    first.release();
+
+    await expectNoRequestAfter(server, 10 * MINUTE);
+    server.answer.silent = true;
+    let leased = false;
+    const next = request(server.model).then((lease) => {
+      leased = true;
+      return lease;
+    });
+    await waitRealMs(75);
+    expect(leased).toBe(true);
+    (await next).release();
+    await unloadAt("stop");
+    await waitRealMs(75);
+    expect(server.requests).toEqual([]);
   });
 
   it("never unloads when the unload time is Never", async () => {
@@ -1139,6 +1201,7 @@ describe("Local AI router unload", () => {
       } else {
         await expect(reply).rejects.toThrow();
       }
+      await Promise.all(routerChecks.splice(0));
       vi.advanceTimersByTime(MINUTE);
       await waitRealMs(75);
       await stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });
@@ -1388,7 +1451,13 @@ describe("Local AI router unload", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const failed = createDeferredCore<boolean>();
       const stopped = unloadLocalAiModelsAtStop([
-        { model, route, authorization: TURN.authorization, unloading: failed.promise },
+        {
+          model,
+          route,
+          authorization: TURN.authorization,
+          unloading: failed.promise,
+          router: Promise.resolve(true),
+        },
       ]);
 
       failed.resolve(false);

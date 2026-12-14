@@ -37,6 +37,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   checkLocalAiRouterHealth,
+  isLocalAiRouter,
   isSameOrigin,
   resolveLocalAiModel,
   resolvePublishedLocalAiRoute,
@@ -139,6 +140,7 @@ type ManagedLocalService = {
   localAi?: LocalAiModel;
   localAiRoute?: LocalAiRoute;
   localAiSent?: { authorization?: string };
+  localAiRouter?: Promise<boolean>;
   firstUse?: object;
   unloadFailed?: boolean;
 };
@@ -263,6 +265,9 @@ async function leaseLocalAiModel(
   return {
     sent: (authorization) => {
       managed.localAiSent = { authorization };
+      if (!managed.localAiRouter && managed.localAiRoute) {
+        managed.localAiRouter = isLocalAiRouter(managed.localAiRoute, authorization);
+      }
     },
     release: (refused = false) => {
       if (released) {
@@ -587,7 +592,7 @@ export async function stopManagedProviderLocalServices(
   const generation = getRuntimeConfigSnapshotMetadata();
   const localAi = options?.unloadLocalAiModels
     ? entries.flatMap(([key, managed]) =>
-        managed.localAi && managed.localAiSent
+        managed.localAi && managed.localAiSent && managed.localAiRouter
           ? [
               {
                 model: managed.localAi,
@@ -597,6 +602,7 @@ export async function stopManagedProviderLocalServices(
                 generation,
                 authorization: managed.localAiSent.authorization,
                 unloading: localAiUnloads.get(key),
+                router: managed.localAiRouter,
               },
             ]
           : [],
@@ -898,24 +904,30 @@ function unloadIdleLocalAi(
   idleSince: number,
   config: OpenClawConfig,
 ) {
-  const unloading = unloadIdleLocalAiModel(
-    config,
-    model,
-    managed.localAiSent?.authorization,
-    Date.now() - idleSince,
-    managed.unloadFailed === true,
-  ).then((unloaded) => {
-    localAiUnloads.delete(key);
-    if (services.get(key) === managed) {
-      if (unloaded) {
-        forgetLocalAiModel(key, managed);
-      } else {
-        managed.unloadFailed = true;
-        armIdleCheck(key, managed, IDLE_RECHECK_MS);
+  const unloading = (managed.localAiRouter ?? Promise.resolve(false))
+    .then(
+      (router) =>
+        !router ||
+        unloadIdleLocalAiModel(
+          config,
+          model,
+          managed.localAiSent?.authorization,
+          Date.now() - idleSince,
+          managed.unloadFailed === true,
+        ),
+    )
+    .then((unloaded) => {
+      localAiUnloads.delete(key);
+      if (services.get(key) === managed) {
+        if (unloaded) {
+          forgetLocalAiModel(key, managed);
+        } else {
+          managed.unloadFailed = true;
+          armIdleCheck(key, managed, IDLE_RECHECK_MS);
+        }
       }
-    }
-    return unloaded;
-  });
+      return unloaded;
+    });
   localAiUnloads.set(key, unloading);
 }
 

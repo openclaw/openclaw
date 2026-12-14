@@ -55,6 +55,19 @@ const credentials = vi.hoisted(() => ({
   lookups: [] as Promise<unknown>[],
 }));
 const released = vi.hoisted(() => ({ load: undefined as (() => void) | undefined }));
+const routerChecks = vi.hoisted(() => [] as Promise<boolean>[]);
+
+vi.mock("../agents/llama-cpp-router.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/llama-cpp-router.js")>();
+  return {
+    ...actual,
+    isLocalAiRouter: (...args: Parameters<typeof actual.isLocalAiRouter>) => {
+      const checked = actual.isLocalAiRouter(...args);
+      routerChecks.push(checked);
+      return checked;
+    },
+  };
+});
 
 vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/net/fetch-guard.js")>();
@@ -238,6 +251,7 @@ function sendModel(port: number): Model {
 async function sendTo(port: number, headers?: HeadersInit) {
   const lease = await ensureModelProviderLocalService(sendModel(port), headers);
   lease?.dispatched?.();
+  await Promise.all(routerChecks.splice(0));
   return lease;
 }
 
@@ -282,6 +296,7 @@ describe("preloadShownChatModel with the app's Local AI", () => {
     }
     await stopManagedProviderLocalServices();
     clearRuntimeConfigSnapshot();
+    routerChecks.length = 0;
     await fixture.cleanup();
   });
 
@@ -350,6 +365,11 @@ describe("preloadShownChatModel with the app's Local AI", () => {
       let body = "";
       req.on("data", (chunk: Buffer) => (body += chunk.toString()));
       req.on("end", () => {
+        if (req.method === "GET" && req.url === "/models") {
+          const ids = ["qwen", "llamacpp/qwen", "big"];
+          res.end(JSON.stringify({ data: ids.map((id) => ({ id, status: { value: "loaded" } })) }));
+          return;
+        }
         requests.push(`${req.method} ${req.url} ${body} ${req.headers.authorization ?? "no key"}`);
         answer(req, res);
       });
