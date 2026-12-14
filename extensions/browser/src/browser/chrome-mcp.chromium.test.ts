@@ -223,6 +223,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           <option selected>Copy SECRET-PIN</option>
         </select>
         <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
+          <div onclick="void 0"><strong>SECRET-</strong><em>PIN</em></div>
+          <input type="password" value="Alpha BetaGamma">
+          <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
         <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
         <input aria-label="Email" autocomplete="username" value="visible@example.test">
         <input aria-label="Password" type="password" value="SECRET-PASSWORD">
@@ -250,7 +253,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         );
         expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
         expect(JSON.stringify(response.body)).toContain("1. [redacted] -> https://example.test/");
-        expect(JSON.stringify(response.body)).not.toContain("SECRET-");
+        expect(JSON.stringify(response.body)).not.toMatch(/SECRET-|Alpha|Beta|Gamma/);
         await page.getByLabel("Password").evaluate((input) => input.setAttribute("type", "text"));
         await page
           .getByLabel("PIN", { exact: true })

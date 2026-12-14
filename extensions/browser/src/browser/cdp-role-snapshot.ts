@@ -429,16 +429,18 @@ export async function snapshotRoleViaCdpSession(
   // Resolve names only after collecting all included frames, before computing nth.
   for (const tree of built.trees) {
     redactAXLabels(
-      tree.map((node) => node.raw),
+      tree.map((node) => {
+        if (node.cursorInfo && !node.raw.name?.value) {
+          node.raw.name = { value: sensitive.redactLabel(node.name, 100) };
+        }
+        return node.raw;
+      }),
       sensitive,
     );
     const counts = new Map<string, number>();
     for (const node of tree) {
       node.value = axValue(node.raw.value);
-      node.name =
-        node.cursorInfo && !node.raw.name?.value
-          ? sensitive.redactLabel(node.name, 100)
-          : axValue(node.raw.name);
+      node.name = axValue(node.raw.name);
       if (!node.ref) {
         continue;
       }

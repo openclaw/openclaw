@@ -158,6 +158,39 @@ export class SensitiveSnapshotValues {
     }
   }
 
+  // Browser serializers can lose any subset of the spaces between spans.
+  // Compare compact text once and mark only the rows intersecting a match.
+  redactFragments(parts: string[], mask: (index: number) => void) {
+    if (parts.length < 2 || !this.values.size) {
+      return;
+    }
+    const compact = parts.map((part) => normalizeSnapshotText(part).replaceAll(" ", ""));
+    const text = compact.join("");
+    const matched = new Set<number>();
+    for (const value of this.values) {
+      const needle = value.replaceAll(" ", "");
+      const numeric = /^\d+$/.test(needle);
+      let first = 0;
+      let offset = 0;
+      for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
+        const end = start + needle.length;
+        if (numeric && (/\d/.test(text.charAt(start - 1)) || /\d/.test(text.charAt(end)))) {
+          continue;
+        }
+        while (first < compact.length && offset + compact[first]!.length <= start) {
+          offset += compact[first++]!.length;
+        }
+        while (first < compact.length && offset < end) {
+          matched.add(first);
+          offset += compact[first++]!.length;
+        }
+      }
+    }
+    for (const index of matched) {
+      mask(index);
+    }
+  }
+
   redactLabel(text: string, limit: number): string {
     // Collectors keep one extra code unit. Check for a value cut at the boundary
     // without sending unbounded page text across the browser connection.
@@ -444,58 +477,89 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-// A matched accessible name can span formatting nodes. Stop at an
-// independent control or named subtree rather than hiding its contents.
-export function labelChildKind(role: string | undefined, name: string | undefined) {
-  const normalized = role?.toLowerCase() ?? "";
-  if (normalized === "statictext" || normalized === "inlinetextbox") {
-    return "text";
+// CDP can separate a label into formatting nodes. MCP can drop the
+// wrappers entirely. Visit text in reading order on both transports.
+export function redactSnapshotLabels<T>(
+  roots: T[],
+  sensitive: SensitiveSnapshotValues,
+  read: (node: T) => { role: string; name: string; children: T[] },
+  setName: (node: T, name: string) => void,
+): void {
+  if (!sensitive.needsRedaction) {
+    return;
   }
-  return !name && !INTERACTIVE_ROLES.has(normalized) ? "wrapper" : "independent";
+  const fragments: Array<{ node: T; text: string }> = [];
+  const flush = () => {
+    if (fragments.length > 1) {
+      sensitive.redactFragments(
+        fragments.map(({ text }) => text),
+        (index) => setName(fragments[index]!.node, REDACTED_FIELD_VALUE),
+      );
+    }
+    fragments.length = 0;
+  };
+  const pending = roots.toReversed().map((node) => ({ node, maskText: false }));
+  const seen = new Set<T>();
+  for (let entry = pending.pop(); entry; entry = pending.pop()) {
+    const { node, maskText } = entry;
+    if (seen.has(node)) {
+      continue;
+    }
+    seen.add(node);
+    const { role, name, children } = read(node);
+    const text = role === "statictext" || role === "inlinetextbox";
+    const independent = !text && (name || INTERACTIVE_ROLES.has(role));
+    const masked =
+      (maskText && !independent) ||
+      sensitive.redact(name) !== name ||
+      name === REDACTED_FIELD_VALUE;
+    if (independent || (masked && role === "statictext")) {
+      flush();
+    }
+    if (masked && name) {
+      setName(node, REDACTED_FIELD_VALUE);
+    } else if (role === "statictext" && name) {
+      fragments.push({ node, text: name });
+    }
+    for (let i = children.length - 1; i >= 0; i--) {
+      pending.push({ node: children[i]!, maskText: masked });
+    }
+  }
+  flush();
 }
 
 export function redactAXLabels(nodes: RawAXNode[], sensitive: SensitiveSnapshotValues): void {
   if (!sensitive.needsRedaction) {
     return;
   }
-  const textChildren = new Set<string>();
-  for (const node of nodes) {
-    if (typeof node.value?.value === "string") {
-      node.value.value = sensitive.redactSelection(axValue(node.role), node.value.value);
-    }
-    if (typeof node.description?.value === "string") {
-      node.description.value = sensitive.redact(node.description.value);
-    }
-    if (typeof node.name?.value === "string") {
-      const name = sensitive.redact(node.name.value);
-      if (name !== node.name.value) {
-        node.name.value = name;
-        for (const id of node.childIds ?? []) {
-          textChildren.add(id);
+  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  redactSnapshotLabels(
+    nodes,
+    sensitive,
+    (node) => {
+      if (typeof node.value?.value === "string") {
+        node.value.value = sensitive.redactSelection(axValue(node.role), node.value.value);
+      }
+      if (typeof node.description?.value === "string") {
+        node.description.value = sensitive.redact(node.description.value);
+      }
+      return {
+        name: axValue(node.name),
+        role: axValue(node.role).toLowerCase(),
+        children: (node.childIds ?? [])
+          .map((id) => byId.get(id))
+          .filter((child) => child !== undefined),
+      };
+    },
+    (node, value) => {
+      node.name = { value };
+      // Inline text boxes repeat the StaticText node's fragments.
+      for (const id of node.childIds ?? []) {
+        const child = byId.get(id);
+        if (child && axValue(child.role) === "InlineTextBox") {
+          child.name = { value };
         }
       }
-    }
-  }
-  if (!textChildren.size) {
-    return;
-  }
-  // Chromium can split a matched label across several spans. Follow its
-  // text and layout children, stopping at independently named controls.
-  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
-  for (const id of textChildren) {
-    const node = byId.get(id);
-    if (!node) {
-      continue;
-    }
-    const kind = labelChildKind(axValue(node.role), axValue(node.name));
-    if (kind === "independent") {
-      continue;
-    }
-    if (kind === "text") {
-      node.name = { value: REDACTED_FIELD_VALUE };
-    }
-    for (const child of node.childIds ?? []) {
-      textChildren.add(child);
-    }
-  }
+    },
+  );
 }

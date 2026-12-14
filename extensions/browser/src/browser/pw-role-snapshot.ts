@@ -406,12 +406,13 @@ export async function redactAiSnapshotFieldValues(
   const fragments: Array<{ index: number; text: string; length: number }> = [];
   const flushFragments = () => {
     if (fragments.length > 1) {
-      const parts = fragments.map(({ text }) => text);
-      if ([parts.join(""), parts.join(" ")].some((label) => sensitive.redact(label) !== label)) {
-        for (const { index, length } of fragments) {
+      sensitive.redactFragments(
+        fragments.map(({ text }) => text),
+        (part) => {
+          const { index, length } = fragments[part]!;
           lines[index] = lines[index]!.slice(0, -length) + REDACTED_FIELD_VALUE;
-        }
-      }
+        },
+      );
     }
     fragments.length = 0;
   };
