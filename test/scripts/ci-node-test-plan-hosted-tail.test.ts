@@ -66,6 +66,14 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     totalJobCap,
   );
   expect(jobs.length).toBeLessThanOrEqual(full ? 112 : mainValidation ? 90 : 69);
+  if (full) {
+    const dedicated = jobs.filter((job) =>
+      job.groups.some((group) => group.shard_name === "core-runtime-infra-system-runtime"),
+    );
+    expect(dedicated).toHaveLength(1);
+    expect(dedicated[0]!.groups).toHaveLength(1);
+    expect(dedicated[0]!.timeoutMinutes ?? 60).toBe(60);
+  }
 
   const toolingOwners = owners.filter(
     (owner) =>
