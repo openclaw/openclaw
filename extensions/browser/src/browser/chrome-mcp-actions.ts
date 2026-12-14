@@ -29,7 +29,7 @@ import {
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
-  describeSnapshotField,
+  SNAPSHOT_FIELD_EXPRESSION,
   SensitiveSnapshotValues,
   findValuedSnapshotFields,
   isSensitiveFieldDescriptor,
@@ -62,25 +62,31 @@ async function redactChromeMcpSensitiveFieldValues(
   }
 
   for (const [documentUid, group] of groups) {
-    let rawDescriptors: unknown;
-    try {
-      rawDescriptors = extractJsonMessage(
-        await target.callTool("evaluate_script", {
-          pageId: target.pageId,
-          function: `(documentRoot, ...elements) => elements.map(${describeSnapshotField.toString()})`,
-          args: [documentUid, ...group.map(({ uid }) => uid)],
-          waitForStableDom: false,
-        }),
-      );
-    } catch (error) {
-      if (target.session.transport.pid === null) {
-        throw error;
+    const inspect = async (uids: string[]): Promise<unknown[] | null> => {
+      try {
+        const result = extractJsonMessage(
+          await target.callTool("evaluate_script", {
+            pageId: target.pageId,
+            function: `(documentRoot, ...elements) => elements.map(${SNAPSHOT_FIELD_EXPRESSION})`,
+            args: [documentUid, ...uids],
+            waitForStableDom: false,
+          }),
+        );
+        return Array.isArray(result) ? result : null;
+      } catch (error) {
+        if (target.session.transport.pid === null) {
+          throw error;
+        }
+        return null;
       }
-      rawDescriptors = null;
-    }
-    const descriptors = Array.isArray(rawDescriptors) ? rawDescriptors : [];
-    for (const [index, { node }] of group.entries()) {
-      const descriptor = parseFieldDescriptor(descriptors[index]);
+    };
+    const descriptors = await inspect(group.map(({ uid }) => uid));
+    for (const [index, { node, uid }] of group.entries()) {
+      // MCP resolves all handles before invoking the page callback. Isolate a
+      // bad handle so later passwords can still be observed before reveal.
+      const raw =
+        !descriptors && group.length > 1 ? (await inspect([uid]))?.[0] : descriptors?.[index];
+      const descriptor = parseFieldDescriptor(raw);
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
         redactSnapshotFieldValue(node, sensitive, descriptor?.value);
       }

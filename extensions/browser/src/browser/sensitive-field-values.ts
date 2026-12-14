@@ -11,13 +11,8 @@ export const VALUE_FIELD_ROLES: ReadonlySet<string> = new Set([
   "textbox",
 ]);
 
-const SENSITIVE_AUTOCOMPLETE_TOKENS: ReadonlySet<string> = new Set([
-  "cc-csc",
-  "cc-number",
-  "current-password",
-  "new-password",
-  "one-time-code",
-]);
+export const SENSITIVE_AUTOCOMPLETE =
+  /(?:^|\s)(?:cc-csc|cc-number|current-password|new-password|one-time-code)(?:$|\s)/i;
 
 export type FieldDescriptor = {
   tagName: string;
@@ -34,14 +29,16 @@ type SnapshotValueNode = {
   children?: SnapshotValueNode[];
 };
 
-export function describeSnapshotField(element: Element): FieldDescriptor | null {
-  if (!element || element.nodeType !== 1) {
-    return null;
-  }
+export function describeSnapshotField(
+  element: Element,
+  sensitiveAutocomplete: RegExp,
+): FieldDescriptor | null {
   try {
-    const tagName = element.tagName;
+    if (!(element instanceof Element)) {
+      return null;
+    }
     let type = Element.prototype.getAttribute.call(element, "type");
-    let value: string | undefined;
+
     if (element instanceof HTMLInputElement) {
       // Remember identity even on non-extensible inputs, before a value lookup
       // can fail. The document retains neither field values nor detached nodes.
@@ -52,13 +49,22 @@ export function describeSnapshotField(element: Element): FieldDescriptor | null 
       } else if (owner[key]?.has(element)) {
         type = "password";
       }
-      // Input wrappers can shadow value. AX may report only bullets or omit a
-      // value identical to the accessible name, so read the DOM accessor.
-      value = Reflect.get(HTMLInputElement.prototype, "value", element);
-    } else if (element instanceof HTMLTextAreaElement) {
-      value = Reflect.get(HTMLTextAreaElement.prototype, "value", element);
     }
-    return { tagName, type, autocomplete: element.getAttribute("autocomplete"), value };
+    const autocomplete = element.getAttribute("autocomplete");
+    const field = { tagName: element.tagName, type, autocomplete };
+    const password = element instanceof HTMLInputElement && type?.toLowerCase() === "password";
+    if (!password && !sensitiveAutocomplete.test(autocomplete ?? "")) {
+      return field;
+    }
+    // Read only sensitive values. Input wrappers can shadow value and AX
+    // may supply only bullets or fold a value into an accessible name.
+    if (element instanceof HTMLInputElement) {
+      return { ...field, value: Reflect.get(HTMLInputElement.prototype, "value", element) };
+    }
+    if (element instanceof HTMLTextAreaElement) {
+      return { ...field, value: Reflect.get(HTMLTextAreaElement.prototype, "value", element) };
+    }
+    return field;
   } catch {
     // Chrome MCP maps this function over a document. A detached or broken
     // control must not prevent observation of the following password inputs.
@@ -70,6 +76,9 @@ function normalizeSnapshotText(text: string): string {
   // Playwright drops zero-width spaces and soft hyphens from accessible names.
   return text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ");
 }
+
+// CDP and Chrome MCP evaluate the same descriptor as Playwright in the page.
+export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotField.toString()})(element, ${SENSITIVE_AUTOCOMPLETE.toString()})`;
 
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
@@ -162,10 +171,7 @@ export function isSensitiveFieldDescriptor(field: FieldDescriptor): boolean {
   if (field.tagName.toLowerCase() === "input" && field.type?.toLowerCase() === "password") {
     return true;
   }
-  return (field.autocomplete ?? "")
-    .toLowerCase()
-    .split(/\s+/)
-    .some((token) => SENSITIVE_AUTOCOMPLETE_TOKENS.has(token));
+  return SENSITIVE_AUTOCOMPLETE.test(field.autocomplete ?? "");
 }
 
 export function findValuedSnapshotFields<
@@ -247,21 +253,22 @@ async function describeFieldViaCdp(
   );
   const objectId = asOptionalRecord(resolved?.object)?.objectId;
   if (typeof objectId !== "string") {
-    return null;
+    return field;
   }
   try {
     const reply = asOptionalRecord(
       await send("Runtime.callFunctionOn", {
         objectId,
-        functionDeclaration: `function() { return (${describeSnapshotField.toString()})(this); }`,
+        functionDeclaration: `function() { return (${SNAPSHOT_FIELD_EXPRESSION})(this); }`,
         returnByValue: true,
       }).catch(() => null),
     );
     const observed = parseFieldDescriptor(asOptionalRecord(reply?.result)?.value);
     // A page descriptor can add sensitivity but cannot override native attributes.
-    return observed && isSensitiveFieldDescriptor(field)
-      ? { ...field, value: observed.value }
-      : observed;
+    if (!observed) {
+      return field;
+    }
+    return isSensitiveFieldDescriptor(field) ? { ...field, value: observed.value } : observed;
   } finally {
     await send("Runtime.releaseObject", { objectId }).catch(() => {});
   }

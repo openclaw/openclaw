@@ -247,11 +247,17 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
            <button aria-label="Copy SECRET-PIN" onclick="document.title=1">Copy</button>
            <input value="visible@example.test">`,
         );
-        await page.locator("#bad, #pin").evaluateAll((elements) => {
-          for (const element of elements) {
-            Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
-            Object.preventExtensions(element);
-          }
+        await page.locator("#bad").evaluate((element) => {
+          Object.defineProperty(element, "nodeType", {
+            configurable: true,
+            get() {
+              throw new Error("unavailable");
+            },
+          });
+        });
+        await page.locator("#pin").evaluate((element) => {
+          Object.defineProperty(element, "getAttribute", { value: null, configurable: true });
+          Object.preventExtensions(element);
         });
         const failed = await capture();
         expect(JSON.stringify(failed)).not.toContain("SECRET-");
@@ -265,6 +271,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(await page.title()).toBe("1");
         await page.locator("input").evaluateAll((elements) => {
           for (const element of elements) {
+            Reflect.deleteProperty(element, "nodeType");
             Reflect.deleteProperty(element, "getAttribute");
             element.setAttribute("type", "text");
           }

@@ -448,6 +448,40 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       );
     }, 30_000);
 
+    it("only inspects live sensitive values and preserves native CDP metadata on lookup failure", async () => {
+      await withSnapshotPage(
+        '<input type=email value="visible@example.test"><input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
+        async ({ page }) => {
+          const session = await page.context().newCDPSession(page);
+          const nativeSend = session.send.bind(session);
+          try {
+            for (const failure of [undefined, "DOM.resolveNode", "Runtime.callFunctionOn"]) {
+              const replies: unknown[] = [];
+              const send: CdpProtocolSend = async (method, params) => {
+                if (method === failure) {
+                  throw new Error("Synthetic lookup failure");
+                }
+                const reply = await nativeSend(method, params);
+                if (method === "Runtime.callFunctionOn") {
+                  replies.push(reply);
+                }
+                return reply;
+              };
+              const result = await snapshotRoleViaCdpSession({ send });
+              expect(result.snapshot).toContain("visible@example.test");
+              expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
+              if (!failure) {
+                expect(JSON.stringify(replies)).toContain("SECRET-PIN");
+                expect(JSON.stringify(replies)).not.toContain("visible@example.test");
+              }
+            }
+          } finally {
+            await session.detach();
+          }
+        },
+      );
+    }, 30_000);
+
     it("masks copies across included frames before rendering role text and refs", async () => {
       await withSnapshotPage(
         `<input type=password value="SECRET-PARENT">

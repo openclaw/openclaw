@@ -24,7 +24,11 @@ import {
   resolveSnapshotTimeoutMs,
   withSnapshotFrameGuard,
 } from "./pw-snapshot-page.js";
-import { describeSnapshotField, SensitiveSnapshotValues } from "./sensitive-field-values.js";
+import {
+  describeSnapshotField,
+  SENSITIVE_AUTOCOMPLETE,
+  SensitiveSnapshotValues,
+} from "./sensitive-field-values.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
 
 export async function snapshotRoleViaPlaywright(opts: {
@@ -100,7 +104,7 @@ export async function snapshotRoleViaPlaywright(opts: {
           async (ref) => {
             return await page
               .locator(`aria-ref=${ref}`)
-              .evaluate(describeSnapshotField, undefined, {
+              .evaluate(describeSnapshotField, SENSITIVE_AUTOCOMPLETE, {
                 timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
               })
               .catch(() => null);
