@@ -2474,7 +2474,7 @@ function Test-IncompleteNpmPrefix {
     $remaining = @($commands | ForEach-Object { Join-Path $prefix $_ } | Where-Object { Test-Path -LiteralPath $_ })
     if ($remaining.Count -eq $commands.Count) { return $false }
     if ($remaining.Count) {
-        Write-Host "[!] Git switch incomplete. Some npm command files are missing. To finish removing npm, move the remaining files aside and retry with the same Git directory." -ForegroundColor Yellow
+        Write-Host "[!] Git switch incomplete. Some npm command files are missing. If openclaw already uses Git, move the listed files somewhere safe. Otherwise, restore the missing npm command files first. Retry with the same Git directory." -ForegroundColor Yellow
         foreach ($file in $remaining) { Write-Host "  $file" }
         Fail-Install
         return $false
