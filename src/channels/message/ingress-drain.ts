@@ -43,6 +43,7 @@ import type {
   ChannelIngressQueueClaim,
   ChannelIngressQueueRecord,
 } from "./ingress-queue.types.js";
+import { readChannelIngressReceipt } from "./ingress-receipt.js";
 import {
   createIngressRetryPolicy,
   type IngressNonRetryableFailure,
@@ -232,9 +233,10 @@ export function createChannelIngressDrainOwner<
       await releaseClaim(claim, { recordAttempt: false });
       return;
     }
+    const receipt = readChannelIngressReceipt(claim.payload, queue.receiptTimeSource);
     const disposition = retry.failure({
       err,
-      event: claim,
+      event: receipt ? { ...claim, receivedAt: receipt.receivedAt } : claim,
       formatError,
       resolveNonRetryableFailure: (failure) =>
         resolveQueueCapDropFailure(failure, options.resolveNonRetryableFailure),

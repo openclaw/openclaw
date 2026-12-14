@@ -41,6 +41,7 @@ function activity({
     recipient: { id: "bot-1", name: "Bot" },
     conversation: { id: conversationId, conversationType },
     channelId: "msteams",
+    receiptTimeSource: { version: 1, rawField: "rawActivity" },
     serviceUrl: "https://smba.trafficmanager.net/emea/",
     ...overrides,
   };
@@ -83,6 +84,7 @@ beforeEach(async () => {
   stateDir = await fs.realpath(created);
   queue = createChannelIngressQueueForTests<IngressPayload>({
     channelId: "msteams",
+    receiptTimeSource: { version: 1, rawField: "rawActivity" },
     accountId: "app-id",
     stateDir,
   });

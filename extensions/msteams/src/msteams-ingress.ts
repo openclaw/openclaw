@@ -12,6 +12,7 @@ import { normalizeNullableString as nonEmptyString } from "openclaw/plugin-sdk/s
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
 import { extractMSTeamsConversationMessageId, normalizeMSTeamsConversationId } from "./inbound.js";
+import { msteamsIngressReceiptTimeSource } from "./ingress-receipt.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -138,6 +139,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     options.queue ??
     getMSTeamsRuntime().state.openChannelIngressQueue<MSTeamsIngressPayload>({
       accountId: options.accountId,
+      receiptTimeSource: msteamsIngressReceiptTimeSource,
     });
   const liveContexts = new Map<string, MSTeamsTurnContext>();
   const monitor = createChannelIngressMonitor<
@@ -147,7 +149,6 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
   >({
     queue,
     inspect: (activity) => inspectMSTeamsIngressActivity(activity),
-    preserveAdmissionOrder: true,
     payload: {
       version: MSTEAMS_INGRESS_VERSION,
       serialize: (activity, { receivedAt }) => ({

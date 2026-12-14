@@ -6,11 +6,13 @@ import {
   type ResolvedMSTeamsAccount,
 } from "./channel-config.js";
 import { MSTeamsChannelConfigSchema } from "./config-schema.js";
+import { msteamsIngressReceiptTimeSource } from "./ingress-receipt.js";
 import { msteamsSetupContract } from "./setup-core.js";
 import { msteamsSetupWizard } from "./setup-surface.js";
 
 export const msteamsSetupPlugin: ChannelPlugin<ResolvedMSTeamsAccount> = {
   id: "msteams",
+  ingressReceiptTimeSource: msteamsIngressReceiptTimeSource,
   meta: msteamsMeta,
   capabilities: {
     chatTypes: ["direct", "channel", "group", "thread"],

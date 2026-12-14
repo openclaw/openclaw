@@ -81,7 +81,6 @@ export type CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMet
     context: { facts: ChannelIngressMonitorFacts; receivedAt: number; signal: AbortSignal },
   ) => Promise<{ raw: TRaw; assertCurrent: () => void } | undefined>;
   payload: ChannelIngressMonitorPayloadCodec<TRaw, TBody, TStoredPayload, TMetadata>;
-  preserveAdmissionOrder?: boolean;
   reuseAdmissionFactsForFreshClaims?: boolean;
   deliver: (
     raw: TRaw,

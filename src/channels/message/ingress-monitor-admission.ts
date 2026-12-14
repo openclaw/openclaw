@@ -12,7 +12,7 @@ import type { ChannelIngressQueue } from "./ingress-queue.js";
 export type ChannelIngressAdmissionContext = {
   receipt: { receivedAt: number; preserveOrder?: boolean };
   facts?: ChannelIngressMonitorFacts;
-  onDurablyAdmitted: (alreadyClaimed: boolean, record?: { id: string; receivedAt: number }) => void;
+  onDurablyAdmitted: (alreadyClaimed?: boolean) => void;
 };
 
 type AdmissionDrain<TStoredPayload, TMetadata> = ReturnType<
@@ -211,10 +211,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
         const queueResult = queueResults
           ? queueResults[index]!
           : await appendIngressWithRetry(enqueue, options.appendRetryDelaysMs);
-        admitOptions.onDurablyAdmitted(
-          Boolean(releaseDispatch),
-          queueResult.kind === "accepted" ? queueResult.record : undefined,
-        );
+        admitOptions.onDurablyAdmitted(Boolean(releaseDispatch));
         results[resultIndex] = { kind: "durable", queueResult };
         await options.onDurableAdmission?.(raw, {
           facts,

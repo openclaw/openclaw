@@ -18,20 +18,6 @@ type IngressRecoveryRetry = {
   pendingDelayMs?: number;
 };
 const recoveryRetries = new WeakMap<object, Map<string, IngressRecoveryRetry>>();
-type ShiftedReceipt = { receivedAt: number; queuedAt: number };
-const shiftedReceipts = new WeakMap<object, Map<string, ShiftedReceipt>>();
-
-export function rememberIngressReceipt(
-  owner: object,
-  id: string,
-  receivedAt: number,
-  queuedAt: number,
-) {
-  const receipts = shiftedReceipts.get(owner) ?? new Map<string, ShiftedReceipt>();
-  receipts.set(id, { receivedAt, queuedAt });
-  pruneMapToMaxSize(receipts, MAX_RECOVERY_RETRIES);
-  shiftedReceipts.set(owner, receipts);
-}
 
 export type IngressRetryPolicyConfig = {
   maxAttempts?: number;
@@ -182,35 +168,26 @@ export function createIngressRetryPolicy(owner: object) {
   recoveryRetries.set(owner, retries);
   type Event = IngressRetryEventFacts & { id: string };
   return {
-    clear: (id: string) => {
-      shiftedReceipts.get(owner)?.delete(id);
-      retries.delete(id);
-    },
+    clear: (id: string) => retries.delete(id),
     delay: (event: Event, config?: IngressRetryPolicyConfig, now = Date.now()) =>
       resolveIngressRetryDelayMs({ ...event, retry: retries.get(event.id) }, config, now),
     failure: (
       params: Parameters<typeof resolveIngressFailureDisposition>[0] & { event: Event },
     ) => {
-      const { id, receivedAt } = params.event;
-      const receipt = shiftedReceipts.get(owner)?.get(id);
       const disposition = resolveIngressFailureDisposition({
         ...params,
-        event: {
-          ...params.event,
-          receivedAt: receipt?.queuedAt === receivedAt ? receipt.receivedAt : receivedAt,
-          retry: retries.get(id),
-        },
+        event: { ...params.event, retry: retries.get(params.event.id) },
       });
       if (disposition.kind === "fail") {
         return disposition;
       }
       const { retry, ...release } = disposition;
       if (retry) {
-        retries.delete(id);
-        retries.set(id, retry);
+        retries.delete(params.event.id);
+        retries.set(params.event.id, retry);
         pruneMapToMaxSize(retries, MAX_RECOVERY_RETRIES);
       } else {
-        retries.delete(id);
+        retries.delete(params.event.id);
       }
       return release;
     },

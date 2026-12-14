@@ -68,6 +68,53 @@ describe("channel dead-letter commands", () => {
     });
   });
 
+  it.each([
+    ["msteams", "rawActivity"],
+    ["mattermost", "rawEvent"],
+  ])(
+    "refreshes only the declared %s envelope receipt on resubmission",
+    async (channelId, rawField) => {
+      await withOpenClawTestState(stateOptions, async () => {
+        const queue = createChannelIngressQueue({ channelId });
+        const payload = {
+          version: 1,
+          receivedAt: 10,
+          [rawField!]: '{"id":"ordinary","text":"hello"}',
+        };
+        await queue.enqueue("ordinary", payload, { receivedAt: 11, laneKey: "raw-lane" });
+        await queue.fail("ordinary", { reason: "handler-error", failedAt: 20 });
+        const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+        try {
+          await channelsDeadLettersListCommand({ channel: channelId, json: true });
+          expect(defaultRuntime.writeJson).toHaveBeenLastCalledWith({
+            channelId,
+            accountId: "default",
+            deadLetters: [
+              expect.objectContaining({ id: "ordinary", payload, laneKey: "raw-lane" }),
+            ],
+          });
+          await channelsDeadLettersResubmitCommand("ordinary", { channel: channelId });
+          expect(await queue.listPending()).toMatchObject([
+            {
+              id: "ordinary",
+              receivedAt: 100,
+              laneKey: "raw-lane",
+              payload: { ...payload, receivedAt: 100 },
+            },
+          ]);
+          const replay = await queue.claimNext({ ownerId: "recovered" });
+          assert(replay);
+          await queue.complete(replay);
+          expect(await queue.enqueue("ordinary", payload)).toMatchObject({ kind: "completed" });
+          expect(await queue.listPending()).toEqual([]);
+          expect(await queue.listFailed?.()).toEqual([]);
+        } finally {
+          clock.mockRestore();
+        }
+      });
+    },
+  );
+
   it.each(
     [
       { channel: "telegram", account: "" },

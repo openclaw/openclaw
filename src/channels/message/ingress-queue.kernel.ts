@@ -27,6 +27,10 @@ import type {
   ChannelIngressRow,
   ChannelIngressScope,
 } from "./ingress-queue.types.js";
+import {
+  readChannelIngressReceipt,
+  type ChannelIngressReceiptTimeSource,
+} from "./ingress-receipt.js";
 
 const getQueue = (db: EngineConnection) =>
   getNodeSqliteKysely<Pick<DB, "channel_ingress_events">>(db);
@@ -570,7 +574,12 @@ export function deleteChannelIngressInDatabase(
 
 export function resubmitChannelIngressInDatabase(
   db: EngineConnection,
-  input: { queueName: string; id: string; now: number },
+  input: {
+    queueName: string;
+    id: string;
+    now: number;
+    receiptTimeSource?: ChannelIngressReceiptTimeSource;
+  },
 ):
   | { kind: "not-found" }
   | { kind: "completed" | "unrecoverable"; row: ChannelIngressRow }
@@ -586,16 +595,22 @@ export function resubmitChannelIngressInDatabase(
   if (row.status !== "failed") {
     return { kind: "active", status: row.status === "claimed" ? "claimed" : "pending" };
   }
-  if (row.payload_json === "null" || !parseFailedPayload(row.payload_json).ok) {
+  const payload = parseFailedPayload(row.payload_json);
+  if (row.payload_json === "null" || !payload.ok) {
     return { kind: "unrecoverable", row };
   }
+  const receipt = readChannelIngressReceipt(payload.value, input.receiptTimeSource);
   const updated = executeSqliteQueryTakeFirstSync(
     db,
     getQueue(db)
       .updateTable("channel_ingress_events")
       .set({
         status: "pending",
-        payload_json: row.payload_json === FAILED_NULL_PAYLOAD_SENTINEL ? "null" : row.payload_json,
+        payload_json: receipt
+          ? JSON.stringify({ ...receipt, receivedAt: input.now })
+          : row.payload_json === FAILED_NULL_PAYLOAD_SENTINEL
+            ? "null"
+            : row.payload_json,
         received_at: input.now,
         updated_at: input.now,
         attempts: 0,

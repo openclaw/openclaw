@@ -412,6 +412,7 @@ export function createChannelIngressQueue<
     return result!;
   };
   return {
+    receiptTimeSource: options.receiptTimeSource,
     enqueue,
     enqueueBatch,
     enqueueBatchAuthorized: (events, authorizedOptions) => {
@@ -522,6 +523,7 @@ export function createChannelIngressQueue<
         queueName,
         id: idFrom(id),
         now: resubmitOptions?.resubmittedAt ?? now(),
+        receiptTimeSource: options.receiptTimeSource,
       });
       switch (result.kind) {
         case "not-found":

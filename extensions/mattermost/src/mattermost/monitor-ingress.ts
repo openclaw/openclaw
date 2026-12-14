@@ -9,6 +9,7 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { mattermostIngressReceiptTimeSource } from "../ingress-receipt.js";
 import { getMattermostRuntime } from "../runtime.js";
 import type { MattermostPost } from "./client.js";
 import {
@@ -135,9 +136,9 @@ export function createMattermostIngressMonitor(options: {
       (() =>
         getMattermostRuntime().state.openChannelIngressQueue<MattermostIngressPayload>({
           accountId: options.accountId,
+          receiptTimeSource: mattermostIngressReceiptTimeSource,
         })),
     inspect: inspectMattermostIngressEvent,
-    preserveAdmissionOrder: true,
     payload: {
       version: MATTERMOST_INGRESS_PAYLOAD_VERSION,
       serialize: (rawEvent, { receivedAt }) => ({ receivedAt, rawEvent }),

@@ -1,6 +1,8 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createChannelIngressQueue } from "../../channels/message/ingress-queue.js";
+import { getBundledChannelSetupPlugin } from "../../channels/plugins/bundled.js";
+import { getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { parseLogsPositiveInt } from "../../cli/logs-cli.options.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.js";
@@ -61,7 +63,12 @@ export async function channelsDeadLettersResubmitCommand(
   options: ChannelsDeadLettersOptions,
 ): Promise<void> {
   const { channelId, accountId } = resolveScope(options);
-  const queue = createChannelIngressQueue({ channelId, accountId });
+  const plugin = getLoadedChannelPlugin(channelId) ?? getBundledChannelSetupPlugin(channelId);
+  const queue = createChannelIngressQueue({
+    channelId,
+    accountId,
+    receiptTimeSource: plugin?.ingressReceiptTimeSource,
+  });
   if (!queue.resubmit) {
     throw new Error("This runtime does not support channel ingress dead-letter resubmission.");
   }

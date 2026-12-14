@@ -52,6 +52,25 @@ the same `event_id` is rejected durably for the tombstone retention window.
 See [Channel outbound API](/plugins/sdk-channel-outbound#durable-ingress-monitors)
 for the monitor API and shutdown contract.
 
+Queues whose native envelope stores a receipt timestamp can declare
+`receiptTimeSource: { version, rawField }` when opening the queue, and the same
+`ingressReceiptTimeSource` on their lightweight channel plugin. Teams and
+Mattermost use their existing v1 envelopes. The monitor preserves implicit
+admission order in journal timestamps; retry age uses the declared envelope's
+`receivedAt`. Explicit admission timestamps and queues without this capability
+retain their existing behavior. Resubmission atomically resets both timestamps
+without changing the envelope version or raw transport string.
+
+A row resubmitted by an older build can still contain its original envelope
+timestamp. If it keeps failing after upgrade, it can become a dead letter earlier
+than the older build's resubmission window. The discrepancy depends on the time
+between original receipt and the old resubmission; it has no fixed one-hour bound.
+Its retained payload can be inspected with `openclaw channels dead-letters list`
+and recovered with `openclaw channels dead-letters resubmit <event-id>`, specifying
+`--channel` and `--account`. This resubmission starts a fresh retry window.
+Existing failed-row TTL, caps, and purge rules still apply; retention is not
+indefinite.
+
 For an idle monitor, a fresh singleton can be appended and claimed in the same
 worker transaction when the queue has no pending or claimed rows. The drain owns
 and refreshes that claim while the transport acknowledgement runs; dispatch still
