@@ -191,13 +191,14 @@ describe("memory actor metadata storage", () => {
       return source;
     });
     let copyParent = "user-1";
+    const entries: Array<(typeof sources)[number]> = [];
     const copySources: Array<[string, (typeof sources)[number]]> = [];
-    const entries = sources.map((source) => {
+    for (const source of sources) {
       const copy = { ...source, id: `${source.id}-copy`, parentId: copyParent };
       copyParent = copy.id;
+      entries.push(copy);
       copySources.push([copy.id, source]);
-      return copy;
-    });
+    }
     await commitMemory(storage, "session.transcript.rewrite", {
       scope,
       appendParentId: "opaque",
