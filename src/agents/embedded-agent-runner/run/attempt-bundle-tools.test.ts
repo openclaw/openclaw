@@ -191,6 +191,30 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { participant: true, startsLsp: false },
+    { participant: false, startsLsp: true },
+  ])(
+    "starts language servers on a fixed listing only when the turn can call them (participant=$participant)",
+    async ({ participant, startsLsp }) => {
+      const input = createInput();
+      input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+      input.preparedToolBase.fixedListing = true;
+      if (participant) {
+        input.attempt.admittedRunContext = await prepareParticipationTestRun({
+          kind: "send",
+          profileId: "participant",
+          sessionKey: "agent:main:participant",
+          tools: ["read"],
+        }).preparedRunAdmission.admit("embedded");
+      }
+      mockMcp([pluginTool("fixture__read", "bundle-mcp")]);
+      await prepare(input);
+      expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+      expect(mocks.createBundleLspToolRuntime).toHaveBeenCalledTimes(Number(startsLsp));
+    },
+  );
+
   it("lists MCP tools on a fixed listing whose run allowlist omits them, and refuses them", async () => {
     const input = createInput();
     input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };

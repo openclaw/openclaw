@@ -8,6 +8,7 @@ import { DEFAULT_PARTICIPATION_TOOLS } from "../shared/participation-tools.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { intersectSessionPermissionModes } from "./session-permission-mode.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { filterToolOperations } from "./tool-operation-policy.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
@@ -124,10 +125,8 @@ export function formatParticipationToolRefusal(refusal: ParticipationToolRefusal
     : `${refusal.tool} is outside this participant's access to the session. The session creator can grant it; until then, do not retry ${refusal.tool}. Tell the participant what you would use it for.`;
 }
 
-const participationGatedExecutors = new WeakSet<object>();
-
 export function isParticipationGatedTool(tool: { execute: object }): boolean {
-  return participationGatedExecutors.has(tool.execute);
+  return readToolExecutionRefusal(tool.execute)?.cause === "participation";
 }
 
 export function gateParticipationTool<T extends AnyAgentTool>(
@@ -135,11 +134,12 @@ export function gateParticipationTool<T extends AnyAgentTool>(
   ceiling: ParticipationCeiling,
 ): T {
   const refusal = resolveParticipationToolRefusal(ceiling, tool.name);
-  const gated = gateAgentToolExecution(tool, formatParticipationToolRefusal(refusal), {
-    participation: refusal,
-  });
-  participationGatedExecutors.add(gated.execute);
-  return gated;
+  return gateAgentToolExecution(
+    tool,
+    formatParticipationToolRefusal(refusal),
+    { participation: refusal },
+    "participation",
+  );
 }
 
 export function createParticipationToolGate(

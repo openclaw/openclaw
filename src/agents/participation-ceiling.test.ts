@@ -22,6 +22,7 @@ import {
   withAuthorizedPermissionChange,
 } from "./embedded-agent-runner/run/permission-change.js";
 import { resolveExecDefaults } from "./exec-defaults.js";
+import { gateBoundTool } from "./harness/host-bound-tool.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
@@ -169,6 +170,21 @@ it("refuses a gated participant call before preparation, naming whether it is gr
   expect(allowsAll(createStubTool("browser"))).toBeUndefined();
   expect(allowsAll(createStubTool("openclaw"))).toBeDefined();
   expect(execute).not.toHaveBeenCalled();
+});
+
+it("keeps a run allowlist's own refusal for a participant tool copied by host binding", async () => {
+  const write = gateParticipationTool(createStubTool("write"), { ...ceiling, tools: ["read"] });
+  const bound = gateBoundTool(
+    write,
+    () => {},
+    () => {},
+  );
+  expect(bound.execute).not.toBe(write.execute);
+  expect(isParticipationGatedTool(bound)).toBe(true);
+  const [allowlisted] = gateEmbeddedAttemptToolsAllow([bound], ["read"]);
+  const result = await allowlisted!.execute("call", {});
+  expect(result.details).not.toHaveProperty("participation");
+  expect(JSON.stringify(result.content)).toContain("write is outside the tools this run allows");
 });
 
 it("refuses as requestable only tools that every other turn policy admits", async () => {

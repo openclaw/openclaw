@@ -1085,6 +1085,69 @@ describe("session tool surface", () => {
     },
   );
 
+  it("keeps pins saved before participant series working after the upgrade", async () => {
+    const savedOwnerPolicy = "7a2d5c3f017b26bc99f12b36c39fb00c8502b1b9ea1b192bfe3123354d8a6c0d";
+    const savedParticipantPolicy =
+      "fb1a9bfc6e60b2e0b113897abb07ebe5ffa6080d0ca17d358a69d4ab9377e085";
+    const ceiling = {
+      kind: "send" as const,
+      profileId: "guest",
+      sessionKey: "agent:main:shared",
+      tools: ["read", "ls"],
+    };
+    const sharedPolicy = resolveSessionToolPolicyDigest({}, "main");
+    const participantPolicy = resolveSessionToolPolicyDigest({}, "main", undefined, ceiling);
+    expect(sharedPolicy).toBe(savedOwnerPolicy);
+    expect(participantPolicy).not.toBe(savedParticipantPolicy);
+    const select = (entries: SessionEntry[], built: readonly string[]) =>
+      selectSessionToolPolicyDigest(
+        { provider: "openai", modelId: "gpt-5.4" },
+        "main",
+        ceiling,
+        (toolPolicy) =>
+          hasSessionToolPin({
+            state: fixture.state,
+            routeKey,
+            toolPolicy,
+            entries,
+            coveredToolNames: built,
+          }),
+      );
+    const owner = ["exec", "ls", "message", "read"];
+    const ownerEntries: SessionEntry[] = [];
+    surface(
+      owner.map((name) => tool(name)),
+      ownerEntries,
+      routeKey,
+      savedOwnerPolicy,
+    );
+    await persist(ownerEntries);
+    fixture.reload();
+    expect(select(ownerEntries, ["ls", "read"])).toBe(sharedPolicy);
+    expect(
+      names(surface([tool("ls"), tool("read")], ownerEntries, routeKey, sharedPolicy)),
+    ).toEqual(owner);
+    expect(names(surface([tool("read")], ownerEntries, routeKey, sharedPolicy))).toEqual(owner);
+
+    fixture.reload();
+    const participantEntries: SessionEntry[] = [];
+    surface([tool("ls"), tool("read")], participantEntries, routeKey, savedParticipantPolicy);
+    await persist(participantEntries);
+    fixture.reload();
+    const built = ["ls", "read", "skills_read"];
+    expect(select(participantEntries, built)).toBe(participantPolicy);
+    expect(
+      names(
+        surface(
+          built.map((name) => tool(name)),
+          participantEntries,
+          routeKey,
+          participantPolicy,
+        ),
+      ),
+    ).toEqual(built);
+  });
+
   it("drops pinned tools when the tool policy changes", () => {
     surface([tool("read"), tool("exec")]);
     expect(surface([tool("read")], [], routeKey, "policy-b").map((entry) => entry.name)).toEqual([
