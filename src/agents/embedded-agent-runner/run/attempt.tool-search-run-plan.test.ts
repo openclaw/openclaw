@@ -311,6 +311,7 @@ const mcpPinModes = [
   "verified-direct-offline-policy",
   "verified-direct-inventory",
   "verified-direct-route",
+  "verified-direct-model-route",
   "verified-direct-requester",
   "verified-search-policy",
   "selectors",
@@ -422,6 +423,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       }
     },
   });
+  if (mode === "verified-direct-model-route") {
+    await manager.appendModelChange("fixture", "replacement");
+  }
   routeKey = mode.endsWith("-route") ? "changed-route" : routeKey;
   toolPolicy =
     mode.endsWith("-policy") && mode !== "legacy-direct-policy" ? "changed-policy" : toolPolicy;
@@ -541,6 +545,28 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps case-only structured and text calls on the verified live name", async () => {
+  const calls: string[] = [];
+  const tools = weatherTools(calls, "weather.probe");
+  const name = tools[0]!.name;
+  const names = new Set([name]);
+  const guard = { reservedToolNames: [name] };
+  const stream = createTurnSequenceStream([
+    [makeCall(name.toUpperCase(), "case")],
+    [{ type: "text", text: `<function=${name.toUpperCase()}></function>` }],
+    [{ type: "text", text: "done" }],
+  ]);
+  const { agent } = captureAgent(tools, {
+    streamFn: wrapStreamFnTrimToolCallNames(
+      wrapStreamFnPromoteStandaloneTextToolCalls(stream, names, undefined, guard),
+      names,
+      guard,
+    ),
+  });
+  await agent.prompt("Check the weather");
+  expect(calls).toEqual(["weather.probe", "weather.probe"]);
+});
 
 it("promotes the current direct name after a legacy MCP collision", async () => {
   const calls: string[] = [];

@@ -16,7 +16,7 @@ import type { StreamFn } from "../../runtime/index.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
 import { isThinkingLikeBlock } from "../../thinking-block.js";
 import { couldNormalizeToolNamePrefixToAllowedTool } from "../../tool-policy.js";
-import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import { findDeclaredTool, resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 
 type AssistantStream = Awaited<ReturnType<StreamFn>>;
 type ToolCallGuard = {
@@ -35,10 +35,11 @@ function wrapStreamPromoteStandaloneTextToolCalls(
 ): AssistantStream {
   const resolveToolName = (name: string) => {
     const requested = name.trim();
-    const declared = context.tools?.find((tool) => tool.name === requested);
+    const declared = findDeclaredTool(requested, context.tools);
     if (declared) {
-      const callable = guard?.isCallable?.(requested) ?? isAgentToolExecutionAvailable(declared);
-      return callable ? requested : null;
+      const callable =
+        guard?.isCallable?.(declared.name) ?? isAgentToolExecutionAvailable(declared);
+      return callable ? declared.name : null;
     }
     return resolveToolCallName(
       requested,

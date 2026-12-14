@@ -4,7 +4,7 @@ import { normalizeToolPolicyName } from "../../tool-policy.js";
 
 function resolveCaseInsensitiveAllowedToolName(
   rawName: string,
-  allowedToolNames: Set<string>,
+  allowedToolNames: Iterable<string>,
 ): string | null {
   const folded = normalizeLowercaseStringOrEmpty(rawName);
   let caseInsensitiveMatch: string | null = null;
@@ -18,6 +18,24 @@ function resolveCaseInsensitiveAllowedToolName(
     caseInsensitiveMatch = name;
   }
   return caseInsensitiveMatch;
+}
+
+export function findDeclaredTool<T extends { name: string }>(
+  name: string,
+  tools?: readonly T[],
+): T | undefined {
+  if (!name || !tools?.length) {
+    return undefined;
+  }
+  const exact = tools.find((tool) => tool.name === name);
+  if (exact) {
+    return exact;
+  }
+  const match = resolveCaseInsensitiveAllowedToolName(
+    name,
+    tools.map((tool) => tool.name),
+  );
+  return match ? tools.find((tool) => tool.name === match) : undefined;
 }
 
 function resolveExactAllowedToolName(
@@ -172,6 +190,14 @@ export function resolveToolCallName(
   const trimmed = rawName.trim();
   const candidate = trimmed || rawToolCallId?.trim();
   if (candidate && reservedToolNames?.length) {
+    if (trimmed && allowedToolNames) {
+      const fullName = allowedToolNames.has(trimmed)
+        ? trimmed
+        : resolveCaseInsensitiveAllowedToolName(trimmed, allowedToolNames);
+      if (fullName) {
+        return fullName;
+      }
+    }
     const reserved = new Set(reservedToolNames.map(normalizeToolPolicyName));
     if (
       resolveStructuredAllowedToolName(candidate, reserved) ||

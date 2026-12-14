@@ -27,12 +27,23 @@ export type ToolSurface = {
   requesterMcpListingKey?: string;
 };
 
+export function readToolCheckpointSource(entries: SessionEntry[]) {
+  let modelChanged = false;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    if (entry.type === "model_change") {
+      modelChanged = true;
+    }
+    if (entry.type === "custom" && entry.customType === "openclaw.system-prompt") {
+      return { pin: parseToolSurfaceCheckpoint(entry.data), modelChanged };
+    }
+  }
+  return { pin: undefined, modelChanged };
+}
+
 export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
-  const entry = selectToolSurfaceCheckpoint(
-    entries,
-    (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",
-  );
-  return parseToolSurfaceCheckpoint(entry?.type === "custom" ? entry.data : undefined);
+  const { pin, modelChanged } = readToolCheckpointSource(entries);
+  return modelChanged ? undefined : pin;
 }
 
 function checkpointNames(value: unknown) {
@@ -58,22 +69,6 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
         publicationListing: data.publicationListing as PublicationListing | undefined,
       }
     : undefined;
-}
-
-function selectToolSurfaceCheckpoint<T extends { type: string }>(
-  entries: readonly T[],
-  isCheckpoint: (entry: T) => boolean,
-): T | undefined {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!;
-    if (entry.type === "model_change") {
-      return undefined;
-    }
-    if (isCheckpoint(entry)) {
-      return entry;
-    }
-  }
-  return undefined;
 }
 
 export function resolveSessionToolPolicyDigest(

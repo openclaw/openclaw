@@ -41,6 +41,7 @@ import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "./session-prompt-update.js";
 import {
+  readToolCheckpointSource,
   readToolSurfaceCheckpoint,
   type ToolDefinition,
   type ToolSurface,
@@ -277,7 +278,9 @@ function resolveSessionToolSurface(params: SavedToolScope) {
         }
       : undefined;
   };
-  const candidate = params.state.pendingToolSurface ?? params.state.toolSurface ?? restored();
+  const candidate =
+    params.state.pendingToolSurface ??
+    (params.snapshot?.modelChanged ? undefined : (params.state.toolSurface ?? restored()));
   const known =
     candidate?.routeKey === params.routeKey &&
     candidate.historyId === historyId &&
@@ -311,20 +314,30 @@ export function readSessionToolSnapshot(params: ToolScope) {
     boundary: params.historyBoundaryCount,
     requester: params.requesterMcpListingKey,
   };
+  const { pin: stored, modelChanged } = readToolCheckpointSource(params.entries);
   const current = params.state.pendingToolSurface ?? params.state.toolSurface;
-  const pin =
-    current?.tools && current.historyId === source.historyId
-      ? current
-      : readToolSurfaceCheckpoint(params.entries);
+  const pin = current?.tools && current.historyId === source.historyId ? current : stored;
   if (!pin || pin.historyId !== source.historyId) {
-    return { ...source, pin: undefined, bindings: undefined, requesterChanged: false };
+    return {
+      ...source,
+      pin: undefined,
+      bindings: undefined,
+      requesterChanged: false,
+      modelChanged,
+    };
   }
-  const sameRoute = sameSystemPromptRoute(pin.routeKey, params.routeKey);
+  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey);
   const requesterChanged =
     params.requesterMcpListingKey !== undefined &&
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;
   const bindings = savedToolBindings(pin, sameRoute);
-  return { ...source, pin, bindings, requesterChanged };
+  return {
+    ...source,
+    pin: modelChanged ? undefined : pin,
+    bindings,
+    requesterChanged,
+    modelChanged,
+  };
 }
 
 function savedToolBindings(

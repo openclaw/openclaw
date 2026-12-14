@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
-import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import { findDeclaredTool, resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
 const BLANK_TOOL_CALL_NAME_DESCRIPTION = "blank tool name";
@@ -34,7 +35,11 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void
 export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  guardOptions?: { unknownToolThreshold?: number; reservedToolNames?: readonly string[] },
+  guardOptions?: {
+    unknownToolThreshold?: number;
+    reservedToolNames?: readonly string[];
+    isCallable?: (name: string) => boolean | undefined;
+  },
 ): StreamFn {
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
@@ -80,19 +85,25 @@ export function wrapStreamFnTrimToolCallNames(
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
           const requested = typeof block.name === "string" ? block.name.trim() : "";
-          const exact =
-            requested !== "" &&
-            (allowedToolNames?.has(requested) ||
-              context.tools?.some((tool) => tool.name === requested));
-          const normalized = exact
+          const live = requested && allowedToolNames?.has(requested);
+          const declared = live ? undefined : findDeclaredTool(requested, context.tools);
+          const exact = live
             ? requested
-            : resolveToolCallName(
-                requested,
-                allowedToolNames,
-                rawId,
-                false,
-                guardOptions?.reservedToolNames,
-              );
+            : declared &&
+                (declared.name === requested ||
+                  (guardOptions?.isCallable?.(declared.name) ??
+                    isAgentToolExecutionAvailable(declared)))
+              ? declared.name
+              : undefined;
+          const normalized =
+            exact ||
+            resolveToolCallName(
+              requested,
+              allowedToolNames,
+              rawId,
+              false,
+              guardOptions?.reservedToolNames,
+            );
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }
