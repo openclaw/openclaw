@@ -18,6 +18,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ContextEngine } from "../context-engine/types.js";
 import {
   markMcpLoopbackRequestFinished,
   markMcpLoopbackRequestStarted,
@@ -1539,6 +1540,12 @@ describe("runCliAgent reliability", () => {
         storePath,
         prompt: "secret prompt",
         images: [image],
+        inputProvenance: {
+          kind: "inter_session",
+          sourceTool: "sessions_send",
+          sourceSessionKey: "agent:main:subagent:blocked-child",
+          sourceSummary: "matched secret prompt relay summary",
+        },
       }),
     ).then((result) => {
       resolved = true;
@@ -1592,7 +1599,18 @@ describe("runCliAgent reliability", () => {
       ]),
     });
     expect(callArg(hookRunner.runAgentEnd, 0, 1, "agent_end context")).toBeTypeOf("object");
+    const blockedHookMessages = requireArray(
+      callArg(hookRunner.runAgentEnd, 0, 0, "agent_end event").messages,
+      "blocked agent_end messages",
+    );
+    const blockedRefusal = blockedHookMessages.find(
+      (message) =>
+        requireRecord(message, "blocked refusal").role === "user" &&
+        requireRecord(message, "blocked refusal").content === BLOCK_MESSAGE,
+    );
+    expect(requireRecord(blockedRefusal, "blocked refusal")).not.toHaveProperty("provenance");
     expect(JSON.stringify(hookRunner.runAgentEnd.mock.calls)).not.toContain("secret prompt");
+    expect(JSON.stringify(hookRunner.runAgentEnd.mock.calls)).not.toContain("relay summary");
 
     const blockedLine = requireRecord(
       expectDefined(
@@ -1813,6 +1831,40 @@ describe("runCliAgent reliability", () => {
       expect(userMessage).not.toHaveProperty("display");
     },
   );
+
+  it("passes input provenance on the context-engine afterTurn user message", async () => {
+    queueRuns({ stdout: "done" });
+    const afterTurn = vi.fn<NonNullable<ContextEngine["afterTurn"]>>(async () => undefined);
+    const provenance = {
+      kind: "inter_session",
+      sourceTool: "subagent_announce",
+      sourceRole: "subagent",
+      sourceSessionKey: "agent:main:subagent:ce-child",
+    } as const;
+    const context = makeClaudePreparedContext({
+      sessionKey: "agent:main:ce-provenance",
+      runId: "run-ce-provenance",
+    });
+    context.params.inputProvenance = provenance;
+    context.contextEngine = {
+      info: { id: "test-ce", name: "Test CE" },
+      ingest: async () => ({ ingested: true }),
+      assemble: async ({ messages }) => ({ messages, estimatedTokens: 0 }),
+      compact: async () => ({ ok: true, compacted: false }),
+      afterTurn,
+    };
+    context.contextEngineTurnPrompt = "hi";
+
+    await runPreparedCliAgent(context);
+
+    expect(afterTurn).toHaveBeenCalledOnce();
+    const snapshot = afterTurn.mock.calls[0]?.[0];
+    const userMessage = snapshot?.messages
+      .slice(snapshot.prePromptMessageCount)
+      .find((message) => message.role === "user");
+    expect(userMessage).toMatchObject({ role: "user", content: "hi", provenance });
+    expect(userMessage).not.toHaveProperty("display");
+  });
 
   it("emits agent_end with failure details when the CLI run fails", async () => {
     const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();
