@@ -7,14 +7,10 @@ import {
 import { resolveSessionReadToolContext } from "../agents/tools/sessions-helpers.js";
 import { sessionEntryMatchesScopedAccess } from "../config/sessions/session-entry-view.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import type {
-  createSessionVisibilityGuard,
-  createSessionHistoryVisibilityGuard,
-} from "./session-visibility.js";
+import type { createSessionHistoryVisibilityGuard } from "./session-visibility.js";
 
 export async function createSessionHistoryVisibilityGuardRuntime(
   params: Parameters<typeof createSessionHistoryVisibilityGuard>[0],
-  createGuard: typeof createSessionVisibilityGuard,
 ): ReturnType<typeof createSessionHistoryVisibilityGuard> {
   const context = await resolveSessionReadToolContext({
     config: params.config,
@@ -24,16 +20,13 @@ export async function createSessionHistoryVisibilityGuardRuntime(
   });
   const policy = {
     action: "history" as const,
-    defaultAgentId: params.requesterAgentId,
     requesterAgentId: params.requesterAgentId,
     requesterSessionKey: context.effectiveRequesterKey,
     mainSessionKey: context.mainSessionKey,
     visibility: context.sessionVisibility,
     a2aPolicy: context.a2aPolicy,
   };
-  const guard = await createGuard({ ...policy, callGateway: callAgentToolGatewayRequest });
   return {
-    check: guard.check,
     checkRow: async (row) => {
       const targetAgentId =
         normalizeLowercaseStringOrEmpty(row.agentId) ||

@@ -410,8 +410,8 @@ export async function createSessionHistoryVisibilityGuard(params: {
   requesterAgentId: string;
   requesterSessionKey: string;
   sandboxed?: boolean;
-}): Promise<Awaited<ReturnType<typeof createSessionVisibilityGuard>>> {
+}): Promise<Pick<SessionVisibilityGuard, "checkRow">> {
   const { createSessionHistoryVisibilityGuardRuntime } =
     await import("./session-visibility.runtime.js");
-  return createSessionHistoryVisibilityGuardRuntime(params, createSessionVisibilityGuard);
+  return createSessionHistoryVisibilityGuardRuntime(params);
 }

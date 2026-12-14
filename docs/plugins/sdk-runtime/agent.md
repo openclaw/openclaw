@@ -92,7 +92,7 @@ It reuses the core history authorization decision, including exact stored child
 lineage when a projected roster omits an older child and authenticated creator
 reads into private conversations. Exact lineage and creator reads remain bound
 to the current transcript, the existing agent-to-agent policy, and an eligible
-destination.
+destination. This helper exposes `checkRow` and does not preload a session roster.
 
 For other actions, build `createSessionVisibilityGuard` with the admitted requester
 and the existing session visibility and agent-to-agent policy helpers.
@@ -112,7 +112,7 @@ row, including its child-ownership metadata, so tree visibility can admit owned
 children. Filter denied rows before creating previews or caching a projection
 shared with other callers.
 
-`guard.check(sessionKey)` keeps its existing direct-key contract for callers
+`createSessionVisibilityGuard(...).check(sessionKey)` keeps its existing direct-key contract for callers
 that carry scoped access into a session-store operation. The row method does
 not replace that operation's existing lifetime or mutation checks.
 

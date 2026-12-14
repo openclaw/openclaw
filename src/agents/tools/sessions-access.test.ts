@@ -104,6 +104,18 @@ function resolveAccess(overrides: Partial<Parameters<typeof resolveSessionToolAc
   });
 }
 
+it.each(["tree", "all"] as const)(
+  "prepares history row checks without fetching the %s roster",
+  async (visibility) => {
+    await createSessionHistoryVisibilityGuard({
+      config: { tools: { sessions: { visibility } } },
+      requesterAgentId: "main",
+      requesterSessionKey: "agent:main:subagent:parent",
+    });
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["parentSessionKey", "spawnedBy"] as const)(
   "retains exact history lineage through %s when the projected roster is empty",
   async (lineageField) => {
