@@ -2101,7 +2101,7 @@ describe("runAcpHarnessAttempt context budget", () => {
   ) => {
     const answer = {
       role: "assistant",
-      idempotencyKey: `${lastRequestId.split(":acp-compact:")[0].replace(/:acp-retry$/u, "")}:acp:assistant`,
+      idempotencyKey: `${lastRequestId.replace(/:acp-compact:.*$/u, "").replace(/:acp-retry$/u, "")}:acp:assistant`,
       content: [],
       usage: { contextUsage: { state: "available", promptTokens: used, totalTokens: used } },
     } as unknown as AgentMessage;
@@ -2521,7 +2521,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       const runtime = makeRuntime();
       vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
       vi.mocked(runtime.getStatus).mockImplementation(async () => ({
-        models: { currentModelId: "test-model" },
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
         usage: {
           perRequest: Object.fromEntries(
             requestIds.map((id, index) => [
