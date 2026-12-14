@@ -13,6 +13,7 @@ import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes } from "./digest.js";
+import { TEMPLATE_BOOTSTRAP_FILE_NAMES } from "./manifest-contract.js";
 import {
   isCanonicalClawHubPackageName,
   isExactSemVer,
@@ -285,6 +286,7 @@ async function resolveSource(
 export async function readTemplateManifestFile(
   path: string,
   withheldWorkspacePaths?: string[],
+  withheldSkillSources?: string[],
 ): Promise<TemplateReadResult> {
   const sourceResult = await resolveSource(path);
   if (!sourceResult.ok) {
@@ -305,6 +307,11 @@ export async function readTemplateManifestFile(
   }
   if (withheldWorkspacePaths?.length) {
     const targets = new Set(withheldWorkspacePaths);
+    for (const name of TEMPLATE_BOOTSTRAP_FILE_NAMES) {
+      if (targets.has(name)) {
+        delete parsed.manifest.workspace.bootstrapFiles[name];
+      }
+    }
     parsed.manifest.workspace.files = parsed.manifest.workspace.files.filter(
       (file) => !targets.has(file.path),
     );
@@ -498,6 +505,12 @@ export async function readTemplateManifestFile(
       const snapshot = await snapshotTemplateDependencyDirectory({
         rootDir: resolvedSource.packageRoot,
         path: dependency.path,
+        omit:
+          dependency.kind === "skill"
+            ? withheldSkillSources
+                ?.filter((source) => source.startsWith(dependency.path + "/"))
+                .map((source) => source.slice(dependency.path.length + 1))
+            : undefined,
       });
       const identity =
         dependency.kind === "skill"

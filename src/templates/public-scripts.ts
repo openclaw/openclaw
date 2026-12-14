@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { extname, relative, sep } from "node:path";
+import { relative, sep } from "node:path";
 import { stringify } from "yaml";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
@@ -11,6 +11,13 @@ import type { TemplateReadResult } from "./types.js";
 
 const scriptPath =
   /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ksh|csh|tcsh|awk|tcl|applescript|groovy|psm1|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
+function executableScript(path: string, mode: number) {
+  return (
+    (mode & 0o111) !== 0 &&
+    !/\.(?:mdx?|rst|txt|csv|json|ya?ml|toml|svg|xml|html|css)$/i.test(path) &&
+    !/(?:^|\/)(?:readme|license|notice|changelog)$/i.test(path)
+  );
+}
 type Source = Extract<TemplateReadResult, { ok: true }>;
 
 export async function separatePublicTemplateScripts(
@@ -55,35 +62,37 @@ export async function separatePublicTemplateScripts(
     return false;
   };
   const withheldWorkspacePaths: string[] = [];
-  const move = async (source: string, target: string, bundled = false) => {
+  const withheldSkillSources: string[] = [];
+  const relocated = new Set<string>();
+  const ambiguous = new Set<string>();
+  const separate = async (
+    source: string,
+    target: string,
+    kind: "workspace" | "skill" | "bootstrap",
+  ) => {
     const { buffer, stat } = await root.read(source);
     const text = isUtf8(buffer) && !buffer.includes(0);
-    const executable =
-      (stat.mode & 0o111) !== 0 &&
-      text &&
-      ![
-        ".md",
-        ".mdx",
-        ".rst",
-        ".txt",
-        ".csv",
-        ".json",
-        ".yaml",
-        ".yml",
-        ".toml",
-        ".svg",
-        ".xml",
-        ".html",
-        ".css",
-      ].includes(extname(target).toLowerCase()) &&
-      !/(?:^|\/)(?:readme|license|notice|changelog)$/i.test(target);
+    const marker = buffer[0] === 35 && buffer[1] === 33;
     if (
+      kind === "bootstrap" &&
+      purpose === "import" &&
+      bundles.some((bundle) => bundle.kind === "skill" && source.startsWith(bundle.path + "/"))
+    ) {
+      return marker || !text;
+    }
+    if (
+      !marker &&
       !scriptPath.test(target) &&
       !scriptPath.test(source) &&
-      !executable &&
-      !buffer.subarray(0, 2).equals(Buffer.from("#!"))
+      !(text && executableScript(target, stat.mode))
     ) {
       return false;
+    }
+    if (kind === "bootstrap") {
+      if (purpose === "publish") {
+        throw new Error("A script cannot also be an instruction or a required package file.");
+      }
+      return true;
     }
     if (purpose === "publish" && !text) {
       throw new Error("Only text scripts can be shared in a Template.");
@@ -92,8 +101,10 @@ export async function separatePublicTemplateScripts(
     if (destination === source && !owned(source)) {
       return true;
     }
-    if (purpose === "publish" || bundled) {
+    if (purpose === "publish") {
       removed.add(source);
+    } else if (kind === "skill") {
+      withheldSkillSources.push(source);
     }
     if (
       purpose === "import" &&
@@ -101,14 +112,30 @@ export async function separatePublicTemplateScripts(
         target.split("/").length > MAX_TEMPLATE_DIRECTORY_DEPTH ||
         (await occupiedPath(destination)))
     ) {
+      ambiguous.add(portableTemplatePathKey(target));
       return true;
     }
-    await root.create(destination, buffer, { mkdir: true, mode: 0o600 });
+    await root.create(destination, buffer, {
+      mkdir: true,
+      mode: (stat.mode & 0o111) !== 0 ? 0o700 : 0o600,
+    });
+    relocated.add(destination);
     return true;
   };
+  const bootstrapSources: string[] = [];
+  for (const [name, file] of Object.entries(manifest.workspace.bootstrapFiles)) {
+    if (!file) {
+      continue;
+    }
+    if (await separate(file.source, name, "bootstrap")) {
+      withheldWorkspacePaths.push(name);
+    } else {
+      bootstrapSources.push(file.source);
+    }
+  }
   const kept: typeof manifest.workspace.files = [];
   for (const file of manifest.workspace.files) {
-    if (await move(file.source, file.path)) {
+    if (await separate(file.source, file.path, "workspace")) {
       withheldWorkspacePaths.push(file.path);
     } else {
       kept.push(file);
@@ -125,7 +152,11 @@ export async function separatePublicTemplateScripts(
     );
     for (const file of bundle.snapshot.files) {
       if (file.path !== "SKILL.md") {
-        await move(bundle.path + "/" + file.path, "skills/" + installId + "/" + file.path, true);
+        await separate(
+          bundle.path + "/" + file.path,
+          "skills/" + installId + "/" + file.path,
+          "skill",
+        );
       }
     }
   }
@@ -144,7 +175,7 @@ export async function separatePublicTemplateScripts(
   }
   const automatic = new Set([
     ...kept.map((file) => file.source),
-    ...Object.values(manifest.workspace.bootstrapFiles).flatMap((f) => (f ? [f.source] : [])),
+    ...bootstrapSources,
     manifestPath,
   ]);
   for (const path of removed) {
@@ -197,13 +228,21 @@ export async function separatePublicTemplateScripts(
       continue;
     }
     if (purpose === "import") {
-      const { buffer } = await root.read(source);
-      if (!isUtf8(buffer) || buffer.includes(0)) {
+      const { buffer, stat } = await root.read(source);
+      if (
+        ambiguous.has(key) ||
+        !isUtf8(buffer) ||
+        buffer.includes(0) ||
+        (!relocated.has(source) &&
+          !scriptPath.test(path) &&
+          !executableScript(path, stat.mode) &&
+          !(buffer[0] === 35 && buffer[1] === 33))
+      ) {
         continue;
       }
     }
     targets.add(key);
     scripts.push({ path, digest });
   }
-  return { scripts, removed, withheldWorkspacePaths };
+  return { scripts, removed, withheldWorkspacePaths, withheldSkillSources };
 }

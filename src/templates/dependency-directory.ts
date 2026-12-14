@@ -16,6 +16,7 @@ import {
 } from "./source-limits.js";
 
 export type TemplateDirectorySnapshot = {
+  omit?: string[];
   files: Array<{ path: string; byteLength: number; digest: string; executable?: true }>;
   byteLength: number;
   digest: string;
@@ -24,6 +25,7 @@ export type TemplateDirectorySnapshot = {
 export async function snapshotTemplateDependencyDirectory(params: {
   rootDir: string;
   path?: string;
+  omit?: string[];
 }): Promise<TemplateDirectorySnapshot> {
   const excluded = (path: string) =>
     portableTemplatePathKey(path)
@@ -66,6 +68,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   const root = await fsSafeRoot(directory);
   const files: TemplateDirectorySnapshot["files"] = [];
   const portablePaths = new Set<string>();
+  const omitted = new Set(params.omit);
   let byteLength = 0;
   for (const entry of walked.entries.toSorted((a, b) =>
     Buffer.compare(Buffer.from(a.relativePath), Buffer.from(b.relativePath)),
@@ -85,6 +88,9 @@ export async function snapshotTemplateDependencyDirectory(params: {
     if (entry.kind !== "file") {
       throw new Error(`Bundled dependency contains a link or nonregular file: ${path}.`);
     }
+    if (omitted.has(path)) {
+      continue;
+    }
     const read = await root.read(path, {
       symlinks: "reject",
       hardlinks: "reject",
@@ -101,7 +107,12 @@ export async function snapshotTemplateDependencyDirectory(params: {
       ...((read.stat.mode & 0o111) !== 0 ? { executable: true as const } : {}),
     });
   }
-  return { files, byteLength, digest: digestTemplateValue(files) };
+  return {
+    files,
+    byteLength,
+    digest: digestTemplateValue(files),
+    ...(omitted.size ? { omit: params.omit } : {}),
+  };
 }
 
 export async function materializeTemplateDependencyDirectory(params: {
@@ -109,7 +120,8 @@ export async function materializeTemplateDependencyDirectory(params: {
   path: string;
   snapshot: TemplateDirectorySnapshot;
 }): Promise<AsyncDisposable & { directory: string; createArchive(): Promise<string> }> {
-  const current = await snapshotTemplateDependencyDirectory(params);
+  const selection = { ...params, omit: params.snapshot.omit };
+  const current = await snapshotTemplateDependencyDirectory(selection);
   if (current.digest !== params.snapshot.digest) {
     throw new Error("Bundled dependency changed after review; create a fresh Add plan.");
   }
@@ -137,7 +149,7 @@ export async function materializeTemplateDependencyDirectory(params: {
       await mkdir(join(directory, dirname(file.path)), { recursive: true });
       await target.create(file.path, read.buffer, { mode: file.executable ? 0o700 : 0o600 });
     }
-    const afterCopy = await snapshotTemplateDependencyDirectory(params);
+    const afterCopy = await snapshotTemplateDependencyDirectory(selection);
     if (afterCopy.digest !== params.snapshot.digest) {
       throw new Error("Bundled dependency membership changed while preparing installation.");
     }

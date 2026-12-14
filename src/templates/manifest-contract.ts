@@ -34,6 +34,7 @@ export type TemplateSourceIdentity = {
   integrityKind: "artifact" | "development-snapshot";
   integrity: string;
   withheldWorkspacePaths?: string[];
+  withheldSkillSources?: string[];
   scripts?: Array<{ path: string; digest: string }>;
   byteLength: number;
 };
