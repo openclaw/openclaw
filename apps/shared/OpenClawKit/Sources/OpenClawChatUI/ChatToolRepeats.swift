@@ -154,7 +154,7 @@ struct ChatTranscriptPresentation {
     @MainActor
     final class History {
         private struct SettledPrefix {
-            let source: ArraySlice<ChatTranscriptRow>
+            let sourceCount: Int
             let runs: Set<String>
             let rows: [ChatTranscriptRow]
             let metadata: [UUID: ChatMessageMetadata]
@@ -189,16 +189,18 @@ struct ChatTranscriptPresentation {
 
         private func prepare(_ history: HistorySource) -> PreparedHistory {
             #if os(iOS)
-            if let prefix = self.preparedPrefix, let previous = self.last?.inputs.history,
-               previous.owner == history.owner, previous.session == history.session,
-               previous.sessionID == history.sessionID, previous.searchActive == history.searchActive,
-               let tail = prefix.independentTail(in: history), history.messages.starts(with: prefix.messages)
+            if let prefix = self.preparedPrefix, let last,
+               last.inputs.history.owner == history.owner, last.inputs.history.session == history.session,
+               last.inputs.history.sessionID == history.sessionID,
+               last.inputs.history.searchActive == history.searchActive,
+               let tail = prefix.independentTail(in: history),
+               history.messages.starts(with: last.inputs.history.messages.prefix(prefix.messageCount))
             {
                 let prepared = history.prepare(messages: Array(tail))
                 return PreparedHistory(
-                    rows: prefix.rows + prepared.rows,
+                    rows: last.prepared.rows.prefix(prefix.rowCount) + prepared.rows,
                     repeats: prefix.repeats.appending(prepared.repeats),
-                    reusedRowCount: prefix.rows.count)
+                    reusedRowCount: prefix.rowCount)
             }
             #endif
             let full = history.prepare()
@@ -227,8 +229,8 @@ struct ChatTranscriptPresentation {
                                             last.inputs.history.searchActive == inputs.history.searchActive,
                                             last.inputs.state.displayOptions == inputs.state.displayOptions,
                                             last.inputs.state.collapsesWork == inputs.state.collapsesWork,
-                                            prefix.source.count == cut,
-                                            cut <= prepared.reusedRowCount || prefix.source == prior
+                                            prefix.sourceCount == cut,
+                                            cut <= prepared.reusedRowCount || last.prepared.rows.prefix(cut) == prior
             {
                 prefix
             } else {
@@ -253,7 +255,7 @@ struct ChatTranscriptPresentation {
                     activeRunIDs: [],
                     narratedRunID: nil)
                 let projected = inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
-                prefix = SettledPrefix(source: prior, runs: runs, rows: projected.rows, metadata: projected.metadata)
+                prefix = SettledPrefix(sourceCount: cut, runs: runs, rows: projected.rows, metadata: projected.metadata)
                 self.prefix = prefix
             }
             let projected = inputs.project(.init(rows: Array(tail), repeats: .none))
@@ -277,14 +279,12 @@ struct ChatTranscriptPresentation {
     }
 
     #if os(iOS)
-    /// The source values include both stable message identity and content. A corrected, deleted or
-    /// prepended row cannot reuse this slice. Keep only one prefix for the mounted reader.
     private struct PreparedPrefix {
-        let messages: ArraySlice<OpenClawChatMessage>
+        let messageCount: Int
         let boundary: UUID
         let latestTimestamp: Double
         let toolIDs: Set<String>
-        let rows: ArraySlice<ChatTranscriptRow>
+        let rowCount: Int
         let repeats: ChatToolRepeats
 
         init?(history: HistorySource, full: PreparedHistory) {
@@ -292,11 +292,12 @@ struct ChatTranscriptPresentation {
                   let row = full.rows.lastIndex(where: { $0.startsTurn }),
                   case let .message(input) = full.rows[row], input.id == history.messages[cut].id
             else { return nil }
-            self.messages = history.messages[..<cut]
+            let messages = history.messages[..<cut]
+            self.messageCount = cut
+            self.rowCount = row
             self.boundary = input.id
-            self.latestTimestamp = self.messages.compactMap(\.timestamp).max() ?? -.infinity
-            self.toolIDs = Set(self.messages.flatMap(Self.toolReferences))
-            self.rows = full.rows[..<row]
+            self.latestTimestamp = messages.compactMap(\.timestamp).max() ?? -.infinity
+            self.toolIDs = Set(messages.flatMap(Self.toolReferences))
             self.repeats = full.repeats.restricted(to: self.toolIDs)
             guard self.independentTail(in: history) != nil else { return nil }
         }
@@ -304,7 +305,7 @@ struct ChatTranscriptPresentation {
         /// Dispatch retirement, CLI attribution and repeated failures can reference a tool ID across
         /// turns. Also fall back if a live start would sort before the input that separates them.
         func independentTail(in source: HistorySource) -> ArraySlice<OpenClawChatMessage>? {
-            let tail = source.messages.dropFirst(self.messages.count)
+            let tail = source.messages.dropFirst(self.messageCount)
             guard let input = tail.first, input.id == self.boundary, input.role == "user",
                   input.provenance == nil, !input.isNestedToolActivity, input.steerTargetRunID == nil,
                   !input.content.isEmpty, input.content.allSatisfy({ $0.type == "text" }),
