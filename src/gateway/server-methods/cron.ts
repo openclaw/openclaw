@@ -501,11 +501,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const legacyEnable = !sealed && !currentJob.ownerTransferPending && patch.enabled === true;
       if (!takingOwnership && currentJob.ownerProfileId === nextJob.ownerProfileId) {
         if (dashboard && controlOnly && legacyEnable && !requiresStreamExec) {
-          if (
-            currentJob.enabled &&
-            currentJob.payload.kind === "agentTurn" &&
-            !currentJob.trigger
-          ) {
+          if (currentJob.enabled) {
             keepExecutionSource = true;
           } else if (currentJob.ownerProfileId && !isHumanCronJobOwner(client, currentJob)) {
             throw operatorRefusalTypeError(

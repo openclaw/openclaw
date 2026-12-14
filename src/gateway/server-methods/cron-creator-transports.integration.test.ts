@@ -371,11 +371,12 @@ it("edits the requester’s personal automations from any conversation without b
     () => true,
   );
   try {
-    const legacyWatch = (ownerId?: string, enabled = false) =>
+    const legacyWatch = (ownerId?: string, enabled = false, trigger?: { script: string }) =>
       cronService.add(
         {
           name: "Unsealed legacy watch",
           enabled,
+          trigger,
           agentId: "main",
           schedule: { kind: "every", everyMs: 60_000 },
           sessionTarget: "isolated",
@@ -410,20 +411,23 @@ it("edits the requester’s personal automations from any conversation without b
     const legacy = expectDefined(await cronService.readJob(unsealed.id), "legacy watch");
     const saveLegacy = (job: typeof legacy, patch: Record<string, unknown>) =>
       adminUpdate(job.id, patch, resolveCronJobConfigRevision(job));
-    const active = await legacyWatch(alice, true);
-    await saveLegacy(active, {
-      enabled: true,
-      name: active.name,
-      payload: { kind: "agentTurn", message: "Legacy work" },
-      schedule: { kind: "every", everyMs: 120_000 },
-    });
-    const rescheduled = (await fixture.read()).find((job) => job.id === active.id);
-    expect(rescheduled).toMatchObject({
-      enabled: true,
-      ownerProfileId: alice,
-      schedule: { everyMs: 120_000 },
-    });
-    expect(rescheduled?.operatorSource).toBeUndefined();
+    for (const trigger of [undefined, { script: "return { fire: false };" }]) {
+      const active = await legacyWatch(alice, true, trigger);
+      await saveLegacy(active, {
+        enabled: true,
+        name: active.name,
+        payload: { kind: "agentTurn", message: "Legacy work" },
+        schedule: { kind: "every", everyMs: 120_000 },
+      });
+      const rescheduled = (await fixture.read()).find((job) => job.id === active.id);
+      expect(rescheduled).toMatchObject({
+        enabled: true,
+        ownerProfileId: alice,
+        schedule: { everyMs: 120_000 },
+      });
+      expect(rescheduled?.operatorSource).toBeUndefined();
+      expect(rescheduled?.trigger).toEqual(trigger);
+    }
     const before = await fixture.read();
     expect(legacy.ownerProfileId).toBe(alice);
     for (const patch of [
