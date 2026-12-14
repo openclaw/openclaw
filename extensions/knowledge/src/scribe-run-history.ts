@@ -81,7 +81,7 @@ function runText(run: ScribeRun) {
   if (run.status === "skipped") {
     return t("knowledge.scribes.runs.skippedRun");
   }
-  const summary = run.report?.summary || run.summary;
+  const summary = run.report?.summary ?? run.summary;
   return summary
     ? t("knowledge.scribes.reported", { summary })
     : t("knowledge.scribes.runs.finished");

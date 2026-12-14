@@ -612,6 +612,9 @@ describe("scribes state", () => {
   });
 
   it("reads a fresh-session job's status from its latest run unless a later turn answered", async () => {
+    const replies = [
+      { ...assistant("Scribe status: failed — store is read-only"), timestamp: 1_200 },
+    ];
     const load = (messages: unknown[]) =>
       conversationsScribe({
         session: { key: "s-owner", displayName: label },
@@ -625,7 +628,7 @@ describe("scribes state", () => {
           runAtMs: 1_000,
           runId: "r1",
           sessionKey: "agent:main:cron:job-review:run:r1",
-          messages: [assistant("Scribe status: failed — store is read-only")],
+          messages: replies,
         },
       });
     const setup = { ...user("Set up"), timestamp: 500 };
@@ -639,6 +642,9 @@ describe("scribes state", () => {
     expect((await load([repair])).status).toBe("failing");
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
+    expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Checked."), timestamp: 1_800 });
+    expect((await load([setup])).result).toBeUndefined();
   });
 
   it("detects conversation counts and MEMORY.md, omitting what it cannot read", async () => {

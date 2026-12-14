@@ -201,9 +201,11 @@ function parseScribeResult(
       ) {
         return { result, index, since: turn.startedAtMs, until: turn.endedAtMs };
       }
+    }
+    if (run) {
       return { result, index, until };
     }
-    if (result && (run || !source)) {
+    if (result && !source) {
       const prompt = messages[lastSent(messages.slice(0, index))];
       if (!answers || answers(prompt, message)) {
         return { result, index, prompt, reply: message };
@@ -615,14 +617,16 @@ export async function loadScribes(
             })
           : undefined;
       const result = job ? (latest?.report ?? fallback?.result) : answer.result;
-      const bounds = loaded?.bounds ?? fallback;
+      const turn = loaded?.latestTurn ?? fallback;
+      const dedicated = isCronRunSessionKey(latest?.sessionKey);
       if (settledAt !== undefined) {
         const replyAt = messageTime(answer.reply);
         const manualAt = replyAt ?? messageTime(answer.prompt);
         const outcomeAt =
-          replyAt === undefined && isCronRunSessionKey(latest?.sessionKey)
+          turn?.until ??
+          (replyAt === undefined && dedicated
             ? settledAt
-            : (bounds?.until ?? latest?.ts ?? settledAt + (duration ?? 0));
+            : (latest?.ts ?? settledAt + (duration ?? 0)));
         const superseded =
           manualAt === undefined
             ? Boolean(skipped || latest || fallback?.result)
@@ -646,6 +650,7 @@ export async function loadScribes(
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && verifiesSaves(result)) {
+        const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
         snapshot.savedRecords = await findSavedRecords(
           feature,
           latest ? latest.sessionKey : session?.key,
@@ -685,7 +690,7 @@ async function loadRuns(
     latest.status =
       job.state.lastRunStatus ?? ((job.state.consecutiveErrors ?? 0) > 0 ? "error" : undefined);
   }
-  let bounds: { since?: number; until?: number } | undefined;
+  let latestTurn: ReturnType<typeof parseScribeResult> | undefined;
   await Promise.all(
     (detail ? runs : latest ? [latest] : []).map(async (run) => {
       if (!expectsReport(run)) {
@@ -700,9 +705,6 @@ async function loadRuns(
         end: run.ts,
         sharedJobId: isCronRunSessionKey(run.sessionKey) ? undefined : job.id,
       };
-      if (run === latest && !execution.sharedJobId) {
-        bounds = { since: execution.start, until: execution.end };
-      }
       let turn =
         run.sessionKey === session?.key
           ? parseScribeResult(messages, { run: execution })
@@ -732,12 +734,12 @@ async function loadRuns(
         seen.add(cursor);
       }
       run.report = turn.result ?? run.report;
-      if (run === latest && execution.sharedJobId) {
-        bounds = turn;
+      if (run === latest) {
+        latestTurn = turn;
       }
     }),
   );
-  return { runs, latest, bounds };
+  return { runs, latest, latestTurn };
 }
 
 async function conversationCount(host: ScribeReader, agentId: string, archived: boolean) {
