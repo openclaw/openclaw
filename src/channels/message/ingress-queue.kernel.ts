@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import type { Expression } from "kysely";
 import {
+  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  prepareSqliteQuerySync,
+  prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
@@ -139,17 +143,89 @@ function tombstoneCorruptRow(
   );
 }
 
+type IngressEvent = {
+  id: string;
+  payloadJson: string;
+  metadataJson: string | null;
+  receivedAt: number;
+  preserveOrder?: boolean;
+  laneKey?: string;
+};
+
+type IngressInsert = {
+  input: ChannelIngressScope & { now: number };
+  event: IngressEvent;
+  claim?: ChannelIngressQueueClaim<unknown>["claim"];
+};
+
+type Receipt = Pick<ChannelIngressRow, "received_at">;
+type LatestReceipts = { pending: number | null; claimed: number | null };
+
+function receiptQuery(db: EngineConnection, queueName: Expression<string>) {
+  return getQueue(db)
+    .selectFrom("channel_ingress_events")
+    .select("received_at")
+    .where("queue_name", "=", queueName)
+    .limit(1);
+}
+
+const latestReceipts = createSqliteQueryCache((db) =>
+  prepareSqliteQueryTakeFirstSync<string, LatestReceipts>(db, (bind) => {
+    const queueName = bind((name) => name);
+    const latest = receiptQuery(db, queueName).orderBy("received_at", "desc");
+    return getQueue(db).selectNoFrom([
+      latest.where("status", "=", "pending").as("pending"),
+      latest.where("status", "=", "claimed").as("claimed"),
+    ]);
+  }),
+);
+
+const unsettledReceipt = createSqliteQueryCache((db) =>
+  prepareSqliteQueryTakeFirstSync<string, Receipt>(db, (bind) => {
+    const queueName = bind((name) => name);
+    return receiptQuery(db, queueName).where("status", "in", ["pending", "claimed"]);
+  }),
+);
+
+function ingressValues(
+  bind: <T extends string | number | null>(read: (row: IngressInsert) => T) => T | Expression<T>,
+) {
+  return {
+    queue_name: bind((row) => row.input.queueName),
+    event_id: bind((row) => row.event.id),
+    channel_id: bind((row) => row.input.channelId),
+    account_id: bind((row) => row.input.accountId),
+    status: bind((row) => (row.claim ? "claimed" : "pending")),
+    claim_token: bind((row) => row.claim?.token ?? null),
+    claim_owner: bind((row) => row.claim?.ownerId ?? null),
+    claimed_at: bind((row) => row.claim?.claimedAt ?? null),
+    lane_key: bind((row) => row.event.laneKey ?? null),
+    payload_json: bind((row) => row.event.payloadJson),
+    metadata_json: bind((row) => row.event.metadataJson),
+    received_at: bind((row) => row.event.receivedAt),
+    updated_at: bind((row) => row.claim?.claimedAt ?? row.input.now),
+    attempts: 0,
+  };
+}
+
+function insertEvents(db: EngineConnection, rows: ReturnType<typeof ingressValues>[]) {
+  return getQueue(db)
+    .insertInto("channel_ingress_events")
+    .values(rows)
+    .onConflict((conflict) => conflict.columns(["queue_name", "event_id"]).doNothing())
+    .returningAll();
+}
+
+const insertEvent = createSqliteQueryCache((db) =>
+  prepareSqliteQuerySync<IngressInsert, ChannelIngressRow>(db, (bind) =>
+    insertEvents(db, [ingressValues(bind)]),
+  ),
+);
+
 export function enqueueChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressScope & {
-    events: Array<{
-      id: string;
-      payloadJson: string;
-      metadataJson: string | null;
-      receivedAt: number;
-      preserveOrder?: boolean;
-      laneKey?: string;
-    }>;
+    events: IngressEvent[];
     now: number;
     idleClaimOwnerId?: string;
   },
@@ -163,29 +239,11 @@ export function enqueueChannelIngressInDatabase(
   const claimAt = claimOwnerId ? transitionNow() : undefined;
   let lastReceivedAt = -Infinity;
   const preserveOrder = input.events.some((event) => event.preserveOrder);
-  if (claimOwnerId || preserveOrder) {
-    const queue = getQueue(db)
-      .selectFrom("channel_ingress_events")
-      .select("received_at")
-      .where("queue_name", "=", input.queueName)
-      .limit(1);
-    if (preserveOrder) {
-      for (const status of ["pending", "claimed"] as const) {
-        const latest = executeSqliteQueryTakeFirstSync(
-          db,
-          queue.where("status", "=", status).orderBy("received_at", "desc"),
-        );
-        if (latest) {
-          lastReceivedAt = Math.max(lastReceivedAt, latest.received_at);
-        }
-      }
-    } else {
-      const unsettled = executeSqliteQueryTakeFirstSync(
-        db,
-        queue.where("status", "in", ["pending", "claimed"]),
-      );
-      lastReceivedAt = unsettled?.received_at ?? -Infinity;
-    }
+  if (preserveOrder) {
+    const latest = latestReceipts(db)(input.queueName);
+    lastReceivedAt = Math.max(latest?.pending ?? -Infinity, latest?.claimed ?? -Infinity);
+  } else if (claimOwnerId) {
+    lastReceivedAt = unsettledReceipt(db)(input.queueName)?.received_at ?? -Infinity;
   }
   const freshClaim =
     claimOwnerId !== undefined && claimAt !== undefined && lastReceivedAt === -Infinity
@@ -195,7 +253,7 @@ export function enqueueChannelIngressInDatabase(
           claimedAt: claimAt,
         }
       : undefined;
-  const firstById = new Map<string, (typeof input.events)[number]>();
+  const firstById = new Map<string, IngressEvent>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
       if (event.preserveOrder) {
@@ -211,31 +269,20 @@ export function enqueueChannelIngressInDatabase(
   const accepted = new Set<string>();
   for (let offset = 0; offset < unique.length; offset += 100) {
     const events = unique.slice(offset, offset + 100);
-    const inserted = executeSqliteQuerySync(
-      db,
-      getQueue(db)
-        .insertInto("channel_ingress_events")
-        .values(
-          events.map((event) => ({
-            queue_name: input.queueName,
-            event_id: event.id,
-            channel_id: input.channelId,
-            account_id: input.accountId,
-            status: freshClaim ? "claimed" : "pending",
-            claim_token: freshClaim?.token ?? null,
-            claim_owner: freshClaim?.ownerId ?? null,
-            claimed_at: freshClaim?.claimedAt ?? null,
-            lane_key: event.laneKey ?? null,
-            payload_json: event.payloadJson,
-            metadata_json: event.metadataJson,
-            received_at: event.receivedAt,
-            updated_at: freshClaim?.claimedAt ?? input.now,
-            attempts: 0,
-          })),
-        )
-        .onConflict((conflict) => conflict.columns(["queue_name", "event_id"]).doNothing())
-        .returningAll(),
-    ).rows;
+    const first = events[0];
+    const inserted =
+      events.length === 1 && first
+        ? insertEvent(db)({ input, event: first, claim: freshClaim }).rows
+        : executeSqliteQuerySync(
+            db,
+            insertEvents(
+              db,
+              events.map((event) => {
+                const row = { input, event };
+                return ingressValues((read) => read(row));
+              }),
+            ),
+          ).rows;
     for (const row of inserted) {
       rows.set(row.event_id, row);
       accepted.add(row.event_id);

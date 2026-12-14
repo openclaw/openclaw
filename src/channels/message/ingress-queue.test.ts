@@ -15,6 +15,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-sta
 import {
   openOpenClawStateDatabase,
   closeOpenClawStateDatabaseByPathAsync,
+  runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { countFailedChannelIngressQueueEntries } from "./ingress-queue-health.js";
@@ -22,6 +23,7 @@ import {
   createChannelIngressQueue,
   listChannelIngressQueueAccountIdsReadOnly,
 } from "./ingress-queue.js";
+import { enqueueChannelIngressInDatabase } from "./ingress-queue.kernel.js";
 import { createTestIngressQueue, useRetainedIngressState } from "./ingress-queue.test-helpers.js";
 
 type ChannelIngressTestDatabase = Pick<OpenClawStateKyselyDatabase, "channel_ingress_events">;
@@ -266,6 +268,33 @@ describe("channel ingress queue", () => {
         hostQuery.mockRestore();
         hostFirstQuery.mockRestore();
       }
+    });
+  });
+
+  it("reuses ordered append queries without sharing receipts across accounts", async () => {
+    await withTempState(async (stateDir) => {
+      runOpenClawStateWriteTransaction(
+        ({ db }) => {
+          const append = (accountId: string, id: string, receivedAt: number) =>
+            enqueueChannelIngressInDatabase(db, {
+              channelId: "test",
+              accountId,
+              queueName: JSON.stringify(["test", accountId]),
+              now: receivedAt,
+              idleClaimOwnerId: accountId,
+              events: [
+                { id, receivedAt, payloadJson: "{}", metadataJson: null, preserveOrder: true },
+              ],
+            })[0]?.row;
+          append("a", "first", 100);
+          using compile = vi.spyOn(getNodeSqliteKysely(db).getExecutor(), "compileQuery");
+          expect(append("b", "first", 200)).toMatchObject({ claim_owner: "b", received_at: 200 });
+          expect(append("a", "next", 100)).toMatchObject({ claim_owner: null, received_at: 101 });
+          expect(append("b", "next", 150)).toMatchObject({ claim_owner: null, received_at: 201 });
+          expect(compile).not.toHaveBeenCalled();
+        },
+        { env: { OPENCLAW_STATE_DIR: stateDir } },
+      );
     });
   });
 
