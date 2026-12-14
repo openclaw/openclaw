@@ -47,13 +47,11 @@ async function readGh(args: string[]): Promise<string> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      // Awaited so retries stay inside this try; the transport bounds concurrent children.
       return await execPlainGhAsync(args, {
         timeout: 120_000,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      // The async transport reports its child timeout as code ETIMEDOUT, not in the message.
       const detail =
         error instanceof Error
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
@@ -106,7 +104,6 @@ async function main() {
   if (capture && capture.repository !== repo) {
     throw new Error("Timing capture repository does not match --repo. No timing file written.");
   }
-  // Freeze both bounds once. Pagination and retries must not move the cohort.
   const upper = capture?.upper ?? new Date().toISOString();
   const lower = capture?.lower ?? new Date(Date.parse(upper) - 7 * 86_400_000).toISOString();
   const inWindow = (timestamp: string) =>
@@ -132,7 +129,6 @@ async function main() {
   console.log(
     "| Source | Run | Attempts | Workflow SHA | Created (UTC) | Workflow result | Run profiles | Timing jobs |\n| --- | ---: | --- | --- | --- | --- | --- | ---: |",
   );
-  // New gh versions reject reporter ANSI unless opted in; logs are parsed, never printed.
   const logFlags =
     !capture && (await readGh(["api", "--help"])).includes("--allow-escape-sequences")
       ? ["--allow-escape-sequences"]
@@ -145,8 +141,6 @@ async function main() {
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
-    // A partial retry omits successful original jobs. Read every captured attempt,
-    // then give the refit one run so retries cannot become independent samples.
     for (let attempt = 1; attempt <= run.run_attempt; attempt += 1) {
       const timingJobs: TimingJob[] = [];
       jobsByAttempt.push(timingJobs);
@@ -163,7 +157,6 @@ async function main() {
             `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
           ]);
         } catch (error) {
-          // The read owner exhausted retries; only its final HTTP 5xx permits an omission.
           if (
             error instanceof Error &&
             /(?:^|\n)(?:gh: [^\r\n]*\(HTTP 5\d\d\)|error: github returned status 5\d\d)\s*$/iu.test(
@@ -256,15 +249,11 @@ async function main() {
         }
       }
     }
-    // A run can finish after the frozen cutoff while earlier cohorts download.
-    // Validate every captured attempt first; dropping only its late jobs would
-    // misrepresent a partial inventory as complete evidence for pruning.
     if (afterCutoff) {
       return null;
     }
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
-      // Job logs dominate the refit: release validation runs carry ~180 timing jobs per attempt.
       const attemptLogs: CiTimingRun["logs"] = await Promise.all(
         timingJobs.map(async (job) => {
           console.error(`[ci-timings] ${run.id} attempt ${attempt}: ${job.name}`);
@@ -283,7 +272,6 @@ async function main() {
       throw new Error(`Run ${run.id} has no usable conclusion`);
     }
     const timingRun: CapturedTimingRun = { ...run, conclusion, source, logs };
-    // Reporting and sampling share the whole-run result, including retry and PR semantics.
     const { contributingRunIds } = refitTestTimings([forRefit(timingRun)]);
     const profiles = Object.entries(contributingRunIds)
       .filter(([, ids]) => ids.length > 0)
@@ -295,7 +283,6 @@ async function main() {
     return { run: timingRun, contributingRunIds };
   }
   function forRefit(run: CapturedTimingRun, excludeChangedUi = false): CiTimingRun {
-    // Recompute against the replay checkout. Captured exclusions would price stale source.
     const changedUiFiles =
       excludeChangedUi && run.logs.some((log) => log.kind === "uiE2e")
         ? execFileSync(
@@ -368,9 +355,6 @@ async function main() {
           .array(
             runSchema.extend({
               conclusion: completedRuns ? z.string().nullable() : z.literal("success"),
-              // PR measurements retain their merge-ref provenance and partial inventory.
-              // Their workflow/job head_sha identifies the PR head, not that merge.
-              // A release dispatch can check out target_ref; scheduled CI binds main.
               event: z.literal(event),
               head_branch: source === "main" ? z.literal("main") : z.string().min(1),
             }),
@@ -392,7 +376,6 @@ async function main() {
     let listedRows = 0;
     let sampled = 0;
     let expectedTotal: number | undefined;
-    // GitHub caps filtered searches at 1,000 results, even when total_count is larger.
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
       const payload = pageSchema.parse(
@@ -403,7 +386,6 @@ async function main() {
           ]),
         ),
       );
-      // Conclusions can change while job logs download; later totals must not extend this sample.
       expectedTotal ??= payload.total_count;
       listedRows += payload.workflow_runs.length;
       if (listedRows > 1000) {
@@ -419,8 +401,6 @@ async function main() {
           continue;
         }
         seenRuns.set(run.id, identity);
-        // Completed failed workflows still contain successful independent jobs.
-        // Cancellation and other conclusions do not supply a timing cohort.
         if (run.conclusion !== "success" && run.conclusion !== "failure") {
           continue;
         }
@@ -431,7 +411,6 @@ async function main() {
           if (!(error instanceof UnavailableRunJobsError)) {
             throw error;
           }
-          // No attempt from an unavailable cohort supplies measurements or pruning evidence.
           console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
           continue;
         }
@@ -500,11 +479,8 @@ async function main() {
     }
     validateContributors();
   } else {
-    // Scheduled CI owns main validation even when per-push test work is disabled.
     await sampleWorkflow("ci.yml", "main");
     validateContributors();
-    // Release workflows validate their target before Gateway tests. Their head SHA
-    // binds jobs to tooling, never substitutes for the measured source identity.
     for (const workflow of [
       "openclaw-release-checks.yml",
       "openclaw-live-and-e2e-checks-reusable.yml",
@@ -543,9 +519,7 @@ async function main() {
   let previous;
   try {
     previous = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
-  } catch {
-    // A missing or invalid baseline has no measurements worth preserving.
-  }
+  } catch {}
   const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
     refitTestTimings(timingRuns, previous, {
       seedTooling,

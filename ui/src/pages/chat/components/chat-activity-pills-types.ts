@@ -14,6 +14,7 @@ import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";
 type OpenActivity = (source: HTMLButtonElement) => void;
 
 export type ChatActivityPillsProps = {
+  navigate?: boolean;
   onLayout?: (layout: ComposerActivityLayout, detached?: boolean) => void;
   presented: boolean;
   approvalPending: boolean;

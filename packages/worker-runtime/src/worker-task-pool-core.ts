@@ -161,11 +161,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (this.closedError) {
       return Promise.reject(this.closedError);
     }
-    const inputBytes = options.inputBytes ?? 0;
-    if (!Number.isSafeInteger(inputBytes) || inputBytes < 0) {
-      return Promise.reject(new RangeError("inputBytes must be a nonnegative safe integer"));
-    }
-    return this.enqueue(input, options, false, inputBytes).promise;
+    return this.enqueue(input, options, false).promise;
   }
 
   runTask(
@@ -208,8 +204,8 @@ export class WorkerTaskPoolCore<Input, Output> {
     input: WorkerTaskInput<Input>,
     options: OwnedWorkerTaskOptions<Input>,
     owned: boolean,
-    inputBytes = options.inputBytes ?? 0,
   ): Task<Input, Output> {
+    const inputBytes = options.inputBytes ?? 0;
     const completion = createRetainedOperation<Output>(() => this.service(), {
       observeRejection: this.ownerOptions.retainedTransport === true,
     });
@@ -434,7 +430,11 @@ export class WorkerTaskPoolCore<Input, Output> {
         prepareWorkerTaskInput(
           task,
           (input) => {
-            task.diagnosticLabel = this.host.describeTask?.(this.options.workerUrl, input);
+            task.diagnosticLabel = this.host.describeTask?.(
+              this.options.workerUrl,
+              input,
+              task.options.diagnosticOperation,
+            );
             sendWorkerTaskInput({
               slot,
               task,
@@ -670,7 +670,11 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (slot.retiring) {
       return;
     }
-    if (nativeFailure && slot.ready === false) {
+    if (
+      nativeFailure &&
+      slot.ready === false &&
+      !(slot.worker && this.host.stoppedByCoTenant?.(slot.worker))
+    ) {
       this.bootstrap.fail(error);
     }
     if (slot.worker) {

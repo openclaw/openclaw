@@ -183,12 +183,18 @@ export function invalidatePluginCacheMetadata(cache: PluginCache): void {
   cache.dependencyStatus = new WeakMap();
 }
 
-export function createPluginCache(options: { kind?: PluginCache["kind"] } = {}): PluginCache {
+export function createPluginCache(
+  options: {
+    kind?: PluginCache["kind"];
+    discoveryPermissionPolicy?: PluginCache["discoveryPermissionPolicy"];
+  } = {},
+): PluginCache {
   return {
     async [Symbol.asyncDispose]() {
       await retirePluginCache(this);
     },
     kind: options.kind ?? "operation",
+    discoveryPermissionPolicy: options.discoveryPermissionPolicy ?? "repair",
     roots: new Map(),
     rootAliases: new Map(),
     sdk: createPluginCacheSdk(),

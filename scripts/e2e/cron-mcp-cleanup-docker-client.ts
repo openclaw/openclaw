@@ -11,8 +11,6 @@ import { readPositiveIntEnv } from "./lib/env-limits.mjs";
 
 const execFileAsync = promisify(execFile);
 const PROBE_PID_WAIT_MS = readCronMcpCleanupProbePidWaitMs();
-// A session starts its stdio MCP server only on its first call, so each run asks the mock model
-// (scripts/e2e/mock-openai-server.mjs) to call the probe once; that call starts the process.
 const PROBE_CALL_MESSAGE =
   "Cron MCP cleanup probe check: call cronCleanupProbe__cleanup_probe once, then stop.";
 type McpChannelsHarness = typeof import("../../test/e2e/qa-lab/runtime/mcp-channels.fixture.ts");

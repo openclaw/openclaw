@@ -20,8 +20,6 @@ function usage() {
   process.exit(2);
 }
 
-// Runs inside the bare Docker E2E image, before package dependencies are installed.
-// Keep this to the small pnpm-workspace.yaml surface the fixture mutates.
 function findTopLevelBlock(lines, key) {
   const start = lines.findIndex((line) => new RegExp(`^${key}:\\s*(?:#.*)?$`).test(line));
   if (start === -1) {
@@ -121,7 +119,6 @@ function readSourcePnpmPin(root, sha) {
 function prepareGitFixture(root, pnpmPin) {
   const packageJsonPath = path.join(root, "package.json");
   const packageJson = readJson(packageJsonPath);
-  // Published manifests omit the source-only package manager pin. This fixture is a checkout.
   if (pnpmPin) {
     packageJson.packageManager = pnpmPin;
   }
@@ -179,7 +176,6 @@ function prepareGitFixture(root, pnpmPin) {
     path.join(root, "dist", "build-info.json"),
     path.join(root, ".openclaw-fixture", "build-info.json"),
   );
-  // The tarball omits source .gitignore rules; build metadata must remain generated.
   fs.appendFileSync(
     path.join(root, ".gitignore"),
     "\n/dist/build-info.json\n/dist/.buildstamp\n/dist/.runtime-postbuildstamp\n",
@@ -197,7 +193,6 @@ function prepareGitFixture(root, pnpmPin) {
 function assertUpdate(channel, expectedVersion) {
   const payload = JSON.parse(process.env.UPDATE_JSON ?? "");
   if (channel === "beta" && Object.hasOwn(payload, "phase")) {
-    // The fixture already runs the candidate, so switching to beta changes only the channel.
     assertTerminalUpdateReceipt(payload, "skipped");
     assert.equal(payload.reason, "already-current");
     assert.equal(payload.target?.version, expectedVersion);
@@ -315,7 +310,6 @@ function assertDetachedSwitch(source, slot, expectedHead, mode) {
   const git = (root, ...gitArgs) =>
     execFileSync("git", ["-C", root, ...gitArgs], { encoding: "utf8" }).trim();
   const edits = ["--", "operator-update-tracked.txt", "operator-update-notes.tmp"];
-  // The switch must leave the operator's checkout alone and install only committed content.
   assert.equal(git(source, "rev-parse", "HEAD"), expectedHead, "source checkout HEAD changed");
   if (mode === "detached-preflight") {
     assert.equal(

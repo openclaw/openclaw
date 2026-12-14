@@ -6,7 +6,7 @@ import OpenClawProtocol
 import OSLog
 
 struct IOSGatewayChatTransport: OpenClawChatGatewayTransport, OpenClawChatGoalTransport, OpenClawChildStopTransport,
-ChatPRReaderTransport {
+OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     func prepareChildStop(_ target: OpenClawChildStopTarget) async -> OpenClawChildStopAction? {
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
@@ -16,6 +16,27 @@ ChatPRReaderTransport {
         return OpenClawChildStopAction(target: target) {
             try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
         }
+    }
+
+    func prepareComposerReplacement(_ row: OpenClawChatSessionEntry) async -> OpenClawComposerReplacementAccess {
+        let none = OpenClawComposerReplacementAccess(canUnarchive: false, restore: nil)
+        guard let route = await self.currentSessionMutationRoute(),
+              let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route)
+        else { return none }
+        let patchAdvertised = await self.gateway.supportsServerMethod("sessions.patch", ifCurrentRoute: route) == true
+        let canUnarchive = row.isArchived && patchAdvertised &&
+            OpenClawComposerReplacementAccess.allowsUnarchive(row, scopes: scopes)
+        guard let target = OpenClawWorktreeRestoreTarget(row),
+              target.allows(scopes: scopes),
+              await self.gateway.supportsServerMethod(
+                  OpenClawWorktreeRestoreTarget.method,
+                  ifCurrentRoute: route) == true
+        else { return OpenClawComposerReplacementAccess(canUnarchive: canUnarchive, restore: nil) }
+        return OpenClawComposerReplacementAccess(
+            canUnarchive: canUnarchive,
+            restore: OpenClawWorktreeRestoreAction(target: target) {
+                try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
+            })
     }
 
     func canReadPullRequest(url: String) async -> Bool {
@@ -836,6 +857,20 @@ ChatPRReaderTransport {
     {
         // A user's upload is not an artifact; history names it `media://inbound/<id>`. The transcript
         // reads its thumbnail; `.native` asks for the bytes as uploaded, for the viewer.
+        if kind == .file, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
+            guard let route = await gateway.currentRoute() else { return nil }
+            let target = self.sessionTarget(for: sessionKey)
+            return try await self.sourceResourceLoader?.inboundMedia(
+                source,
+                kind: .file,
+                original: true,
+                compactThumbnail: false,
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                ifNoneMatch: nil,
+                ifCurrentRoute: route)
+                .map(OpenClawChatLoadedMedia.data)
+        }
         if kind == .image, let source = OpenClawChatInboundMedia.canonicalSource(artifactId) {
             guard let route = await gateway.currentRoute() else { return nil }
             let target = self.sessionTarget(for: sessionKey)

@@ -62,7 +62,6 @@ function emitStoreCatalogs(
   const emitHistoricalReferences = historicalEntries.length
     ? `\nObject.assign(fingerprints, {\n${historicalEntries.join(",\n")}\n});\n`
     : "";
-  // Share table/index names across fragments without loading any full catalog facts.
   const tableNames = tables.map((table) => [
     table.name,
     table.indexes.filter(({ origin }) => origin === "c").map(({ name }) => name),
@@ -112,7 +111,6 @@ export function ${storeReaderName(store, "Catalog")}(hash: string): SqliteSchema
   };
 }
 
-/** Evaluate declared or computed DDL only at build time; owners can initialize extensions first. */
 export async function generateSqliteSchemaCatalogs(
   inputs: readonly SqliteSchemaInput[],
   repoRoot: string,

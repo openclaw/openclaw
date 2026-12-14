@@ -27,6 +27,7 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
+import { retireChatFailureInMemory } from "./chat-failure-evidence.ts";
 import { ChatOutboxAdmissions } from "./chat-outbox-admissions.ts";
 import {
   projectChatOutboxItem,
@@ -560,12 +561,16 @@ class ChatOutboxGatewayOwner {
           located.scope.sessionKey,
           [{ expected: located.item, next: null }],
           located.scope.agentId,
+          options?.discard ? true : undefined,
         ))
     ) {
       this.syncHost(host);
       return null;
     }
     if (located) {
+      if (!durable && options?.discard && located.item.sendState === "failed") {
+        retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
+      }
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);

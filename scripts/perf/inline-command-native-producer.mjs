@@ -1,4 +1,3 @@
-// Real native stdout, independent of browser/automation scheduling.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -50,5 +49,4 @@ writeFileSync(
     receipts,
   }),
 );
-// Hold completion so the running preview can be checked independently of final reconciliation.
 await waitFor("producer-finish");

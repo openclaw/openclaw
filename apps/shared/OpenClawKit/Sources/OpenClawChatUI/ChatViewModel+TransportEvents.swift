@@ -582,8 +582,7 @@ extension OpenClawChatViewModel {
             return
         }
 
-        let reconciled = Self.reconcileMessageIDs(previous: self.messages, incoming: self.messages + ingested)
-        replaceMessages(Self.dedupeMessages(reconciled))
+        replaceMessages(Self.dedupeMessages(self.messages + ingested))
         pruneProvisionalFinalMessages()
         pruneRunMessageScopes()
         self.clearActiveSessionRunIndicatorIfLatestUserAnswered()
@@ -655,6 +654,7 @@ extension OpenClawChatViewModel {
         }
         self.invalidateRunSnapshots()
 
+        if !ownsTerminalRun { self.adoptLifecycleFailedRunError(chat, runID: explicitRunID) }
         guard isOurRun || ownsTerminalRun else {
             // Another client's completion refreshes durable history, but cannot
             // erase singleton activity owned by this client's selected run.
@@ -673,7 +673,13 @@ extension OpenClawChatViewModel {
         guard isTerminal, let terminalRunID else { return nil }
         if chat.state == "error" {
             chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
+            #if os(iOS)
+            if !self.postRunBlockingFailure(chat) {
+                self.errorText = String(localized: "Couldn’t finish the reply.")
+            }
+            #else
             self.errorText = String(localized: "Couldn’t finish the reply.")
+            #endif
         }
         let hapticEvent: OpenClawChatHaptics.Event? = switch chat.state {
         case "final": .runCompleted
@@ -686,6 +692,28 @@ extension OpenClawChatViewModel {
         self.applyDeferredExternalStateIfReady()
         return self.clearStreamingActivityAfterHistory(context)
     }
+
+    /// A lifecycle failure already settled this client's run; its later chat error only adds the cause.
+    private func adoptLifecycleFailedRunError(_ chat: OpenClawChatEventPayload, runID: String?) {
+        guard chat.state == "error", let runID,
+              let index = self.lifecycleFailedLocalRunIDs.firstIndex(of: runID) else { return }
+        self.lifecycleFailedLocalRunIDs.remove(at: index)
+        #if os(iOS)
+        if self.postRunBlockingFailure(chat) { self.errorText = nil }
+        #endif
+    }
+
+    #if os(iOS)
+    /// Posts the strip line for a failure that blocks the next message; false when the failure has none.
+    private func postRunBlockingFailure(_ chat: OpenClawChatEventPayload) -> Bool {
+        guard let failure = ChatRunBlockingFailure(chat) else { return false }
+        self.statusStrip.post(failure.status { [weak self] in
+            guard let self, await self.refreshHistoryAfterRun().applied else { return }
+            self.statusStrip.clear(ChatRunBlockingFailure.stripID)
+        })
+        return true
+    }
+    #endif
 
     private func appendFinalChatMessageIfPresent(_ chat: OpenClawChatEventPayload) {
         guard chat.state == "final", let text = OpenClawChatEventText.assistantText(from: chat) else { return }
@@ -745,8 +773,7 @@ extension OpenClawChatViewModel {
         // Only the provisional row joins its live run (reading position and grouping). Stamping before
         // the canonical checks made a run-less canonical session message look foreign: duplicate reply.
         if message.workRunID == nil { message.transcriptRunID = runId }
-        let reconciled = Self.reconcileMessageIDs(previous: self.messages, incoming: self.messages + [message])
-        replaceMessages(Self.dedupeMessages(reconciled))
+        replaceMessages(Self.dedupeMessages(self.messages + [message]))
         if self.messages.contains(where: { $0.id == message.id }) {
             self.provisionalFinalMessagesByID[message.id] = ProvisionalFinalMessage(
                 reconciliationKey: reconciliationKey,
@@ -963,6 +990,10 @@ extension OpenClawChatViewModel {
         guard acceptedLifecycle else { return nil }
 
         self.invalidateHistorySnapshots()
+        if isPendingRun, isFailure, !aborted {
+            self.lifecycleFailedLocalRunIDs.append(evt.runId)
+            self.lifecycleFailedLocalRunIDs = Array(self.lifecycleFailedLocalRunIDs.suffix(8))
+        }
         if isPendingRun {
             self.retirePendingRun(
                 evt.runId,

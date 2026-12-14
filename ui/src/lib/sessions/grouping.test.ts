@@ -330,6 +330,57 @@ describe("normalizeSessionSectionOrder", () => {
       "work",
     ]);
   });
+
+  it("keeps reversed built-ins and saved interleaving while filling gaps in known order", () => {
+    expect(
+      normalizeSessionSectionOrder(
+        [
+          "catalog:old",
+          "category: Alpha ",
+          "category:stale",
+          "work",
+          "catalog:saved",
+          "groups",
+          "category:Alpha",
+          "category:Beta",
+          "catalog:stale",
+          "ungrouped",
+          "work",
+        ],
+        ["Delta", "Alpha", " Delta ", "Beta", "Gamma"],
+        ["new", "saved", "old", " new ", "extra"],
+      ),
+    ).toEqual([
+      "catalog:old",
+      "category:Alpha",
+      "category:Delta",
+      "category:Gamma",
+      "work",
+      "catalog:new",
+      "catalog:extra",
+      "catalog:saved",
+      "groups",
+      "category:Beta",
+      "ungrouped",
+    ]);
+  });
+
+  it("repairs missing built-ins next to their predecessor without moving saved sections", () => {
+    expect(
+      normalizeSessionSectionOrder(["groups", "catalog:saved"], ["A"], ["saved", "new"]),
+    ).toEqual(["category:A", "groups", "work", "catalog:new", "catalog:saved", "ungrouped"]);
+  });
+
+  it("appends missing categories after saved catalogs when no built-in was saved", () => {
+    expect(normalizeSessionSectionOrder(["catalog:saved"], ["A"], ["saved"])).toEqual([
+      "catalog:saved",
+      "category:A",
+      "ungrouped",
+      "groups",
+      "work",
+    ]);
+    expect(normalizeSessionSectionOrder([], [])).toEqual(["ungrouped", "groups", "work"]);
+  });
 });
 
 describe("moveSessionSection", () => {

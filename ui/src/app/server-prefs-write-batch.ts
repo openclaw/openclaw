@@ -26,22 +26,51 @@ export function rebaseSidebarEntries(
     let index = 0;
     result = result.map((entry) => (ordered.has(entry) ? (survivors[index++] ?? entry) : entry));
   }
-  for (let index = 0; index < desired.length; index += 1) {
-    const entry = desired[index]!;
-    if (original.has(entry) || result.includes(entry)) {
+  const existing = new Set(result);
+  const following = new Map<string, string | undefined>();
+  let leading: string | undefined;
+  let predecessor: string | undefined;
+  for (const entry of desired) {
+    if (existing.has(entry) || following.has(entry)) {
+      predecessor = entry;
       continue;
     }
-    const predecessor = desired.slice(0, index).findLast((candidate) => result.includes(candidate));
-    const successor = desired.slice(index + 1).find((candidate) => result.includes(candidate));
-    const position =
-      predecessor !== undefined
-        ? result.indexOf(predecessor) + 1
-        : successor !== undefined
-          ? result.indexOf(successor)
-          : result.length;
-    result.splice(position, 0, entry);
+    if (original.has(entry)) {
+      continue;
+    }
+    if (predecessor === undefined) {
+      leading = entry;
+      following.set(entry, undefined);
+    } else {
+      following.set(entry, following.get(predecessor));
+      following.set(predecessor, entry);
+    }
+    predecessor = entry;
   }
-  return result;
+  if (following.size === 0) {
+    return result;
+  }
+  const successor =
+    leading === undefined ? undefined : desired.find((entry) => existing.has(entry));
+  const merged: string[] = [];
+  function appendChain(first: string | undefined) {
+    let entry = first;
+    while (entry !== undefined) {
+      merged.push(entry);
+      const next = following.get(entry);
+      following.delete(entry);
+      entry = next;
+    }
+  }
+  for (const entry of result) {
+    if (entry === successor) {
+      appendChain(leading);
+      leading = undefined;
+    }
+    appendChain(entry);
+  }
+  appendChain(leading);
+  return merged;
 }
 
 export function selectProfileUiPrefs(pending: ServerUiPrefs): ServerUiPrefs {

@@ -364,6 +364,7 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
       const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
       const warn = vi.fn();
       const completedKey = "agent:main:completed-before-startup";
+      const legacyKey = "agent:main:ineligible-legacy-recovery";
       if (wakeKind === "owed-exec") {
         const completed = { agentId: "main", sessionKey: completedKey };
         replaceSessionEntrySync(completed, {
@@ -375,6 +376,17 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
         replaceSessionEntrySync(completed, {
           ...loadExactSessionEntry(completed)!.entry,
           resumeAfterRestart: { sourceRunId: "completed-run" },
+        });
+        const legacy = { agentId: "main", sessionKey: legacyKey };
+        replaceSessionEntrySync(legacy, {
+          sessionId: "ineligible-legacy-recovery",
+          updatedAt: 125,
+          status: "interrupted",
+          abortedLastRun: true,
+        });
+        replaceSessionEntrySync(legacy, {
+          ...loadExactSessionEntry(legacy)!.entry,
+          mainRestartRecovery: { cycleId: "old-cycle" },
         });
         replaceSessionEntrySync(target, {
           ...loadExactSessionEntry(target)!.entry,
@@ -401,8 +413,12 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
                 agentId: "main",
                 resumed: 0,
                 parked: 1,
-                skipped: 1,
-                reasons: { parked: 1, "marker-not-current-or-legacy-ineligible": 1 },
+                skipped: 2,
+                reasons: {
+                  parked: 1,
+                  "marker-run-completed": 1,
+                  "legacy-interrupted-ineligible": 1,
+                },
               },
             ],
           ]);
@@ -412,7 +428,8 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
             )
             .toEqual(
               expect.arrayContaining([
-                `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: completedKey, outcome: "skipped", reason: "marker-not-current-or-legacy-ineligible" })}`,
+                `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: completedKey, outcome: "skipped", reason: "marker-run-completed" })}`,
+                `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: legacyKey, outcome: "skipped", reason: "legacy-interrupted-ineligible" })}`,
                 `startup restart resume outcome: ${JSON.stringify({ agentId: "main", sessionKey: target.sessionKey, outcome: "parked", reason: "yield-waiting" })}`,
               ]),
             );

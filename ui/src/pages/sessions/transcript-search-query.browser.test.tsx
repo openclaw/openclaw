@@ -30,7 +30,9 @@ it("submits the entire trimmed transcript query and keeps an over-limit draft ed
   const draft = ` ${query}`;
   await input.fill(draft);
   await userEvent.keyboard("{Enter}");
-  expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query }));
+  expect(search).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ query, scope: expect.objectContaining({ excludeSubagents: true }) }),
+  );
   await expect.element(input).toHaveValue(draft);
   const hit = page.getByRole("link", { name: /Cedar pear harvest/ });
   await expect.element(hit).toBeVisible();

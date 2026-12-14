@@ -30,6 +30,16 @@ export class PreparedModelRuntimePublicationSupersededError extends PreparedMode
   readonly code = PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE;
 }
 
+export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedModelRuntimePublicationSupersededError {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), {
+      cause,
+      admissionBlocked:
+        cause instanceof PreparedModelRuntimeOwnerNotPublishedError && cause.admissionBlocked,
+    });
+  }
+}
+
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_MESSAGE_RE =
   /\bprepared model runtime (?:publication|plugin generation|auth publication owner) was superseded\b/i;
 

@@ -46,7 +46,6 @@ suite.define(() => {
       await chooseSidebarMenuOption(page, "Hide empty groups", "Never");
       await closeSidebarMenu(page);
       await section("groups").waitFor();
-      // Start on the visible link: synthetic DragEvents do not prove native acceptance.
       await row("category:Planning")
         .locator(".sidebar-recent-session__link")
         .dragTo(section("category:Ready").locator(".sidebar-recent-sessions__head"));

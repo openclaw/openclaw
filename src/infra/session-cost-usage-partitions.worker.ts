@@ -14,10 +14,12 @@ import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
+  sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import {
   boundedUsageCacheColumn,
@@ -135,6 +137,7 @@ export type SessionUsageRowsWrite = {
   removedDates?: readonly string[];
   replace: boolean;
   untimestamped: SessionUsageRows;
+  recount?: true;
 };
 
 export function writeSessionUsageRowsInDatabase(
@@ -176,6 +179,7 @@ export function writeSessionUsageRowsInDatabase(
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
     const ownedAppliedSeq =
+      !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
@@ -297,11 +301,12 @@ export function readSessionUsageSourceUpdatesInDatabase(
   return updates;
 }
 
-export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
-  rebuild: Set<string>;
-  tails: SessionUsageRowsWrite[];
-} {
-  const rebuild = new Set<string>();
+export function readBehindSessionUsageSourcesPageInDatabase(
+  db: EngineConnection,
+  after: number,
+  limit: number,
+): { rebuild: string[]; tails: SessionUsageRowsWrite[]; next?: number } {
+  const rebuild: string[] = [];
   const tails: SessionUsageRowsWrite[] = [];
   if (
     isPostgresSqlConnection(db) ||
@@ -319,6 +324,7 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
     .innerJoin("session_windows as w", "w.session_id", "s.session_id")
     .leftJoin("transcript_rewrite_watermarks as rw", "rw.session_id", "s.session_id")
     .select((eb) => [
+      "s.source_id",
       "s.rollup_key",
       "s.rollup_facts",
       "s.rollup_updated_at",
@@ -326,6 +332,7 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
       "s.applied_seq",
       eb("s.checkpoint_generation", "is", eb.ref("rw.generation")).as("current"),
     ])
+    .where("s.source_id", ">", after)
     .where("s.rollup_key", "like", "sqlite:%")
     .where((eb) =>
       eb.or([
@@ -345,7 +352,8 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
       ]),
     );
   const empty = { quarters: [], models: [], tools: [] };
-  for (const row of executeSqliteQuerySync(db, query).rows) {
+  const rows = executeSqliteQuerySync(db, query.orderBy("s.source_id").limit(limit)).rows;
+  for (const row of rows) {
     if (row.current && row.applied_seq !== null && row.rollup_facts !== null) {
       tails.push({
         rollupId: row.rollup_key,
@@ -357,10 +365,10 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
         untimestamped: empty,
       });
     } else {
-      rebuild.add(row.rollup_key);
+      rebuild.push(row.rollup_key);
     }
   }
-  return { rebuild, tails };
+  return { rebuild, tails, next: rows.length === limit ? rows.at(-1)?.source_id : undefined };
 }
 
 export type SessionUsageSourceState = {
@@ -483,20 +491,31 @@ export function readSessionUsageGroupedRowsInDatabase(
   },
 ): Omit<SessionUsageGroupedRows, "tools"> {
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const filter = selectionFilter(params.sources);
+  const filter = "include" in params.sources ? "in" : "not in";
+  const sourceIds = "include" in params.sources ? params.sources.include : params.sources.exclude;
+  const ids =
+    filter === "in" || sourceIds.length > 0
+      ? kysely
+          .selectFrom(
+            sqliteStringSetEntries(encodeSqliteStringSet(sourceIds.map(String))).as("ids"),
+          )
+          .select((eb) => eb.cast<number>("value", "integer").as("source_id"))
+      : undefined;
   type Rows = "session_usage_quarters" | "session_usage_models";
   const selected = (eb: ExpressionBuilder<UsageTablesDatabase, Rows>) =>
     eb.and([
       eb("quarter_time", ">=", params.startMs),
       eb("quarter_time", "<=", params.endMs),
-      ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
+      ...(ids ? [eb("source_id", filter, ids)] : []),
     ]);
-  const sources = kysely
-    .selectFrom("session_usage_quarters")
-    .select("source_id")
-    .distinct()
-    .where(selected)
-    .as("r");
+  const range = kysely.selectFrom("session_usage_quarters");
+  const outside = (operator: "<" | ">", bound: number) =>
+    executeSqliteQuerySync(
+      db,
+      range.select("quarter_time").where("quarter_time", operator, bound).limit(1),
+    ).rows.length > 0;
+  const seekSources =
+    filter !== "in" && (outside("<", params.startMs) || outside(">", params.endMs));
   return {
     quarters: executeSqliteQuerySync(
       db,
@@ -524,18 +543,19 @@ export function readSessionUsageGroupedRowsInDatabase(
     models: executeSqliteQuerySync(
       db,
       kysely
-        .selectFrom(sources)
-        .innerJoin("session_usage_models as m", "m.source_id", "r.source_id")
+        .selectFrom("session_usage_models")
         .select((eb) => [
-          "m.quarter_time",
-          "m.provider",
-          "m.model",
-          eb.fn.sum<number>("m.calls").as("calls"),
-          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(`m.${column}`).as(column)),
+          "quarter_time",
+          "provider",
+          "model",
+          eb.fn.sum<number>("calls").as("calls"),
+          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
         ])
-        .where("m.quarter_time", ">=", params.startMs)
-        .where("m.quarter_time", "<=", params.endMs)
-        .groupBy(["m.quarter_time", "m.provider", "m.model"]),
+        .where(selected)
+        .$if(seekSources, (query) =>
+          query.where("source_id", "in", range.select("source_id").distinct().where(selected)),
+        )
+        .groupBy(["quarter_time", "provider", "model"]),
     ).rows,
   };
 }
