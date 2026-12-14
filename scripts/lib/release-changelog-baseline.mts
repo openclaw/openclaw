@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   extractChangelogReleaseSections,
+  formatContributionRecordProvenance,
   parseContributionRecordProvenance,
   releaseNotesVersionForTag,
 } from "../render-github-release-notes.mts";
@@ -72,6 +74,53 @@ export function cumulativeShippedPullRequests(
   return pullRequests;
 }
 
+const DOT_33_TAG = "v2026.11.33";
+const DOT_33_TAG_OBJECT = "bddb4b6b009d3550943450fa2f07f47fbd8e5d2a";
+const DOT_33_COMMIT = "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c";
+const DOT_33_RECORD_PATH = "CHANGELOG/records/2026.11.33.md";
+const DOT_33_RECORD_SHA256 = "7f774eafbaf64058ba68ce5314a8d43fc60eb290dfd23049007bda7e41c5c8f2";
+const DOT_33_CORRECTED_SHA256 = "466882fd80baecd17a1a3ad6f1395e9c41539592c27e246644ea5d5aad49f955";
+const DOT_33_POST_REVERT_CODE = "249b543aaa6755d9a50f614f7707a01abf2a1a94";
+
+function correctDot33Record(rootDir: string, commit: string, section: string) {
+  const raw = execFileSync("git", ["cat-file", "blob", `${commit}:${DOT_33_RECORD_PATH}`], {
+    cwd: rootDir,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const source = raw.toString("utf8");
+  if (
+    createHash("sha256").update(raw).digest("hex") !== DOT_33_RECORD_SHA256 ||
+    source.trimEnd() !== section
+  ) {
+    throw new Error(`${DOT_33_TAG} contribution correction: unexpected split record bytes`);
+  }
+  // The published notes commit removed only reverted #214983 from the prior
+  // audited inventory. Its signed parent is the last code commit and includes the revert.
+  const rows = [...section.matchAll(/^- \*\*PR #(\d+)\*\*/gmu)];
+  if (rows.some((row) => row[1] === "214983")) {
+    throw new Error(`${DOT_33_TAG} contribution correction: reverted PR is present`);
+  }
+  const corrected = source.replace(
+    /^This audited record covers the complete v2026\.10\.34\.\.6beb8394835aa78372c29120ea6470839c6d102b history: [^.]+\./mu,
+    formatContributionRecordProvenance({
+      base: "v2026.10.34",
+      target: DOT_33_POST_REVERT_CODE,
+      inRangePullRequests: rows.length,
+      retainedSeedOnlyPullRequests: 0,
+      uniquePullRequests: rows.length,
+    }),
+  );
+  const provenance = parseContributionRecordProvenance(corrected);
+  if (
+    provenance?.target !== DOT_33_POST_REVERT_CODE ||
+    createHash("sha256").update(corrected).digest("hex") !== DOT_33_CORRECTED_SHA256
+  ) {
+    throw new Error(`${DOT_33_TAG} contribution correction: unexpected corrected record`);
+  }
+  return corrected.trimEnd();
+}
+
 export function loadChangelogShippedBaseline(
   ref: string,
   rootDir = process.cwd(),
@@ -79,14 +128,34 @@ export function loadChangelogShippedBaseline(
 ) {
   const baseVersion = releaseNotesVersionForTag(ref);
   const tagRef = "refs/tags/" + ref;
-  const commit = git(rootDir, ["rev-parse", "--verify", tagRef + "^{commit}"]);
-  const changelog = loadChangelogCollection({ rootDir, ref: tagRef, recordsOnly: true });
+  const dot33 = ref === DOT_33_TAG;
+  const resolvedRef = dot33 ? git(rootDir, ["rev-parse", "--verify", tagRef]) : tagRef;
+  const commit = git(rootDir, ["rev-parse", "--verify", resolvedRef + "^{commit}"]);
+  if (dot33 && (resolvedRef !== DOT_33_TAG_OBJECT || commit !== DOT_33_COMMIT)) {
+    throw new Error(
+      `${DOT_33_TAG} contribution correction: unexpected tag object or peeled commit`,
+    );
+  }
+  let changelog = loadChangelogCollection({
+    rootDir,
+    ref: dot33 ? commit : tagRef,
+    recordsOnly: true,
+  });
   const sections = extractChangelogReleaseSections(changelog);
   const selected =
     sections.find((section) => section.version === ref.slice(1)) ??
     sections.find((section) => section.version === baseVersion);
   const diagnostics: string[] = [];
-  if (!selected || !parseContributionRecordProvenance(selected.source)) {
+  if (dot33) {
+    if (!selected) {
+      throw new Error(`${ref} contribution correction: missing split record`);
+    }
+    const corrected = correctDot33Record(rootDir, commit, selected.source);
+    changelog = changelog.replace(selected.source, () => corrected);
+    diagnostics.push(
+      `Shipped baseline ${ref} uses the pinned post-revert contribution record correction.`,
+    );
+  } else if (!selected || !parseContributionRecordProvenance(selected.source)) {
     diagnostics.push(
       "Shipped baseline " +
         ref +
@@ -289,6 +358,9 @@ export function canonicalMainHistoryFor(section: string) {
 }
 
 export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = process.cwd()) {
+  if (ref === DOT_33_TAG) {
+    return loadChangelogShippedBaseline(ref, rootDir).pullRequests;
+  }
   const messages = execFileSync(
     "git",
     ["log", "--format=%s%n%b%x00", "--end-of-options", "refs/tags/" + ref],
