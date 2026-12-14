@@ -235,7 +235,7 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
-  it.each(["hidden worker", "held chat"])(
+  it.each(["hidden worker", "hidden scheduled session", "held chat"])(
     "avoids reloading the held window for a certified %s patch",
     async (kind) => {
       const { controller, list, publishSessionChanged, rows } = await readyController(
@@ -251,9 +251,12 @@ describe("filtered sidebar session event refresh", () => {
       list.mockClear();
       vi.useFakeTimers();
       const session =
-        kind === "hidden worker"
+        kind !== "held chat"
           ? {
-              key: "agent:main:subagent:elsewhere",
+              key:
+                kind === "hidden worker"
+                  ? "agent:main:subagent:elsewhere"
+                  : "agent:main:cron:weekly",
               kind: "direct",
               updatedAt: 500,
               sessionId: "elsewhere",

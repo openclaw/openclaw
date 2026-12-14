@@ -4,6 +4,7 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import { isCronSessionDisplayKey } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
@@ -167,7 +168,10 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded && !countsOnly) {
+    if (
+      !countsOnly &&
+      (subagentExcluded || (complete && options.excludeCron && isCronSessionDisplayKey(info.key)))
+    ) {
       covered = true;
       continue;
     }
