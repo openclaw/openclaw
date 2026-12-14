@@ -8,8 +8,6 @@ import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
 
 const sendLogger = createSubsystemLogger("telegram/send");
 const QUOTE_PARAM_RE = /\bquote not found\b|\bQUOTE_TEXT_INVALID\b|\bquote text invalid\b/i;
-const GrammyErrorCtor: typeof GrammyError | undefined =
-  typeof GrammyError === "function" ? GrammyError : undefined;
 
 type TelegramReplyParameters = {
   message_id: number;
@@ -27,29 +25,6 @@ type TelegramThreadReplyParams = {
   allow_sending_without_reply?: true;
 };
 
-export function resolveTelegramSendThreadSpec(params: {
-  targetMessageThreadId?: number;
-  targetDirectMessagesTopicId?: number;
-  messageThreadId?: number;
-  chatType?: "direct" | "group" | "unknown";
-}): TelegramThreadSpec | undefined {
-  if (params.targetDirectMessagesTopicId != null) {
-    return { id: params.targetDirectMessagesTopicId, scope: "direct-messages" };
-  }
-  const messageThreadId =
-    params.messageThreadId != null ? params.messageThreadId : params.targetMessageThreadId;
-  if (messageThreadId == null) {
-    return undefined;
-  }
-  // Bot-private topics retain the historical dm scope. A :topic: marker on a
-  // group remains forum semantics; channel Direct Messages require their
-  // distinct :direct-topic: marker and never infer from a negative chat id.
-  return {
-    id: messageThreadId,
-    scope: params.chatType === "direct" ? "dm" : "forum",
-  };
-}
-
 export function buildTelegramThreadReplyParams(opts?: {
   thread?: TelegramThreadSpec | null;
   replyToMessageId?: number;
@@ -58,8 +33,9 @@ export function buildTelegramThreadReplyParams(opts?: {
   replyQuotePosition?: number;
   replyQuoteEntities?: unknown[];
   useReplyIdAsQuoteSource?: boolean;
+  nativeReply?: boolean;
 }): TelegramThreadReplyParams {
-  const params: TelegramThreadReplyParams = { ...buildTelegramThreadParams(opts?.thread) };
+  const params: TelegramThreadReplyParams = buildTelegramThreadParams(opts?.thread) ?? {};
 
   const replyToMessageId = normalizeTelegramReplyToMessageId(opts?.replyToMessageId);
   if (replyToMessageId == null) {
@@ -74,7 +50,7 @@ export function buildTelegramThreadReplyParams(opts?: {
   const replyQuoteTextRaw =
     replyQuoteMessageId === replyToMessageId ? opts?.replyQuoteText : undefined;
   const replyQuoteText = replyQuoteTextRaw?.trim() ? replyQuoteTextRaw : undefined;
-  if (!replyQuoteText) {
+  if (!replyQuoteText && !opts?.nativeReply) {
     params.reply_to_message_id = replyToMessageId;
     params.allow_sending_without_reply = true;
     return params;
@@ -82,34 +58,28 @@ export function buildTelegramThreadReplyParams(opts?: {
 
   const replyParameters: TelegramReplyParameters = {
     message_id: replyToMessageId,
-    quote: replyQuoteText,
+    ...(opts?.nativeReply ? { allow_sending_without_reply: true } : {}),
+    ...(replyQuoteText ? { quote: replyQuoteText } : {}),
     allow_sending_without_reply: true,
   };
-  if (typeof opts?.replyQuotePosition === "number" && Number.isFinite(opts.replyQuotePosition)) {
-    replyParameters.quote_position = Math.trunc(opts.replyQuotePosition);
+  if (replyQuoteText) {
+    if (typeof opts?.replyQuotePosition === "number" && Number.isFinite(opts.replyQuotePosition)) {
+      replyParameters.quote_position = Math.trunc(opts.replyQuotePosition);
+    }
+    if (Array.isArray(opts?.replyQuoteEntities) && opts.replyQuoteEntities.length > 0) {
+      replyParameters.quote_entities = opts.replyQuoteEntities as MessageEntity[];
+    }
   }
-  if (Array.isArray(opts?.replyQuoteEntities) && opts.replyQuoteEntities.length > 0) {
-    replyParameters.quote_entities = opts.replyQuoteEntities as MessageEntity[];
-  }
-  params.reply_parameters = replyParameters;
-  return params;
+  return { ...params, reply_parameters: replyParameters };
 }
 
-export function buildTelegramSendParams(opts?: {
-  replyToMessageId?: number;
-  replyQuoteMessageId?: number;
-  replyQuoteText?: string;
-  replyQuotePosition?: number;
-  replyQuoteEntities?: unknown[];
-  thread?: TelegramThreadSpec | null;
-  silent?: boolean;
-  useReplyIdAsQuoteSource?: boolean;
-}): Record<string, unknown> {
-  const params: Record<string, unknown> = { ...buildTelegramThreadReplyParams(opts) };
-  if (opts?.silent === true) {
-    params.disable_notification = true;
-  }
-  return params;
+export function buildTelegramSendParams(
+  opts?: NonNullable<Parameters<typeof buildTelegramThreadReplyParams>[0]> & { silent?: boolean },
+): Record<string, unknown> {
+  return {
+    ...buildTelegramThreadReplyParams(opts),
+    ...(opts?.silent === true ? { disable_notification: true } : {}),
+  };
 }
 
 export function getTelegramNativeQuoteReplyMessageId(
@@ -124,18 +94,12 @@ export function getTelegramNativeQuoteReplyMessageId(
 }
 
 export function isTelegramQuoteParamError(err: unknown): boolean {
-  if (GrammyErrorCtor && err instanceof GrammyErrorCtor) {
-    return QUOTE_PARAM_RE.test(err.description);
-  }
-  return QUOTE_PARAM_RE.test(formatErrorMessage(err));
+  return QUOTE_PARAM_RE.test(
+    err instanceof GrammyError ? err.description : formatErrorMessage(err),
+  );
 }
 
-function removeTelegramNativeQuoteParam(
-  params: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  if (!params) {
-    return {};
-  }
+function removeTelegramNativeQuoteParam(params: Record<string, unknown>): Record<string, unknown> {
   const replyMessageId = getTelegramNativeQuoteReplyMessageId(params);
   const { reply_parameters: _ignored, ...rest } = params;
   if (replyMessageId != null) {
@@ -163,8 +127,6 @@ export async function withTelegramNativeQuoteFallback<T>(params: {
     ) {
       throw err;
     }
-    // Model quotes can drift from the source text; rejecting the quote must not
-    // discard its message reply target or topic routing.
     sendLogger.warn(
       `telegram ${params.label} native quote rejected, retrying with legacy reply_to_message_id: ${formatErrorMessage(
         err,

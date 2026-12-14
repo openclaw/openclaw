@@ -1,4 +1,3 @@
-// Runs allowlisted TUI PTY cases and emits authenticated QA script evidence.
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -248,7 +247,7 @@ export function validateTuiPtyScenario(scenario: QaSeedScenarioWithSource): {
   return { cases, cliMode };
 }
 
-export function buildTuiPtyVitestCommand(params: {
+function buildTuiPtyVitestCommand(params: {
   cases: readonly TuiPtyCase[];
   cliMode: TuiPtyCliMode;
   repoRoot: string;
@@ -316,7 +315,6 @@ async function runProducerCommand(
 }
 
 function assertionName(assertion: VitestAssertionResult) {
-  // Native JSON fullName uses spaces; reproduce the v5 CLI's title-chain matching.
   if (
     typeof assertion.title === "string" &&
     Array.isArray(assertion.ancestorTitles) &&

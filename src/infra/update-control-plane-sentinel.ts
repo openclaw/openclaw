@@ -7,6 +7,7 @@ import {
   writeRestartSentinel,
   type RestartSentinelPayload,
 } from "./restart-sentinel.js";
+import { isFullGitObjectId, type HistoricalDevTarget } from "./update-dev-target.js";
 import {
   resolveUpdateRestartNoticeMeta,
   shouldPublishUpdateRestartNotice,
@@ -17,18 +18,13 @@ import {
   type UpdateRestartSentinelMeta,
 } from "./update-restart-sentinel-payload.js";
 import { getUpdateRun } from "./update-run-ledger.js";
-import type { UpdateRunResult } from "./update-runner-types.js";
+import type { UpdateRunResult } from "./update-run-result.js";
 
-// Control-plane update sentinel helpers preserve update metadata while a
-// managed service handoff waits for restart health to complete.
 export const CONTROL_PLANE_UPDATE_SENTINEL_META_ENV = "OPENCLAW_CONTROL_PLANE_UPDATE_SENTINEL_META";
-// Internal helper/orchestrator correlation; never persisted as an operator setting.
 export const UPDATE_RUN_ID_ENV = "OPENCLAW_UPDATE_RUN_ID";
 export const CONTROL_PLANE_UPDATE_HANDOFF_STARTED_REASON = "managed-service-handoff-started";
 const CONTROL_PLANE_UPDATE_RESTART_HEALTH_PENDING_REASON = "restart-health-pending";
 
-// The detached helper must retain an explicit unsafe verdict without relying on
-// a notification that another process may consume. Ordinary CLI failures stay 1.
 export const MANAGED_SERVICE_UPDATE_UNSAFE_EXIT_CODE = 79;
 
 export function resolveManagedServiceUpdateFailureExitCode(result: UpdateRunResult): number {
@@ -45,10 +41,12 @@ const CONTROL_PLANE_UPDATE_PENDING_REASONS = new Set<string>([
 
 export type ControlPlaneUpdateSentinelMetaFile = {
   version: 1;
-  meta: UpdateRestartSentinelMeta & { triageContextPath?: string };
+  meta: UpdateRestartSentinelMeta & {
+    triageContextPath?: string;
+    historicalDev?: HistoricalDevTarget;
+  };
 };
 
-/** Convert an update result into the restart-health-pending sentinel result. */
 export function buildControlPlaneUpdateRestartHealthPendingResult(
   result: UpdateRunResult,
 ): UpdateRunResult {
@@ -65,7 +63,6 @@ export function buildControlPlaneUpdateRestartHealthPendingResult(
   };
 }
 
-/** Return true when an update sentinel represents an in-progress control-plane restart. */
 export function isPendingControlPlaneUpdateRestartSentinel(
   payload: RestartSentinelPayload,
 ): boolean {
@@ -81,6 +78,24 @@ export function isPendingControlPlaneUpdateRestartSentinel(
 function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta"] | null {
   if (!isRecord(value)) {
     return null;
+  }
+  let historicalDev: HistoricalDevTarget | undefined;
+  if (value.historicalDev !== undefined) {
+    if (!isRecord(value.historicalDev) || !isRecord(value.historicalDev.cursor)) {
+      return null;
+    }
+    const { sha } = value.historicalDev;
+    const { tip, at, replayFrom } = value.historicalDev.cursor;
+    const isOid = (v: unknown): v is string => typeof v === "string" && isFullGitObjectId(v);
+    if (
+      !isOid(sha) ||
+      !isOid(tip) ||
+      !isOid(at) ||
+      (replayFrom !== undefined && !isOid(replayFrom))
+    ) {
+      return null;
+    }
+    historicalDev = { sha, cursor: { tip, at, replayFrom } };
   }
   const sessionKey = readNonBlankString(value.sessionKey);
   const runId = readNonBlankString(value.runId);
@@ -125,15 +140,10 @@ function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta
       configPath,
     };
   }
-  const channel = isRecord(value.deliveryContext)
-    ? readNonBlankString(value.deliveryContext.channel)
-    : undefined;
-  const to = isRecord(value.deliveryContext)
-    ? readNonBlankString(value.deliveryContext.to)
-    : undefined;
-  const accountId = isRecord(value.deliveryContext)
-    ? readNonBlankString(value.deliveryContext.accountId)
-    : undefined;
+  const delivery = isRecord(value.deliveryContext) ? value.deliveryContext : undefined;
+  const channel = readNonBlankString(delivery?.channel);
+  const to = readNonBlankString(delivery?.to);
+  const accountId = readNonBlankString(delivery?.accountId);
   const deliveryContext =
     channel || to || accountId
       ? {
@@ -144,6 +154,7 @@ function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta
       : undefined;
   return {
     ...(runId ? { runId } : {}),
+    ...(historicalDev ? { historicalDev } : {}),
     ...(foregroundOrigin ? { foregroundOrigin } : {}),
     ...(value.completionOwner === "gateway-restart"
       ? { completionOwner: "gateway-restart" as const }
@@ -166,7 +177,6 @@ function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta
   };
 }
 
-/** Read update sentinel routing metadata from the configured handoff file. */
 export async function readControlPlaneUpdateSentinelMeta(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ControlPlaneUpdateSentinelMetaFile["meta"] | null> {
@@ -186,7 +196,6 @@ export async function readControlPlaneUpdateSentinelMeta(
   }
 }
 
-/** Write an update restart sentinel with control-plane routing metadata. */
 export async function writeControlPlaneUpdateRestartSentinel(
   params: { result: UpdateRunResult; meta: UpdateRestartSentinelMeta },
   env: NodeJS.ProcessEnv = process.env,
@@ -208,7 +217,6 @@ export async function writeControlPlaneUpdateRestartSentinel(
   await writeRestartSentinel(payload, env);
 }
 
-/** Mark the pending update restart sentinel as failed. */
 export async function markControlPlaneUpdateRestartSentinelFailure(
   reason: string,
   meta?: UpdateRestartSentinelMeta,

@@ -1,16 +1,19 @@
 import path from "node:path";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach } from "vitest";
 
-/** Per-suite targets close their SQLite handles before releasing their temporary roots. */
 export function createTranscriptMirrorTestHarness() {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
     afterEach(async () => {
       for (const dir of tempDirs.dirs) {
         await closeOpenClawAgentDatabasesAsync(dir);
+        closeOpenClawAgentDatabasesForTest(dir);
       }
       cleanup();
     });
@@ -28,7 +31,6 @@ export function createTranscriptMirrorTestHarness() {
       sessionKey,
       storePath,
       entry: {
-        sessionFile: `sqlite:${agentId}:${sessionId}:${storePath}`,
         sessionId,
         updatedAt: 1,
       },

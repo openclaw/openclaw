@@ -1,27 +1,27 @@
 import path from "node:path";
 import type { Plugin } from "vite";
-// The runner config loader closes before hooks run; capture the native parser while loading.
 import { parseCLI, type Vitest } from "vitest/node";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
+import { batchVitestWork, sendVitestWork } from "../../scripts/lib/vitest-work-progress.mts";
 import {
   isVitestWorkerDeclaration,
   requestVitestWorkerArtifacts,
   resolveVitestWorkerDeclaration,
 } from "../../scripts/lib/vitest-worker-artifacts.mts";
-import { getVitestWorkerDescriptor } from "../../scripts/lib/vitest-worker-bootstrap.mts";
 import {
   nativeSchtasksIntegrationEnabled,
   vitestWorkerDeclarationEntries,
 } from "../../scripts/lib/vitest-worker-declarations.mts";
+import { getVitestWorkerDescriptor } from "../../scripts/lib/vitest-worker-descriptor.mts";
 
-// Configs may be separately bundled per project. The Vitest instance, not a
-// module singleton or project globalSetup, owns their one preparation request.
 const declarationNames = new Set(
-  Object.values(vitestWorkerDeclarationEntries).map((source) => path.basename(source, ".ts")),
+  Object.values(vitestWorkerDeclarationEntries).map((source) =>
+    path.basename(source).replace(/\.[cm]?[jt]s$/u, ""),
+  ),
 );
 const ownerKey = Symbol.for("openclaw.vitest.compiled-subprocess-owner");
 const declarationPrefix = "\0openclaw:compiled-subprocess:";
-type WorkerOwner = { acquire: () => Promise<string> };
+type WorkerOwner = { acquire: () => Promise<string>; transformed: () => void };
 type WorkerVitest = Vitest & { [ownerKey]?: WorkerOwner };
 
 export function compiledSubprocessesPlugin(): Plugin {
@@ -31,8 +31,6 @@ export function compiledSubprocessesPlugin(): Plugin {
     enforce: "pre",
     configureVitest({ vitest, defineCacheKeyGenerator }) {
       const supplied = getVitestWorkerDescriptor();
-      // Only the repository runner can join all borrowers before deleting code.
-      // Standalone Vitest, watch and metadata collection retain live source.
       if (
         !supplied ||
         vitest.config.watch ||
@@ -40,23 +38,22 @@ export function compiledSubprocessesPlugin(): Plugin {
       ) {
         return;
       }
+      defineCacheKeyGenerator(
+        () =>
+          (nativeSchtasksIntegrationEnabled
+            ? "openclaw:compiled-subprocesses:native-schtasks"
+            : "openclaw:compiled-subprocesses") + `:${supplied.preset ?? "full"}`,
+      );
       const instance = vitest as WorkerVitest;
       if (!instance[ownerKey]) {
-        // Declaration selection changes source versus compiled imports; generations
-        // with the same selection can share parent transforms.
-        defineCacheKeyGenerator(() =>
-          nativeSchtasksIntegrationEnabled
-            ? "openclaw:compiled-subprocesses:native-schtasks"
-            : "openclaw:compiled-subprocesses",
-        );
         const directory = supplied.directory;
+        const transforms = batchVitestWork(sendVitestWork);
         let preparation: Promise<string> | undefined;
         let failure: unknown;
         const ownerDisconnected = () => {
           failure = new Error("Compiled subprocess owner disconnected before Vitest closed");
           process.exitCode = 1;
           console.error(failure);
-          // An owner loss must not leave a detached Vitest pool using orphaned code.
           void vitest
             .cancelCurrentRun("keyboard-input")
             .catch((error: unknown) => console.error(error));
@@ -65,6 +62,7 @@ export function compiledSubprocessesPlugin(): Plugin {
         process.once("disconnect", ownerDisconnected);
         process.channel?.unref();
         instance[ownerKey] = {
+          transformed: transforms.record,
           acquire() {
             return (preparation ??= (async () => {
               await requestVitestWorkerArtifacts().catch((error: unknown) => {
@@ -80,13 +78,19 @@ export function compiledSubprocessesPlugin(): Plugin {
             process.exitCode = 1;
           }
         });
-        // The outer owner verifies before lending and after every borrower closes.
-        // Rechecking here races pool shutdown and consumes Vitest's teardown deadline.
         vitest.onClose(() => {
+          transforms.stop();
           process.off("disconnect", ownerDisconnected);
         });
       }
       owner = instance[ownerKey];
+    },
+    transform: {
+      order: "post",
+      handler() {
+        owner?.transformed();
+        return null;
+      },
     },
     async resolveId(source, importer, options) {
       if (owner && source.startsWith(declarationPrefix)) {
@@ -95,18 +99,14 @@ export function compiledSubprocessesPlugin(): Plugin {
       if (
         !owner ||
         !importer ||
-        !declarationNames.has(path.basename(source).replace(/\.[jt]s$/u, ""))
+        !declarationNames.has(path.basename(source).replace(/\.[cm]?[jt]s$/u, ""))
       ) {
         return null;
       }
-      // Resolve only the real declarations. Runtime parents, SDKs, resolver
-      // tests and direct imports of worker implementations remain source modules.
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved || !isVitestWorkerDeclaration(resolved.id)) {
         return null;
       }
-      // Cached imports are replayed without their original importer. Give build
-      // configurations' source declarations a distinct URL so replay cannot redirect them.
       if (
         importer.endsWith("/scripts/lib/managed-handoff-build-config.mts") ||
         importer.endsWith("/scripts/lib/runtime-process-build-entries.mts") ||
@@ -123,8 +123,6 @@ export function compiledSubprocessesPlugin(): Plugin {
       }
       const declaration = id.slice(declarationPrefix.length);
       const compiled = resolveVitestWorkerDeclaration(declaration, await owner.acquire());
-      // Vitest hashes virtual load content on every invocation. Only this tiny
-      // bridge embeds the disposable path; cached parents retain a stable ID.
       return `export * from ${JSON.stringify(compiled)};`;
     },
   };

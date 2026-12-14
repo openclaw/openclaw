@@ -1,16 +1,12 @@
 import {
-  buildChannelInboundEventContext,
-  createChannelInboundEnvelopeBuilder,
+  type buildChannelInboundEventContext,
+  createChannelInboundEnvelopeBuilderAsync,
   recordChannelBotPairLoopAndCheckSuppression,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createChannelMessageReplyPipeline,
   deriveDurableFinalDeliveryRequirements,
 } from "openclaw/plugin-sdk/channel-outbound";
-/**
- * Converts authorized ClickClack messages into OpenClaw agent/model replies and
- * routes resulting outbound text back to ClickClack.
- */
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveClickClackInboundAccess, type ClickClackInboundAccess } from "./access.js";
 import { createClickClackActivityPublisher, type ClickClackActivityPublisher } from "./activity.js";
@@ -36,8 +32,7 @@ function hasClickClackReplyMedia(payload: {
   mediaUrls?: readonly string[];
 }): boolean {
   return Boolean(
-    payload.mediaUrl?.trim() ||
-    payload.mediaUrls?.some((mediaUrl) => typeof mediaUrl === "string" && mediaUrl.trim()),
+    payload.mediaUrl?.trim() || payload.mediaUrls?.some((mediaUrl) => mediaUrl.trim()),
   );
 }
 
@@ -45,75 +40,13 @@ function resolveClickClackAgentRunId(messageId: string): string | undefined {
   return CLICKCLACK_MESSAGE_ID_PATTERN.test(messageId) ? `${CHANNEL_ID}:${messageId}` : undefined;
 }
 
-async function dispatchModelReply(params: {
-  account: ResolvedClickClackAccount;
-  cfg: OpenClawConfig;
-  message: ClickClackMessage;
-  route: { agentId: string };
-  target: string;
-  correlationId?: string;
-  buildContext?: typeof buildChannelInboundEventContext;
-}) {
-  const runtime = getClickClackRuntime();
-  const result = await runtime.llm.complete({
-    agentId: params.route.agentId,
-    model: params.account.model,
-    purpose: "clickclack bot reply",
-    systemPrompt: params.account.systemPrompt,
-    messages: [
-      {
-        role: "user",
-        content: params.message.body,
-      },
-    ],
-  });
-  const completion = result.text.trim();
-  if (!completion) {
-    runtime.logging
-      .getChildLogger({ plugin: "clickclack", feature: "model-reply" })
-      .warn(`[${params.account.accountId}] ClickClack model reply produced no sendable text`);
-    return;
-  }
-  // Direct completions bypass agent dispatch; use its prefix/model-context owner.
-  const replyPipeline = createChannelMessageReplyPipeline({
-    cfg: params.cfg,
-    agentId: params.route.agentId,
-    channel: CHANNEL_ID,
-    accountId: params.account.accountId,
-  });
-  replyPipeline.onModelSelected?.({
-    provider: result.provider,
-    model: result.model,
-    thinkLevel: undefined,
-  });
-  const responsePrefix = replyPipeline.resolveResponsePrefix?.();
-  // An operator-owned system prompt may already ask the model to emit this prefix.
-  const text =
-    responsePrefix && !completion.startsWith(responsePrefix)
-      ? `${responsePrefix} ${completion}`
-      : completion;
-  await sendClickClackText({
-    cfg: params.cfg as CoreConfig,
-    accountId: params.account.accountId,
-    to: params.target,
-    text,
-    threadId: params.message.parent_message_id ? params.message.thread_root_id : undefined,
-    replyToId: params.message.id,
-    correlationId: params.correlationId,
-  });
-}
-
-/**
- * Dispatches one already-fetched ClickClack message through the configured
- * reply mode for its account.
- */
 export async function handleClickClackInbound(params: {
   account: ResolvedClickClackAccount;
   config: CoreConfig;
   message: ClickClackMessage;
   access?: ClickClackInboundAccess;
   correlationId?: string;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const runtime = getClickClackRuntime();
   const message = params.message;
@@ -124,7 +57,7 @@ export async function handleClickClackInbound(params: {
       config: params.config,
       message,
     }));
-  if (!access.shouldDispatch || !access.channelIngress) {
+  if (!access.shouldDispatch || !access.channelIngress || !access.isCurrent()) {
     return;
   }
   const conversationId = message.channel_id || message.direct_conversation_id;
@@ -144,9 +77,9 @@ export async function handleClickClackInbound(params: {
           : { workspaceId: message.workspace_id, conversationId },
         turnId: message.id,
         agentLabel:
-          params.account.name?.trim() ||
+          params.account.name ||
           params.account.botHandle?.trim() ||
-          params.account.agentId?.trim() ||
+          params.account.agentId ||
           params.account.accountId,
         onError: (error) => {
           runtime.logging
@@ -172,28 +105,62 @@ export async function handleClickClackInbound(params: {
     }
     progress?.start();
     try {
-      await dispatchModelReply({
-        account: params.account,
-        cfg: params.config as OpenClawConfig,
-        message,
-        route,
-        target,
-        correlationId: params.correlationId,
+      const modelAccount = params.account;
+      const modelConfig = params.config as OpenClawConfig;
+      const correlationId = params.correlationId;
+      const modelRuntime = getClickClackRuntime();
+      const result = await modelRuntime.llm.complete({
+        agentId: route.agentId,
+        model: modelAccount.model,
+        purpose: "clickclack bot reply",
+        systemPrompt: modelAccount.systemPrompt,
+        messages: [
+          {
+            role: "user",
+            content: message.body,
+          },
+        ],
+      });
+      const completion = result.text.trim();
+      if (!completion) {
+        modelRuntime.logging
+          .getChildLogger({ plugin: "clickclack", feature: "model-reply" })
+          .warn(`[${modelAccount.accountId}] ClickClack model reply produced no sendable text`);
+        return;
+      }
+      const replyPipeline = createChannelMessageReplyPipeline({
+        cfg: modelConfig,
+        agentId: route.agentId,
+        channel: CHANNEL_ID,
+        accountId: modelAccount.accountId,
+      });
+      replyPipeline.onModelSelected?.({
+        provider: result.provider,
+        model: result.model,
+        thinkLevel: undefined,
+      });
+      const responsePrefix = replyPipeline.resolveResponsePrefix?.();
+      const text =
+        responsePrefix && !completion.startsWith(responsePrefix)
+          ? `${responsePrefix} ${completion}`
+          : completion;
+      await sendClickClackText({
+        cfg: modelConfig as CoreConfig,
+        accountId: modelAccount.accountId,
+        to: target,
+        text,
+        threadId: message.parent_message_id ? message.thread_root_id : undefined,
+        replyToId: message.id,
+        correlationId,
       });
     } finally {
       await progress?.finalize();
     }
     return;
   }
-  // Durable activity rows (streamed commentary + tool progress) are a
-  // per-account opt-in: they need a ClickClack bot token carrying the
-  // agent_activity:write scope. Publishing is best-effort and must never
-  // break final text delivery.
-  // Resolved model/thinking for this turn (from onModelSelected); stamped as
-  // attribution metadata onto activity rows and the final reply message.
   let turnProvenance: ClickClackMessageProvenance | undefined;
   let activity: ClickClackActivityPublisher | undefined;
-  if (params.account.agentActivity && (message.channel_id || message.direct_conversation_id)) {
+  if (params.account.agentActivity) {
     activity = createClickClackActivityPublisher({
       client: createClickClackClient({
         baseUrl: params.account.apiEndpoint,
@@ -212,18 +179,17 @@ export async function handleClickClackInbound(params: {
     });
   }
   const senderName = message.author?.display_name || message.author_id;
-  // Preserve both normalized channel fields and ClickClack-native ids so reply
-  // routing, session recovery, and command authorization see the same message.
-  const body = createChannelInboundEnvelopeBuilder({
+  const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
     cfg: params.config as OpenClawConfig,
     route,
-  })({
+  });
+  const body = buildEnvelope({
     channel: "ClickClack",
     from: senderName,
     timestamp: new Date(message.created_at),
     body: message.body,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = params.buildContext({
     channelIngress: access.channelIngress,
     channel: CHANNEL_ID,
     accountId: route.accountId ?? params.account.accountId,
@@ -283,9 +249,6 @@ export async function handleClickClackInbound(params: {
             return false;
           },
           commentaryProgressEnabled: true,
-          // ClickClack owns the native progress rendering, so item events must flow
-          // even when session verbose mode is off and default tool-progress texts
-          // stay suppressed.
           suppressDefaultToolProgressMessages: true,
           allowProgressCallbacksWhenSourceDeliverySuppressed: true,
         }
@@ -310,10 +273,7 @@ export async function handleClickClackInbound(params: {
           if (hasClickClackReplyMedia(payload)) {
             throw new Error("ClickClack media reply requires durable delivery");
           }
-          const text =
-            payload && typeof payload === "object" && "text" in payload
-              ? ((payload as { text?: string }).text ?? "")
-              : "";
+          const text = payload.text ?? "";
           if (!text.trim()) {
             return;
           }
@@ -363,9 +323,6 @@ export async function handleClickClackInbound(params: {
   try {
     await dispatch();
   } finally {
-    // Clear transient UI before awaiting optional durable activity writes:
-    // their transport has separate failure/latency characteristics and must
-    // not leave the native progress indicator behind after final delivery.
     await progress?.finalize();
     await activity?.finalize();
   }

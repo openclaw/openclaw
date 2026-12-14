@@ -13,7 +13,6 @@ export function createFrozenTargetSource(root, sha) {
   }
   const deadline = Date.now() + 30_000;
   let remainingBytes = maxReadBytes;
-  // Ambient Git routing must not redirect a selected repository or its objects.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
   );
@@ -50,9 +49,6 @@ export function createFrozenTargetSource(root, sha) {
     throw new Error("selected source checkout does not match OPENCLAW_SELECTED_SHA");
   }
   const readObject = (oid, type) => {
-    if (textDecoder.decode(git("cat-file", "-t", oid)).trim() !== type) {
-      throw new Error(`expected committed ${type} object`);
-    }
     const content = git("cat-file", type, oid);
     const actual = createHash("sha1")
       .update(`${type} ${content.length}\0`)
@@ -63,27 +59,58 @@ export function createFrozenTargetSource(root, sha) {
     }
     return content;
   };
-  // Trees belong to this pinned reader; retain only entries verified within its read budget.
   const trees = new Map();
   const readTree = (oid) => {
     const cached = trees.get(oid);
     if (cached && Date.now() < deadline && remainingBytes > 0) {
       return cached;
     }
-    readObject(oid, "tree");
+    const content = readObject(oid, "tree");
     const names = new Set();
-    const entries = textDecoder
-      .decode(git("ls-tree", "-z", oid))
-      .split("\0")
-      .filter(Boolean)
-      .map((line) => {
-        const match = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40})\t([^\0/]+)$/.exec(line);
-        if (!match || names.has(match[4]) || match[4] === "." || match[4] === "..") {
+    const entries = [];
+    let listingBytes = 0;
+    for (let offset = 0; offset < content.length;) {
+      const space = content.indexOf(32, offset);
+      const end = content.indexOf(0, offset);
+      if (space <= offset || end <= space + 1 || end + 21 > content.length) {
+        throw new Error("invalid selected source tree entry");
+      }
+      let rawMode = 0;
+      for (let index = offset; index < space; index++) {
+        const digit = content[index] - 48;
+        if (digit < 0 || digit > 7) {
           throw new Error("invalid selected source tree entry");
         }
-        names.add(match[4]);
-        return { mode: match[1], type: match[2], oid: match[3], name: match[4] };
-      });
+        rawMode = ((rawMode << 3) + digit) & 0xffff;
+      }
+      const kind = rawMode & 0o170000;
+      const mode =
+        kind === 0o100000
+          ? rawMode & 0o100
+            ? "100755"
+            : "100644"
+          : kind === 0o120000
+            ? "120000"
+            : kind === 0o040000
+              ? "040000"
+              : "160000";
+      const type = mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob";
+      const name = textDecoder.decode(content.subarray(space + 1, end));
+      if (name.includes("/") || names.has(name) || name === "." || name === "..") {
+        throw new Error("invalid selected source tree entry");
+      }
+      listingBytes += (type === "commit" ? 56 : 54) + end - space - 1;
+      if (listingBytes > Math.min(maxObjectBytes, remainingBytes)) {
+        throw new Error("unable to read selected source (ls-tree)");
+      }
+      names.add(name);
+      entries.push({ mode, type, oid: content.subarray(end + 1, end + 21).toString("hex"), name });
+      offset = end + 21;
+    }
+    if (Date.now() >= deadline || remainingBytes <= 0) {
+      throw new Error("unable to read selected source (ls-tree)");
+    }
+    remainingBytes -= listingBytes;
     trees.set(oid, entries);
     return entries;
   };
@@ -193,9 +220,7 @@ if (process.argv[1]) {
   try {
     invokedAsMain =
       realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]);
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 
 if (invokedAsMain) {
@@ -216,7 +241,6 @@ if (invokedAsMain) {
         if (!needle) {
           throw new Error("missing selected source text");
         }
-        // Consume the bounded blob before matching; no early grep/SIGPIPE exit.
         present = source.readText(relativePath)?.includes(needle) ?? false;
         break;
       default:

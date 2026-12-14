@@ -22,28 +22,8 @@ const MATRIX_MEDIA_KINDS: Record<string, MatrixMessageAttachmentKind> = {
 function resolveMatrixMediaKind(
   msgtype: string | undefined,
 ): MatrixMessageAttachmentKind | undefined {
-  // Remote message types must match a declared key, never an inherited property.
   const key = msgtype ?? "";
   return Object.hasOwn(MATRIX_MEDIA_KINDS, key) ? MATRIX_MEDIA_KINDS[key] : undefined;
-}
-
-function resolveMatrixMediaLabel(
-  kind: MatrixMessageAttachmentKind | undefined,
-  fallback = "media",
-): string {
-  return `${kind ?? fallback} attachment`;
-}
-
-function formatMatrixAttachmentMarker(params: {
-  kind?: MatrixMessageAttachmentKind;
-  tooLarge?: boolean;
-  unavailable?: boolean;
-}): string {
-  const label = resolveMatrixMediaLabel(params.kind);
-  if (params.tooLarge) {
-    return `[matrix ${label} too large]`;
-  }
-  return params.unavailable ? `[matrix ${label} unavailable]` : `[matrix ${label}]`;
 }
 
 export function isLikelyBareFilename(text: string): boolean {
@@ -112,8 +92,6 @@ export function resolveMatrixReplacement(
   ) {
     return undefined;
   }
-  // Ciphertext cannot establish its effective type or m.new_content. Keep that
-  // uncertainty separate from a decrypted replacement known to be invalid.
   if (unreadable) {
     return { kind: "unreadable" };
   }
@@ -142,21 +120,6 @@ export function resolveMatrixMessageAttachment(
   };
 }
 
-function formatMatrixAttachmentText(params: {
-  attachment?: MatrixMessageAttachmentSummary;
-  tooLarge?: boolean;
-  unavailable?: boolean;
-}): string | undefined {
-  if (!params.attachment) {
-    return undefined;
-  }
-  return formatMatrixAttachmentMarker({
-    kind: params.attachment.kind,
-    tooLarge: params.tooLarge,
-    unavailable: params.unavailable,
-  });
-}
-
 export function formatMatrixMessageText(params: {
   body?: string;
   filename?: string;
@@ -166,32 +129,13 @@ export function formatMatrixMessageText(params: {
 }): string | undefined {
   const attachment = resolveMatrixMessageAttachment(params);
   const body = attachment ? (attachment.caption ?? "") : (params.body?.trim() ?? "");
-  const marker = formatMatrixAttachmentText({
-    attachment,
-    tooLarge: params.tooLarge,
-    unavailable: params.unavailable,
-  });
-  if (!marker) {
+  if (!attachment) {
     return body || undefined;
   }
+  const availability = params.tooLarge ? " too large" : params.unavailable ? " unavailable" : "";
+  const marker = `[matrix ${attachment.kind} attachment${availability}]`;
   if (!body) {
     return marker;
   }
   return `${body}\n\n${marker}`;
-}
-
-export function formatMatrixMediaUnavailableText(params: {
-  body?: string;
-  filename?: string;
-  msgtype?: string;
-}): string {
-  return formatMatrixMessageText({ ...params, unavailable: true }) ?? "";
-}
-
-export function formatMatrixMediaTooLargeText(params: {
-  body?: string;
-  filename?: string;
-  msgtype?: string;
-}): string {
-  return formatMatrixMessageText({ ...params, tooLarge: true }) ?? "";
 }

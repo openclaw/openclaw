@@ -1,4 +1,3 @@
-// Session lifecycle event tests cover lifecycle event ordering and serialization.
 import { describe, expect, it } from "vitest";
 import {
   emitSessionIdentityMutation,
@@ -26,6 +25,7 @@ describe("session lifecycle events", () => {
     const unsubscribe = onSessionIdentityMutation(listener);
     const mutation = {
       agentId: "main",
+      databaseIdentity: Symbol("test-agent-database"),
       kind: "create" as const,
       previous: { sessionKeys: [] },
       current: { sessionId: "session-1", sessionKeys: ["agent:main:external"] },

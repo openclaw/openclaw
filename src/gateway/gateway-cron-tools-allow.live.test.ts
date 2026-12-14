@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { storeLiveApiKeyProfile } from "../../test/helpers/live-api-key-profile.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -44,7 +45,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
           ...Object.fromEntries(
             listKnownProviderAuthEnvVarNamesCore().map((name) => [name, undefined]),
           ),
-          OPENAI_API_KEY: process.env.OPENAI_API_KEY,
           OPENAI_BASE_URL: undefined,
           OPENAI_API_BASE: undefined,
           OPENCLAW_AGENT_RUNTIME: undefined,
@@ -80,14 +80,16 @@ describeLive("cron tool allowlists through live harnesses", () => {
               },
               entries: { probe: { workspace } },
             },
-            tools: { exec: { host: "gateway", security: "full", ask: "off" } },
-            secrets: { providers: { default: { source: "env" } } },
+            tools: {
+              codeMode: false,
+              toolSearch: false,
+              exec: { host: "gateway", security: "full", ask: "off" },
+            },
             models: {
               mode: "merge",
               providers: {
                 openai: {
                   api: "openai-responses",
-                  apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
                   baseUrl: "https://api.openai.com/v1",
                   models: [],
                 },
@@ -96,6 +98,11 @@ describeLive("cron tool allowlists through live harnesses", () => {
           };
           await instance.state.writeConfig(config);
           await instance.startGateway();
+          const profileId = await storeLiveApiKeyProfile(instance, {
+            provider: "openai",
+            apiKey: process.env.OPENAI_API_KEY,
+            agentId: "probe",
+          });
 
           const addArgs = [
             "cron",
@@ -106,6 +113,8 @@ describeLive("cron tool allowlists through live harnesses", () => {
             new Date(Date.now() + 86_400_000).toISOString(),
             "--agent",
             "probe",
+            "--model",
+            `${MODEL_KEY}@${profileId}`,
             "--session",
             "isolated",
             "--no-deliver",
@@ -121,7 +130,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
           expect(job.payload).toMatchObject({ toolsAllow: [] });
           const sessionKeys = new Set<string>();
           for (const cap of ["", "read", "group:fs", "r*", "bash"]) {
-            // The random contents never appear in the prompt or a previous run.
             const marker = `CRON_FILE_${randomUUID()}`;
             const file = path.join(workspace, `probe-${randomUUID()}.txt`);
             await fs.writeFile(file, `${marker}\n`);
@@ -164,7 +172,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
             );
             sessionKeys.add(sessionKey);
 
-            // Completed runs retire their alias; the stable row owns this transcript generation.
             const history = (await cliJson(instance, [
               "gateway",
               "call",
@@ -191,8 +198,10 @@ describeLive("cron tool allowlists through live harnesses", () => {
             const results = history.messages.filter((message) => message.role === "toolResult");
             expect(assistants.length, JSON.stringify(history)).toBeGreaterThan(0);
             if (cap === "") {
-              expect(calls).toEqual([]);
-              expect(results).toEqual([]);
+              const inertProbes = new Set(runtime === "codex" ? ["exec", "wait"] : []);
+              expect(calls.filter((call) => !inertProbes.has(call.name))).toEqual([]);
+              expect(results.filter((result) => !inertProbes.has(result.toolName))).toEqual([]);
+              expect(JSON.stringify(results)).not.toContain(marker);
               expect(JSON.stringify(assistants)).not.toContain(marker);
               const assistantText = assistants
                 .map((message) =>

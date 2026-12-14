@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 
-// Ensures webhook handlers authenticate before reading request bodies.
 import path from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { bundledPluginCallsite, bundledPluginFile } from "./lib/bundled-plugin-paths.mjs";
 import { runCallsiteGuard } from "./lib/callsite-guard.mts";
-import { runAsScript, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
+import {
+  collectCallExpressionLines,
+  runAsScript,
+  unwrapExpression,
+} from "./lib/ts-guard-utils.mts";
 
 const sourceRoots = ["extensions"];
 const enforcedFiles = new Set([
@@ -15,7 +18,6 @@ const enforcedFiles = new Set([
 ]);
 const blockedCallees = new Set(["readJsonBodyWithLimit", "readRequestBodyWithLimit"]);
 const allowedCallsites = new Set([
-  // Feishu signs the exact wire body, so this handler must read raw bytes before parsing JSON.
   bundledPluginCallsite("feishu", "src/monitor.transport.ts", 199),
 ]);
 
@@ -30,28 +32,17 @@ function getCalleeName(expression: ts.Expression): string | null {
   return null;
 }
 
-/**
- * Finds request body reads that occur before webhook auth validation.
- */
-function findBlockedWebhookBodyReadLines(content: string, fileName = "source.ts"): number[] {
-  const sourceFile = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true);
-  const lines: number[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      const calleeName = getCalleeName(node.expression);
-      if (calleeName && blockedCallees.has(calleeName)) {
-        lines.push(toLine(sourceFile, node.expression));
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return lines;
+function findBlockedWebhookBodyReadLines(
+  _content: string,
+  _fileName: string,
+  sourceFile: ts.SourceFile,
+): number[] {
+  return collectCallExpressionLines(sourceFile, (node) => {
+    const calleeName = getCalleeName(node.expression);
+    return calleeName && blockedCallees.has(calleeName) ? node.expression : null;
+  });
 }
 
-/**
- * Runs the webhook auth/body-order guard.
- */
 async function main() {
   await runCallsiteGuard({
     importMetaUrl: import.meta.url,

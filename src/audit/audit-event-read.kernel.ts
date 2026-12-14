@@ -1,12 +1,12 @@
-import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
-import { AUDIT_EVENT_RETENTION_MS, rowToAuditEvent } from "./audit-event-store.js";
+import { rowToAuditEvent } from "./audit-event-row.js";
+import { AUDIT_EVENT_RETENTION_MS } from "./audit-event-store.js";
 import type { AuditEventListQuery, AuditEventListPage } from "./audit-event-types.js";
 
-/** Connection-bound query kernel; production list reads execute only in the state worker. */
 export function listAuditEventsInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: AuditEventListQuery,
 ): AuditEventListPage {
   const filters = params.filters ?? {};
@@ -15,8 +15,6 @@ export function listAuditEventsInDatabase(
     .selectFrom("audit_events")
     .selectAll()
     .where("occurred_at", ">=", retainedAfter)
-    // Nonterminal outbound facts belong to the lazy progress owner. Excluding
-    // transitional rows keeps the released activity contract terminal-only.
     .where("action", "not in", ["message.outbound.queued", "message.outbound.platform-started"]);
   if (params.cursor !== undefined) {
     query = query.where("sequence", "<", params.cursor);

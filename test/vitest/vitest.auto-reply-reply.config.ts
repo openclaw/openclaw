@@ -1,4 +1,3 @@
-// Vitest auto reply reply config wires the auto reply reply test shard.
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 import { autoReplyReplySubtreeTestInclude } from "./vitest.test-shards.mjs";
@@ -8,7 +7,6 @@ export function createAutoReplyReplyVitestConfig(env?: Record<string, string | u
     dir: "src/auto-reply",
     env,
     exclude: databaseWorkerCoreTestFiles,
-    fileParallelism: false,
     name: "auto-reply-reply",
   });
 }

@@ -1,4 +1,3 @@
-// Bridge builder for users upgrading from bundled plugins to external plugin packages.
 import path from "node:path";
 import { buildBundledPluginLoadPathAliases } from "./bundled-load-path-aliases.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
@@ -22,9 +21,6 @@ function buildBridgeFromPersistedBundledRecord(
   record: InstalledPluginIndexRecord,
   manifest?: PluginManifestRecord,
 ): ExternalizedBundledPluginBridge | null {
-  // Relocation is derived from the previous persisted registry, not a hardcoded
-  // table. The old registry row proves that this user had the plugin bundled;
-  // official catalog metadata owns the external package id when it was renamed.
   if (record.origin !== "bundled" || !record.enabled) {
     return null;
   }
@@ -34,8 +30,6 @@ function buildBridgeFromPersistedBundledRecord(
     : null;
   const officialNpmSpec = officialInstall?.npmSpec?.trim();
   const npmSpec = officialNpmSpec ?? record.packageInstall?.npm?.spec;
-  // The catalog integrity pin only covers the catalog's own npm spec, never a
-  // persisted record fallback spec.
   const expectedIntegrity = officialNpmSpec
     ? officialInstall?.expectedIntegrity?.trim()
     : undefined;
@@ -65,22 +59,16 @@ function buildBridgeFromPersistedBundledRecord(
   };
 }
 
-/** List install bridges inferred from the persisted plugin index before current discovery runs. */
 export async function listPersistedBundledPluginLocationBridges(options: {
   workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
 }): Promise<readonly ExternalizedBundledPluginBridge[]> {
-  // This intentionally reads the pre-update registry. The current build may no
-  // longer contain the bundled plugin, so normal discovery cannot recover its
-  // package install hint.
-  const index = await readPersistedInstalledPluginIndex(options);
+  const index = await readPersistedInstalledPluginIndex();
   if (!index) {
     return [];
   }
   const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({
     index,
     workspaceDir: options.workspaceDir,
-    env: options.env,
     includeDisabled: true,
   });
   const manifestByPluginId = new Map(manifestRegistry.plugins.map((plugin) => [plugin.id, plugin]));
@@ -93,7 +81,6 @@ export async function listPersistedBundledPluginLocationBridges(options: {
   });
 }
 
-/** List exact previous bundled paths that an explicit plugin reinstall may recover. */
 export async function listPersistedBundledPluginRecoveryLocations(options: {
   env?: NodeJS.ProcessEnv;
 }): Promise<readonly PersistedBundledPluginRecoveryLocation[]> {

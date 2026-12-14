@@ -1,8 +1,3 @@
-/**
- * Public auth-profile barrel for agent/provider auth code.
- * Keep external callers on these exported contracts instead of deep
- * auth-profile implementation files.
- */
 export type { AuthCredentialReasonCode } from "./auth-profiles/credential-state.js";
 export type { AuthProfileEligibilityReasonCode } from "./auth-profiles/order.js";
 export { resolveAuthProfileDisplayLabel } from "./auth-profiles/display.js";
@@ -24,7 +19,9 @@ export {
 } from "./auth-profiles/order.js";
 export {
   resolveAuthStatePathForDisplay,
+  resolveAuthStatePathForDisplayAsync,
   resolveAuthStorePathForDisplay,
+  resolveAuthStorePathForDisplayAsync,
 } from "./auth-profiles/paths.js";
 export {
   dedupeProfileIds,
@@ -35,6 +32,7 @@ export {
   resolveSubscriptionAuthModeForProfiles,
   setAuthProfileOrder,
   upsertAuthProfile,
+  upsertAuthProfileAsync,
   upsertAuthProfileWithLock,
 } from "./auth-profiles/profiles.js";
 export { persistAuthProfileBatch } from "./auth-profiles/upsert-with-lock.js";
@@ -52,10 +50,20 @@ export {
   withAuthProfileStoreAgentDir,
 } from "./auth-profiles/store.js";
 export {
+  hasAnyAuthProfileStoreSourceAsync,
+  hasLocalAuthProfileStoreSourceAsync,
+} from "./auth-profiles/source-check.js";
+export {
   ensureAuthProfileStore,
+  findPersistedAuthProfileCredentialAsync,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
+  ensureAuthProfileStoreAsync,
   ensureAuthProfileStoreWithoutExternalProfiles,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
   loadAuthProfileStoreForSecretsRuntime,
+  loadAuthProfileStoreForSecretsRuntimeAsync,
   loadAuthProfileStoreWithoutExternalProfiles,
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
   loadAuthProfileStoreForRuntime,
   loadAuthProfileStoreForRuntimeAsync,
   saveAuthProfileStore,
@@ -63,6 +71,7 @@ export {
 export {
   clearRuntimeAuthProfileStoreSnapshots,
   replaceRuntimeAuthProfileStoreSnapshots,
+  replaceRuntimeAuthProfileStoreSnapshotsAsync,
 } from "./auth-profiles/runtime-snapshots.js";
 export type {
   AuthProfileCredential,

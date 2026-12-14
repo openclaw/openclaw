@@ -1,4 +1,3 @@
-/** Historical discovery belongs to offline Doctor, never runtime path resolution. */
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -15,7 +14,7 @@ import {
   shouldFilterLegacySessionRecordsByTarget,
 } from "../config/sessions/legacy-store-inspection.js";
 import { collectSessionStateIdsForEntry } from "../config/sessions/session-accessor.sqlite-references.js";
-import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import {
   resolveAllAgentSessionStoreCandidateTargetsSync,
   type SessionStoreTarget,
@@ -23,36 +22,44 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRealpathOrAbsolute as canonicalFilePath } from "../infra/boundary-path.js";
-import { normalizeLegacySessionEntryDelivery as normalizeSessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
-import { migrateLegacySessionCreator } from "../state/creator-namespace-migration.js";
+import type { DeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import {
   readMigrationArtifactIdentity,
   sameMigrationArtifact,
   type MigrationArtifactIdentity,
-} from "./doctor-session-sqlite-artifact.js";
+} from "../infra/session-sqlite-migration-artifact.js";
 import {
+  isSessionSqliteMigrationWarning,
+  type DoctorSessionSqliteIssue,
+} from "../infra/session-sqlite-migration-issues.js";
+import {
+  HISTORICAL_IMPORT_REASON,
   canonicalMigrationFilePath,
   assertSafeSessionSqliteMigrationDirectory,
   type SessionSqliteMigrationMove,
-} from "./doctor-session-sqlite-migration-run.js";
+  type SessionSqliteMigrationTargetManifest,
+} from "../infra/session-sqlite-migration-manifest.js";
 import {
   readLegacyPrimaryTranscriptIdentity,
   readTranscriptFingerprint,
   type ReadOnlySqliteValidationSnapshot,
-} from "./doctor-session-sqlite-readers.js";
-import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
+  readOnlySqliteValidationSnapshot,
+} from "../infra/session-sqlite-migration-readers.js";
+import { normalizeLegacySessionEntryDelivery as normalizeSessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
+import { migrateLegacySessionCreator } from "../state/creator-namespace-migration.js";
 import {
-  isSessionSqliteMigrationWarning,
-  type DoctorSessionSqliteIssue,
-} from "./doctor-session-sqlite-types.js";
+  collectRecoveryInventory,
+  type RecoveryArtifactReference,
+} from "./doctor-session-sqlite-recovery-inventory.js";
 
-export const HISTORICAL_IMPORT_REASON = "indexed-historical-primary";
 export type LegacySessionRecord = {
   entry: SessionEntry;
   sessionKey: string;
+  preserveCurrentSession?: boolean;
   transcriptPath?: string;
   transcriptDependencies: string[];
-  recovery?: { complete: boolean; repaired: boolean; events: number };
+  recovery?: { complete: boolean; repaired: boolean; events: number; sqliteEvents?: number };
   sourceFingerprint?: ReturnType<typeof readTranscriptFingerprint>;
   historical?: {
     originalPath: string;
@@ -68,30 +75,16 @@ export type HistoricalArchiveSources = Map<
   }
 >;
 
-/** Retained manifests bind archive files to their original agent, path, and bytes. */
 export function collectHistoricalArchiveSources(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-}): HistoricalArchiveSources {
+}) {
   const result: HistoricalArchiveSources = new Map();
   const inventory = collectRecoveryInventory(params);
+  const claims = new Map<string, RecoveryArtifactReference[][]>();
+  const completedArchives = new Map<SessionSqliteMigrationTargetManifest, Set<string>>();
   for (const refs of inventory.references.values()) {
-    if (
-      refs.some(
-        (ref) =>
-          !ref.trusted || ref.consumedByRestore || ref.move.artifact?.disposal.state !== "retained",
-      )
-    ) {
-      continue;
-    }
-    // An acknowledged import stays acknowledged after explicit user deletion. Never resurrect it.
-    if (
-      refs.some(
-        ({ target, move }) =>
-          move.artifact?.reason === HISTORICAL_IMPORT_REASON &&
-          target.completedMoves.some((completed) => completed.archivePath === move.archivePath),
-      )
-    ) {
+    if (refs.some((ref) => !ref.trusted || ref.consumedByRestore)) {
       continue;
     }
     const first = refs[0]!;
@@ -100,6 +93,7 @@ export function collectHistoricalArchiveSources(params: {
         ({ target, move }) =>
           target.agentId === first.target.agentId &&
           target.storePath === first.target.storePath &&
+          target.sqlitePath === first.target.sqlitePath &&
           move.sourcePath === first.move.sourcePath,
       )
     ) {
@@ -122,14 +116,109 @@ export function collectHistoricalArchiveSources(params: {
     ) {
       continue;
     }
+    if (first.move.kind === "unreferenced-jsonl") {
+      const identity = first.move.artifact!.identity;
+      const key = JSON.stringify([
+        first.target.agentId,
+        first.target.storePath,
+        first.target.sqlitePath,
+        first.move.sourcePath,
+        identity.size,
+        identity.sha256,
+      ]);
+      const group = claims.get(key) ?? [];
+      group.push(refs);
+      claims.set(key, group);
+    }
+    if (refs.some((ref) => ref.move.artifact?.disposal.state !== "retained")) {
+      continue;
+    }
+    if (
+      refs.some(({ target, move }) => {
+        if (move.artifact?.reason !== HISTORICAL_IMPORT_REASON) {
+          return false;
+        }
+        let paths = completedArchives.get(target);
+        if (!paths) {
+          paths = new Set(target.completedMoves.map((completed) => completed.archivePath));
+          completedArchives.set(target, paths);
+        }
+        return paths.has(move.archivePath);
+      })
+    ) {
+      continue;
+    }
     const sources = result.get(first.target.storePath) ?? { transcripts: [], stores: [] };
     (first.move.kind === "legacy-store" ? sources.stores : sources.transcripts).push(first.move);
     result.set(first.target.storePath, sources);
   }
-  return result;
+  if (
+    inventory.report.artifacts.some((item) =>
+      ["unreadable-manifest", "manifest-directory-alias"].includes(item.reason),
+    )
+  ) {
+    claims.clear();
+  }
+  return {
+    sources: result,
+    claims: [...claims.values()].filter((group) => group.length > 1),
+    inventory,
+  };
 }
 
-export async function discoverLegacyHistoricalTranscripts(params: {
+function readArchivedSessionOwnership(
+  target: SessionStoreTarget,
+  stores: readonly SessionSqliteMigrationMove[],
+  issues: DoctorSessionSqliteIssue[],
+): LegacySessionRecord[] | undefined {
+  const records: LegacySessionRecord[] = [];
+  let verified = true;
+  for (const move of stores) {
+    if (!fs.existsSync(move.archivePath)) {
+      continue;
+    }
+    const ownershipIssues: DoctorSessionSqliteIssue[] = [];
+    try {
+      const identity = readMigrationArtifactIdentity(move.archivePath);
+      if (!sameMigrationArtifact(identity, move.artifact!.identity, { ignoreDevice: true })) {
+        throw new Error(
+          "Archived session registry no longer matches its migration receipt (file metadata or contents changed).",
+        );
+      }
+      for (const record of readLegacySessionRecords(target, ownershipIssues, {
+        sourcePath: move.archivePath,
+      })) {
+        records.push(record);
+      }
+      if (
+        !ownershipIssues.every(isSessionSqliteMigrationWarning) ||
+        !sameMigrationArtifact(readMigrationArtifactIdentity(move.archivePath), identity)
+      ) {
+        throw new Error(
+          "Archived session registry changed during verification or contains invalid entries.",
+        );
+      }
+      for (const issue of ownershipIssues) {
+        issues.push(issue);
+      }
+    } catch (error) {
+      verified = false;
+      issues.push({
+        code: "historical_transcript_deferred",
+        message:
+          `${move.archivePath}: ${formatErrorMessage(error)} ` +
+          "Historical transcript import skipped for this store; originals retained. " +
+          "This archive warning does not indicate SQLite corruption. " +
+          "No action is needed if all expected conversations are present. " +
+          "If history is missing, preserve the archive and migration manifests and follow " +
+          "https://docs.openclaw.ai/cli/doctor/sqlite-maintenance#changed-archived-registry",
+      });
+    }
+  }
+  return verified ? records : undefined;
+}
+
+async function discoverLegacyHistoricalTranscripts(params: {
   target: { agentId: string; storePath: string };
   records: readonly LegacySessionRecord[];
   ownershipRecords?: readonly LegacySessionRecord[];
@@ -165,7 +254,6 @@ export async function discoverLegacyHistoricalTranscripts(params: {
     ),
   );
   for (const move of params.archiveSources ?? []) {
-    // Registered aliases belong to the original importer/recovery path, not orphan discovery.
     if (archivedReferences.has(canonicalMigrationFilePath(move.sourcePath))) {
       continue;
     }
@@ -197,13 +285,14 @@ export async function discoverLegacyHistoricalTranscripts(params: {
   const discovered: LegacySessionRecord[] = [];
   const candidates = new Map<string, LegacySessionRecord[]>();
   for (const source of sources.values()) {
-    // Files are streamed individually and import runs outside the Gateway under its maintenance lock.
     await setImmediate();
     try {
       const identity = readMigrationArtifactIdentity(source.path);
       if (
         source.archiveMove &&
-        !sameMigrationArtifact(identity, source.archiveMove.artifact!.identity)
+        !sameMigrationArtifact(identity, source.archiveMove.artifact!.identity, {
+          ignoreDevice: true,
+        })
       ) {
         throw new Error("Archived original changed since migration; retained without importing");
       }
@@ -217,6 +306,12 @@ export async function discoverLegacyHistoricalTranscripts(params: {
       }
       if (!sameMigrationArtifact(identity, readMigrationArtifactIdentity(source.path))) {
         throw new Error("Primary transcript changed during discovery");
+      }
+      if (primary.sessionId !== primary.filenameId) {
+        params.issues.push({
+          code: "transcript_filename_mismatch",
+          message: `${source.originalPath}: Header session ID ${primary.sessionId} differs from filename ID ${primary.filenameId}; using the header identity and preserving the original.`,
+        });
       }
       if (
         params.records.some(
@@ -269,13 +364,21 @@ export async function discoverLegacyHistoricalTranscripts(params: {
     }
   }
   for (const [sessionId, records] of candidates) {
-    if (records.length > 1) {
+    const first = records[0]!;
+    const identicalArchives = records.every(
+      (record) =>
+        record.historical?.archiveMove &&
+        record.historical.originalPath === first.historical!.originalPath &&
+        record.historical.identity.size === first.historical!.identity.size &&
+        record.historical.identity.sha256 === first.historical!.identity.sha256,
+    );
+    if (records.length > 1 && !identicalArchives) {
       params.issues.push({
         code: "historical_transcript_deferred",
-        message: `${sessionId}: multiple primary files claim this identity; originals retained without importing`,
+        message: `${sessionId}: multiple primary files claim this identity; originals retained without importing: ${records.map((record) => record.historical!.originalPath).join(", ")}`,
       });
     } else {
-      discovered.push(records[0]!);
+      discovered.push(first);
     }
   }
   return discovered;
@@ -305,8 +408,6 @@ export function gatherLegacyArchiveCoverage(
       target,
     ]),
   );
-  // Only configured/discovered indexes in selected directories can contribute references.
-  // An unreadable index never proves that the directory's remaining files are unreferenced.
   for (const [storePath, target] of knownStores) {
     if (
       storePath.endsWith(".sqlite") ||
@@ -319,7 +420,6 @@ export function gatherLegacyArchiveCoverage(
     const issues: DoctorSessionSqliteIssue[] = [];
     let records: LegacySessionRecord[];
     try {
-      // Aliased or unreadable known indexes cannot establish complete reference coverage.
       assertSafeSessionSqliteMigrationDirectory(path.dirname(storePath));
       indexIdentities.set(storePath, readMigrationArtifactIdentity(storePath));
       records = readLegacySessionRecords(target, issues);
@@ -383,6 +483,7 @@ export function gatherLegacyArchiveCoverage(
     }
   }
   return {
+    knownTargets,
     selectedStorePaths,
     referencedPaths,
     retainedPaths,
@@ -401,23 +502,21 @@ export function readLegacySessionRecords(
     verifiedSourcePaths?: ReadonlySet<string>;
   } = {},
 ): LegacySessionRecord[] {
-  const records: LegacySessionRecord[] = [];
-  for (const { entry, sessionKey } of readLegacySessionStoreEntries(target, issues, options)
-    .entries) {
-    const { transcriptPath, transcriptDependencies } = resolveLegacyTranscriptPaths(
-      target,
-      entry,
-      options.verifiedSourcePaths,
-    );
-    records.push({
-      // Import repairs file-era fields before canonical SQLite readers can see them.
-      entry: migrateLegacySessionCreator(normalizeSessionEntryDelivery(entry)),
-      sessionKey,
-      transcriptPath,
-      transcriptDependencies,
-    });
-  }
-  return records;
+  return readLegacySessionStoreEntries(target, issues, options).entries.map(
+    ({ entry, sessionKey }) => {
+      const { transcriptPath, transcriptDependencies } = resolveLegacyTranscriptPaths(
+        target,
+        entry,
+        options.verifiedSourcePaths,
+      );
+      return {
+        entry: migrateLegacySessionCreator(normalizeSessionEntryDelivery(entry)),
+        sessionKey,
+        transcriptPath,
+        transcriptDependencies,
+      };
+    },
+  );
 }
 
 export function listUnreferencedJsonlFiles(
@@ -437,4 +536,60 @@ export function listUnreferencedJsonlFiles(
     .map((entry) => path.join(sessionsDir, entry))
     .filter((filePath) => !referenced.has(canonicalFilePath(filePath)))
     .toSorted((a, b) => a.localeCompare(b));
+}
+
+export async function appendLegacyHistoricalTranscripts(params: {
+  target: SessionStoreTarget;
+  allRecords: LegacySessionRecord[];
+  retainedImport?: DeferredPluginSessionImport;
+  sourceConflicts: ReadonlyMap<string, string>;
+  issues: DoctorSessionSqliteIssue[];
+  historicalArchives?: HistoricalArchiveSources;
+  referencedPaths?: ReadonlySet<string>;
+}): Promise<void> {
+  const { allRecords, retainedImport, sourceConflicts, issues } = params;
+  const archiveSources = params.historicalArchives?.get(
+    canonicalMigrationFilePath(params.target.storePath),
+  );
+  const ownershipRecords = readArchivedSessionOwnership(
+    params.target,
+    retainedImport ? [] : (archiveSources?.stores ?? []),
+    issues,
+  );
+  const snapshot = readOnlySqliteValidationSnapshot(params.target);
+  if (snapshot.ok && ownershipRecords) {
+    const discovered = await discoverLegacyHistoricalTranscripts({
+      target: params.target,
+      records: allRecords,
+      ownershipRecords,
+      referencedPaths: params.referencedPaths,
+      archiveSources: !retainedImport ? archiveSources?.transcripts : [],
+      verifiedSourcePaths: retainedImport
+        ? new Set(
+            retainedImport.sources
+              .filter((source) => !sourceConflicts.has(source.path))
+              .map((source) => source.path),
+          )
+        : undefined,
+      snapshot: snapshot.snapshot,
+      issues,
+    });
+    for (const historical of discovered) {
+      const registered = allRecords.find(
+        (record) =>
+          record.sessionKey === historical.sessionKey &&
+          record.entry.sessionId === historical.entry.sessionId &&
+          (!record.transcriptPath || !fs.existsSync(record.transcriptPath)),
+      );
+      if (registered) {
+        registered.transcriptPath = historical.transcriptPath;
+        registered.transcriptDependencies.push(...historical.transcriptDependencies);
+        registered.historical = historical.historical;
+      } else {
+        allRecords.push(historical);
+      }
+    }
+  } else if (!snapshot.ok) {
+    issues.push({ code: "sqlite_read_failed", message: String(snapshot.error) });
+  }
 }

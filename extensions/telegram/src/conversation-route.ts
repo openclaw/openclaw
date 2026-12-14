@@ -1,18 +1,22 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { ConversationBindingInspection } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import {
+  getSessionBindingService,
   resolveConfiguredBindingRoute,
-  resolveRuntimeConversationBindingRoute,
+  inspectRuntimeConversationBindingRoute,
+  resolveRuntimeConversationBindingRouteAsync,
   type ConfiguredBindingRouteResult,
-} from "openclaw/plugin-sdk/conversation-runtime";
+  type RuntimeConversationBindingRouteResult,
+} from "openclaw/plugin-sdk/conversation-binding-runtime";
 import {
   buildAgentSessionKey,
   deriveLastRoutePolicy,
   resolveAgentRoute,
   resolveThreadSessionKeys,
   buildAgentMainSessionKey,
+  normalizeAgentId,
   sanitizeAgentId,
 } from "openclaw/plugin-sdk/routing";
-import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { buildTelegramParentPeer, shouldUseTelegramDmThreadSession } from "./bot/helpers.js";
@@ -43,6 +47,7 @@ type TelegramConversationRouteResult = {
   route: TelegramResolvedRoute;
   bindingMode: TelegramConversationBindingMode;
   bindingOwnerAvailable: boolean;
+  runtimeBinding?: NonNullable<RuntimeConversationBindingRouteResult["bindingRecord"]>;
 };
 
 type ResolveTelegramConversationRouteParams = {
@@ -55,10 +60,7 @@ type ResolveTelegramConversationRouteParams = {
   topicAgentId?: string | null;
 };
 
-function resolveTelegramConversationRouteWithRuntimePolicy(
-  params: ResolveTelegramConversationRouteParams,
-  touchRuntimeBinding: boolean,
-): TelegramConversationRouteResult {
+function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
   const resolvedThreadId = params.threadSpec.id;
   const conversationId = buildTelegramConversationId({
     chatId: params.chatId,
@@ -85,8 +87,6 @@ function resolveTelegramConversationRouteWithRuntimePolicy(
 
   const rawTopicAgentId = params.topicAgentId?.trim();
   if (rawTopicAgentId) {
-    // Preserve the configured topic agent ID so topic-bound sessions stay stable
-    // even when that agent is not present in the current config snapshot.
     const topicAgentId = sanitizeAgentId(rawTopicAgentId);
     const sessionKey = normalizeLowercaseStringOrEmpty(
       buildAgentSessionKey({
@@ -116,9 +116,6 @@ function resolveTelegramConversationRouteWithRuntimePolicy(
         mainSessionKey,
       }),
     };
-    logVerbose(
-      `telegram: topic route override: topic=${resolvedThreadId} agent=${topicAgentId} sessionKey=${route.sessionKey}`,
-    );
   }
 
   const configuredRoute = resolveConfiguredBindingRoute({
@@ -135,7 +132,7 @@ function resolveTelegramConversationRouteWithRuntimePolicy(
     },
   });
   route = configuredRoute.route;
-  let bindingMode: TelegramConversationBindingMode = configuredRoute.bindingResolution
+  const bindingMode: TelegramConversationBindingMode = configuredRoute.bindingResolution
     ? {
         kind: "configured",
         binding: configuredRoute.bindingResolution,
@@ -143,76 +140,158 @@ function resolveTelegramConversationRouteWithRuntimePolicy(
       }
     : { kind: "none" };
 
-  const runtimeBindingConversationId = conversationId;
-  const runtimeRoute = resolveRuntimeConversationBindingRoute({
+  return {
     route,
-    touchBinding: touchRuntimeBinding,
+    bindingMode,
     conversation: {
       channel: "telegram",
       accountId: params.accountId,
-      conversationId: runtimeBindingConversationId,
+      conversationId,
     },
-  });
-  route = runtimeRoute.route;
+  };
+}
+
+function applyTelegramRuntimeRoute(
+  prepared: ReturnType<typeof prepareTelegramConversationRoute>,
+  runtimeRoute: RuntimeConversationBindingRouteResult,
+): TelegramConversationRouteResult {
+  const route = runtimeRoute.route;
+  let bindingMode: TelegramConversationBindingMode = prepared.bindingMode;
   if (runtimeRoute.bindingRecord) {
     bindingMode = runtimeRoute.boundSessionKey
       ? { kind: "runtime-bound", sessionKey: runtimeRoute.boundSessionKey }
       : { kind: "plugin-owned-runtime", pluginId: runtimeRoute.pluginId ?? "" };
-    logVerbose(
-      runtimeRoute.boundSessionKey
-        ? `telegram: routed via bound conversation ${runtimeBindingConversationId} -> ${runtimeRoute.boundSessionKey}`
-        : `telegram: plugin-bound conversation ${runtimeBindingConversationId}`,
-    );
   }
 
   return {
     route,
     bindingMode,
     bindingOwnerAvailable: runtimeRoute.bindingOwnerAvailable ?? true,
+    runtimeBinding: runtimeRoute.bindingRecord ?? undefined,
   };
 }
 
-export function resolveTelegramConversationRoute(
+export async function resolveTelegramConversationRoute(
   params: ResolveTelegramConversationRouteParams,
-): TelegramConversationRouteResult {
-  return resolveTelegramConversationRouteWithRuntimePolicy(params, true);
+): Promise<TelegramConversationRouteResult> {
+  const prepared = prepareTelegramConversationRoute(params);
+  return applyTelegramRuntimeRoute(
+    prepared,
+    await resolveRuntimeConversationBindingRouteAsync(prepared),
+  );
 }
 
-/** Revalidates route ownership without extending runtime-binding liveness. */
-export function inspectTelegramConversationRoute(
+export function prepareTelegramConversationRouteInspection(
   params: ResolveTelegramConversationRouteParams,
-): TelegramConversationRouteResult {
-  return resolveTelegramConversationRouteWithRuntimePolicy(params, false);
+) {
+  const prepared = prepareTelegramConversationRoute(params);
+  return {
+    conversation: prepared.conversation,
+    explicitlyBound:
+      prepared.bindingMode.kind === "configured" ||
+      Boolean(params.topicAgentId?.trim()) ||
+      prepared.route.matchedBy === "binding.peer" ||
+      prepared.route.matchedBy === "binding.peer.parent" ||
+      prepared.route.matchedBy === "binding.peer.wildcard",
+    resolve(inspection: ConversationBindingInspection) {
+      return applyTelegramRuntimeRoute(
+        prepared,
+        inspectRuntimeConversationBindingRoute({ route: prepared.route, inspection }),
+      );
+    },
+  };
 }
 
-export function resolveTelegramConversationBaseSessionKey(
-  params: Parameters<typeof resolveTelegramNamedAccountBaseSessionKey>[1],
-): string {
-  return resolveTelegramNamedAccountBaseSessionKey(
-    resolveDefaultTelegramAccountId(params.cfg),
-    params,
+export async function inspectTelegramConversationRouteAsync(
+  params: ResolveTelegramConversationRouteParams,
+): Promise<TelegramConversationRouteResult> {
+  const prepared = prepareTelegramConversationRoute(params);
+  return applyTelegramRuntimeRoute(
+    prepared,
+    await resolveRuntimeConversationBindingRouteAsync({ ...prepared, touchBinding: false }),
+  );
+}
+
+export async function touchTelegramConversationRoute(
+  inspected: TelegramConversationRouteResult,
+): Promise<void> {
+  const captured = inspected.runtimeBinding;
+  if (!captured) {
+    return;
+  }
+  const bindings = getSessionBindingService();
+  await bindings.touchAsync(captured.bindingId, undefined, captured.conversation);
+}
+
+export function resolveTelegramOutboundDirectBaseSessionKey(params: {
+  cfg: OpenClawConfig;
+  route: Pick<TelegramResolvedRoute, "agentId" | "accountId" | "sessionKey">;
+  chatId: string;
+}): string {
+  const resolvedRoute = resolveAgentRoute({
+    cfg: params.cfg,
+    channel: "telegram",
+    defaultAgentId: params.route.agentId,
+    accountId: params.route.accountId,
+    peer: { kind: "direct", id: params.chatId },
+  });
+  const isOwnBinding =
+    normalizeAgentId(resolvedRoute.agentId) === normalizeAgentId(params.route.agentId);
+  return resolveTelegramNamedAccountBaseSessionKey(resolveDefaultTelegramAccountId(params.cfg), {
+    cfg: params.cfg,
+    route: isOwnBinding ? resolvedRoute : { ...params.route, matchedBy: "default" },
+    chatId: params.chatId,
+    isGroup: false,
+  });
+}
+
+export function hasTelegramDmThreadSession(params: {
+  bindingMode: TelegramConversationBindingMode;
+  dmThreadId?: number;
+  botHasTopicsEnabled?: boolean;
+}): boolean {
+  return (
+    params.bindingMode.kind !== "runtime-bound" &&
+    params.bindingMode.kind !== "configured" &&
+    shouldUseTelegramDmThreadSession(params)
   );
 }
 
 export function resolveTelegramTargetSession(params: {
   cfg: OpenClawConfig;
   route: TelegramResolvedRoute;
+  bindingMode: TelegramConversationBindingMode;
   chatId: number | string;
   isGroup: boolean;
   senderId?: string | number | null;
   dmThreadId?: number;
   botHasTopicsEnabled?: boolean;
 }): string {
-  const baseSessionKey = resolveTelegramConversationBaseSessionKey(params);
-  const threadKeys =
-    shouldUseTelegramDmThreadSession({
-      dmThreadId: params.dmThreadId,
-      botHasTopicsEnabled: params.botHasTopicsEnabled,
-    }) && params.dmThreadId != null
-      ? resolveThreadSessionKeys({
-          baseSessionKey,
-          threadId: `${params.chatId}:${params.dmThreadId}`,
-        })
-      : null;
-  return threadKeys?.sessionKey ?? baseSessionKey;
+  if (params.bindingMode.kind === "runtime-bound" || params.bindingMode.kind === "configured") {
+    return params.bindingMode.sessionKey;
+  }
+  const baseSessionKey = resolveTelegramNamedAccountBaseSessionKey(
+    resolveDefaultTelegramAccountId(params.cfg),
+    params,
+  );
+  return hasTelegramDmThreadSession(params) && params.dmThreadId != null
+    ? resolveThreadSessionKeys({
+        baseSessionKey,
+        threadId: `${params.chatId}:${params.dmThreadId}`,
+      }).sessionKey
+    : baseSessionKey;
+}
+
+export function applyTelegramTargetSession(
+  params: Parameters<typeof resolveTelegramTargetSession>[0],
+): TelegramResolvedRoute {
+  const sessionKey = resolveTelegramTargetSession(params);
+  return {
+    ...params.route,
+    sessionKey,
+    lastRoutePolicy: deriveLastRoutePolicy({
+      sessionKey,
+      mainSessionKey: params.route.mainSessionKey,
+    }),
+  };
 }

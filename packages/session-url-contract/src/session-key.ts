@@ -3,12 +3,18 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 
 export const DEFAULT_MAIN_KEY = "main";
 
+const INCOGNITO_SESSION_RE =
+  /^\s*agent:[^:]+:(?:dashboard|subagent|internal-session-effects):incognito-[^:]*[^\s:]\s*$/i;
+
+export function isIncognitoSessionKey(sessionKey: string | undefined | null): boolean {
+  return Boolean(sessionKey && INCOGNITO_SESSION_RE.test(sessionKey));
+}
+
 export type ParsedAgentSessionKey = {
   agentId: string;
   rest: string;
 };
 
-/** Split the ownership head without changing opaque tail bytes or empty tail segments. */
 export function parseAgentSessionKeyParts(sessionKey: string): ParsedAgentSessionKey | null {
   if (!sessionKey.startsWith("agent:") && sessionKey.slice(0, 6).toLowerCase() !== "agent:") {
     return null;

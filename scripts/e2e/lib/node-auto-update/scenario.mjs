@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Installed-package proof: real Gateway, paired node, npm, and supervisor processes.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,6 +11,9 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
+import { resolveNpmJsonEntries } from "../../../lib/npm-json-output.mts";
+import { stopProcessGroup } from "../stop-process-group.mjs";
 import { packNodeUpdateFixture } from "./package-fixtures.mjs";
 import { createNodeUpdateProofPlugin } from "./proof-plugin.mjs";
 
@@ -91,29 +93,8 @@ function start(label, executable, args, env, captureOutput = false) {
 }
 
 async function stop(processInfo) {
-  if (
-    !processInfo ||
-    processInfo.child.exitCode !== null ||
-    processInfo.child.signalCode !== null
-  ) {
-    return;
-  }
-  const child = processInfo.child;
-  const exited = once(child, "exit");
-  process.kill(-child.pid, "SIGTERM");
-  const deadline = setTimeout(() => {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      if (error.code !== "ESRCH") {
-        throw error;
-      }
-    }
-  }, 15_000);
-  try {
-    await exited;
-  } finally {
-    clearTimeout(deadline);
+  if (processInfo) {
+    await stopProcessGroup(processInfo.child, { graceMs: 15_000 });
   }
 }
 
@@ -208,8 +189,11 @@ async function nodes() {
   return (await cli(`nodes-${Date.now()}`, ["nodes", "status"])).nodes;
 }
 
-async function nodeRow(name) {
-  return (await nodes()).find((row) => row.displayName === name && row.connected && row.paired);
+async function nodeRow(name, version) {
+  const row = (await nodes()).find(
+    (entry) => entry.displayName === name && entry.connected && entry.paired,
+  );
+  return version === undefined || row?.version === version ? row : null;
 }
 
 async function invoke(nodeId, action = "ping") {
@@ -238,37 +222,39 @@ function writeConfig(name, value) {
   fs.mkdirSync(state, { recursive: true });
   const config = path.join(state, "openclaw.json");
   fs.writeFileSync(config, `${JSON.stringify(value, null, 2)}\n`);
-  return {
+  return createBuildSmokeEnv(home, {
     ...cleanEnv,
     OPENCLAW_DEBUG: "1",
-    HOME: home,
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: config,
-  };
+  });
 }
 
 async function startNode(name, registryUrl, options = {}) {
   const plugin = options.plugin ?? proofPlugin;
   const env = options.sharedEnv
     ? { ...options.sharedEnv }
-    : writeConfig(name, {
-        nodeHost: {
-          autoUpdate: { enabled: options.enabled !== false },
-          browserProxy: { enabled: false },
-          skills: { enabled: false },
-        },
-        plugins: plugin.plugins,
-        tools: { exec: { mode: "full" } },
-        update: { channel: "stable", checkOnStart: options.checkOnStart !== false },
-      });
+    : writeConfig(
+        name,
+        options.defaultPlugins
+          ? { update: { channel: "stable" } }
+          : {
+              nodeHost: {
+                autoUpdate: { enabled: options.enabled !== false },
+                browserProxy: { enabled: false },
+                skills: { enabled: false },
+              },
+              plugins: plugin.plugins,
+              tools: { exec: { mode: "full" } },
+              update: { channel: "stable", checkOnStart: options.checkOnStart !== false },
+            },
+      );
   delete env.OPENCLAW_NO_AUTO_UPDATE;
   Object.assign(env, { OPENCLAW_GATEWAY_TOKEN: token, NPM_CONFIG_REGISTRY: registryUrl });
   if (options.noAutoEnv) {
     env.OPENCLAW_NO_AUTO_UPDATE = "1";
   }
-  const commands = [plugin.command, "system.which"].toSorted((left, right) =>
-    left.localeCompare(right),
-  );
+  const commands = options.defaultPlugins
+    ? undefined
+    : [plugin.command, "system.which"].toSorted((left, right) => left.localeCompare(right));
   const args = [
     "node",
     "run",
@@ -280,8 +266,7 @@ async function startNode(name, registryUrl, options = {}) {
     name,
     "--node-id",
     `${name}-instance`,
-    "--commands",
-    commands.join(","),
+    ...(commands ? ["--commands", commands.join(",")] : []),
     "--no-tls",
     "--no-share-installed-apps",
   ];
@@ -299,14 +284,22 @@ async function startNode(name, registryUrl, options = {}) {
     }
     const connected = await nodeRow(name);
     assert(connected, `${name} is not paired and connected yet`);
-    assert.deepEqual(
-      connected.commands.toSorted((left, right) => left.localeCompare(right)),
-      commands,
-    );
+    if (options.defaultPlugins) {
+      const advertisedCommands = fs
+        .readFileSync(running.logPath, "utf8")
+        .match(/\[node-host\] advertised commands: (.*)/)?.[1]
+        .split(", ");
+      assert(advertisedCommands?.includes("file.stat"), `${name} did not advertise file.stat`);
+    } else {
+      assert.deepEqual(
+        connected.commands.toSorted((left, right) => left.localeCompare(right)),
+        commands,
+      );
+    }
     return connected;
   });
   const identity = await cli(`${name}-identity`, ["node", "identity"], env);
-  return { ...running, env, name, row, identity, commands, args };
+  return { ...running, env, name, row, identity, commands: commands ?? row.commands, args };
 }
 
 async function startGateway(name, sharedNodeState = false) {
@@ -388,6 +381,9 @@ try {
     [
       path.join(repository, "scripts/e2e/lib/plugins/npm-registry-server.mjs"),
       portFile,
+      "openclaw",
+      manifest.version,
+      tarball,
       ...versions.flatMap((version, index) => ["openclaw", version, variants[index]]),
     ],
     { ...cleanEnv, OPENCLAW_NPM_REGISTRY_UPSTREAM: upstream },
@@ -441,8 +437,60 @@ try {
   cliEntry = path.join(prefix, "lib/node_modules/openclaw/openclaw.mjs");
   const globalManifest = path.join(prefix, "lib/node_modules/openclaw/package.json");
   const globalHash = fileHash(globalManifest);
-  const gateway = await startGateway("gateway");
+  let gateway = await startGateway("gateway");
+  selectedVersion = manifest.version;
+  metadataReleased = true;
+  const reconnecting = await startNode("node-reconnect", proxyUrl);
+  await waitFor("node-reconnect first release check", () =>
+    servedMetadata.some((entry) => entry.version === manifest.version),
+  );
+  await delay(2_000);
+  assert.equal(readNodeUpdateFailure(reconnecting.logPath), undefined);
+  const helloCount = () =>
+    fs.readFileSync(reconnecting.logPath, "utf8").match(/node host gateway connected:/g)?.length ??
+    0;
+  const hellosBefore = helloCount();
+  const requestsBeforeReconnect = metadataRequests;
+  selectedVersion = versions[0];
+  await stop(gateway);
+  gateway = start(
+    "gateway-restarted",
+    process.execPath,
+    [cliEntry, "gateway", "run", "--port", String(gatewayPort)],
+    gatewayEnv,
+  );
+  await waitFor(
+    "restarted gateway health",
+    async () => (await fetch(`http://127.0.0.1:${gatewayPort}/healthz`)).ok,
+  );
+  await waitFor("node-reconnect reconnected", () => helloCount() > hellosBefore);
+  const reconnectedAt = Date.now();
+  const reconnectUpdated = await waitFor(
+    "release published after the first check activates after reconnect",
+    () => nodeRow(reconnecting.name, versions[0]),
+    300_000,
+    () => readNodeUpdateFailure(reconnecting.logPath),
+  );
+  assert.equal(reconnectUpdated.nodeId, reconnecting.row.nodeId);
+  record("reconnect-checked-for-update", {
+    before: manifest.version,
+    after: reconnectUpdated.version,
+    metadataRequestsAfterReconnect: metadataRequests - requestsBeforeReconnect,
+    secondsFromReconnectToActivation: Math.round((Date.now() - reconnectedAt) / 1000),
+  });
+  await stop(reconnecting);
+  selectedVersion = versions[0];
+  metadataReleased = false;
   const positive = await startNode("node-positive", proxyUrl);
+  const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
+  const seededReleases = ["2026.1.1", "2026.2.1", "2026.3.1"].map(
+    (version) => `${version}-${"0".repeat(64)}`,
+  );
+  for (const name of seededReleases) {
+    fs.mkdirSync(path.join(positiveReleases, name, "lib/node_modules/openclaw"), {
+      recursive: true,
+    });
+  }
   const stockCommand = await cli(
     "node-stock-command-preflight",
     [
@@ -515,10 +563,7 @@ try {
   assert(JSON.stringify(completed).includes("NODE_UPDATE_HOLD_COMPLETED"));
   const updated = await waitFor(
     "automatic version activation",
-    async () => {
-      const row = await nodeRow(positive.name);
-      return row?.version === versions[0] ? row : null;
-    },
+    () => nodeRow(positive.name, versions[0]),
     180_000,
     () => readNodeUpdateFailure(positive.logPath),
   );
@@ -556,6 +601,13 @@ try {
   }
   assert(updatedArguments.includes("--no-tls"));
   assert(updatedArguments.includes("--no-share-installed-apps"));
+  const prunedReleases = await waitFor("old node runtimes removed", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 ? names : undefined;
+  });
+  assert.equal(prunedReleases[0], seededReleases[2]);
+  assert(prunedReleases[1].startsWith(`${versions[0]}-`));
+  record("old-runtimes-pruned", { seeded: seededReleases, retained: prunedReleases });
   record("automatic-update-reconnected", {
     before: manifest.version,
     after: updated.version,
@@ -587,6 +639,46 @@ try {
     globalVersion: manifest.version,
   });
   await stop(positive);
+  const backdated = new Date(Date.now() - 13 * 60 * 60 * 1000);
+  fs.lutimesSync(currentPath, backdated, backdated);
+  selectedVersion = versions[1];
+  const restarted = await startNode(positive.name, proxyUrl, { sharedEnv: positive.env });
+  const secondUpdate = await waitFor(
+    "second automatic activation",
+    () => nodeRow(positive.name, versions[1]),
+    300_000,
+    () => readNodeUpdateFailure(restarted.logPath),
+  );
+  assert.equal(secondUpdate.nodeId, positive.row.nodeId);
+  assert(JSON.stringify(await invoke(secondUpdate.nodeId)).includes("NODE_UPDATE_PING_OK"));
+  const secondReleases = await waitFor("rollback release kept after a second update", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 && !names.includes(seededReleases[2]) ? names : undefined;
+  });
+  assert(secondReleases[0].startsWith(`${versions[0]}-`));
+  assert(secondReleases[1].startsWith(`${versions[1]}-`));
+  assert(fs.readlinkSync(currentPath).includes(`${versions[1]}-`));
+  record("second-update-pruned", { retained: secondReleases });
+  await stop(restarted);
+  const backupPath = path.join(root, "node-backup.tar.gz");
+  await command(
+    "node-backup-create",
+    process.execPath,
+    [cliEntry, "backup", "create", "--no-include-workspace", "--verify", "--output", backupPath],
+    positive.env,
+    600_000,
+  );
+  const archivedReleases = new Set(
+    execFileSync("tar", ["-tzf", backupPath], { encoding: "utf8", maxBuffer: 1 << 30 })
+      .split("\n")
+      .flatMap((entry) => /node-runtime\/releases\/([^/]+)\//u.exec(entry)?.[1] ?? []),
+  );
+  assert.deepEqual([...archivedReleases].toSorted(), secondReleases);
+  record("node-backup-after-prune", {
+    bytes: fs.statSync(backupPath).size,
+    archivedReleases: [...archivedReleases],
+  });
+  selectedVersion = versions[0];
 
   const legacyRoot = path.join(root, "legacy-plugin");
   fs.mkdirSync(legacyRoot);
@@ -665,7 +757,6 @@ try {
     120_000,
     requireLegacyRuntime,
   );
-  // Cross the next idle retry with no command or child work left to mask the missing hook.
   await delay(35_000);
   await assertLegacyRetained();
   record("legacy-plugin-missing-idle-hook-stays-deferred", {
@@ -676,6 +767,40 @@ try {
   await stop(legacy);
   assert(!fs.existsSync(`/proc/${legacyHostPid}`));
   assert(!fs.existsSync(`/proc/${retainedPid}`));
+
+  selectedVersion = versions[0];
+  metadataReleased = true;
+  const defaultPlugins = await startNode("node-default-plugins", proxyUrl, {
+    defaultPlugins: true,
+  });
+  const defaultRuntimeSelector = path.join(
+    defaultPlugins.env.OPENCLAW_STATE_DIR,
+    "node-runtime/current",
+  );
+  const defaultUpdated = await waitFor(
+    "default-plugin node activates while idle",
+    async () => {
+      const row = await nodeRow(defaultPlugins.name, versions[0]);
+      return row && fs.readlinkSync(defaultRuntimeSelector).includes(`${versions[0]}-`)
+        ? row
+        : null;
+    },
+    900_000,
+    () => readNodeUpdateFailure(defaultPlugins.logPath),
+  );
+  assert.equal(defaultUpdated.nodeId, defaultPlugins.row.nodeId);
+  assert.deepEqual(
+    await cli("default-plugins-identity-after-update", ["node", "identity"], defaultPlugins.env),
+    defaultPlugins.identity,
+  );
+  assert(fs.readlinkSync(defaultRuntimeSelector).includes(`${versions[0]}-`));
+  record("default-plugins-idle-activation", {
+    before: defaultPlugins.row.version,
+    after: defaultUpdated.version,
+    sameNodeId: true,
+    sameIdentity: true,
+  });
+  await stop(defaultPlugins);
 
   for (const { name, options } of [
     { name: "node-optout", options: { enabled: false } },
@@ -738,10 +863,7 @@ try {
   metadataReleased = true;
   const sharedUpdated = await waitFor(
     "shared-state node activates independently",
-    async () => {
-      const row = await nodeRow(sharedNode.name);
-      return row?.version === versions[0] ? row : null;
-    },
+    () => nodeRow(sharedNode.name, versions[0]),
     900_000,
     () => readNodeUpdateFailure(sharedNode.logPath),
   );
@@ -786,7 +908,7 @@ try {
   gatewayEnv = primaryGateway.env;
   gatewayPort = primaryGateway.port;
 
-  const publishedVersion = "2026.9.4";
+  const publishedVersion = process.env.OPENCLAW_NODE_UPDATE_PUBLISHED_DRIVER ?? "2026.9.4";
   const publishedPrefix = path.join(root, "published-driver-prefix");
   const publishedPackage = path.join(publishedPrefix, "lib/node_modules/openclaw");
   const publishedPortProbe = http.createServer();
@@ -806,14 +928,19 @@ try {
     PATH: `${publishedPrefix}/bin:${cleanEnv.PATH}`,
     OPENCLAW_ALLOW_ROOT: "1",
   });
-  const publishedIdentity = jsonOutput(
-    await command(
-      "published-driver-registry-identity",
-      "npm",
-      ["view", `openclaw@${publishedVersion}`, "version", "dist", "--json"],
-      publishedEnv,
+  const publishedIdentities = resolveNpmJsonEntries(
+    jsonOutput(
+      await command(
+        "published-driver-registry-identity",
+        "npm",
+        ["view", `openclaw@${publishedVersion}`, "version", "dist", "--json"],
+        publishedEnv,
+      ),
     ),
   );
+  assert.equal(publishedIdentities.length, 1);
+  const publishedIdentity = publishedIdentities[0];
+  assert(publishedIdentity && typeof publishedIdentity === "object");
   assert.equal(publishedIdentity.version, publishedVersion);
   assert(publishedIdentity.dist.integrity);
   await command(
@@ -887,10 +1014,15 @@ try {
   await stop(registry);
   record("proof-passed", {
     checks: [
+      "reconnect-checks-for-update",
       "busy-deferral",
       "legacy-plugin-retained-work-deferral",
       "legacy-plugin-missing-idle-hook-deferral",
       "idle-activation",
+      "old-runtimes-pruned",
+      "second-update-pruned",
+      "node-backup-after-prune",
+      "default-plugins-idle-activation",
       "pairing-preserved",
       "launch-surface-preserved",
       "12-hour-cooldown",

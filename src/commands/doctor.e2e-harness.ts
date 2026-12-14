@@ -1,12 +1,13 @@
-/** Shared Vitest harness mocks and helpers for doctor command e2e-style tests. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { defineMockFn, type MockFn } from "../test-utils/vitest-mock-fn.js";
+import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 import {
   readEmbeddedGatewayTokenForTest,
   testServiceAuditCodes,
@@ -15,6 +16,7 @@ import {
   applyMockDoctorConfigSnapshot,
   arrangeLegacyStateMigrationFixture,
   createCommandWithTimeoutResult,
+  createDoctorConfigTransform,
   createDoctorServiceMocks,
   createDoctorRuntime as createDoctorRuntimeFixture,
   createLegacyConfigSnapshot,
@@ -27,49 +29,39 @@ let originalStateDir: string | undefined;
 let originalUpdateInProgress: string | undefined;
 let tempStateDir: string | undefined;
 
-export const readConfigFileSnapshot = defineMockFn(vi.fn());
-export const confirm = defineMockFn(vi.fn().mockResolvedValue(true));
-const select = defineMockFn(vi.fn().mockResolvedValue("node"));
-const note = defineMockFn(vi.fn());
-export const writeConfigFile = defineMockFn(vi.fn().mockResolvedValue(undefined));
-export const resolveOpenClawPackageRoot = defineMockFn(vi.fn().mockResolvedValue(null));
+export const readConfigFileSnapshot =
+  vi.fn<typeof import("../config/config.js").readConfigFileSnapshot>();
+export const confirm = vi.fn().mockResolvedValue(true);
+const select = vi.fn().mockResolvedValue("node");
+const note = vi.fn();
+export const transformConfigFile =
+  vi.fn<typeof import("../config/config.js").transformConfigFile>();
+export const resolveOpenClawPackageRoot = vi.fn().mockResolvedValue(null);
 export const updateCommand =
   vi.fn<typeof import("../cli/update-cli/update-command.js").updateCommand>();
-const listPluginDoctorLegacyConfigRules = defineMockFn(vi.fn(() => []));
-const runDoctorHealthContributions = defineMockFn(vi.fn(defaultRunDoctorHealthContributions));
-const maybeRepairMemoryRecallHealth = defineMockFn(vi.fn().mockResolvedValue(undefined));
-const noteMemorySearchHealth = defineMockFn(vi.fn().mockResolvedValue(undefined));
-const noteMemoryRecallHealth = defineMockFn(vi.fn().mockResolvedValue(undefined));
-const migrateLegacyConfig = defineMockFn(
-  vi.fn((raw: unknown) => ({
-    config: raw as Record<string, unknown>,
-    changes: ["Moved routing.allowFrom → channels.whatsapp.allowFrom."],
-  })),
-);
+const listPluginDoctorLegacyConfigRules = vi.fn(() => []);
+const runDoctorHealthContributions = vi.fn(defaultRunDoctorHealthContributions);
+const maybeRepairMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
+const noteMemorySearchHealth = vi.fn().mockResolvedValue(undefined);
+const noteMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
+const migrateLegacyConfig = vi.fn((raw: unknown) => ({
+  config: raw as Record<string, unknown>,
+  changes: ["Moved routing.allowFrom → channels.whatsapp.allowFrom."],
+}));
 
-const runExec = defineMockFn(
-  vi.fn().mockResolvedValue({
-    stdout: "",
-    stderr: "",
-  }),
-);
-export const runCommandWithTimeout = defineMockFn(
-  vi.fn().mockResolvedValue(createCommandWithTimeoutResult()),
-);
+const runExec = vi.fn().mockResolvedValue({
+  stdout: "",
+  stderr: "",
+});
+export const runCommandWithTimeout = vi.fn().mockResolvedValue(createCommandWithTimeoutResult());
 
-export const ensureAuthProfileStore = defineMockFn(
-  vi.fn().mockReturnValue({ version: 1, profiles: {} }),
-);
+export const ensureAuthProfileStore = vi.fn().mockReturnValue({ version: 1, profiles: {} });
 
-const legacyReadConfigFileSnapshot = defineMockFn(
-  vi.fn().mockResolvedValue(createLegacyConfigSnapshot()),
-);
-const createConfigIO = defineMockFn(
-  vi.fn(() => ({
-    configPath: "/tmp/openclaw.json",
-    readConfigFileSnapshot: legacyReadConfigFileSnapshot,
-  })),
-);
+const legacyReadConfigFileSnapshot = vi.fn().mockResolvedValue(createLegacyConfigSnapshot());
+const createConfigIO = vi.fn(() => ({
+  configPath: "/tmp/openclaw.json",
+  readConfigFileSnapshot: legacyReadConfigFileSnapshot,
+}));
 
 const {
   auditGatewayServiceConfig,
@@ -89,41 +81,27 @@ const {
   serviceUninstall,
   uninstallLegacyGatewayServices,
 } = createDoctorServiceMocks();
-export { callGateway, serviceIsLoaded, serviceRestart };
+export { callGateway };
 
-export const autoMigrateLegacyStateDir = defineMockFn(
-  vi.fn().mockResolvedValue({
-    migrated: false,
-    skipped: false,
-    changes: [],
-    warnings: [],
-  }),
-);
-const autoMigrateLegacyState = defineMockFn(
-  vi.fn().mockResolvedValue({
-    migrated: false,
-    skipped: false,
-    changes: [],
-    warnings: [],
-  }),
-);
-const autoMigrateLegacyPluginDoctorState = defineMockFn(
-  vi.fn().mockResolvedValue({
-    migrated: false,
-    skipped: false,
-    changes: [],
-    warnings: [],
-  }),
-);
-const autoMigrateLegacyTaskStateSidecars = defineMockFn(
-  vi.fn().mockResolvedValue({
-    migrated: false,
-    skipped: false,
-    changes: [],
-    warnings: [],
-  }),
-);
-const runChannelPluginStartupMaintenance = defineMockFn(vi.fn().mockResolvedValue(undefined));
+export const autoMigrateLegacyStateDir = vi.fn().mockResolvedValue({
+  migrated: false,
+  skipped: false,
+  changes: [],
+  warnings: [],
+});
+const autoMigrateLegacyState = vi.fn().mockResolvedValue({
+  migrated: false,
+  skipped: false,
+  changes: [],
+  warnings: [],
+});
+const autoMigrateLegacyPluginDoctorState = vi.fn().mockResolvedValue({
+  migrated: false,
+  skipped: false,
+  changes: [],
+  warnings: [],
+});
+const runChannelPluginStartupMaintenance = vi.fn().mockResolvedValue(undefined);
 
 function defaultRunDoctorHealthContributions(ctx: {
   cfg: Record<string, unknown>;
@@ -180,9 +158,16 @@ function createLegacyStateMigrationDetectionResult(params?: {
       hasLegacy: false,
     },
     deviceIdentity: {
-      sourcePath: "/tmp/state/identity/device.json",
-      claimPath: "/tmp/state/identity/device.json.doctor-importing",
-      nativeClaimPath: "/tmp/state/identity/device.json.native-importing",
+      sources: [
+        {
+          identityKey: "primary",
+          sourcePath: "/tmp/state/identity/device.json",
+          claimPath: "/tmp/state/identity/device.json.doctor-importing",
+          nativeClaimPath: "/tmp/state/identity/device.json.native-importing",
+          hasLegacy: false,
+          hasInvalidCanonical: false,
+        },
+      ],
       hasLegacy: false,
       hasInvalidCanonical: false,
     },
@@ -194,10 +179,9 @@ function createLegacyStateMigrationDetectionResult(params?: {
     execApprovals: {
       sourcePath: "/tmp/state/exec-approvals.json",
       hasLegacy: false,
+      preview: "",
     },
     sessions: {
-      legacyDir: "/tmp/state/sessions",
-      legacyStorePath: "/tmp/state/sessions/sessions.json",
       targetDir: "/tmp/state/agents/main/sessions",
       targetStorePath: "/tmp/state/agents/main/sessions/sessions.json",
       hasLegacy: params?.hasLegacySessions ?? false,
@@ -213,10 +197,6 @@ function createLegacyStateMigrationDetectionResult(params?: {
     agentDir: {
       sources: [{ legacyDir: "/tmp/state/agent", standalone: false, boundaryRoot: "/tmp/state" }],
       targetDir: "/tmp/state/agents/main/agent",
-      hasLegacy: false,
-    },
-    pluginStateSidecar: {
-      sourcePath: "/tmp/state/plugin-state/state.sqlite",
       hasLegacy: false,
     },
     pluginInstallIndex: {
@@ -237,35 +217,8 @@ function createLegacyStateMigrationDetectionResult(params?: {
       hasLegacy: false,
     },
     worktrees: { hasLegacy: false, legacyIds: [], pathRewrites: [] },
-    taskStateSidecars: {
-      taskRunsPath: "/tmp/state/tasks/runs.sqlite",
-      flowRunsPath: "/tmp/state/flows/registry.sqlite",
-      hasLegacy: false,
-    },
-    deliveryQueues: {
-      outboundPath: "/tmp/state/delivery-queue",
-      sessionPath: "/tmp/state/session-delivery-queue",
-      hasLegacy: false,
-    },
-    voiceWake: {
-      triggersPath: "/tmp/state/settings/voicewake.json",
-      routingPath: "/tmp/state/settings/voicewake-routing.json",
-      hasLegacy: false,
-    },
-    updateCheck: {
-      sourcePath: "/tmp/state/update-check.json",
-      hasLegacy: false,
-    },
     configHealth: {
       sourcePath: "/tmp/state/logs/config-health.json",
-      hasLegacy: false,
-    },
-    pluginBindingApprovals: {
-      sourcePath: "/tmp/state/plugin-binding-approvals.json",
-      hasLegacy: false,
-    },
-    currentConversationBindings: {
-      sourcePath: "/tmp/state/bindings/current-conversations.json",
       hasLegacy: false,
     },
     tuiLastSessions: {
@@ -274,10 +227,6 @@ function createLegacyStateMigrationDetectionResult(params?: {
     },
     auditLogs: {
       sources: [],
-      hasLegacy: false,
-    },
-    acpReplayLedger: {
-      sourcePath: "/tmp/state/acp/event-ledger.json",
       hasLegacy: false,
     },
     managedOutgoingImages: {
@@ -301,10 +250,6 @@ function createLegacyStateMigrationDetectionResult(params?: {
       sourcePath: "/tmp/state/node.json",
       hasLegacy: false,
     },
-    subagentRegistry: {
-      sourcePath: "/tmp/state/subagents/runs.json",
-      hasLegacy: false,
-    },
     rescuePending: {
       sourcePaths: ["/tmp/state/crestodian/rescue-pending", "/tmp/state/openclaw/rescue-pending"],
       hasLegacy: false,
@@ -324,17 +269,15 @@ function createLegacyStateMigrationDetectionResult(params?: {
   };
 }
 
-const detectLegacyStateMigrations = defineMockFn(
-  vi.fn().mockResolvedValue(createLegacyStateMigrationDetectionResult()),
-);
+const detectLegacyStateMigrations = vi
+  .fn()
+  .mockResolvedValue(createLegacyStateMigrationDetectionResult());
 
-const runLegacyStateMigrations = defineMockFn(
-  vi.fn().mockResolvedValue({
-    changes: [],
-    warnings: [],
-    stepReceipts: [],
-  }),
-);
+const runLegacyStateMigrations = vi.fn().mockResolvedValue({
+  changes: [],
+  warnings: [],
+  stepReceipts: [],
+});
 
 vi.mock("@clack/prompts", () => ({
   confirm,
@@ -363,7 +306,7 @@ vi.mock("../config/config.js", async () => {
     CONFIG_PATH: "/tmp/openclaw.json",
     createConfigIO,
     readConfigFileSnapshot,
-    writeConfigFile,
+    transformConfigFile,
     migrateLegacyConfig,
   };
 });
@@ -374,7 +317,6 @@ vi.mock("../config/io.js", async () => {
     ...actual,
     createConfigIO,
     readConfigFileSnapshot,
-    writeConfigFile,
   };
 });
 
@@ -389,7 +331,10 @@ vi.mock("../daemon/inspect.js", () => ({
   renderGatewayServiceCleanupHints,
 }));
 
-vi.mock("../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (await importOriginal<typeof import("../daemon/service-audit.js")>())
+    .reportableDefinitionError,
   auditGatewayServiceConfig,
   needsNodeRuntimeMigration: vi.fn(() => false),
   readEmbeddedGatewayToken: readEmbeddedGatewayTokenForTest,
@@ -417,7 +362,8 @@ vi.mock("../gateway/call.js", async () => {
   };
 });
 
-vi.mock("../process/exec.js", () => ({
+vi.mock("../process/exec.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/exec.js")>()),
   runExec,
   runCommandWithTimeout,
 }));
@@ -471,34 +417,43 @@ vi.mock("../flows/doctor-tool-schema-runtime.js", () => ({
   collectRuntimeToolSchemaFindings: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock("./doctor-browser.js", () => ({
-  detectLegacyClawdBrowserProfileResidue: vi.fn().mockResolvedValue(null),
-  maybeArchiveLegacyClawdBrowserProfileResidue: vi.fn().mockResolvedValue({
-    changes: [],
-    warnings: [],
-  }),
-  maybeRepairOwnedChromeExtensionNativeHosts: vi.fn().mockResolvedValue({
-    changes: [],
-    warnings: [],
-  }),
-  noteChromeMcpBrowserReadiness: vi.fn().mockResolvedValue(undefined),
+vi.mock("./doctor-database-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-database-engine.js")>()),
+  noteDatabaseEngines: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock("./doctor-memory-search.js", () => ({
+// mock-isolation: Doctor fixtures isolate host browser probes; the real browser owner has its production-path permission proof.
+vi.mock("./doctor-browser.js", () => ({
+  collectBrowserReadinessFindings: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock("./doctor-memory-recall.js", () => ({
   maybeRepairMemoryRecallHealth,
-  noteMemorySearchHealth,
   noteMemoryRecallHealth,
 }));
 
-vi.mock("../plugins/doctor-contract-registry.js", () => ({
-  withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) => run(),
-  applyPluginDoctorCompatibilityMigrations: (config: unknown) => ({
-    config,
-    changes: [],
-  }),
-  collectDoctorConfigRepairPluginIds: () => [],
-  listPluginDoctorLegacyConfigRules,
+vi.mock("./doctor-memory-search.js", () => ({
+  noteMemorySearchHealth,
 }));
+
+// mock-isolation: Isolate config repair discovery; recovery inventory remains real.
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) =>
+      run(),
+    collectDoctorConfigRepairPluginIds: () => [],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture({
+            legacyConfigRules: listPluginDoctorLegacyConfigRules,
+          })
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../channels/plugins/doctor-contract-api.js", () => ({
   loadBundledChannelDoctorContractApi: vi.fn(() => undefined),
@@ -552,7 +507,7 @@ vi.mock("../pairing/pairing-store.js", () => ({
 vi.mock("../runtime.js", async () => {
   const actual = await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
   return {
-    ExitError: actual.ExitError,
+    ...actual,
     defaultRuntime: {
       log: () => {},
       error: () => {},
@@ -600,9 +555,11 @@ vi.mock("../infra/state-migrations.plugin-doctor.js", () => ({
   autoMigrateLegacyPluginDoctorState,
 }));
 
-vi.mock("../infra/state-migrations.state-dir.js", () => ({
+vi.mock("../infra/state-migrations.state-dir.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/state-migrations.state-dir.js")>()),
   autoMigrateLegacyStateDir,
-  autoMigrateLegacyTaskStateSidecars,
+  resolvePendingLegacyStateDirMigrationPaths: vi.fn().mockReturnValue(null),
+  prepareLegacyStateDirMigration: vi.fn(),
 }));
 
 vi.mock("../infra/state-migrations.config-machine-state.js", () => ({
@@ -613,14 +570,12 @@ vi.mock("../channels/plugins/lifecycle-startup.js", () => ({
   runChannelPluginStartupMaintenance,
 }));
 
-/** Configures the mocked doctor config snapshot with a partial snapshot override. */
 export function mockDoctorConfigSnapshot(params: DoctorConfigSnapshotFixtureParams = {}): void {
   applyMockDoctorConfigSnapshot(readConfigFileSnapshot, params);
 }
 
 export const createDoctorRuntime = createDoctorRuntimeFixture;
 
-/** Sets up temporary legacy state paths and mocked config for migration tests. */
 export async function arrangeLegacyStateMigrationTest(): Promise<{
   doctorCommand: unknown;
   runtime: { log: MockFn; error: MockFn; exit: MockFn };
@@ -642,7 +597,9 @@ beforeEach(() => {
   note.mockClear();
 
   readConfigFileSnapshot.mockReset();
-  writeConfigFile.mockReset().mockResolvedValue(undefined);
+  transformConfigFile
+    .mockReset()
+    .mockImplementation(createDoctorConfigTransform(readConfigFileSnapshot));
   resolveOpenClawPackageRoot.mockReset().mockResolvedValue(null);
   updateCommand.mockReset().mockResolvedValue(undefined);
   listPluginDoctorLegacyConfigRules.mockReset().mockReturnValue([]);
@@ -664,7 +621,7 @@ beforeEach(() => {
   }));
   findLegacyGatewayServices.mockReset().mockResolvedValue([]);
   uninstallLegacyGatewayServices.mockReset().mockResolvedValue([]);
-  findExtraGatewayServices.mockReset().mockResolvedValue([]);
+  findExtraGatewayServices.mockReset().mockResolvedValue({ services: [], errors: [] });
   renderGatewayServiceCleanupHints.mockReset().mockReturnValue(["cleanup"]);
   auditGatewayServiceConfig.mockReset().mockResolvedValue({ ok: true, issues: [] });
   buildGatewayInstallPlan.mockReset().mockResolvedValue({
@@ -690,7 +647,6 @@ beforeEach(() => {
     warnings: [],
   });
   autoMigrateLegacyState.mockReset().mockResolvedValue({ changes: [], warnings: [] });
-  autoMigrateLegacyTaskStateSidecars.mockReset().mockResolvedValue({ changes: [], warnings: [] });
   runChannelPluginStartupMaintenance.mockReset().mockResolvedValue(undefined);
 
   originalIsTTY = process.stdin.isTTY;

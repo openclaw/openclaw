@@ -1,28 +1,57 @@
-import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
+import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import {
+  isCronRunSessionKey,
+  isCronSessionKey,
+  isSubagentSessionKey,
+} from "../sessions/session-key-utils.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
+import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
-import type { SessionsYieldIntent } from "./tools/sessions-yield-tool.js";
-
-const ISOLATED_AUTOMATION_YIELD_UNSUPPORTED_ERROR =
-  "Isolated automation turns cannot use sessions_yield because no requester continuation is available. Finish this turn so the scheduler can handle child output under the job's delivery policy.";
+import type {
+  SessionsYieldClaimResult,
+  SessionsYieldIntent,
+  SessionsYieldRuntimeClaim,
+} from "./tools/sessions-yield-tool.js";
 
 const SWARM_COLLECTOR_YIELD_UNSUPPORTED_ERROR =
   "Collector runs cannot use sessions_yield because their results are collected explicitly instead of announced. Finish this turn so the collected result is recorded for whoever waits on this run.";
 
-// Apply after inherited policy snapshots: cron's missing continuation is not a child restriction.
-export function filterRequesterYieldTools<T extends { name: string }>(
-  tools: T[],
-  requesterSessionKey: string | undefined,
-): T[] {
-  return isCronSessionKey(requesterSessionKey)
-    ? tools.filter((tool) => tool.name !== "sessions_yield")
-    : tools;
+export function isSchedulerOwnedRequesterYield(params: {
+  requesterSessionKey?: string;
+  scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
+}): boolean {
+  return (
+    isCronSessionKey(params.requesterSessionKey) ||
+    params.scheduledToolTargets?.placement !== undefined
+  );
+}
+
+export function createRequesterAcknowledgmentGate(params: {
+  requesterSessionKey?: string;
+  requesterTurnRunId?: string;
+  swarmCollector?: boolean;
+  scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
+}): (() => ReturnType<typeof claimSteeredUserInputAcknowledgmentGate>) | undefined {
+  const runId = params.requesterTurnRunId;
+  if (
+    !runId ||
+    params.swarmCollector === true ||
+    isSubagentSessionKey(params.requesterSessionKey) ||
+    isSchedulerOwnedRequesterYield(params)
+  ) {
+    return undefined;
+  }
+  return () =>
+    claimSteeredUserInputAcknowledgmentGate(findSessionControllerOperationByRunId(runId));
 }
 
 type YieldCompletionClaim = (
   intent?: SessionsYieldIntent,
-) => boolean | { error: string } | Promise<boolean | { error: string }>;
+) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
 
 export function createRequesterYieldCallback(params: {
   requesterSessionKey?: string;
@@ -30,21 +59,54 @@ export function createRequesterYieldCallback(params: {
   requesterTurnRunId?: string;
   processScopeKey?: string;
   swarmCollector?: boolean;
-  claimYieldCompletion?: () => boolean | Promise<boolean>;
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+  scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
+  claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
 }): YieldCompletionClaim | undefined {
-  // Requester settlement never resumes cron. Reject before checking claims or writing yield intent.
-  if (isCronSessionKey(params.requesterSessionKey)) {
-    return () => ({ error: ISOLATED_AUTOMATION_YIELD_UNSUPPORTED_ERROR });
-  }
-  // A collector result is read by an explicit wait, never delivered by a requester
-  // continuation, so a collector yield can only park the run its waiter is blocked
-  // on. Reject before any claim source runs so no durable yield intent is recorded.
+  const participationCeiling = params.pluginExecutionAuthority?.participationCeiling;
   if (params.swarmCollector === true) {
     return () => ({ error: SWARM_COLLECTOR_YIELD_UNSUPPORTED_ERROR });
   }
-  const canWaitForMessage = isSubagentSessionKey(params.requesterSessionKey);
-  const hasRegistryClaim = Boolean(params.requesterSessionKey && params.requesterTurnRunId);
-  if (!params.claimYieldCompletion && !canWaitForMessage && !hasRegistryClaim) {
+  if (!participationCeiling && isSchedulerOwnedRequesterYield(params)) {
+    const requesterChat = params.requesterSessionKey
+      ? { agentId: params.requesterAgentId, sessionKey: params.requesterSessionKey }
+      : undefined;
+    return async () => {
+      const execs = listYieldAwaitableExecs(requesterChat);
+      if (execs.length > 0) {
+        awaitExecsForYield(execs);
+        return isCronRunSessionKey(params.requesterSessionKey)
+          ? { resumesInPlace: true }
+          : { execWakeArmed: true };
+      }
+      const runtimeClaim = (await params.claimYieldCompletion?.()) ?? false;
+      if (runtimeClaim === true) {
+        return { schedulerOwned: true };
+      }
+      if (typeof runtimeClaim === "object" && runtimeClaim.pendingChildren.length > 0) {
+        return { schedulerOwned: true };
+      }
+      if (!params.requesterSessionKey) {
+        return { schedulerOwned: true };
+      }
+      const { listUnsettledRequesterChildren } =
+        await import("./subagents/registry/subagent-registry.js");
+      const pendingChildren = await listUnsettledRequesterChildren({
+        requesterSessionKey: params.requesterSessionKey,
+        requesterAgentId: params.requesterAgentId,
+      });
+      if (pendingChildren.length > 0) {
+        return { schedulerOwned: true };
+      }
+      return false;
+    };
+  }
+  const requesterSessionKey = params.requesterSessionKey?.trim() || undefined;
+  const requesterChat = requesterSessionKey
+    ? { agentId: params.requesterAgentId, sessionKey: requesterSessionKey }
+    : undefined;
+  const hasRegistryClaim = Boolean(requesterSessionKey && params.requesterTurnRunId);
+  if (!params.claimYieldCompletion && !requesterSessionKey) {
     return undefined;
   }
   const withCronAuthority = bindRequesterYieldCronAuthority(params.requesterTurnRunId);
@@ -53,10 +115,19 @@ export function createRequesterYieldCallback(params: {
     sessionKey: params.requesterSessionKey,
     agentId: params.requesterAgentId,
   });
-  return async (intent) => {
-    // Runtime claims are observational. Check them before durable registry state
-    // so a runtime failure cannot record a yield that never reaches onYield.
-    const runtimeClaimed = (await params.claimYieldCompletion?.()) ?? false;
+  const hasRunningExec = () =>
+    listRunningSessions().some((session) => session.scopeKey === processScopeKey);
+  const listUncollectedExits = () =>
+    listFinishedSessions().filter(
+      (session) => session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
+    );
+  const claimCompletion: YieldCompletionClaim = async (intent) => {
+    const runtimeClaim = participationCeiling
+      ? false
+      : ((await params.claimYieldCompletion?.()) ?? false);
+    const runtimeClaimed =
+      runtimeClaim === true ||
+      (!participationCeiling && listYieldAwaitableExecs(requesterChat).length > 0);
     let registryClaimed = false;
     if (hasRegistryClaim) {
       const { markRequesterTurnYielded } =
@@ -67,27 +138,85 @@ export function createRequesterYieldCallback(params: {
           requesterAgentId: params.requesterAgentId,
           requesterTurnRunId: params.requesterTurnRunId as string,
         });
-      registryClaimed = (withCronAuthority ? withCronAuthority(markYielded) : markYielded()) > 0;
+      registryClaimed =
+        (await (withCronAuthority ? withCronAuthority(markYielded) : markYielded())) > 0;
     }
-    if (runtimeClaimed || registryClaimed) {
-      return true;
+    if (participationCeiling) {
+      return registryClaimed;
     }
-    if (!canWaitForMessage) {
-      return false;
+    const completionClaimed = runtimeClaimed || registryClaimed;
+    let taskChildrenPending = false;
+    if (requesterSessionKey && params.requesterTurnRunId) {
+      const { claimSubagentYield } = await import("./subagents/registry/subagent-registry.js");
+      const claim = await claimSubagentYield({
+        runId: params.requesterTurnRunId,
+        sessionKey: requesterSessionKey,
+        agentId: params.requesterAgentId,
+        waitForMessage: intent?.waitFor === "message" && !completionClaimed,
+        acknowledgment: intent?.acknowledgment,
+        hasPendingWork: () =>
+          !completionClaimed && (hasRunningExec() || listUncollectedExits().length > 0),
+      });
+      if (claim === "pending-work") {
+        const exited = hasRunningExec() ? [] : listUncollectedExits();
+        if (exited.length > 0) {
+          const { collectFinishedProcess } = await import("./bash-tools.process.js");
+          const reader = { agentId: params.requesterAgentId, sessionKey: requesterSessionKey };
+          return {
+            exitedExecs: exited.map((session) => collectFinishedProcess(session, reader)),
+          };
+        }
+        return {
+          error:
+            "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
+        };
+      }
+      taskChildrenPending = claim === "task-children-pending";
+      if (claim !== "task-children-pending" && claim !== "nothing-pending") {
+        return claim;
+      }
     }
-    // Self-yield can await a user follow-up, but exec completion does not wake
-    // subagent sessions. Inspect the current process owner after awaited claims.
+    if (completionClaimed || taskChildrenPending) {
+      const execs = listYieldAwaitableExecs(requesterChat);
+      if (execs.length > 0) {
+        awaitExecsForYield(execs);
+        return { execWakeArmed: true };
+      }
+      if (taskChildrenPending || runtimeClaim === true || registryClaimed) {
+        return true;
+      }
+    }
+    const pendingChildren =
+      typeof runtimeClaim === "object" ? [...runtimeClaim.pendingChildren] : [];
+    if (requesterSessionKey) {
+      const { listUnsettledRequesterChildren } =
+        await import("./subagents/registry/subagent-registry.js");
+      pendingChildren.push(
+        ...(await listUnsettledRequesterChildren({
+          requesterSessionKey,
+          requesterAgentId: params.requesterAgentId,
+          excludeRequesterTurnRunId: params.requesterTurnRunId,
+        })),
+      );
+    }
+    return pendingChildren.length > 0 ? { pendingChildren } : false;
+  };
+  return async (intent) => {
+    const result = await claimCompletion(intent);
     if (
-      listRunningSessions().some((session) => session.scopeKey === processScopeKey) ||
-      listFinishedSessions().some(
-        (session) => session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
-      )
+      requesterSessionKey &&
+      (result === true ||
+        (typeof result === "object" && ("pendingChildren" in result || "execWakeArmed" in result)))
     ) {
-      return {
-        error:
-          "Background exec is still running or has an uncollected result in this subagent session. Use process to poll and collect it before yielding; background exec completion cannot resume this subagent, and run-scoped proxy credentials expire when the turn ends.",
-      };
+      void import("./subagents/registry/subagent-registry-typing.js")
+        .then(({ startRequesterWaitTypingSafely }) =>
+          startRequesterWaitTypingSafely({
+            requesterSessionKey,
+            requesterAgentId: params.requesterAgentId,
+          }),
+        )
+        .catch(() => {});
     }
-    return intent?.waitFor === "message";
+    return result;
   };
 }

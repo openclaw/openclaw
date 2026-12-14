@@ -1,7 +1,25 @@
+import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveDefaultCronStaggerMs } from "../../../../src/cron/stagger.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../../../src/infra/format-time/parse-offsetless-zoned-datetime.js";
 import type { CronJob } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { parseCronDurationMs } from "./decimal.ts";
 import type { CronFormState } from "./types.ts";
+
+registerCronEnglish();
+
+export function resolveCronScheduleAt(form: CronFormState): string | undefined {
+  if (form.scheduleAt && form.scheduleAt === form.originalScheduleAt?.local) {
+    return form.originalScheduleAt.at;
+  }
+  const parsed = parseOffsetlessIsoDateTimeInTimeZone(
+    form.scheduleAt,
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
+  return parsed.ok ? parsed.iso : undefined;
+}
 
 export function formatDateTimeLocal(input: string): string {
   const ms = Date.parse(input);
@@ -17,10 +35,6 @@ export function formatDateTimeLocal(input: string): string {
   return `${year}-${month}-${day}T${hour}:${minute}`;
 }
 
-// Render everyMs back to the largest unit that divides it exactly, falling through
-// to decimal seconds. Sub-second remainders are built from BigInt quotient/remainder,
-// not float division, so every accepted millisecond round-trips losslessly
-// through parseCronDurationMs when the job is resaved.
 export function parseEverySchedule(
   everyMs: number,
 ): Pick<CronFormState, "everyAmount" | "everyUnit"> {
@@ -50,23 +64,19 @@ export function durationMsToSecondsString(ms: number): string {
 export function parseStaggerSchedule(
   staggerMs?: number,
 ): Pick<CronFormState, "scheduleExact" | "staggerAmount" | "staggerUnit"> {
-  if (staggerMs === 0) {
-    return { scheduleExact: true, staggerAmount: "", staggerUnit: "seconds" };
+  if (
+    staggerMs === 0 ||
+    typeof staggerMs !== "number" ||
+    !Number.isFinite(staggerMs) ||
+    staggerMs < 0
+  ) {
+    return { scheduleExact: staggerMs === 0, staggerAmount: "", staggerUnit: "seconds" };
   }
-  if (typeof staggerMs !== "number" || !Number.isFinite(staggerMs) || staggerMs < 0) {
-    return { scheduleExact: false, staggerAmount: "", staggerUnit: "seconds" };
-  }
-  if (staggerMs % 60_000 === 0) {
-    return {
-      scheduleExact: false,
-      staggerAmount: String(staggerMs / 60_000),
-      staggerUnit: "minutes",
-    };
-  }
+  const minutes = staggerMs % 60_000 === 0;
   return {
     scheduleExact: false,
-    staggerAmount: durationMsToSecondsString(staggerMs),
-    staggerUnit: "seconds",
+    staggerAmount: minutes ? String(staggerMs / 60_000) : durationMsToSecondsString(staggerMs),
+    staggerUnit: minutes ? "minutes" : "seconds",
   };
 }
 
@@ -75,8 +85,22 @@ export function hasUnchangedCronSchedule(form: CronFormState, job: CronJob): boo
   if (form.scheduleKind !== schedule.kind) {
     return false;
   }
+  if (schedule.kind === "event") {
+    if (schedule.source !== "mcp-events") {
+      return true;
+    }
+    try {
+      return (
+        form.eventServer.trim() === schedule.options.server &&
+        form.eventName.trim() === schedule.options.name &&
+        jsonSchemaValuesEqual(JSON.parse(form.eventArguments), schedule.options.arguments ?? {})
+      );
+    } catch {
+      return false;
+    }
+  }
   if (schedule.kind === "at") {
-    return form.scheduleAt === formatDateTimeLocal(schedule.at);
+    return resolveCronScheduleAt(form) === schedule.at;
   }
   if (schedule.kind === "every") {
     return parseCronDurationMs(form.everyAmount, form.everyUnit) === schedule.everyMs;
@@ -94,13 +118,28 @@ export function hasUnchangedCronSchedule(form: CronFormState, job: CronJob): boo
   return true;
 }
 
-export function buildCronSchedule(form: CronFormState) {
+export function buildCronSchedule(form: CronFormState, previous?: CronJob["schedule"]) {
+  if (form.scheduleKind === "event") {
+    const args: unknown = JSON.parse(form.eventArguments);
+    if (!isRecord(args)) {
+      throw new Error(t("cron.events.eventArgumentsInvalid"));
+    }
+    return {
+      kind: "event" as const,
+      source: "mcp-events",
+      options: {
+        server: form.eventServer.trim(),
+        name: form.eventName.trim(),
+        arguments: args,
+      },
+    };
+  }
   if (form.scheduleKind === "at") {
-    const ms = Date.parse(form.scheduleAt);
-    if (!Number.isFinite(ms)) {
+    const at = resolveCronScheduleAt(form);
+    if (!at) {
       throw new Error(t("cron.errors.invalidRunTime"));
     }
-    return { kind: "at" as const, at: new Date(ms).toISOString() };
+    return { kind: "at" as const, at };
   }
   if (form.scheduleKind === "every") {
     const everyMs = parseCronDurationMs(form.everyAmount, form.everyUnit);
@@ -113,16 +152,19 @@ export function buildCronSchedule(form: CronFormState) {
   if (!expr) {
     throw new Error(t("cron.errors.cronExprRequiredShort"));
   }
-  if (form.scheduleExact) {
-    return { kind: "cron" as const, expr, tz: form.cronTz.trim() || undefined, staggerMs: 0 };
-  }
+  let staggerMs: number | undefined;
   const staggerAmount = form.staggerAmount.trim();
-  if (!staggerAmount) {
-    return { kind: "cron" as const, expr, tz: form.cronTz.trim() || undefined };
-  }
-  const staggerMs = parseCronDurationMs(staggerAmount, form.staggerUnit, true);
-  if (staggerMs === undefined) {
-    throw new Error(t("cron.errors.invalidStaggerAmount"));
+  if (form.scheduleExact) {
+    staggerMs = 0;
+  } else if (!staggerAmount) {
+    const clearsSavedWindow =
+      previous?.kind === "cron" && previous.expr === expr && previous.staggerMs !== undefined;
+    staggerMs = clearsSavedWindow ? (resolveDefaultCronStaggerMs(expr) ?? 0) : undefined;
+  } else {
+    staggerMs = parseCronDurationMs(staggerAmount, form.staggerUnit, true);
+    if (staggerMs === undefined) {
+      throw new Error(t("cron.errors.invalidStaggerAmount"));
+    }
   }
   return { kind: "cron" as const, expr, tz: form.cronTz.trim() || undefined, staggerMs };
 }

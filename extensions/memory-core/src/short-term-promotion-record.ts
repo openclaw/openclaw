@@ -5,10 +5,11 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { appendMemoryHostEvent } from "openclaw/plugin-sdk/memory-host-events";
+import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
 import { deriveConceptTags } from "./concept-vocabulary.js";
 import {
-  listMemorySessionTombstones,
+  findForgottenMemorySessionIds,
   recordMemoryEntryOrigins,
   type MemoryEntryOrigin,
 } from "./memory-entry-origins.js";
@@ -37,7 +38,6 @@ import {
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";
 
-// One recall batch can inspect every retained entry; cap filesystem pressure.
 const SHORT_TERM_SOURCE_FILE_CHECK_CONCURRENCY = 32;
 
 function mergeRecallProvenance(
@@ -97,39 +97,23 @@ export async function filterLiveShortTermRecallEntries(params: {
   };
   const results = await Promise.all(
     params.entries.map(async (entry) => {
-      let exists = false;
       for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, entry.path)) {
         if (await checkSourceFile(sourcePath)) {
-          exists = true;
-          break;
+          return entry;
         }
       }
-      return { entry, exists };
+      return undefined;
     }),
   );
-  return results.filter((result) => result.exists).map((result) => result.entry);
+  return results.filter((entry) => entry !== undefined);
 }
 
-function buildMemoryRecallSkippedEvent(params: {
-  timestamp: string;
-  query: string;
-  eligibleResultCount: number;
-  skipped: MemorySearchResult[];
-}) {
+function recallEventResult(result: MemorySearchResult) {
   return {
-    type: "memory.recall.skipped" as const,
-    timestamp: params.timestamp,
-    query: params.query,
-    reason: "non-short-term-memory-path" as const,
-    eligibleResultCount: params.eligibleResultCount,
-    skippedResultCount: params.skipped.length,
-    results: params.skipped.map((result) => ({
-      path: normalizeMemoryPath(result.path),
-      startLine: Math.max(1, Math.floor(result.startLine)),
-      endLine: Math.max(1, Math.floor(result.endLine)),
-      score: clampScore(result.score),
-      reason: "non-short-term-memory-path" as const,
-    })),
+    path: normalizeMemoryPath(result.path),
+    startLine: Math.max(1, Math.floor(result.startLine)),
+    endLine: Math.max(1, Math.floor(result.endLine)),
+    score: clampScore(result.score),
   };
 }
 
@@ -169,16 +153,21 @@ export async function recordShortTermRecalls(params: {
 
   const nowMs = resolveMemoryCoreNowMs(params.nowMs);
   const nowIso = resolveMemoryCoreTimestamp(nowMs);
+  const appendSkippedEvent = (eligibleResultCount: number) =>
+    appendMemoryHostEvent(workspaceDir, {
+      type: "memory.recall.skipped",
+      timestamp: nowIso,
+      query,
+      reason: "non-short-term-memory-path",
+      eligibleResultCount,
+      skippedResultCount: skipped.length,
+      results: skipped.map((result) => ({
+        ...recallEventResult(result),
+        reason: "non-short-term-memory-path" as const,
+      })),
+    });
   if (relevant.length === 0) {
-    await appendMemoryHostEvent(
-      workspaceDir,
-      buildMemoryRecallSkippedEvent({
-        timestamp: nowIso,
-        query,
-        eligibleResultCount: relevant.length,
-        skipped,
-      }),
-    );
+    await appendSkippedEvent(0);
     return;
   }
   const sourceSessions = new Map<string, Set<string>>();
@@ -196,15 +185,9 @@ export async function recordShortTermRecalls(params: {
     for (const [agentId, sessionIds] of sourceSessions) {
       forgottenByAgent.set(
         agentId,
-        new Set(
-          listMemorySessionTombstones({ agentId, sessionIds: [...sessionIds] }).map(
-            (entry) => entry.sessionId,
-          ),
-        ),
+        await findForgottenMemorySessionIds({ agentId, sessionIds: [...sessionIds] }),
       );
     }
-    // Revalidate after acquiring the shared mutation lock: a purge can finish
-    // while transcript scanning or a previous staging operation is awaited.
     const admitted = relevant.filter(
       ({ sessionOrigin }) =>
         !sessionOrigin ||
@@ -213,9 +196,10 @@ export async function recordShortTermRecalls(params: {
     if (admitted.length === 0) {
       return;
     }
+    let nonDailyKeysByClaim: Map<string, string> | undefined;
     const origins: MemoryEntryOrigin[] = [];
     for (const result of admitted) {
-      const normalizedPath = normalizeMemoryPath(result.path);
+      const { path: normalizedPath, startLine, endLine, score } = recallEventResult(result);
       const rawSnippet = normalizeSnippet(result.snippet);
       const snippet = truncateShortTermSnippet(rawSnippet);
       if (
@@ -234,37 +218,37 @@ export async function recordShortTermRecalls(params: {
           ? normalizeSnippet(result.identitySnippet ?? rawSnippet)
           : rawSnippet;
       const claimHash = buildClaimHash(identitySnippet);
-      const nonDailyEntry =
-        signalType === "daily"
-          ? Object.values(store.entries).find(
-              (entry) =>
-                !entry.key.startsWith("memory:claim:") &&
-                Math.max(0, Math.floor(entry.recallCount ?? 0)) +
-                  Math.max(0, Math.floor(entry.groundedCount ?? 0)) >
-                  0 &&
-                entry.claimHash === claimHash,
-            )
-          : undefined;
-      // Non-daily writers retain their path-qualified identity unless daily
-      // ingestion has already established the canonical claim entry.
+      if (signalType === "daily" && !nonDailyKeysByClaim) {
+        nonDailyKeysByClaim = new Map();
+        for (const entry of Object.values(store.entries)) {
+          const hash = entry.claimHash;
+          if (
+            hash &&
+            !entry.key.startsWith("memory:claim:") &&
+            entry.recallCount + entry.groundedCount > 0 &&
+            !nonDailyKeysByClaim.has(hash)
+          ) {
+            nonDailyKeysByClaim.set(hash, entry.key);
+          }
+        }
+      }
       const claimKey =
         signalType === "daily"
           ? buildDailyClaimEntryKey(claimHash)
           : buildEntryKey({
               path: normalizedPath,
-              startLine: Math.max(1, Math.floor(result.startLine)),
-              endLine: Math.max(1, Math.floor(result.endLine)),
+              startLine,
+              endLine,
               source: "memory",
               claimHash,
             });
       const dailyClaimEntry =
         signalType === "daily" ? undefined : store.entries[buildDailyClaimEntryKey(claimHash)];
       const key =
-        nonDailyEntry?.key ??
+        nonDailyKeysByClaim?.get(claimHash) ??
         dailyClaimEntry?.key ??
         (signalType !== "recall" || store.entries[claimKey] ? claimKey : buildEntryKey(result));
       const existing = store.entries[key];
-      const score = clampScore(result.score);
       const effectiveQuery =
         signalType === "grounded" ? normalizeSnippet(result.query ?? query) || query : query;
       const queryHash = hashQuery(effectiveQuery);
@@ -281,18 +265,11 @@ export async function recordShortTermRecalls(params: {
         queryHashesBase.includes(queryHash) &&
         recallDaysBase.includes(dayBucket);
       const addedSignals = dedupeSignal ? 0 : signalCount;
-      const recallCount = Math.max(
-        0,
-        Math.floor(existing?.recallCount ?? 0) + (signalType === "recall" ? addedSignals : 0),
-      );
-      const dailyCount = Math.max(
-        0,
-        Math.floor(existing?.dailyCount ?? 0) + (signalType === "daily" ? addedSignals : 0),
-      );
-      const groundedCount = Math.max(
-        0,
-        Math.floor(existing?.groundedCount ?? 0) + (signalType === "grounded" ? addedSignals : 0),
-      );
+      const recallCount =
+        (existing?.recallCount ?? 0) + (signalType === "recall" ? addedSignals : 0);
+      const dailyCount = (existing?.dailyCount ?? 0) + (signalType === "daily" ? addedSignals : 0);
+      const groundedCount =
+        (existing?.groundedCount ?? 0) + (signalType === "grounded" ? addedSignals : 0);
       const totalScore = Math.max(0, (existing?.totalScore ?? 0) + score * addedSignals);
       const maxScore = Math.max(existing?.maxScore ?? 0, dedupeSignal ? 0 : score);
       const queryHashes = mergeRecentDistinct(queryHashesBase, queryHash, MAX_QUERY_HASHES);
@@ -302,8 +279,6 @@ export async function recordShortTermRecalls(params: {
           : existing?.userQueryHashes;
       const recallDays = mergeRecentDistinct(recallDaysBase, dayBucket, MAX_RECALL_DAYS);
       const conceptTags = deriveConceptTags({ path: normalizedPath, snippet });
-      // Workspace-file hits without explicit provenance retain the index's
-      // agent default; source-origin rows keep these facts before trust merges.
       const sourceProvenance = result.provenance ?? {
         originClass: "agent" as const,
         sessionKind: "unknown" as const,
@@ -315,26 +290,16 @@ export async function recordShortTermRecalls(params: {
         (Boolean(params.dedupeByQueryPerDay) || signalType === "daily") &&
         queryHashesBase.includes(queryHash) &&
         existing?.snippet === snippet;
-      // Freshness and signal counting are independent: changed daily content
-      // may add evidence without a repeated query refreshing an old claim.
       const lastRecalledAt = unchangedRepeatedSignal
         ? (existing?.lastRecalledAt ?? nowIso)
         : nowIso;
-      // Daily claim keys omit the file path; retain the first source citation
-      // while observations from distinct days accumulate on the same claim. A
-      // A later non-daily signal cites it the same way, so the claim never
-      // adopts the path of whichever file the search or backfill happened to hit.
       const preserveFirstDailySource =
         existing !== undefined && (signalType === "daily" || dailyClaimEntry !== undefined);
       store.entries[key] = {
         key,
         path: preserveFirstDailySource ? existing.path : normalizedPath,
-        startLine: preserveFirstDailySource
-          ? existing.startLine
-          : Math.max(1, Math.floor(result.startLine)),
-        endLine: preserveFirstDailySource
-          ? existing.endLine
-          : Math.max(1, Math.floor(result.endLine)),
+        startLine: preserveFirstDailySource ? existing.startLine : startLine,
+        endLine: preserveFirstDailySource ? existing.endLine : endLine,
         source: "memory",
         snippet: snippet || existing?.snippet || "",
         recallCount,
@@ -364,10 +329,8 @@ export async function recordShortTermRecalls(params: {
         });
       }
     }
-    // Reserve lineage before publishing candidates. A failed provenance write
-    // must not leave durable staged content without its source-session facts.
     for (const agentId of sourceSessions.keys()) {
-      recordMemoryEntryOrigins({
+      await recordMemoryEntryOrigins({
         agentId,
         origins: origins.filter((origin) => origin.agentId === agentId),
       });
@@ -382,53 +345,11 @@ export async function recordShortTermRecalls(params: {
       timestamp: nowIso,
       query,
       resultCount: admitted.length,
-      results: admitted.map((result) => ({
-        path: normalizeMemoryPath(result.path),
-        startLine: Math.max(1, Math.floor(result.startLine)),
-        endLine: Math.max(1, Math.floor(result.endLine)),
-        score: clampScore(result.score),
-      })),
+      results: admitted.map(recallEventResult),
     });
     if (skipped.length > 0) {
-      await appendMemoryHostEvent(
-        workspaceDir,
-        buildMemoryRecallSkippedEvent({
-          timestamp: nowIso,
-          query,
-          eligibleResultCount: admitted.length,
-          skipped,
-        }),
-      );
+      await appendSkippedEvent(admitted.length);
     }
-  });
-}
-
-export async function recordGroundedShortTermCandidates(params: {
-  workspaceDir?: string;
-  query: string;
-  items: Array<{
-    path: string;
-    startLine: number;
-    endLine: number;
-    snippet: string;
-    score: number;
-    query?: string;
-    signalCount?: number;
-    dayBucket?: string;
-    projectKey?: string;
-    provenance?: MemoryEntryProvenance;
-    sessionOrigin?: SessionEntryOrigin;
-  }>;
-  dedupeByQueryPerDay?: boolean;
-  dayBucket?: string;
-  nowMs?: number;
-  timezone?: string;
-}): Promise<void> {
-  const { items, ...options } = params;
-  await recordShortTermRecalls({
-    ...options,
-    signalType: "grounded",
-    results: items.map((item) => Object.assign({}, item, { source: "memory" as const })),
   });
 }
 
@@ -443,10 +364,7 @@ export async function readShortTermRecallEntries(params: {
   const nowMs = resolveMemoryCoreNowMs(params.nowMs);
   const nowIso = resolveMemoryCoreTimestamp(nowMs);
   const store = await readStore(workspaceDir, nowIso);
-  return Object.values(store.entries).filter(
-    (entry): entry is ShortTermRecallEntry =>
-      Boolean(entry) && entry.source === "memory" && isShortTermMemoryPath(entry.path),
-  );
+  return Object.values(store.entries).filter((entry) => isShortTermMemoryPath(entry.path));
 }
 
 export function resolveShortTermSourcePathCandidates(
@@ -458,15 +376,5 @@ export function resolveShortTermSourcePathCandidates(
   if (!normalizedPath.startsWith("memory/")) {
     basenames.push(path.posix.join("memory", path.posix.basename(normalizedPath)));
   }
-  const seen = new Set<string>();
-  const resolved: string[] = [];
-  for (const relativePath of basenames) {
-    const absolutePath = path.resolve(workspaceDir, relativePath);
-    if (seen.has(absolutePath)) {
-      continue;
-    }
-    seen.add(absolutePath);
-    resolved.push(absolutePath);
-  }
-  return resolved;
+  return uniqueStrings(basenames.map((relativePath) => path.resolve(workspaceDir, relativePath)));
 }

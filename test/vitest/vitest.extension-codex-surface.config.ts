@@ -1,4 +1,3 @@
-// Vitest extension codex surface config wires the extension codex surface test shard.
 import { codexExtensionTestRoots } from "./vitest.extension-codex-paths.mjs";
 import { databaseWorkerExtensionTestFiles } from "./vitest.extension-database-workers-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
@@ -15,7 +14,7 @@ function createExtensionCodexSurfaceVitestConfig(
         "extensions/codex/src/app-server/**/*.test.ts",
         ...databaseWorkerExtensionTestFiles,
       ],
-      fileParallelism: false,
+      isolate: true,
       name: "extension-codex-surface",
       passWithNoTests: true,
       setupFiles: ["test/setup.extensions.ts"],

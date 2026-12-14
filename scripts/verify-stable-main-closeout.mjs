@@ -5,11 +5,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { loadReleaseChangelog } from "./lib/release-changelog.mjs";
 import {
+  findAppcastWithdrawal,
+  requiresThinMacArtifacts,
   requiresLinuxUpdaterObservation,
   verifyReleaseEvidenceChecksum,
   verifyStableMainCloseout,
 } from "./lib/stable-release-closeout.mjs";
 import { inspectLinuxUpdaterManifest } from "./linux-updater-manifest.mjs";
+import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
 function parseArgs(argv) {
   const values = new Map();
@@ -17,6 +20,11 @@ function parseArgs(argv) {
     const key = argv[index];
     if (!key.startsWith("--")) {
       throw new Error(`unexpected argument: ${key}`);
+    }
+    if (key === "--stable-soak-waiver" || key === "--lane-waiver") {
+      throw new Error(
+        `${key} was removed. Closeout requires the original strict validation evidence; historical waiver-bearing receipt replay is unsupported, and a fresh run cannot replace its published binding.`,
+      );
     }
     const value = argv[index + 1];
     if (!value || value.startsWith("-")) {
@@ -48,6 +56,17 @@ function parseArgs(argv) {
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function readOptionalText(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 function gitSha(dir) {
@@ -83,26 +102,76 @@ function main() {
   const existingManifest = args["existing-manifest"]
     ? readJson(resolve(args["existing-manifest"]))
     : undefined;
+  const thinMacAppcasts = requiresThinMacArtifacts(args.tag)
+    ? {
+        mainArm64Appcast: readOptionalText(resolve(mainDir, "appcast-arm64.xml")),
+        mainX86_64Appcast: readOptionalText(resolve(mainDir, "appcast-x86_64.xml")),
+        ...(args["published-appcast-arm64"]
+          ? {
+              publishedArm64Appcast: readFileSync(resolve(args["published-appcast-arm64"]), "utf8"),
+            }
+          : {}),
+        ...(args["published-appcast-x86-64"]
+          ? {
+              publishedX86_64Appcast: readFileSync(
+                resolve(args["published-appcast-x86-64"]),
+                "utf8",
+              ),
+            }
+          : {}),
+      }
+    : {};
+  const repository = process.env.GITHUB_REPOSITORY ?? "openclaw/openclaw";
+  const mainSha = gitSha(mainDir);
+  const tagSha = gitSha(tagDir);
   const linuxUpdaterObservation = requiresLinuxUpdaterObservation({ release, existingManifest })
-    ? inspectLinuxUpdaterManifest({
-        repository: process.env.GITHUB_REPOSITORY ?? "openclaw/openclaw",
-        carrierTag: args.tag,
-      })
+    ? inspectLinuxUpdaterManifest({ repository, carrierTag: args.tag })
     : undefined;
+  const withdrawnCompanionAssets =
+    linuxUpdaterObservation?.immutableManifest?.withdrawnCompanionAssets ?? [];
+  if (withdrawnCompanionAssets.length > 0) {
+    console.log(
+      `Linux publication companion assets withdrawn from ${args.tag}: ${withdrawnCompanionAssets.join(", ")}`,
+    );
+  }
   const result = verifyStableMainCloseout({
+    findAppcastWithdrawal: (withdrawnVersion) =>
+      findAppcastWithdrawal(
+        JSON.parse(
+          execFileSync(
+            "gh",
+            [
+              "api",
+              `repos/${repository}/commits?sha=${existingManifest ? "main" : mainSha}&path=appcast.xml&per_page=100`,
+            ],
+            { encoding: "utf8" },
+          ),
+        ),
+        withdrawnVersion,
+      ),
     tag: args.tag,
     mainPackageJson: readJson(resolve(mainDir, "package.json")),
     tagPackageJson,
     mainRelease: loadReleaseChangelog({ rootDir: mainDir, version }),
-    tagRelease: loadReleaseChangelog({ rootDir: tagDir, version }),
+    tagRelease:
+      args["publication-tooling-root"] && args.tag === `v${version}`
+        ? loadPublicationReleaseNotes({
+            rootDir: tagDir,
+            toolingRoot: args["publication-tooling-root"],
+            targetSha: tagSha,
+            tag: args.tag,
+            version,
+          })
+        : loadReleaseChangelog({ rootDir: tagDir, version }),
     mainAppcast: readFileSync(resolve(mainDir, "appcast.xml"), "utf8"),
     publishedAppcast: args["published-appcast"]
       ? readFileSync(resolve(args["published-appcast"]), "utf8")
       : undefined,
+    ...thinMacAppcasts,
     release,
     linuxUpdaterObservation,
-    releaseTagSha: gitSha(tagDir),
-    mainSha: gitSha(mainDir),
+    releaseTagSha: tagSha,
+    mainSha,
     fullReleaseValidationRunId: args["full-release-validation-run-id"],
     fullReleaseValidationRunAttempt: args["full-release-validation-run-attempt"],
     releasePublishRunId: args["release-publish-run-id"],

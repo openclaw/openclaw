@@ -1,15 +1,17 @@
 import { EventEmitter } from "node:events";
-import { Worker, type MessagePort } from "node:worker_threads";
+import type { Worker, MessagePort } from "node:worker_threads";
 import {
+  createCpuTrackedWorker,
+  createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
   resolveRuntimeWorkerArgv,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RealtimeVoiceAudioOutputPort } from "openclaw/plugin-sdk/realtime-voice";
+import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import {
   QUICKSILVER_SOCKET_AUDIO_BATCH_BYTES,
   QUICKSILVER_SOCKET_CONTROL_BYTES,
   QUICKSILVER_SOCKET_CONTROL_LIMIT,
-  QuicksilverSocketAudioQueue,
   type QuicksilverMediaSocket,
   type QuicksilverMediaSocketFactory,
   type QuicksilverSocketCallbacks,
@@ -17,7 +19,6 @@ import {
   type QuicksilverSocketMessage,
 } from "./realtime-quicksilver-socket.shared.js";
 
-/** A local socket-shaped control adapter, not a second media transport. */
 export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements QuicksilverMediaSocket {
   static create(
     this: void,
@@ -26,16 +27,10 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     media: Parameters<QuicksilverMediaSocketFactory>[2],
     callbacks: QuicksilverSocketCallbacks,
   ): OpenAIQuicksilverWorkerSocket {
-    const workerUrl = resolveRuntimeWorkerUrl({
-      currentModuleUrl: import.meta.url,
-      sourceWorkerName: "realtime-quicksilver-socket.worker",
-      distWorkerPath: "extensions/openai/realtime-quicksilver-socket.worker.js",
-      package: {
-        name: "@openclaw/openai-provider",
-        distWorkerPath: "realtime-quicksilver-socket.worker.js",
-      },
-    });
-    const worker = new Worker(workerUrl, {
+    const workerUrl = resolveRuntimeWorkerUrl(
+      createPluginRuntimeProcessEntrypoint("openAiRealtimeSocket", import.meta.url),
+    );
+    const worker = createCpuTrackedWorker(workerUrl, {
       workerData: {
         url,
         options: { headers: options.headers, maxPayload: options.maxPayload },
@@ -58,7 +53,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
   private sendInFlight = false;
   private failed = false;
   private exited = false;
-  private readonly pending: QuicksilverSocketAudioQueue;
+  private readonly pending: OpenAIQuicksilverPendingAudio;
   private readonly sends: string[] = [];
   private sendBytes = 0;
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -71,7 +66,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     private readonly telephony: boolean,
   ) {
     super();
-    this.pending = new QuicksilverSocketAudioQueue(telephony ? 40_000 : 240_000);
+    this.pending = new OpenAIQuicksilverPendingAudio(telephony ? 40_000 : 240_000, 1);
     worker.on("message", (message: QuicksilverSocketMessage) => this.receive(message));
     worker.on("error", () => {
       if (!this.closePosted) {
@@ -158,8 +153,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     this.readyState = 2;
     this.closing = { code, reason };
     this.scheduleCloseDeadline();
-    // Stop admission now, but preserve the bounded FIFO already accepted by
-    // send(). The worker's send acknowledgement precedes transport close.
     this.flushSends();
   }
 
@@ -185,7 +178,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     if (this.exited) {
       return;
     }
-    // Node Worker has no browser targetOrigin. Audio has a single credited batch.
     this.worker.postMessage(command, transfer);
   }
 
@@ -289,8 +281,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     try {
       this.emit("error", new Error("GPT-Live media worker transport failed"));
     } finally {
-      // A transport failure cannot acknowledge the pending FIFO. Abort it
-      // rather than waiting for credits that will never arrive.
       this.stopAudio();
       this.readyState = 2;
       this.sends.length = 0;

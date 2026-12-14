@@ -1,12 +1,16 @@
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import type {
+  PluginMetadataSnapshot,
+  ResolvePluginMetadataSnapshotParams,
+} from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import {
-  createPluginRuntimeLoaderLogger,
   getPluginRuntimeLoadContext,
   getReusablePluginRuntimeActivation,
+  pluginRuntimeLoaderLogger,
   setPluginRuntimeLoadContext,
 } from "../plugins/runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
@@ -20,7 +24,28 @@ type PreparedPluginContextInput = Pick<
 
 const emptyPluginDiscovery: PluginDiscoveryResult = { candidates: [], diagnostics: [] };
 
-/** Resolves and attaches the plugin facts owned by one prepared workspace generation. */
+export function prepareOwnedPluginMetadataSnapshotParams(
+  input: PreparedPluginContextInput,
+  env: NodeJS.ProcessEnv,
+): ResolvePluginMetadataSnapshotParams {
+  return {
+    config: input.config,
+    env,
+    ...(input.workspaceDir
+      ? { workspaceDir: input.workspaceDir, allowWorkspaceScopedCurrent: true }
+      : {}),
+    ...(input.loadRuntimePlugins && input.runtimePluginSelections && input.workspaceDir
+      ? {
+          pluginIdScope: createAgentRuntimeMetadataPluginIdScope({
+            config: input.config,
+            workspaceDir: input.workspaceDir,
+            selections: input.runtimePluginSelections,
+          }),
+        }
+      : {}),
+  };
+}
+
 export function prepareOwnedPluginLoadContext(
   input: PreparedPluginContextInput,
   env: NodeJS.ProcessEnv,
@@ -31,22 +56,7 @@ export function prepareOwnedPluginLoadContext(
 ): PluginMetadataSnapshot {
   const metadataSnapshot =
     preparedMetadataSnapshot ??
-    resolvePluginMetadataSnapshot({
-      config: input.config,
-      env,
-      ...(input.workspaceDir
-        ? { workspaceDir: input.workspaceDir, allowWorkspaceScopedCurrent: true }
-        : {}),
-      ...(input.loadRuntimePlugins && input.runtimePluginSelections && input.workspaceDir
-        ? {
-            pluginIdScope: createAgentRuntimeMetadataPluginIdScope({
-              config: input.config,
-              workspaceDir: input.workspaceDir,
-              selections: input.runtimePluginSelections,
-            }),
-          }
-        : {}),
-    });
+    resolvePluginMetadataSnapshot(prepareOwnedPluginMetadataSnapshotParams(input, env));
   if (!registry) {
     return metadataSnapshot;
   }
@@ -68,29 +78,28 @@ export function prepareOwnedPluginLoadContext(
       metadataSnapshot,
       manifestRegistry: metadataSnapshot.manifestRegistry,
       installRecords: extractPluginInstallRecordsFromInstalledPluginIndex(metadataSnapshot.index),
-      logger: targetContext?.logger ?? createPluginRuntimeLoaderLogger(),
+      logger: targetContext?.logger ?? pluginRuntimeLoaderLogger,
       expectedSourceDigests: targetContext?.expectedSourceDigests,
       preferBuiltPluginArtifacts,
     });
     return metadataSnapshot;
   }
-  // The prepared owner already selected the exact metadata generation for this runtime.
-  // Missing discovery facts stay empty here instead of reopening cold plugin discovery.
   const discoverySnapshot = metadataSnapshot.discovery
     ? metadataSnapshot
     : { ...metadataSnapshot, discovery: emptyPluginDiscovery };
   const context = {
-    ...resolvePluginRuntimeLoadContext({
-      config,
-      env,
-      workspaceDir,
-      metadataSnapshot: discoverySnapshot,
-      manifestRegistry: metadataSnapshot.manifestRegistry,
-      preferBuiltPluginArtifacts,
-    }),
+    ...withPluginMetadataSnapshotScope(metadataSnapshot, () =>
+      resolvePluginRuntimeLoadContext({
+        config,
+        env,
+        workspaceDir,
+        metadataSnapshot: discoverySnapshot,
+        manifestRegistry: metadataSnapshot.manifestRegistry,
+        preferBuiltPluginArtifacts,
+      }),
+    ),
     metadataSnapshot,
   };
-  // The prepared registry is the lifecycle-owned carrier; standalone callers keep the cold path.
   setPluginRuntimeLoadContext(registry, context);
   return metadataSnapshot;
 }

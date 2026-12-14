@@ -6,110 +6,389 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import type { UpdateRuns } from "../state/openclaw-state-db.generated.js";
+import { parseDoctorRetirementWideningLine } from "./doctor-progress.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
-import type { UpdateRunRecord } from "./update-run-record.js";
+import type { UpdateRunRedactionFacts } from "./update-run-mutation.types.js";
+import { getUpdateRunOmittedStepCount, UPDATE_RUN_TRUNCATED_STEP } from "./update-run-omission.js";
+import { isUpdateOwedStepRow } from "./update-run-owed-step.js";
+import { toUpdateRunDriver, type UpdateRunRecord } from "./update-run-record.js";
 import { UpdateRunRecordSchema } from "./update-run-schema.js";
 
 const JSON_BYTES = 16 * 1024;
+export const PLUGIN_COHORT_KEPT_WARNING_STEP = "warning:plugin-cohort:later-changes-kept";
+const PLUGIN_COHORT_REPLACED_INSTALLATION_STEP = "warning:plugin-cohort:replaced-installation";
 const RETAINED_STEP_NAMES = [
   ...UPDATE_RUN_PHASES,
+  "candidate-admission",
+  "warning:update-admission-unsupported-target",
+  "warning:update-admission-fallback",
+  "warning:managed-service-membership",
+  "warning:finalize:plugins:deadline",
+  "global update",
+  "global update (omit optional)",
+  "candidate-state-snapshot",
+  "candidate-doctor",
+  "candidate-doctor-lint",
+  "updater-runtime-retention",
+  "diagnostic:updater-runtime-retention",
+  "candidate-gateway-startup",
+  "candidate-state-cleanup",
+  "post-stop-checks",
+  "warning:post-stop-checks",
+  "git-checkout",
+  "git-runtime-activation",
+  "openclaw doctor",
+  "pre-plugin doctor",
+  "post-plugin doctor",
+  "diagnostic:candidate-doctor",
+  "diagnostic:openclaw doctor",
+  "diagnostic:pre-plugin doctor",
+  "diagnostic:post-plugin doctor",
+  "warning:post-plugin doctor",
+  "managed-service-executor-check",
+  "managed-service-install",
+  "managed-service-restart",
+  "managed-service update handoff",
+  "warning:managed-service-reconciliation",
+  "service-stop",
+  "service-start",
+  "service-running",
+  "update-driver-handoff",
+  "diagnostic:update-driver-handoff",
   "notice:ack",
   "notice:activating",
   "notice:verifying",
+  "notice:finished",
   "previous generation restoration",
   "post-update verification",
+  "diagnostic:database snapshot",
+  "diagnostic:database migration writes",
+  "warning:database migration writes",
+  "diagnostic:database rollback",
   "task-delivery-recovery",
   "driver:adopted",
   "driver:identity-unavailable",
   "reconcile:abandoned",
   "reconcile:superseded",
   "reconcile:acknowledged",
+  "reconcile:settle",
+  "warning:reconcile:driver-lost-after-verification",
+  "recovery-artifact-cleanup",
+  "warning:recovery-artifact-cleanup",
+  "diagnostic:recovery-artifact-cleanup",
+  PLUGIN_COHORT_KEPT_WARNING_STEP,
+  PLUGIN_COHORT_REPLACED_INSTALLATION_STEP,
 ];
 export type UpdateRunLedgerOptions = OpenClawStateDatabaseOptions & {
   busyTimeoutMs?: number;
+  attributeUpdateWrite?: true;
   redactPaths?: readonly string[];
 };
 
-function mapJsonText(value: unknown, transform: (text: string) => string): unknown {
+export function captureUpdateRunRedactionFacts(
+  env: NodeJS.ProcessEnv = process.env,
+): UpdateRunRedactionFacts {
+  return {
+    effectiveHome: resolveRequiredHomeDir(env),
+    home: env.HOME,
+    userProfile: env.USERPROFILE,
+    configPath: env.OPENCLAW_CONFIG_PATH,
+  };
+}
+
+export function resolveUpdateRunCodecEnv(
+  stateEnv: NodeJS.ProcessEnv | undefined,
+  facts: UpdateRunRedactionFacts,
+): NodeJS.ProcessEnv {
+  return {
+    ...(stateEnv ?? process.env),
+    OPENCLAW_HOME: facts.effectiveHome,
+    HOME: facts.home,
+    USERPROFILE: facts.userProfile,
+    OPENCLAW_CONFIG_PATH: facts.configPath,
+  };
+}
+
+function mapJsonText(
+  value: unknown,
+  transform: (text: string, key?: string) => string,
+  key?: string,
+): unknown {
   if (typeof value === "string") {
-    return transform(value);
+    return transform(value, key);
   }
   if (Array.isArray(value)) {
-    return value.map((entry) => mapJsonText(entry, transform));
+    return value.map((entry) => mapJsonText(entry, transform, key));
   }
   if (isRecord(value)) {
     return Object.fromEntries(
       Object.keys(value)
         .toSorted()
-        .map((key) => [key, mapJsonText(value[key], transform)]),
+        .map((field) => [field, mapJsonText(value[field], transform, field)]),
     );
   }
   return value;
 }
 
-export function isRetainedStep(item: unknown): boolean {
+function compactConfigWriteRefusal(
+  value: RunStep["configWriteRefusal"],
+): RunStep["configWriteRefusal"] {
+  if (!value?.keys.some((key) => key.length > 0)) {
+    return undefined;
+  }
+  return {
+    ...value,
+    keys: value.keys.map((key) => truncateUtf16Safe(key, Math.floor(key.length / 2))),
+  };
+}
+
+type RunSteps = UpdateRunRecord["steps"];
+type RunStep = RunSteps[number];
+
+function isRetainedStep(item: RunStep): boolean {
   return (
-    isRecord(item) &&
-    typeof item.step === "string" &&
-    (item.step.startsWith("finalize:") || RETAINED_STEP_NAMES.some((name) => name === item.step))
+    item.termination === "signal" ||
+    item.step === UPDATE_RUN_TRUNCATED_STEP ||
+    item.step.startsWith("finalize:") ||
+    RETAINED_STEP_NAMES.some((name) => name === item.step) ||
+    (item.step.startsWith("diagnostic:") &&
+      typeof item.detail === "string" &&
+      parseDoctorRetirementWideningLine(item.detail) !== undefined)
   );
 }
 
-/** Phase history, notice custody, and restoration proof survive diagnostic eviction. */
-function boundedJson(input: unknown, maxBytes = JSON_BYTES): string {
+function isActionableStep(item: RunStep): boolean {
+  return (
+    item.status === "failed" ||
+    item.step.startsWith("warning:") ||
+    isUpdateOwedStepRow(item.step) ||
+    item.step === "reconcile:settle"
+  );
+}
+
+export function findEvictableStep(steps: readonly RunStep[], allowActionable = false): number {
+  const disposable = steps.findIndex((step) => !isRetainedStep(step) && !isActionableStep(step));
+  if (disposable >= 0 || !allowActionable) {
+    return disposable;
+  }
+  const warning = steps.findIndex((step) => !isRetainedStep(step) && step.status !== "failed");
+  return warning >= 0 ? warning : steps.findIndex((step) => !isRetainedStep(step));
+}
+
+export function omitUpdateRunStep(steps: RunSteps, index: number): void {
+  steps.splice(index, 1);
+  const count = getUpdateRunOmittedStepCount(steps);
+  const markerIndex = steps.findIndex(({ step }) => step === UPDATE_RUN_TRUNCATED_STEP);
+  const marker: RunStep = {
+    step: UPDATE_RUN_TRUNCATED_STEP,
+    status: "completed",
+    detail: String(count + 1),
+  };
+  if (markerIndex >= 0) {
+    steps[markerIndex] = marker;
+  } else {
+    steps.push(marker);
+  }
+}
+
+function compactStepDetail(item: RunStep): RunStep {
+  if (
+    item.step === UPDATE_RUN_TRUNCATED_STEP ||
+    isUpdateOwedStepRow(item.step) ||
+    item.termination === "signal" ||
+    item.step === "task-delivery-recovery" ||
+    item.step === "diagnostic:database snapshot" ||
+    item.step === "diagnostic:database migration writes" ||
+    item.step === "diagnostic:database rollback" ||
+    item.step === "finalize:data-at-risk" ||
+    item.step.startsWith("finalize:doctor-lint:") ||
+    (typeof item.detail === "string" && parseDoctorRetirementWideningLine(item.detail))
+  ) {
+    return item;
+  }
+  return {
+    ...item,
+    ...(isActionableStep(item) ? {} : { detail: undefined, failureFacts: undefined }),
+    configWriteRefusal: compactConfigWriteRefusal(item.configWriteRefusal),
+  };
+}
+
+function boundedStepsJson(input: RunSteps): string {
+  let steps = [...input];
+  let json = JSON.stringify(steps);
+  while (Buffer.byteLength(json) > JSON_BYTES) {
+    const disposable = findEvictableStep(steps);
+    if (disposable >= 0) {
+      omitUpdateRunStep(steps, disposable);
+    } else {
+      const compacted = steps.map(compactStepDetail);
+      const compactedJson = JSON.stringify(compacted);
+      if (compactedJson !== json) {
+        steps = compacted;
+        json = compactedJson;
+        continue;
+      }
+      const outputIndex = steps.findLastIndex((entry) => Boolean(entry.stderrTail));
+      if (outputIndex >= 0) {
+        const entry = steps[outputIndex]!;
+        const stderr = entry.stderrTail!;
+        steps[outputIndex] = {
+          ...entry,
+          stderrTail: truncateUtf16Safe(stderr, Math.floor(stderr.length / 2)),
+        };
+      } else {
+        const overflow = findEvictableStep(steps, true);
+        if (overflow < 0) {
+          throw new Error("Update run retained step metadata exceeds its byte limit");
+        }
+        omitUpdateRunStep(steps, overflow);
+      }
+    }
+    json = JSON.stringify(steps);
+  }
+  return json;
+}
+
+function boundedJson(
+  input: unknown,
+  maxBytes = JSON_BYTES,
+  preservedTextFields?: ReadonlySet<string>,
+): string {
   let value = input;
   let json = JSON.stringify(value);
   while (Buffer.byteLength(json) > maxBytes) {
     if (Array.isArray(value)) {
-      const disposable = value.findIndex((item) => !isRetainedStep(item));
-      if (disposable >= 0) {
-        value = value.toSpliced(disposable, 1);
-      } else {
-        // Recovery details are the durable backup receipt, not optional diagnostics.
-        const compacted = value.map((item) =>
-          isRecord(item) &&
-          item.step !== "task-delivery-recovery" &&
-          !(typeof item.step === "string" && item.step.startsWith("finalize:doctor-lint:"))
-            ? { ...item, detail: undefined, failureFacts: undefined }
-            : item,
-        );
-        if (JSON.stringify(compacted) === json) {
-          throw new Error("Update run retained step metadata exceeds its byte limit");
-        }
-        value = compacted;
-      }
+      value = value.slice(1);
     } else if (isRecord(value)) {
       const object = value;
-      const key = Object.keys(object)
+      const arrayField = Object.keys(object)
         .toSorted()
         .find((field) => Array.isArray(object[field]) && object[field].length > 0);
-      const array = key ? object[key] : undefined;
-      if (key && Array.isArray(array)) {
-        value = { ...object, [key]: array.slice(1) };
+      const array = arrayField ? object[arrayField] : undefined;
+      if (arrayField && Array.isArray(array)) {
+        value = { ...object, [arrayField]: array.slice(1) };
       } else {
-        value = mapJsonText(value, (text) => truncateUtf16Safe(text, Math.floor(text.length / 2)));
+        value = mapJsonText(value, (text, key) =>
+          key && preservedTextFields?.has(key)
+            ? text
+            : truncateUtf16Safe(text, Math.floor(text.length / 2)),
+        );
       }
     } else {
       throw new Error("Update run metadata exceeds its bounded schema");
     }
-    json = JSON.stringify(value);
+    const nextJson = JSON.stringify(value);
+    if (nextJson === json) {
+      throw new Error("Update run retained metadata exceeds its byte limit");
+    }
+    json = nextJson;
   }
   return json;
 }
 
 function boundedOriginJson(origin: UpdateRunRecord["origin"]): string {
-  const { driver, previousDrivers, ...diagnostics } = origin;
-  const identities = JSON.stringify({ driver, previousDrivers });
-  const boundedDiagnostics = boundedJson(diagnostics, JSON_BYTES - Buffer.byteLength(identities));
+  const json = boundedOriginJsonWithNamespaces(origin);
+  if (json !== undefined) {
+    return json;
+  }
+  const { driver, previousDrivers } = origin;
+  return (
+    boundedOriginJsonWithNamespaces({
+      ...origin,
+      driver: driver && toUpdateRunDriver(driver),
+      previousDrivers: previousDrivers?.map(toUpdateRunDriver),
+    }) ?? throwOversizedReceipts()
+  );
+}
+
+function throwOversizedReceipts(): never {
+  throw new Error("Update run recovery receipts exceed the origin byte limit");
+}
+
+function boundedOriginJsonWithNamespaces(origin: UpdateRunRecord["origin"]): string | undefined {
+  const hasNamespaces = [origin.driver, ...(origin.previousDrivers ?? [])].some(
+    (driver) => driver?.namespace !== undefined,
+  );
+  const {
+    driver,
+    previousDrivers,
+    updateRecoveryCapture,
+    managedHandoff,
+    packageStage,
+    packageRelease,
+    gitActivation,
+    windowsUserSid,
+    requester,
+    sessionKey,
+    deliveryContext,
+    campaignId,
+    ...admissionDiagnostics
+  } = origin;
+  const retained = JSON.stringify({
+    driver,
+    previousDrivers,
+    updateRecoveryCapture,
+    managedHandoff,
+    packageStage,
+    packageRelease,
+    gitActivation,
+    windowsUserSid,
+  });
+  if (Buffer.byteLength(retained) > JSON_BYTES) {
+    return hasNamespaces ? undefined : throwOversizedReceipts();
+  }
+  const routing = { requester, sessionKey, deliveryContext, campaignId };
+  const hasAdmission =
+    origin.admission !== undefined ||
+    origin.candidateAdmission !== undefined ||
+    origin.releaseAdmission !== undefined;
+  const identities = hasAdmission
+    ? JSON.stringify({
+        driver,
+        previousDrivers,
+        updateRecoveryCapture,
+        managedHandoff,
+        packageStage,
+        packageRelease,
+        gitActivation,
+        windowsUserSid,
+        ...routing,
+      })
+    : retained;
+  const diagnostics = hasAdmission ? admissionDiagnostics : { ...admissionDiagnostics, ...routing };
+  const diagnosticBudget =
+    JSON_BYTES - Buffer.byteLength(identities) + 2 - (identities === "{}" ? 0 : 1);
+  if (
+    diagnostics.candidateAdmission?.warnings.length &&
+    Buffer.byteLength(JSON.stringify(diagnostics)) > diagnosticBudget
+  ) {
+    diagnostics.candidateAdmission = { ...diagnostics.candidateAdmission, warnings: [] };
+  }
+  const preservedTextFields = new Set([
+    "owner",
+    "verdict",
+    "status",
+    "code",
+    "name",
+    "candidateVersion",
+    "installedVersion",
+    "fallbackReason",
+    "cause",
+  ]);
+  const minimumDiagnostics = JSON.stringify(
+    mapJsonText(diagnostics, (text, key) => (key && preservedTextFields.has(key) ? text : "")),
+  );
+  if (Buffer.byteLength(minimumDiagnostics) > diagnosticBudget) {
+    return hasNamespaces ? undefined : retained;
+  }
+  const boundedDiagnostics = boundedJson(diagnostics, diagnosticBudget, preservedTextFields);
   return `{${[identities.slice(1, -1), boundedDiagnostics.slice(1, -1)].filter(Boolean).join(",")}}`;
 }
 
 export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOptions): UpdateRuns {
   const env = options.env ?? process.env;
-  // Home-relative selectors remain actionable in reports. Other captured roots
-  // are diagnostic only; model refs, slash commands, and URLs are not paths.
   const roots: [string | undefined, string][] = [
     [resolveRequiredHomeDir(env), "~"],
     [env.HOME, "~"],
@@ -141,8 +420,17 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
         ]
       : [];
   });
-  // Process identities are exact observations, never redacted diagnostic strings.
-  const { driver, previousDrivers, ...originDiagnostics } = input.origin;
+  const {
+    driver,
+    previousDrivers,
+    updateRecoveryCapture,
+    managedHandoff,
+    packageStage,
+    packageRelease,
+    gitActivation,
+    windowsUserSid,
+    ...originDiagnostics
+  } = input.origin;
   const record = UpdateRunRecordSchema.parse(
     mapJsonText(
       {
@@ -155,12 +443,12 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
             : {}),
         })),
       },
-      (value) => {
+      (value, key) => {
         let text = redactSensitiveText(value, { mode: "tools" });
         for (const [pattern, replacement] of redactPaths) {
           text = text.replace(pattern, () => replacement);
         }
-        return truncateUtf16Safe(text, UPDATE_RUN_TEXT_LIMIT);
+        return truncateUtf16Safe(text, key === "stderrTail" ? 8192 : UPDATE_RUN_TEXT_LIMIT);
       },
     ),
   );
@@ -168,7 +456,16 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
     ...record.origin,
     driver,
     previousDrivers,
+    updateRecoveryCapture,
+    managedHandoff,
+    packageStage,
+    packageRelease,
+    gitActivation,
+    windowsUserSid,
   });
+  if (record.verification.recovery?.serviceRestartSafe === false) {
+    delete record.verification.recovery.dataAtRisk;
+  }
   return {
     run_id: record.runId,
     created_at_ms: record.createdAtMs,
@@ -181,7 +478,7 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
     target_json: boundedJson(record.target),
     before_json: boundedJson(record.before),
     after_json: boundedJson(record.after),
-    steps_json: boundedJson(record.steps),
+    steps_json: boundedStepsJson(record.steps),
     verification_json: boundedJson(record.verification),
     repair_json: boundedJson(record.repair),
     confirmed_at_ms: record.confirmedAtMs,

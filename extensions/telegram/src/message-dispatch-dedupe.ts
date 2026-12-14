@@ -1,10 +1,3 @@
-// Telegram dispatch dedupe: a PERMANENT second layer above the ingress spool,
-// not a leftover to delete on drain adoption. The spool tombstones transport
-// update_ids; debounce/media-group flushes merge N update_ids into one
-// dispatched turn, so a constituent message re-arriving under a *fresh*
-// update_id is invisible to the update_id tombstone. This guard keys the
-// logical (bot_id, chat_id, message_id) — the only identity that catches that replay
-// without colliding when state is reused after rotating to a different bot.
 import type { Message } from "grammy/types";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -20,19 +13,12 @@ const TELEGRAM_MESSAGE_DISPATCH_DEDUPE_STATE_PLUGIN_ID = "telegram-message-dispa
 const TELEGRAM_MESSAGE_DISPATCH_DEDUPE_MEMORY_MAX_ENTRIES = 50_000;
 const TELEGRAM_MESSAGE_DISPATCH_DEDUPE_STATE_MAX_ENTRIES = 50_000;
 
-type TelegramMessageDispatchClaim =
-  | { kind: "claimed"; handle: ChannelReplayClaimHandle }
-  | { kind: "duplicate" }
-  | { kind: "invalid" };
-
-export type TelegramMessageDispatchReplayClaim = ChannelReplayClaimHandle;
-
 type TelegramMessageDispatchReplayForgetFailure = {
   key: string;
   error?: unknown;
 };
 
-class TelegramMessageDispatchReplayForgetError extends Error {
+export class TelegramMessageDispatchReplayForgetError extends Error {
   readonly failures: TelegramMessageDispatchReplayForgetFailure[];
   override readonly cause: unknown;
 
@@ -47,12 +33,6 @@ class TelegramMessageDispatchReplayForgetError extends Error {
   }
 }
 
-export function isTelegramMessageDispatchReplayForgetError(
-  error: unknown,
-): error is TelegramMessageDispatchReplayForgetError {
-  return error instanceof TelegramMessageDispatchReplayForgetError;
-}
-
 function buildTelegramMessageDispatchStoredReplayKey(params: {
   accountId: string;
   botUserId: number;
@@ -63,8 +43,6 @@ function buildTelegramMessageDispatchStoredReplayKey(params: {
   if (chatId == null || typeof messageId !== "number" || messageId <= 0) {
     return null;
   }
-  // Legacy keys omitted bot identity, so they cannot be attributed safely after
-  // state is reused for another bot. This shape intentionally starts a fresh TTL window.
   return JSON.stringify([
     "account",
     params.accountId,
@@ -110,7 +88,7 @@ export async function claimTelegramMessageDispatchReplay(params: {
   accountId: string;
   botUserId: number;
   msg: Message;
-}): Promise<TelegramMessageDispatchClaim> {
+}) {
   return await runClaimableDedupeClaimLoop(
     () =>
       params.guard.claim({
@@ -124,14 +102,11 @@ export async function claimTelegramMessageDispatchReplay(params: {
 
 export async function commitTelegramMessageDispatchReplay(params: {
   guard: TelegramMessageDispatchReplayGuard;
-  claims?: readonly TelegramMessageDispatchReplayClaim[];
-  /** Require every claim to reach SQLite before the caller acknowledges durable adoption. */
+  claims?: readonly ChannelReplayClaimHandle[];
   requirePersistent?: boolean;
 }): Promise<void> {
   const claims = [...new Set(params.claims ?? [])];
   const committedKeys: string[] = [];
-  // Commit serially so a later failure has no still-running sibling write that
-  // can race rollback and recreate a key after it was forgotten.
   for (const [index, claim] of claims.entries()) {
     let diskError: unknown;
     try {
@@ -194,7 +169,7 @@ export async function commitTelegramMessageDispatchReplay(params: {
 }
 
 export function releaseTelegramMessageDispatchReplay(params: {
-  claims?: readonly TelegramMessageDispatchReplayClaim[];
+  claims?: readonly ChannelReplayClaimHandle[];
   error?: unknown;
 }): void {
   for (const claim of new Set(params.claims ?? [])) {

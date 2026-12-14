@@ -14,30 +14,26 @@ import type {
 } from "../skills/loading/workspace-skill-sources.types.js";
 import type { SkillResourceSourceReader } from "../skills/types.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
+import type { LocalAttachmentExecutionContext } from "./workspace-attachments.local.js";
 
 type WorkspaceAttachmentTurn = {
   abortSignal?: AbortSignal;
   config?: OpenClawConfig;
   media?: MediaFact[];
   timeoutMs: number;
+  requirePreparation?: boolean;
 };
 
-/** Host-owned workspace files; callers keep their existing allowlists. */
 export type AgentWorkspaceAccess = {
-  /** Native Memory file operations; indexing and session state remain on Gateway. */
   memoryFiles?: MemoryWorkspaceFiles;
-  /** Execute a Gateway-approved dependency recipe on the workspace host. */
   installSkillDependencies?: WorkspaceSkillLifecycle["installSkillDependencies"];
-  /** Read native source tiers and execution-host facts without applying Gateway policy. */
   loadSkills?: (request: WorkspaceSkillSourceRequest) => Promise<WorkspaceSkillSources>;
-  /** Keep a host subscription alive until aborted; notify without transferring file contents. */
   watchSkills?: (
     request: Pick<WorkspaceSkillSourceRequest, "sourcePlan" | "executionWorkspaceDir">,
-    onChange: (event: "change" | "unavailable") => void,
+    onChange: (event: "change" | "unavailable" | "available") => void,
     signal: AbortSignal,
   ) => Promise<void>;
   skillResources?: SkillResourceSourceReader;
-  /** Transfer the source tree and apply it on the host; run beforeInstall on Gateway. */
   applySkillRoot?: WorkspaceSkillLifecycle["applyExtractedSkillRoot"];
   recordSkillSourceInstall?: WorkspaceSkillLifecycle["recordSkillSourceInstall"];
   clawHubSkills?: Omit<
@@ -46,14 +42,17 @@ export type AgentWorkspaceAccess = {
   >;
   bridge: Pick<
     SandboxFsBridge,
-    "readFile" | "readFileWithSource" | "readDirectory" | "writeFile" | "stat"
+    | "readFile"
+    | "readFileWithSource"
+    | "readDirectory"
+    | "writeFile"
+    | "createFileExclusive"
+    | "stat"
   >;
-  /** Purpose-scoped output reads; the document bridge need not allow attachment paths. */
   outboundMedia?: {
     localRoots: readonly string[];
     readFile: (filePath: string, maxBytes: number) => Promise<Buffer>;
   };
-  /** Transfer admitted originals and return execution-only paths; leave recorded media unchanged. */
   prepareTurnAttachments?: (
     turn: WorkspaceAttachmentTurn,
     assertCurrent: () => void,
@@ -71,7 +70,6 @@ function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
 
 const WORKSPACE_ACCESS_UNAVAILABLE_CODE = "WORKSPACE_ACCESS_UNAVAILABLE";
 
-/** The configured workspace host cannot currently provide the requested data. */
 export class WorkspaceAccessUnavailableError extends Error {
   readonly code = WORKSPACE_ACCESS_UNAVAILABLE_CODE;
 
@@ -81,14 +79,12 @@ export class WorkspaceAccessUnavailableError extends Error {
   }
 }
 
-/** Match wrapped errors and separate SDK module instances without parsing messages. */
 export function isWorkspaceAccessUnavailableError(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (current) => [current.cause]).some(
     (candidate) => extractErrorCode(candidate) === WORKSPACE_ACCESS_UNAVAILABLE_CODE,
   );
 }
 
-/** Declare ownership during plugin registration so startup cannot fall back to a local copy. */
 export function declareAgentWorkspaceAccess(workspaceDir: string): void {
   const key = path.resolve(workspaceDir);
   if (!bindings.has(key)) {
@@ -96,10 +92,6 @@ export function declareAgentWorkspaceAccess(workspaceDir: string): void {
   }
 }
 
-/**
- * Bind host access independently of an active harness turn. Releasing rejects
- * subsequent calls and stale results; it cannot undo an already dispatched write.
- */
 export function registerAgentWorkspaceAccess(
   workspaceDir: string,
   access: AgentWorkspaceAccess,
@@ -111,43 +103,33 @@ export function registerAgentWorkspaceAccess(
   const binding: WorkspaceBinding = { active: true };
   const lifetime = new AbortController();
   const assertCurrent = () => assertBindingCurrent(key, binding);
-  // Retained methods must stop working when their service stops or is replaced.
-  const bridge: AgentWorkspaceAccess["bridge"] = {
-    async readFile(params) {
-      assertCurrent();
-      const result = await access.bridge.readFile(params);
-      assertCurrent();
-      return result;
-    },
-    async writeFile(params) {
-      assertCurrent();
-      await access.bridge.writeFile(params);
-      assertCurrent();
-    },
-    async stat(params) {
-      assertCurrent();
-      const result = await access.bridge.stat(params);
-      assertCurrent();
-      return result;
-    },
-  };
-  const readFileWithSource = access.bridge.readFileWithSource?.bind(access.bridge);
-  if (readFileWithSource) {
-    bridge.readFileWithSource = async (params) => {
-      assertCurrent();
-      const result = await readFileWithSource(params);
-      assertCurrent();
+  const guardCall =
+    <Args extends unknown[], Result>(
+      call: (...args: Args) => Promise<Result>,
+      assertActive = assertCurrent,
+    ) =>
+    async (...args: Args): Promise<Result> => {
+      assertActive();
+      const result = await call(...args);
+      assertActive();
       return result;
     };
+  const bridge: AgentWorkspaceAccess["bridge"] = {
+    readFile: guardCall((params) => access.bridge.readFile(params)),
+    writeFile: guardCall((params) => access.bridge.writeFile(params)),
+    stat: guardCall((params) => access.bridge.stat(params)),
+  };
+  const createFileExclusive = access.bridge.createFileExclusive?.bind(access.bridge);
+  if (createFileExclusive) {
+    bridge.createFileExclusive = guardCall(createFileExclusive);
+  }
+  const readFileWithSource = access.bridge.readFileWithSource?.bind(access.bridge);
+  if (readFileWithSource) {
+    bridge.readFileWithSource = guardCall(readFileWithSource);
   }
   const readDirectory = access.bridge.readDirectory?.bind(access.bridge);
   if (readDirectory) {
-    bridge.readDirectory = async (params) => {
-      assertCurrent();
-      const result = await readDirectory(params);
-      assertCurrent();
-      return result;
-    };
+    bridge.readDirectory = guardCall(readDirectory);
   }
   const boundAccess: AgentWorkspaceAccess = { bridge: Object.freeze(bridge) };
   const outboundMedia = access.outboundMedia;
@@ -155,12 +137,7 @@ export function registerAgentWorkspaceAccess(
     const readFile = outboundMedia.readFile.bind(outboundMedia);
     boundAccess.outboundMedia = Object.freeze({
       localRoots: Object.freeze([...outboundMedia.localRoots]),
-      async readFile(filePath: string, maxBytes: number) {
-        assertCurrent();
-        const data = await readFile(filePath, maxBytes);
-        assertCurrent();
-        return data;
-      },
+      readFile: guardCall(readFile),
     });
   }
   const memoryFiles = access.memoryFiles;
@@ -169,14 +146,9 @@ export function registerAgentWorkspaceAccess(
       assertCurrent();
       memoryFiles.assertCurrent();
     };
-    const guardMemoryCall =
-      <Args extends unknown[], Result>(call: (...args: Args) => Promise<Result>) =>
-      async (...args: Args): Promise<Result> => {
-        assertMemoryCurrent();
-        const result = await call(...args);
-        assertMemoryCurrent();
-        return result;
-      };
+    const guardMemoryCall = <Args extends unknown[], Result>(
+      call: (...args: Args) => Promise<Result>,
+    ) => guardCall(call, assertMemoryCurrent);
     const maintenance = memoryFiles.maintenance;
     boundAccess.memoryFiles = Object.freeze<MemoryWorkspaceFiles>({
       assertCurrent: assertMemoryCurrent,
@@ -195,7 +167,6 @@ export function registerAgentWorkspaceAccess(
                 try {
                   assertMemoryCurrent();
                 } catch (cause) {
-                  // Revocation still rejects access, but cannot undo a confirmed publication.
                   throw Object.assign(
                     new WorkspaceAccessUnavailableError(
                       "Workspace access stopped after Memory write committed",
@@ -213,36 +184,11 @@ export function registerAgentWorkspaceAccess(
             }),
           }
         : {}),
-      async listFiles(...params) {
-        assertMemoryCurrent();
-        const result = await memoryFiles.listFiles(...params);
-        assertMemoryCurrent();
-        return result;
-      },
-      async inspectFile(...params) {
-        assertMemoryCurrent();
-        const result = await memoryFiles.inspectFile(...params);
-        assertMemoryCurrent();
-        return result;
-      },
-      async readFile(params) {
-        assertMemoryCurrent();
-        const result = await memoryFiles.readFile(params);
-        assertMemoryCurrent();
-        return result;
-      },
-      async readForIndexing(filePath) {
-        assertMemoryCurrent();
-        const result = await memoryFiles.readForIndexing(filePath);
-        assertMemoryCurrent();
-        return result;
-      },
-      async buildMultimodalChunk(entry) {
-        assertMemoryCurrent();
-        const result = await memoryFiles.buildMultimodalChunk(entry);
-        assertMemoryCurrent();
-        return result;
-      },
+      listFiles: guardMemoryCall((...params) => memoryFiles.listFiles(...params)),
+      inspectFile: guardMemoryCall((...params) => memoryFiles.inspectFile(...params)),
+      readFile: guardMemoryCall((params) => memoryFiles.readFile(params)),
+      readForIndexing: guardMemoryCall((filePath) => memoryFiles.readForIndexing(filePath)),
+      buildMultimodalChunk: guardMemoryCall((entry) => memoryFiles.buildMultimodalChunk(entry)),
       async watch(request, onChange, signal) {
         assertMemoryCurrent();
         const active = AbortSignal.any([signal, lifetime.signal]);
@@ -276,12 +222,7 @@ export function registerAgentWorkspaceAccess(
   }
   const installSkillDependencies = access.installSkillDependencies?.bind(access);
   if (installSkillDependencies) {
-    boundAccess.installSkillDependencies = async (params) => {
-      assertCurrent();
-      const result = await installSkillDependencies(params);
-      assertCurrent();
-      return result;
-    };
+    boundAccess.installSkillDependencies = guardCall(installSkillDependencies);
   }
   const loadSkills = access.loadSkills?.bind(access);
   if (loadSkills) {
@@ -327,25 +268,16 @@ export function registerAgentWorkspaceAccess(
         options.signal?.throwIfAborted();
         return result;
       },
-      async resolveExplicitSkill(selection) {
-        assertCurrent();
-        const result = await skillResources.resolveExplicitSkill(selection);
-        assertCurrent();
-        return result;
-      },
-      async readSkillFiles(skill, options) {
-        assertCurrent();
-        const result = await skillResources.readSkillFiles(skill, options);
-        assertCurrent();
-        return result;
-      },
+      resolveExplicitSkill: guardCall((selection) =>
+        skillResources.resolveExplicitSkill(selection),
+      ),
+      readSkillFiles: guardCall((skill, options) => skillResources.readSkillFiles(skill, options)),
     });
   }
   const applySkillRoot = access.applySkillRoot?.bind(access);
   if (applySkillRoot) {
-    boundAccess.applySkillRoot = async (params) => {
-      assertCurrent();
-      const result = await applySkillRoot({
+    boundAccess.applySkillRoot = guardCall((params) =>
+      applySkillRoot({
         ...params,
         beforeInstall: async (mode) => {
           assertCurrent();
@@ -353,31 +285,21 @@ export function registerAgentWorkspaceAccess(
           assertCurrent();
           return decision;
         },
-      });
-      assertCurrent();
-      return result;
-    };
+      }),
+    );
   }
   const recordSkillSourceInstall = access.recordSkillSourceInstall?.bind(access);
   if (recordSkillSourceInstall) {
-    boundAccess.recordSkillSourceInstall = async (params) => {
-      assertCurrent();
-      await recordSkillSourceInstall(params);
-      assertCurrent();
-    };
+    boundAccess.recordSkillSourceInstall = guardCall(recordSkillSourceInstall);
   }
   const clawHubSkills = access.clawHubSkills;
   if (clawHubSkills) {
     boundAccess.clawHubSkills = Object.freeze({
-      async planClawHubSkillUninstall(params) {
-        assertCurrent();
-        const result = await clawHubSkills.planClawHubSkillUninstall(params);
-        assertCurrent();
-        return result;
-      },
-      async applyClawHubSkillUninstall(plan, options) {
-        assertCurrent();
-        const result = await clawHubSkills.applyClawHubSkillUninstall(plan, {
+      planClawHubSkillUninstall: guardCall((params) =>
+        clawHubSkills.planClawHubSkillUninstall(params),
+      ),
+      applyClawHubSkillUninstall: guardCall((plan, options) =>
+        clawHubSkills.applyClawHubSkillUninstall(plan, {
           ...options,
           beforePersistentApply() {
             assertCurrent();
@@ -387,68 +309,40 @@ export function registerAgentWorkspaceAccess(
             assertCurrent();
             options.beforeRollback?.();
           },
-        });
-        assertCurrent();
-        return result;
-      },
-      async resolveClawHubSkillVerificationTarget(params) {
-        assertCurrent();
-        const result = await clawHubSkills.resolveClawHubSkillVerificationTarget(params);
-        assertCurrent();
-        return result;
-      },
-      async readClawHubSkillsLockfile(params) {
-        assertCurrent();
-        const result = await clawHubSkills.readClawHubSkillsLockfile(params);
-        assertCurrent();
-        return result;
-      },
-      async resolveRequestedUpdateSlug(params) {
-        assertCurrent();
-        const result = await clawHubSkills.resolveRequestedUpdateSlug(params);
-        assertCurrent();
-        return result;
-      },
-      async resolveTrackedUpdateTarget(params) {
-        assertCurrent();
-        const result = await clawHubSkills.resolveTrackedUpdateTarget(params);
-        assertCurrent();
-        return result;
-      },
-      async guardTrackedSkillLocalState(params) {
-        assertCurrent();
-        const result = await clawHubSkills.guardTrackedSkillLocalState(params);
-        assertCurrent();
-        return result;
-      },
-      async preflightSkillOwnerState(params) {
-        assertCurrent();
-        const result = await clawHubSkills.preflightSkillOwnerState(params);
-        assertCurrent();
-        return result;
-      },
-      async assertClawHubSkillInstallState(params) {
-        assertCurrent();
-        await clawHubSkills.assertClawHubSkillInstallState(params);
-        assertCurrent();
-      },
-      async readInstalledClawHubSkillFiles(params) {
-        assertCurrent();
-        const result = await clawHubSkills.readInstalledClawHubSkillFiles(params);
-        assertCurrent();
-        return result;
-      },
-      async recordClawHubSkillInstall(params) {
-        assertCurrent();
-        await clawHubSkills.recordClawHubSkillInstall(params);
-        assertCurrent();
-      },
+        }),
+      ),
+      resolveClawHubSkillVerificationTarget: guardCall((params) =>
+        clawHubSkills.resolveClawHubSkillVerificationTarget(params),
+      ),
+      readClawHubSkillsLockfile: guardCall((params) =>
+        clawHubSkills.readClawHubSkillsLockfile(params),
+      ),
+      resolveRequestedUpdateSlug: guardCall((params) =>
+        clawHubSkills.resolveRequestedUpdateSlug(params),
+      ),
+      resolveTrackedUpdateTarget: guardCall((params) =>
+        clawHubSkills.resolveTrackedUpdateTarget(params),
+      ),
+      guardTrackedSkillLocalState: guardCall((params) =>
+        clawHubSkills.guardTrackedSkillLocalState(params),
+      ),
+      preflightSkillOwnerState: guardCall((params) =>
+        clawHubSkills.preflightSkillOwnerState(params),
+      ),
+      assertClawHubSkillInstallState: guardCall((params) =>
+        clawHubSkills.assertClawHubSkillInstallState(params),
+      ),
+      readInstalledClawHubSkillFiles: guardCall((params) =>
+        clawHubSkills.readInstalledClawHubSkillFiles(params),
+      ),
+      recordClawHubSkillInstall: guardCall((params) =>
+        clawHubSkills.recordClawHubSkillInstall(params),
+      ),
     });
   }
   binding.access = Object.freeze(boundAccess);
   bindings.set(key, binding);
   return () => {
-    // A stopped remote workspace remains remote; never expose stale local files.
     binding.active = false;
     lifetime.abort();
   };
@@ -460,7 +354,6 @@ export function getAgentWorkspaceAccess(
 ): AgentWorkspaceAccess | undefined {
   const key = path.resolve(workspaceDir);
   const binding = bindings.get(key);
-  // Stopping an adapter must not disable capabilities it never owned.
   if (capability && binding?.access && !binding.access[capability]) {
     return undefined;
   }
@@ -470,7 +363,6 @@ export function getAgentWorkspaceAccess(
   return binding?.access;
 }
 
-/** Internal routing capture: unrelated Gateway media remains usable while the host is offline. */
 export function captureAgentWorkspaceOutboundMedia(
   workspaceDir: string,
 ): NonNullable<AgentWorkspaceAccess["outboundMedia"]> | undefined {
@@ -480,14 +372,12 @@ export function captureAgentWorkspaceOutboundMedia(
     return undefined;
   }
   const media = binding.access?.outboundMedia;
-  // Registering document access does not opt an existing adapter into remote attachments.
   if (binding.access && !media) {
     return undefined;
   }
   return {
     localRoots: media?.localRoots ?? [],
     async readFile(filePath, maxBytes) {
-      // Never adopt a replacement binding on a retained delivery capability.
       assertBindingCurrent(key, binding);
       if (!media) {
         throw new Error("Remote workspace attachment access is unavailable");
@@ -497,44 +387,107 @@ export function captureAgentWorkspaceOutboundMedia(
   };
 }
 
-/** Prepare execution-only paths while retaining canonical media and transcript facts. */
 export async function prepareAgentWorkspaceAttachments(params: {
   workspaceDir: string;
   turn: WorkspaceAttachmentTurn & { userTurnTranscriptRecorder?: UserTurnTranscriptRecorder };
   assertCurrent: () => void;
+  localExecution?: LocalAttachmentExecutionContext;
+  requirePreparation?: boolean;
 }): Promise<string | undefined> {
   if (!params.turn.media?.length && !params.turn.userTurnTranscriptRecorder) {
     return undefined;
   }
-  const access = getAgentWorkspaceAccess(params.workspaceDir, "prepareTurnAttachments");
-  if (!access?.prepareTurnAttachments) {
+  const workspaceKey = path.resolve(params.workspaceDir);
+  const binding = bindings.get(workspaceKey);
+  const remoteOwned = binding !== undefined;
+  if (params.localExecution && remoteOwned && !params.requirePreparation) {
     return undefined;
   }
-  const assertCurrent = () => {
-    params.turn.abortSignal?.throwIfAborted();
+  const localExecution = remoteOwned ? undefined : params.localExecution;
+  const access = params.requirePreparation
+    ? binding?.access
+    : getAgentWorkspaceAccess(params.workspaceDir, "prepareTurnAttachments");
+  if (!access?.prepareTurnAttachments && !localExecution && !params.requirePreparation) {
+    return undefined;
+  }
+  const signal = params.requirePreparation
+    ? AbortSignal.any([
+        AbortSignal.timeout(params.turn.timeoutMs),
+        ...(params.turn.abortSignal ? [params.turn.abortSignal] : []),
+      ])
+    : params.turn.abortSignal;
+  const deadline = performance.now() + params.turn.timeoutMs;
+  const assertTurnCurrent = () => {
+    signal?.throwIfAborted();
     params.assertCurrent();
-    if (getAgentWorkspaceAccess(params.workspaceDir) !== access) {
+  };
+  const assertCurrent = () => {
+    assertTurnCurrent();
+    if (
+      (params.requirePreparation && bindings.get(workspaceKey) !== binding) ||
+      getAgentWorkspaceAccess(params.workspaceDir) !== access
+    ) {
       throw new Error("Workspace access changed during attachment preparation");
     }
   };
-  assertCurrent();
+  const assertFactsCurrent = params.requirePreparation ? assertTurnCurrent : assertCurrent;
+  assertFactsCurrent();
   const recorder = params.turn.userTurnTranscriptRecorder;
   const message = (await recorder?.resolveMessage()) ?? recorder?.message;
-  assertCurrent();
-  // Deferred originals can differ from both the initial snapshot and runtime media.
+  assertFactsCurrent();
   const facts = (message ? readPersistedMediaFacts(message) : undefined) ?? params.turn.media ?? [];
-  if (!facts.some((fact) => fact.path?.trim() || fact.url?.trim())) {
+  const attachments = facts.filter((fact) => fact.path?.trim() || fact.url?.trim());
+  if (!attachments.length) {
     return undefined;
   }
-  const note = await access.prepareTurnAttachments(
-    {
-      config: params.turn.config,
-      media: facts,
-      timeoutMs: params.turn.timeoutMs,
-      abortSignal: params.turn.abortSignal,
-    },
-    assertCurrent,
-  );
   assertCurrent();
-  return note;
+  if (params.requirePreparation && !access?.prepareTurnAttachments && !localExecution) {
+    throw new Error(
+      "Workspace attachments require a registered attachment provider; configure one for this execution environment before retrying",
+    );
+  }
+  const batches = params.requirePreparation ? attachments.map((fact) => [fact]) : [facts];
+  const notes = new Set<string>();
+  let noteChars = 0;
+  for (const [index, media] of batches.entries()) {
+    let note: string | undefined;
+    if (access?.prepareTurnAttachments) {
+      note = await access.prepareTurnAttachments(
+        {
+          config: params.turn.config,
+          media,
+          timeoutMs: params.requirePreparation
+            ? Math.max(0, Math.ceil(deadline - performance.now()))
+            : params.turn.timeoutMs,
+          abortSignal: signal,
+          ...(params.requirePreparation ? { requirePreparation: true } : {}),
+        },
+        assertCurrent,
+      );
+    } else if (localExecution) {
+      const { prepareLocalWorkspaceAttachments } = await import("./workspace-attachments.local.js");
+      note = await prepareLocalWorkspaceAttachments({
+        media,
+        execution: localExecution,
+        assertCurrent,
+      });
+    }
+    assertCurrent();
+    if (!params.requirePreparation) {
+      return note;
+    }
+    if (!note?.trim()) {
+      throw new Error(
+        `Workspace attachment ${index + 1} could not be prepared; check that every attachment is available to the registered attachment provider before retrying`,
+      );
+    }
+    if (!notes.has(note)) {
+      noteChars += note.length + (notes.size ? 1 : 0);
+      if (localExecution && noteChars > localExecution.maxChars) {
+        throw new Error("Prepared workspace attachment paths exceed the available context budget");
+      }
+      notes.add(note);
+    }
+  }
+  return [...notes].join("\n");
 }

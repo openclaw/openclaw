@@ -1,4 +1,3 @@
-/** Ensures or recreates a live ACP runtime handle for persisted session metadata. */
 import {
   createIdentityFromEnsure,
   identityEquals,
@@ -9,14 +8,18 @@ import {
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
 import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
-import { resolveRuntimeConfigCacheKey } from "../../config/runtime-snapshot.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import {
   AcpRuntimeError,
   toAcpRuntimeError,
   withAcpRuntimeErrorBoundary,
 } from "../runtime/errors.js";
+import {
+  matchesAcpSessionControlBinding,
+  resolveAcpSessionControlOwner,
+} from "../runtime/session-control-owner.js";
+import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
+import { assertAcpSessionMutationEntry } from "../runtime/session-meta-entry.kernel.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import {
   assertAcpRuntimeOwnerSupport,
@@ -25,104 +28,134 @@ import {
 } from "./manager.runtime-owner.js";
 import type {
   AcpSessionManagerDeps,
+  EnsureManagerRuntimeHandle,
   SessionAcpMeta,
   WriteManagerSessionMeta,
 } from "./manager.types.js";
-import { hasLegacyAcpIdentityProjection, resolveAcpAgentFromSessionKey } from "./manager.utils.js";
 import {
-  normalizeRuntimeOptions,
+  assertCurrentAcpActor,
+  createSupersededActorError,
+  isSupersededActorError,
+  hasLegacyAcpIdentityProjection,
+  resolveAcpAgentFromSessionKey,
+} from "./manager.utils.js";
+import {
   normalizeText,
   resolveRuntimeOptionsFromMeta,
   runtimeOptionsEqual,
 } from "./runtime-options.js";
 
-/** Returns a reusable cached handle or initializes a fresh runtime session for the metadata. */
-export async function ensureManagerRuntimeHandle(params: {
-  cfg: OpenClawConfig;
-  sessionKey: string;
-  agentId: string;
-  meta: SessionAcpMeta;
-  selectedBackend?: string;
-  deps: Pick<AcpSessionManagerDeps, "requireRuntimeBackend">;
-  runtimeHandles: ManagerRuntimeHandleCache;
-  writeSessionMeta: WriteManagerSessionMeta;
-  isCurrentActor?: () => boolean;
-}): Promise<{ runtime: AcpRuntime; handle: AcpRuntimeHandle; meta: SessionAcpMeta }> {
+export async function ensureManagerRuntimeHandle(
+  params: Parameters<EnsureManagerRuntimeHandle>[0] & {
+    deps: Pick<
+      AcpSessionManagerDeps,
+      "requireRuntimeBackend" | "resolveRuntimeBackendOwner" | "loadSessionEntryAsync"
+    >;
+    runtimeHandles: ManagerRuntimeHandleCache;
+    writeSessionMeta: WriteManagerSessionMeta;
+  },
+): ReturnType<EnsureManagerRuntimeHandle> {
+  const setupLocator: AcpSessionRuntimeLocator = {
+    backend: params.meta.backend,
+    runtimeSessionName: params.meta.runtimeSessionName,
+  };
   const isCurrentActor = params.isCurrentActor ?? (() => true);
-  if (!isCurrentActor()) {
-    throw createSupersededActorError(params.sessionKey);
-  }
+  const expectedControlBinding = params.expectedControlBinding
+    ? { ...params.expectedControlBinding }
+    : undefined;
+  const assertCurrent = () => {
+    assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
+    params.assertActive?.();
+  };
+  const assertControlBindingCurrent = async () => {
+    assertCurrent();
+    const current = await params.deps.loadSessionEntryAsync({
+      cfg: params.cfg,
+      sessionKey: params.sessionKey,
+      agentId: params.agentId,
+      clone: false,
+      assertCurrent,
+    });
+    assertCurrent();
+    const control = params.readAcpControl?.();
+    if (control) {
+      assertAcpSessionMutationEntry(
+        current?.entry,
+        control.entry ?? null,
+        undefined,
+        "control read",
+      );
+      if (!current?.acp || resolveAcpSessionControlOwner(current.entry) !== control.ownerKey) {
+        throw createSupersededActorError(params.sessionKey);
+      }
+    }
+    if (
+      current?.storeReadFailed ||
+      (expectedControlBinding &&
+        !matchesAcpSessionControlBinding(current?.entry, expectedControlBinding))
+    ) {
+      throw createSupersededActorError(params.sessionKey);
+    }
+  };
+  assertCurrent();
   const agent =
-    normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey, "main");
+    normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey);
   const mode = params.meta.mode;
   const runtimeOptions = resolveRuntimeOptionsFromMeta(params.meta);
-  const cwd = runtimeOptions.cwd ?? normalizeText(params.meta.cwd);
-  const model = normalizeText(runtimeOptions.model);
-  const thinking = normalizeText(runtimeOptions.thinking);
+  const { cwd, model, thinking } = runtimeOptions;
   const configuredBackend = (
     params.selectedBackend ||
     params.meta.backend ||
     params.cfg.acp?.backend ||
     ""
   ).trim();
-  const configSignature = resolveRuntimeConfigCacheKey(params.cfg);
   const backend = params.deps.requireRuntimeBackend(configuredBackend || undefined);
   const runtime = backend.runtime;
+  const ownerPluginId = params.deps.resolveRuntimeBackendOwner(backend);
   assertAcpRuntimeOwnerSupport(runtime, params);
-  const cached = params.runtimeHandles.get(params);
+  const cached = params.runtimeHandles.get(params, true);
+  let eviction;
   if (cached) {
-    const backendMatches = !configuredBackend || cached.backend === configuredBackend;
-    const agentMatches = cached.agent === agent;
-    const modeMatches = cached.mode === mode;
-    const cwdMatches = (cached.cwd ?? "") === (cwd ?? "");
-    const configMatches = cached.configSignature === configSignature;
-    const handleMatchesMeta = params.runtimeHandles.handleMatchesMeta({
-      handle: cached.handle,
-      meta: params.meta,
-    });
+    const compatible =
+      (!configuredBackend || cached.backend === configuredBackend) &&
+      cached.agent === agent &&
+      cached.mode === mode &&
+      (cached.cwd ?? "") === (cwd ?? "") &&
+      (cached.retired ||
+        (cached.runtime === runtime &&
+          params.runtimeHandles.handleMatchesMeta({ handle: cached.handle, meta: params.meta })));
     const reusable =
-      backendMatches &&
-      agentMatches &&
-      modeMatches &&
-      cwdMatches &&
-      configMatches &&
-      handleMatchesMeta &&
-      (await params.runtimeHandles.isReusable({
-        sessionKey: params.sessionKey,
-        runtime: cached.runtime,
-        handle: cached.handle,
-        isCurrentActor,
-      }));
-    if (!isCurrentActor()) {
-      throw createSupersededActorError(params.sessionKey);
+      compatible && (cached.retired ? "stale" : await params.runtimeHandles.isReusable(cached));
+    assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
+    params.assertActive?.();
+    if (expectedControlBinding || params.readAcpControl?.()) {
+      await assertControlBindingCurrent();
     }
-    if (reusable) {
-      if (!isCurrentActor()) {
-        throw createSupersededActorError(params.sessionKey);
-      }
-      return {
-        runtime: cached.runtime,
-        handle: cached.handle,
-        meta: params.meta,
-      };
+    if (reusable === true) {
+      assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
+      return { runtime, handle: cached.handle, meta: params.meta, ownerPluginId, agent };
     }
-    await params.runtimeHandles.close({
-      sessionKey: params.sessionKey,
-      agentId: params.agentId,
-      reason: "runtime-handle-replaced",
-      expectedHandle: cached.handle,
-    });
-    if (!isCurrentActor()) {
-      throw createSupersededActorError(params.sessionKey);
+    if (reusable === "stale") {
+      params.runtimeHandles.clear(params, true);
+    } else {
+      await params.runtimeHandles.close({
+        ...params,
+        reason: "runtime-handle-replaced",
+        expectedHandle: cached.handle,
+      });
     }
+    if (compatible) {
+      eviction = cached.eviction;
+    }
+    assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
   }
 
   const previousMeta = params.meta;
+  const reusePersisted =
+    previousMeta.backend === backend.id && !params.resolveCurrentRecord && !eviction;
   const persistedIdentity = resolveSessionIdentityFromMeta(previousMeta);
-  // Identifiers belong to their persisted backend; a new backend may recover its own named session.
-  const backendOwnsPreviousIdentity = previousMeta.backend === backend.id;
-  const previousIdentity = backendOwnsPreviousIdentity ? persistedIdentity : undefined;
-  const persistedHandle = backendOwnsPreviousIdentity
+  const previousIdentity = reusePersisted ? persistedIdentity : undefined;
+  const persistedHandle = reusePersisted
     ? persistedAcpRuntimeHandle(params, previousMeta)
     : undefined;
   let identityForEnsure = previousIdentity;
@@ -133,6 +166,10 @@ export async function ensureManagerRuntimeHandle(params: {
     previousIdentity != null &&
     !identityHasStableSessionId(previousIdentity);
   const ensureSession = async (resumeSessionId?: string) => {
+    if (expectedControlBinding || params.readAcpControl?.()) {
+      await assertControlBindingCurrent();
+    }
+    assertCurrent();
     const ensured = await withAcpRuntimeErrorBoundary({
       run: async () =>
         await runtime.ensureSession({
@@ -142,8 +179,6 @@ export async function ensureManagerRuntimeHandle(params: {
           agent,
           mode,
           ...(resumeSessionId ? { resumeSessionId } : {}),
-          // Stored options lack caller intent; runtime controls validate the
-          // saved model before submitting any prompt.
           ...(model ? { model } : {}),
           ...(thinking ? { thinking } : {}),
           cwd,
@@ -151,29 +186,32 @@ export async function ensureManagerRuntimeHandle(params: {
       fallbackCode: "ACP_SESSION_INIT_FAILED",
       fallbackMessage: "Could not initialize ACP session runtime.",
     });
-    if (!isCurrentActor()) {
-      await closeSupersededRuntimeHandle({
-        runtime,
-        handle: ensured,
-        sessionKey: params.sessionKey,
-      });
-      throw createSupersededActorError(params.sessionKey);
+    try {
+      assertCurrent();
+      return ensured;
+    } catch (error) {
+      if (!isCurrentActor()) {
+        await closeSupersededRuntimeHandle({
+          runtime,
+          handle: ensured,
+          sessionKey: params.sessionKey,
+        });
+      }
+      throw error;
     }
-    return ensured;
   };
   let ensured: AcpRuntimeHandle;
   if (shouldPrepareFreshPersistentSession) {
-    if (!isCurrentActor()) {
-      throw createSupersededActorError(params.sessionKey);
+    if (expectedControlBinding || params.readAcpControl?.()) {
+      await assertControlBindingCurrent();
     }
+    assertCurrent();
     await runtime.prepareFreshSession?.({
       persistedHandle,
       sessionKey: params.sessionKey,
       agentId: params.agentId,
     });
-    if (!isCurrentActor()) {
-      throw createSupersededActorError(params.sessionKey);
-    }
+    assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
   }
   if (persistedResumeSessionId) {
     try {
@@ -187,7 +225,12 @@ export async function ensureManagerRuntimeHandle(params: {
       if (!isCurrentActor()) {
         throw acpError;
       }
-      if (isAcpOwnerRepairRequired(acpError) || acpError.code !== "ACP_SESSION_INIT_FAILED") {
+      params.assertActive?.();
+      if (
+        isAcpOwnerRepairRequired(acpError) ||
+        isSupersededActorError(acpError) ||
+        acpError.code !== "ACP_SESSION_INIT_FAILED"
+      ) {
         throw acpError;
       }
       logVerbose(
@@ -199,8 +242,6 @@ export async function ensureManagerRuntimeHandle(params: {
           agentSessionId: _staleAgentSessionId,
           ...retryIdentity
         } = identityForEnsure;
-        // The persisted resume identifiers already failed, so do not merge them back into the
-        // fresh named-session handle returned by the retry path.
         identityForEnsure = {
           ...retryIdentity,
           state: "pending",
@@ -214,13 +255,11 @@ export async function ensureManagerRuntimeHandle(params: {
 
   const now = Date.now();
   const effectiveCwd = normalizeText(ensured.cwd) ?? cwd;
-  const nextRuntimeOptions = normalizeRuntimeOptions({
+  const nextRuntimeOptions = {
     ...runtimeOptions,
     ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-  });
+  };
   const ensuredIdentity = createIdentityFromEnsure({ handle: ensured, now });
-  // A new physical record cannot inherit resolved IDs from the previous record.
-  // In particular, a completed oneshot may be re-ensured for cleanup or status.
   if (
     identityForEnsure?.acpxRecordId &&
     ensuredIdentity?.acpxRecordId &&
@@ -235,8 +274,10 @@ export async function ensureManagerRuntimeHandle(params: {
       now,
     }) ?? identityForEnsure;
   const nextHandleIdentifiers = resolveRuntimeHandleIdentifiersFromIdentity(nextIdentity);
+  const normalizedBackend = ensured.backend || backend.id;
   const nextHandle: AcpRuntimeHandle = {
     ...ensured,
+    backend: normalizedBackend,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
     ...(nextHandleIdentifiers.backendSessionId
@@ -247,7 +288,7 @@ export async function ensureManagerRuntimeHandle(params: {
       : {}),
   };
   const nextMeta: SessionAcpMeta = {
-    backend: ensured.backend || backend.id,
+    backend: normalizedBackend,
     agent,
     runtimeSessionName: ensured.runtimeSessionName,
     ...(nextIdentity ? { identity: nextIdentity } : {}),
@@ -266,68 +307,73 @@ export async function ensureManagerRuntimeHandle(params: {
     previousMeta.cwd !== nextMeta.cwd ||
     !runtimeOptionsEqual(previousMeta.runtimeOptions, nextMeta.runtimeOptions) ||
     hasLegacyAcpIdentityProjection(previousMeta);
-  if (shouldPersistMeta) {
-    try {
+  try {
+    assertCurrent();
+    if (shouldPersistMeta) {
+      const control = params.readAcpControl?.();
+      const writeLocator = control?.runtimeLocator ?? setupLocator;
+      const acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
+      const publication: { refusal?: { error: unknown } } = {};
+      const assertPublicationCurrent = () => {
+        try {
+          assertCurrent();
+          params.assertMetadataCommitAllowed?.(writeLocator);
+          if (!control && params.readAcpControl?.()) {
+            throw new AcpRuntimeError(
+              "ACP_TURN_FAILED",
+              "ACP cancellation was admitted after metadata preparation.",
+            );
+          }
+        } catch (error) {
+          publication.refusal ??= { error };
+          throw error;
+        }
+      };
+      assertPublicationCurrent();
       await params.writeSessionMeta({
+        assertCommitAllowed: assertPublicationCurrent,
+        ...(expectedControlBinding ? { expectedControlBinding, failOnError: true } : {}),
+        ...(acpControl ? { acpControl, failOnError: true } : {}),
         cfg: params.cfg,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         isCurrentActor,
         mutate: (_current, entry) => {
-          if (!isCurrentActor()) {
-            return undefined;
-          }
-          if (!entry) {
-            return null;
-          }
-          return nextMeta;
+          assertCurrent();
+          return entry ? nextMeta : null;
         },
       });
-    } catch (error) {
-      // This handle has not entered the cache, so reset cleanup cannot capture it.
-      if (!isCurrentActor()) {
-        await closeSupersededRuntimeHandle({
-          runtime,
-          handle: nextHandle,
-          sessionKey: params.sessionKey,
-        });
+      if (publication.refusal) {
+        throw publication.refusal.error;
       }
-      throw error;
     }
-  }
-  if (!isCurrentActor()) {
-    await closeSupersededRuntimeHandle({
+    assertCurrent();
+    params.runtimeHandles.set(params, {
       runtime,
       handle: nextHandle,
-      sessionKey: params.sessionKey,
+      backend: normalizedBackend,
+      agent,
+      mode,
+      cwd: effectiveCwd,
+      eviction,
     });
-    throw createSupersededActorError(params.sessionKey);
+    return {
+      runtime,
+      handle: nextHandle,
+      meta: nextMeta,
+      ownerPluginId,
+      agent,
+    };
+  } catch (error) {
+    if (!isCurrentActor()) {
+      await closeSupersededRuntimeHandle({
+        runtime,
+        handle: nextHandle,
+        sessionKey: params.sessionKey,
+      });
+    }
+    throw error;
   }
-  params.runtimeHandles.set(params, {
-    runtime,
-    handle: nextHandle,
-    backend: ensured.backend || backend.id,
-    agent,
-    mode,
-    cwd: effectiveCwd,
-    configSignature,
-    appliedControlSignature: undefined,
-  });
-  return {
-    runtime,
-    handle: nextHandle,
-    meta: nextMeta,
-  };
-}
-
-const SESSION_ACTOR_SUPERSEDED_DETAIL_CODE = "SESSION_ACTOR_SUPERSEDED";
-
-export function createSupersededActorError(sessionKey: string): AcpRuntimeError {
-  return new AcpRuntimeError(
-    "ACP_SESSION_INIT_FAILED",
-    `ACP session actor was superseded during runtime initialization for ${sessionKey}.`,
-    { detailCode: SESSION_ACTOR_SUPERSEDED_DETAIL_CODE },
-  );
 }
 
 export async function closeSupersededRuntimeHandle(params: {

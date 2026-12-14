@@ -1,5 +1,4 @@
-// Minimax plugin module implements oauth behavior.
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   MAX_DATE_TIMESTAMP_MS,
   asSafeIntegerInRange,
@@ -7,28 +6,32 @@ import {
   resolvePositiveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
-import { generatePkceVerifierChallenge, toFormUrlEncoded } from "openclaw/plugin-sdk/provider-auth";
+import {
+  generatePkceVerifierChallenge,
+  ProviderAuthFailure,
+  toFormUrlEncoded,
+  type OAuthCredential,
+} from "openclaw/plugin-sdk/provider-auth";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
-import { ensureGlobalUndiciEnvProxyDispatcher } from "openclaw/plugin-sdk/runtime-env";
+import {
+  createOAuthRefreshError,
+  createOAuthRefreshResponseError,
+  generateOAuthState,
+} from "openclaw/plugin-sdk/provider-oauth-runtime";
+import {
+  ensureGlobalUndiciEnvProxyDispatcher,
+  sleepWithAbort,
+} from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-
-export type MiniMaxRegion = "cn" | "global";
-
-const MINIMAX_OAUTH_CONFIG = {
-  cn: {
-    baseUrl: "https://api.minimaxi.com",
-    oauthBaseUrl: "https://account.minimaxi.com",
-    clientId: "78257093-7e40-4613-99e0-527b14b39113",
-  },
-  global: {
-    baseUrl: "https://api.minimax.io",
-    oauthBaseUrl: "https://account.minimax.io",
-    clientId: "78257093-7e40-4613-99e0-527b14b39113",
-  },
-} as const;
+import {
+  getOAuthEndpoints,
+  resolveMiniMaxRefreshRegion,
+  type MiniMaxRegion,
+} from "./oauth-region.js";
+export type { MiniMaxRegion } from "./oauth-region.js";
 
 const MINIMAX_OAUTH_SCOPE = "group_id profile model.completion";
 const MINIMAX_OAUTH_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:user_code";
@@ -37,15 +40,41 @@ const MINIMAX_ABSOLUTE_EXPIRY_MS_THRESHOLD = 1_000_000_000_000;
 const MINIMAX_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const MINIMAX_OAUTH_FETCH_TIMEOUT_MS = 30_000;
 
-function getOAuthEndpoints(region: MiniMaxRegion) {
-  const config = MINIMAX_OAUTH_CONFIG[region];
-  return {
-    codeEndpoint: `${config.oauthBaseUrl}/oauth2/device/code`,
-    tokenEndpoint: `${config.oauthBaseUrl}/oauth2/token`,
-    clientId: config.clientId,
-    baseUrl: config.baseUrl,
-    hostname: new URL(config.oauthBaseUrl).hostname,
-  };
+async function withMiniMaxOAuthResponse<T>(
+  endpoints: ReturnType<typeof getOAuthEndpoints>,
+  stage: "code" | "token" | "refresh",
+  body: Record<string, string>,
+  read: (response: Response) => Promise<T>,
+  owner?: Pick<ProviderAuthContext, "signal" | "assertCurrent">,
+): Promise<T> {
+  const { response, release } = await fetchWithSsrFGuard({
+    url: stage === "code" ? endpoints.codeEndpoint : endpoints.tokenEndpoint,
+    init: {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+        ...(stage === "code" ? { "x-request-id": randomUUID() } : {}),
+      },
+      body: toFormUrlEncoded(body),
+    },
+    ...(owner?.signal ? { signal: owner.signal } : {}),
+    beforeRequest: owner?.assertCurrent,
+    timeoutMs: MINIMAX_OAUTH_FETCH_TIMEOUT_MS,
+    policy: { allowedHostnames: [endpoints.hostname] },
+    auditContext: `minimax.oauth.${stage}`,
+  });
+  try {
+    return await read(response);
+  } finally {
+    await release();
+  }
+}
+
+function miniMaxSignInHttpFailure(status: number): ProviderAuthFailure {
+  return new ProviderAuthFailure(
+    status === 429 ? "rate_limited" : status >= 500 ? "provider_unavailable" : "grant_rejected",
+  );
 }
 
 type MiniMaxOAuthAuthorization = {
@@ -62,140 +91,29 @@ type MiniMaxOAuthToken = {
   expires: number;
   resourceUrl?: string;
   notification_message?: string;
+  tokenEndpoint?: string;
 };
-
-type TokenPending = { status: "pending"; message?: string };
 
 type TokenResult =
   | { status: "success"; token: MiniMaxOAuthToken }
-  | TokenPending
+  | { status: "pending" }
   | { status: "error"; message: string };
 
-/**
- * Normalize MiniMax token endpoint `expired_in` values to the auth-profile
- * contract: absolute Unix milliseconds.
- */
-function normalizeOAuthExpires(expiredIn: unknown, now = Date.now()): number | undefined {
-  return resolveExpiresAtMsFromDurationOrEpoch(expiredIn, {
-    nowMs: now,
-    relativeSecondsThreshold: MINIMAX_RELATIVE_EXPIRY_SECONDS_THRESHOLD,
-    absoluteMillisecondsThreshold: MINIMAX_ABSOLUTE_EXPIRY_MS_THRESHOLD,
-  });
-}
-
-function normalizeOAuthAuthorizationExpires(expiredIn: unknown): number | undefined {
-  return asSafeIntegerInRange(expiredIn, { min: 1, max: MAX_DATE_TIMESTAMP_MS });
-}
-
-function generatePkce(): { verifier: string; challenge: string; state: string } {
-  const { verifier, challenge } = generatePkceVerifierChallenge();
-  const state = randomBytes(16).toString("base64url");
-  return { verifier, challenge, state };
-}
-
-async function requestOAuthCode(params: {
-  challenge: string;
-  state: string;
-  region: MiniMaxRegion;
-  signal?: AbortSignal;
-  assertCurrent: () => void;
-}): Promise<MiniMaxOAuthAuthorization> {
-  const endpoints = getOAuthEndpoints(params.region);
-  const { response, release } = await fetchWithSsrFGuard({
-    url: endpoints.codeEndpoint,
-    init: {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-        "x-request-id": randomUUID(),
-      },
-      body: toFormUrlEncoded({
-        response_type: "code",
-        client_id: endpoints.clientId,
-        scope: MINIMAX_OAUTH_SCOPE,
-        code_challenge: params.challenge,
-        code_challenge_method: "S256",
-        state: params.state,
-      }),
-    },
-    ...(params.signal ? { signal: params.signal } : {}),
-    beforeRequest: params.assertCurrent,
-    timeoutMs: MINIMAX_OAUTH_FETCH_TIMEOUT_MS,
-    policy: { allowedHostnames: [endpoints.hostname] },
-    auditContext: "minimax.oauth.code",
-  });
-  try {
-    if (!response.ok) {
-      const text = await readResponseTextLimited(response, MINIMAX_OAUTH_ERROR_BODY_LIMIT_BYTES);
-      throw new Error(`MiniMax OAuth authorization failed: ${text || response.statusText}`);
-    }
-
-    const payload = (await readProviderJsonResponse(
-      response,
-      "minimax.oauth-code",
-    )) as MiniMaxOAuthAuthorization & { error?: string };
-    if (!payload.user_code || !payload.verification_uri) {
-      throw new Error(
-        payload.error ??
-          "MiniMax OAuth authorization returned an incomplete payload (missing user_code or verification_uri).",
-      );
-    }
-    if (payload.state !== params.state) {
-      throw new Error("MiniMax OAuth state mismatch: possible CSRF attack or session corruption.");
-    }
-    const expiredIn = normalizeOAuthAuthorizationExpires(payload.expired_in);
-    if (expiredIn === undefined) {
-      throw new Error("MiniMax OAuth authorization returned invalid expired_in.");
-    }
-    return { ...payload, expired_in: expiredIn };
-  } finally {
-    await release();
-  }
-}
-
-async function pollOAuthToken(params: {
-  userCode: string;
-  verifier: string;
-  region: MiniMaxRegion;
-  signal?: AbortSignal;
-  assertCurrent: () => void;
-}): Promise<TokenResult> {
-  const endpoints = getOAuthEndpoints(params.region);
-  const { response, release } = await fetchWithSsrFGuard({
-    url: endpoints.tokenEndpoint,
-    init: {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: toFormUrlEncoded({
-        grant_type: MINIMAX_OAUTH_GRANT_TYPE,
-        client_id: endpoints.clientId,
-        user_code: params.userCode,
-        code_verifier: params.verifier,
-      }),
-    },
-    ...(params.signal ? { signal: params.signal } : {}),
-    beforeRequest: params.assertCurrent,
-    timeoutMs: MINIMAX_OAUTH_FETCH_TIMEOUT_MS,
-    policy: { allowedHostnames: [endpoints.hostname] },
-    auditContext: "minimax.oauth.token",
-  });
-  try {
-    return await parseMiniMaxOAuthTokenResponse(response);
-  } finally {
-    await release();
-  }
-}
-
-async function parseMiniMaxOAuthTokenResponse(response: Response): Promise<TokenResult> {
+async function parseMiniMaxOAuthTokenResponse(
+  response: Response,
+  previousRefresh?: string,
+): Promise<TokenResult> {
   const text = await readResponseTextLimited(response, MINIMAX_OAUTH_ERROR_BODY_LIMIT_BYTES);
   let payload:
     | {
         status?: string;
+        error?: unknown;
         base_resp?: { status_code?: number; status_msg?: string };
+        access_token?: unknown;
+        refresh_token?: unknown;
+        expired_in?: unknown;
+        resource_url?: string;
+        notification_message?: string;
       }
     | undefined;
   if (text) {
@@ -206,40 +124,47 @@ async function parseMiniMaxOAuthTokenResponse(response: Response): Promise<Token
     }
   }
 
+  if (
+    previousRefresh !== undefined &&
+    (!response.ok ||
+      payload?.error !== undefined ||
+      payload?.status === "error" ||
+      (payload?.base_resp?.status_code !== undefined && payload.base_resp.status_code !== 0))
+  ) {
+    throw createOAuthRefreshResponseError("MiniMax OAuth refresh", response.status, payload);
+  }
+
   if (!response.ok) {
-    return {
-      status: "error",
-      message:
-        (payload?.base_resp?.status_msg ?? text) || "MiniMax OAuth failed to parse response.",
-    };
+    throw miniMaxSignInHttpFailure(response.status);
   }
 
   if (!payload) {
     return { status: "error", message: "MiniMax OAuth failed to parse response." };
   }
 
-  const tokenPayload = payload as {
-    status: string;
-    access_token?: string | null;
-    refresh_token?: string | null;
-    expired_in?: unknown;
-    token_type?: string;
-    resource_url?: string;
-    notification_message?: string;
-  };
-
-  if (tokenPayload.status === "error") {
-    return { status: "error", message: "An error occurred. Please try again later" };
+  if (payload.status === "error") {
+    throw new ProviderAuthFailure("device_code_denied");
   }
 
-  if (tokenPayload.status !== "success") {
-    return { status: "pending", message: "current user code is not authorized" };
+  if (payload.status !== "success") {
+    return { status: "pending" };
   }
 
-  if (!tokenPayload.access_token || !tokenPayload.refresh_token || !tokenPayload.expired_in) {
+  const refresh = payload.refresh_token === undefined ? previousRefresh : payload.refresh_token;
+  if (
+    typeof payload.access_token !== "string" ||
+    !payload.access_token.trim() ||
+    typeof refresh !== "string" ||
+    !refresh.trim() ||
+    !payload.expired_in
+  ) {
     return { status: "error", message: "MiniMax OAuth returned incomplete token payload." };
   }
-  const expires = normalizeOAuthExpires(tokenPayload.expired_in);
+  const expires = resolveExpiresAtMsFromDurationOrEpoch(payload.expired_in, {
+    nowMs: Date.now(),
+    relativeSecondsThreshold: MINIMAX_RELATIVE_EXPIRY_SECONDS_THRESHOLD,
+    absoluteMillisecondsThreshold: MINIMAX_ABSOLUTE_EXPIRY_MS_THRESHOLD,
+  });
   if (expires === undefined) {
     return { status: "error", message: "MiniMax OAuth returned invalid token expiry." };
   }
@@ -247,12 +172,51 @@ async function parseMiniMaxOAuthTokenResponse(response: Response): Promise<Token
   return {
     status: "success",
     token: {
-      access: tokenPayload.access_token,
-      refresh: tokenPayload.refresh_token,
+      access: payload.access_token,
+      refresh,
       expires,
-      resourceUrl: tokenPayload.resource_url,
-      notification_message: tokenPayload.notification_message,
+      resourceUrl: payload.resource_url,
+      notification_message: payload.notification_message,
     },
+  };
+}
+
+export async function refreshMiniMaxPortalOAuthCredential(
+  credential: OAuthCredential,
+  providerBaseUrl: string | undefined,
+): Promise<OAuthCredential> {
+  const binding = resolveMiniMaxRefreshRegion(credential.tokenEndpoint, providerBaseUrl);
+  if ("error" in binding) {
+    throw new ProviderAuthFailure("refresh_rejected", { providerDetail: binding.error });
+  }
+  if (!credential.refresh) {
+    throw new ProviderAuthFailure("refresh_rejected", {
+      providerDetail: "This MiniMax sign-in has no refresh token.",
+    });
+  }
+  ensureGlobalUndiciEnvProxyDispatcher();
+  const endpoints = getOAuthEndpoints(binding.region);
+  const result = await withMiniMaxOAuthResponse(
+    endpoints,
+    "refresh",
+    {
+      grant_type: "refresh_token",
+      client_id: endpoints.clientId,
+      refresh_token: credential.refresh,
+    },
+    (response) => parseMiniMaxOAuthTokenResponse(response, credential.refresh),
+  );
+  if (result.status !== "success") {
+    throw createOAuthRefreshError(
+      "MiniMax OAuth refresh returned invalid credentials. Sign in again.",
+      { version: 1, phase: "after-token-response", outcome: "unknown" },
+    );
+  }
+  return {
+    ...credential,
+    access: result.token.access,
+    refresh: result.token.refresh,
+    expires: result.token.expires,
   };
 }
 
@@ -265,24 +229,57 @@ export async function loginMiniMaxPortalOAuth(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<MiniMaxOAuthToken> {
-  // Ensure env-based proxy dispatcher is active before any outbound fetch calls.
-  // Without this, HTTP_PROXY/HTTPS_PROXY env vars are silently ignored (#51619).
   ensureGlobalUndiciEnvProxyDispatcher();
   const region = params.region ?? "global";
-  // Channel login authority can be revoked without aborting the signal, so check both
-  // before every request and after every await that can outlive that authority.
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  const { verifier, challenge, state } = generatePkce();
-  const oauth = await requestOAuthCode({
-    challenge,
-    state,
-    region,
-    ...(params.signal ? { signal: params.signal } : {}),
-    assertCurrent,
-  });
+  const { verifier, challenge } = generatePkceVerifierChallenge();
+  const state = generateOAuthState();
+  const endpoints = getOAuthEndpoints(region);
+  const oauth = await withMiniMaxOAuthResponse(
+    endpoints,
+    "code",
+    {
+      response_type: "code",
+      client_id: endpoints.clientId,
+      scope: MINIMAX_OAUTH_SCOPE,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state,
+    },
+    async (response) => {
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw miniMaxSignInHttpFailure(response.status);
+      }
+
+      const payload = await readProviderJsonResponse<
+        MiniMaxOAuthAuthorization & { error?: string }
+      >(response, "minimax.oauth-code");
+      if (!payload.user_code || !payload.verification_uri) {
+        throw new Error(
+          payload.error ??
+            "MiniMax OAuth authorization returned an incomplete payload (missing user_code or verification_uri).",
+        );
+      }
+      if (payload.state !== state) {
+        throw new Error(
+          "MiniMax OAuth state mismatch: possible CSRF attack or session corruption.",
+        );
+      }
+      const expiredIn = asSafeIntegerInRange(payload.expired_in, {
+        min: 1,
+        max: MAX_DATE_TIMESTAMP_MS,
+      });
+      if (expiredIn === undefined) {
+        throw new Error("MiniMax OAuth authorization returned invalid expired_in.");
+      }
+      return { ...payload, expired_in: expiredIn };
+    },
+    { signal: params.signal, assertCurrent },
+  );
   assertCurrent();
   const verificationUrl = oauth.verification_uri;
 
@@ -293,9 +290,7 @@ export async function loginMiniMaxPortalOAuth(params: {
   ];
   try {
     await params.openUrl(verificationUrl);
-  } catch {
-    // Fall back to manual copy/paste if browser open fails.
-  }
+  } catch {}
   assertCurrent();
   if (params.deviceCode) {
     await params.deviceCode({
@@ -310,22 +305,26 @@ export async function loginMiniMaxPortalOAuth(params: {
   assertCurrent();
 
   let pollIntervalMs = resolvePositiveTimerTimeoutMs(oauth.interval, 2000);
-  // The authorization endpoint returns an absolute millisecond deadline.
   const expireTimeMs = oauth.expired_in;
 
   while (Date.now() < expireTimeMs) {
     params.progress.update("Waiting for MiniMax OAuth approval…");
-    const result = await pollOAuthToken({
-      userCode: oauth.user_code,
-      verifier,
-      region,
-      ...(params.signal ? { signal: params.signal } : {}),
-      assertCurrent,
-    });
+    const result = await withMiniMaxOAuthResponse(
+      endpoints,
+      "token",
+      {
+        grant_type: MINIMAX_OAUTH_GRANT_TYPE,
+        client_id: endpoints.clientId,
+        user_code: oauth.user_code,
+        code_verifier: verifier,
+      },
+      parseMiniMaxOAuthTokenResponse,
+      { signal: params.signal, assertCurrent },
+    );
     assertCurrent();
 
     if (result.status === "success") {
-      return result.token;
+      return { ...result.token, tokenEndpoint: endpoints.tokenEndpoint };
     }
 
     if (result.status === "error") {
@@ -336,33 +335,15 @@ export async function loginMiniMaxPortalOAuth(params: {
     if (remainingMs <= 0) {
       break;
     }
-    await waitForMiniMaxOAuthPoll(Math.min(pollIntervalMs, remainingMs), params.signal);
+    params.signal?.throwIfAborted();
+    await sleepWithAbort(Math.min(pollIntervalMs, remainingMs), params.signal).catch(() => {
+      throw params.signal?.reason instanceof Error
+        ? params.signal.reason
+        : new Error("MiniMax login cancelled");
+    });
     assertCurrent();
     pollIntervalMs = Math.max(pollIntervalMs, 2000);
   }
 
-  throw new Error("MiniMax OAuth timed out before authorization completed.");
-}
-
-async function waitForMiniMaxOAuthPoll(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, delayMs);
-    });
-    return;
-  }
-  if (signal.aborted) {
-    throw signal.reason;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timeout);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("MiniMax login cancelled"));
-    };
-    const timeout = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, delayMs);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+  throw new ProviderAuthFailure("device_code_expired");
 }

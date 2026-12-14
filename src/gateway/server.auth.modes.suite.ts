@@ -1,8 +1,13 @@
-// Auth modes suite covers password, token, none, Tailscale, and control-UI
-// origin behavior across gateway WebSocket authentication modes.
-import fs from "node:fs/promises";
-import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import type { GatewayAuthConfig } from "../config/types.gateway.js";
+import { saveMediaBuffer } from "../media/store.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import {
   connectReq,
@@ -17,6 +22,7 @@ import {
   testState,
   testTailscaleWhois,
 } from "./server.auth.test-helpers.js";
+import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 
 async function requestModels(port: number, secret: string): Promise<Response> {
   return await fetch(`http://127.0.0.1:${port}/v1/models`, {
@@ -27,112 +33,71 @@ async function requestModels(port: number, secret: string): Promise<Response> {
 }
 
 export function registerAuthModesSuite(): void {
-  describe("password auth", () => {
-    let server: Awaited<ReturnType<typeof startTestGatewayServer>>;
-    let port: number;
-
-    beforeAll(async () => {
-      testState.gatewayAuth = { mode: "password", password: "secret" }; // pragma: allowlist secret
-      const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
-      port = portClaim.port;
-      server = await startTestGatewayServer(portClaim, { openAiChatCompletionsEnabled: true });
-    });
-
-    beforeEach(() => {
-      testState.gatewayAuth = { mode: "password", password: "secret" }; // pragma: allowlist secret
-    });
-
-    afterAll(async () => {
-      await server.close();
-    });
-
-    test("accepts password auth when configured", async () => {
-      const ws = await openWs(port);
-      const res = await connectReq(ws, { password: "secret" }); // pragma: allowlist secret
-      expect(res.ok).toBe(true);
-      ws.close();
-    });
-
-    test("rejects invalid password", async () => {
-      const ws = await openWs(port);
-      const res = await connectReq(ws, { password: "wrong" }); // pragma: allowlist secret
-      expect(res.ok).toBe(false);
-      expect(res.error?.message ?? "").toContain("unauthorized");
-      ws.close();
-    });
-
-    test("accepts the configured password in the token field", async () => {
-      const ws = await openWs(port);
-      const res = await connectReq(ws, {
-        skipDefaultAuth: true,
-        token: "secret",
-      });
-      expect(res.ok).toBe(true);
-      ws.close();
-    });
-
-    test("authorizes the models HTTP endpoint with only the configured password", async () => {
-      const authorized = await requestModels(port, "secret");
-      expect(authorized.status).toBe(200);
-      await authorized.body?.cancel();
-
-      const unauthorized = await requestModels(port, "wrong");
-      expect(unauthorized.status).toBe(401);
-      await unauthorized.body?.cancel();
-    });
-  });
-
-  describe("token auth", () => {
+  describe.each(["password", "token"] as const)("%s auth", (mode) => {
     let server: Awaited<ReturnType<typeof startTestGatewayServer>>;
     let port: number;
     let prevToken: string | undefined;
 
+    function configureAuth() {
+      if (mode === "token") {
+        process.env.OPENCLAW_GATEWAY_TOKEN = "secret";
+      }
+      testState.gatewayAuth =
+        mode === "token" ? { mode, token: "secret" } : { mode, password: "secret" }; // pragma: allowlist secret
+    }
+
     beforeAll(async () => {
       prevToken = process.env.OPENCLAW_GATEWAY_TOKEN;
-      process.env.OPENCLAW_GATEWAY_TOKEN = "secret";
-      testState.gatewayAuth = { mode: "token", token: "secret" };
+      configureAuth();
       const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
       port = portClaim.port;
       server = await startTestGatewayServer(portClaim, { openAiChatCompletionsEnabled: true });
     });
 
-    beforeEach(() => {
-      process.env.OPENCLAW_GATEWAY_TOKEN = "secret";
-      testState.gatewayAuth = { mode: "token", token: "secret" };
-    });
+    beforeEach(configureAuth);
 
     afterAll(async () => {
       await server.close();
-      restoreGatewayToken(prevToken);
+      if (mode === "token") {
+        restoreGatewayToken(prevToken);
+      }
     });
 
-    test("accepts token auth when configured", async () => {
+    test(`accepts ${mode} auth when configured`, async () => {
       const ws = await openWs(port);
-      const res = await connectReq(ws, { token: "secret" });
+      const res = await connectReq(
+        ws,
+        mode === "token" ? { token: "secret" } : { password: "secret" }, // pragma: allowlist secret
+      );
       expect(res.ok).toBe(true);
-      expect(res.payload).toMatchObject({ auth: { method: "token" } });
+      if (mode === "token") {
+        expect(res.payload).toMatchObject({ auth: { method: "token" } });
+      }
       ws.close();
     });
 
-    test("rejects invalid token", async () => {
+    test(`rejects invalid ${mode}`, async () => {
       const ws = await openWs(port);
-      const res = await connectReq(ws, { token: "wrong" });
+      const res = await connectReq(
+        ws,
+        mode === "token" ? { token: "wrong" } : { password: "wrong" }, // pragma: allowlist secret
+      );
       expect(res.ok).toBe(false);
       expect(res.error?.message ?? "").toContain("unauthorized");
       ws.close();
     });
 
-    test("accepts the configured token in the password field", async () => {
+    test(`accepts the configured ${mode} in the alternate credential field`, async () => {
       const ws = await openWs(port);
       const res = await connectReq(ws, {
         skipDefaultAuth: true,
-        password: "secret", // pragma: allowlist secret
+        ...(mode === "token" ? { password: "secret" } : { token: "secret" }), // pragma: allowlist secret
       });
       expect(res.ok).toBe(true);
       ws.close();
     });
 
-    test("authorizes the models HTTP endpoint with only the configured token", async () => {
+    test(`authorizes the models HTTP endpoint with only the configured ${mode}`, async () => {
       const authorized = await requestModels(port, "secret");
       expect(authorized.status).toBe(200);
       await authorized.body?.cancel();
@@ -142,35 +107,39 @@ export function registerAuthModesSuite(): void {
       await unauthorized.body?.cancel();
     });
 
-    test("returns control ui hint when token is missing", async () => {
-      const ws = await openWs(port, { origin: originForPort(port) });
-      const res = await connectReq(ws, {
-        skipDefaultAuth: true,
-        client: {
-          ...CONTROL_UI_CLIENT,
-        },
+    if (mode === "token") {
+      test("returns control ui hint when token is missing", async () => {
+        const ws = await openWs(port, { origin: originForPort(port) });
+        const res = await connectReq(ws, {
+          skipDefaultAuth: true,
+          client: {
+            ...CONTROL_UI_CLIENT,
+          },
+        });
+        expect(res.ok).toBe(false);
+        expect(res.error?.message ?? "").toContain(
+          "run openclaw dashboard on the Gateway host for a one-time sign-in link",
+        );
+        ws.close();
       });
-      expect(res.ok).toBe(false);
-      expect(res.error?.message ?? "").toContain("Control UI settings");
-      ws.close();
-    });
 
-    test("rejects control ui without device identity by default", async () => {
-      const ws = await openWs(port, { origin: originForPort(port) });
-      const res = await connectReq(ws, {
-        token: "secret",
-        device: null,
-        client: {
-          ...CONTROL_UI_CLIENT,
-        },
+      test("rejects control ui without device identity by default", async () => {
+        const ws = await openWs(port, { origin: originForPort(port) });
+        const res = await connectReq(ws, {
+          token: "secret",
+          device: null,
+          client: {
+            ...CONTROL_UI_CLIENT,
+          },
+        });
+        expect(res.ok).toBe(false);
+        expect(res.error?.message ?? "").toContain("secure context");
+        expect((res.error?.details as { code?: string } | undefined)?.code).toBe(
+          ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+        );
+        ws.close();
       });
-      expect(res.ok).toBe(false);
-      expect(res.error?.message ?? "").toContain("secure context");
-      expect((res.error?.details as { code?: string } | undefined)?.code).toBe(
-        ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
-      );
-      ws.close();
-    });
+    }
   });
 
   describe("explicit none auth", () => {
@@ -220,8 +189,6 @@ export function registerAuthModesSuite(): void {
     ])("rejects $mode mode before startup when its credential is empty", async (testCase) => {
       const previous = process.env[testCase.envKey];
       delete process.env[testCase.envKey];
-      // Use an explicit empty override so suite-level credentials cannot satisfy
-      // the mode under test before runtime validation runs.
       const auth =
         testCase.mode === "token"
           ? { mode: "token" as const, token: "", allowTailscale: false }
@@ -265,9 +232,16 @@ export function registerAuthModesSuite(): void {
       ReturnType<Awaited<ReturnType<typeof startTestGatewayServer>>["getTailscaleIngressEndpoint"]>
     >;
     const tailscaleOrigin = "https://gateway.tailnet.ts.net";
+    const mediaIdentity = { login: "peter@example.com", name: "Peter" };
+    const tailscaleAuth = {
+      mode: "token",
+      token: "secret",
+      allowTailscale: true,
+      identityScopes: { [mediaIdentity.login]: ["operator.read"] },
+    } satisfies GatewayAuthConfig;
 
     beforeAll(async () => {
-      testState.gatewayAuth = { mode: "token", token: "secret", allowTailscale: true };
+      testState.gatewayAuth = tailscaleAuth;
       testState.gatewayControlUi = { allowedOrigins: [tailscaleOrigin] };
       const { replaceConfigFile } = await import("../config/config.js");
       await replaceConfigFile({
@@ -296,8 +270,9 @@ export function registerAuthModesSuite(): void {
     });
 
     beforeEach(() => {
-      testState.gatewayAuth = { mode: "token", token: "secret", allowTailscale: true };
+      testState.gatewayAuth = tailscaleAuth;
       testState.gatewayControlUi = { allowedOrigins: [tailscaleOrigin] };
+      setRuntimeConfigSnapshot(loadGatewayTestConfig());
       testTailscaleWhois.value = { login: "peter", name: "Peter" };
     });
 
@@ -314,9 +289,14 @@ export function registerAuthModesSuite(): void {
     });
 
     test("authorizes assistant media through the live Tailscale identity", async () => {
-      const ws = await openTailscaleWs(tailscaleEndpoint, { origin: tailscaleOrigin });
+      testTailscaleWhois.value = mediaIdentity;
+      const ws = await openTailscaleWs(tailscaleEndpoint, {
+        origin: tailscaleOrigin,
+        "tailscale-user-login": mediaIdentity.login,
+      });
       const res = await connectReq(ws, {
         skipDefaultAuth: true,
+        scopes: ["operator.read"],
         client: {
           ...CONTROL_UI_CLIENT,
         },
@@ -325,29 +305,51 @@ export function registerAuthModesSuite(): void {
       // SAFETY: a successful connect response carries the hello-ok payload shape.
       const payload = res.payload as { auth?: { deviceToken?: string } } | undefined;
       expect(payload?.auth?.deviceToken).toBe(undefined);
+      const reader = await rpcReq<UsersSelfResult>(ws, "users.self");
+      const profileId = reader.payload?.profile.id;
+      if (!profileId) {
+        throw new Error("Expected the authenticated media reader");
+      }
+      const session = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:tailscale-media",
+        sessionId: "tailscale-media",
+        storePath: testState.sessionStorePath ?? undefined,
+      };
+      await upsertSessionEntryCore(session, {
+        sessionId: session.sessionId,
+        updatedAt: Date.now(),
+        createdActor: { type: "human", source: "profile", id: profileId },
+        visibility: "draft",
+      });
+      const image = await saveMediaBuffer(
+        createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }),
+        "image/png",
+      );
+      const source = `media://inbound/${image.id}`;
+      const { messageId } = await appendTranscriptMessage(session, {
+        message: {
+          role: "assistant",
+          content: [{ type: "attachment", attachment: { url: source } }],
+        },
+      });
       testTailscaleWhois.calls.length = 0;
 
-      const stateDir = process.env.OPENCLAW_STATE_DIR;
-      if (!stateDir) {
-        throw new Error("expected Tailscale Control UI media fixture");
-      }
-      const mediaDir = path.join(stateDir, "media", "tailscale-control-ui");
-      await fs.mkdir(mediaDir, { recursive: true });
-      const mediaPath = path.join(mediaDir, "preview.png");
-      await fs.writeFile(mediaPath, Buffer.from("not-a-real-png"));
       const mediaUrl = new URL(
         "/__openclaw__/assistant-media",
         `http://${tailscaleEndpoint.host}:${tailscaleEndpoint.port}`,
       );
       mediaUrl.searchParams.set("meta", "1");
-      mediaUrl.searchParams.set("source", mediaPath);
+      mediaUrl.searchParams.set("source", source);
+      mediaUrl.searchParams.set("sessionKey", session.sessionKey);
+      mediaUrl.searchParams.set("messageId", messageId);
       const headers = {
         origin: tailscaleOrigin,
         "sec-fetch-site": "same-origin",
         "x-forwarded-for": "100.64.0.1",
         "x-forwarded-proto": "https",
         "x-forwarded-host": "gateway.tailnet.ts.net",
-        "tailscale-user-login": "peter",
+        "tailscale-user-login": mediaIdentity.login,
         "tailscale-user-name": "Peter",
       };
 

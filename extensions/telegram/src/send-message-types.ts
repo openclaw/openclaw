@@ -1,11 +1,15 @@
 import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
-import type { MarkdownTableMode, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  MarkdownTableMode,
+  OpenClawConfig,
+  ReplyToMode,
+} from "openclaw/plugin-sdk/config-contracts";
 import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
+import type { ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import type { RetryConfig } from "openclaw/plugin-sdk/retry-runtime";
 import type { TelegramInlineButtons } from "./button-types.js";
 import type { createTelegramPromptContextProjectionCursor } from "./prompt-context-projection.js";
 import type { TelegramApiOverride } from "./send-context.js";
-import type { OpenClawConfig } from "./send.runtime.js";
 
 export type TelegramSendOpts = {
   cfg: OpenClawConfig;
@@ -22,35 +26,28 @@ export type TelegramSendOpts = {
   api?: TelegramApiOverride;
   retry?: RetryConfig;
   textMode?: "markdown" | "html";
+  linkPreview?: boolean;
   tableMode?: MarkdownTableMode;
-  /** Send audio as voice message instead of audio file. Defaults to false. */
+  textLimit?: number;
+  chunkMode?: ChunkMode;
   asVoice?: boolean;
-  /** Send video as video note instead of regular video. Defaults to false. */
   asVideoNote?: boolean;
-  /** Send message silently (no notification). Defaults to false. */
   silent?: boolean;
-  /** Shared cursor keeps one transcript projection contiguous across concrete sends. */
   promptContextProjectionPlan?: {
     cursor: ReturnType<typeof createTelegramPromptContextProjectionCursor>;
     finalPart: boolean;
   };
-  /** Message ID to reply to (for threading) */
   replyToMessageId?: number;
-  /** Whether replyToMessageId came from ambient context or explicit payload/action input. */
   replyToIdSource?: "explicit" | "implicit";
-  /** Controls whether replyToMessageId is applied to every internal text chunk. */
   replyToMode?: ReplyToMode;
-  /** Quote text for Telegram reply_parameters. */
   quoteText?: string;
-  /** Forum topic thread ID (for forum supergroups) */
+  quotePosition?: number;
+  quoteEntities?: unknown[];
+  messageEffectId?: string;
   messageThreadId?: number;
-  /** Channel Direct Messages topic ID. */
   directMessagesTopicId?: number;
-  /** Inline keyboard buttons (reply markup). */
   buttons?: TelegramInlineButtons;
-  /** Send image as document to avoid Telegram compression. Defaults to false. */
   forceDocument?: boolean;
-  /** Persist each concrete platform send before any later chunk can fail. */
   onDeliveryResult?: (result: TelegramSendResult) => Promise<void> | void;
   /** @internal Cancel remaining physical sends for the current delivery. */
   signal?: AbortSignal;
@@ -66,7 +63,7 @@ export type TelegramApiCallOpts = Pick<
 >;
 
 export type TelegramThreadedSendOpts = TelegramApiCallOpts &
-  Pick<TelegramSendOpts, "replyToMessageId" | "messageThreadId">;
+  Pick<TelegramSendOpts, "replyToMessageId" | "messageThreadId" | "assertPlatformSendAuthorized">;
 
 export type TelegramMessageActionOpts = TelegramApiCallOpts &
   Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized"> & { notify?: boolean };
@@ -78,6 +75,13 @@ export type TelegramSendResult = {
   meta?: {
     telegramDeliveredText?: string;
     telegramHasInlineKeyboard?: boolean;
+    telegramPreparedRoute?: Readonly<{
+      requestedTo: string;
+      requestedThreadId?: number;
+      chatId: string;
+      threadId?: number;
+      threadScope?: "direct-messages" | "dm" | "forum" | "none";
+    }>;
   };
 };
 
@@ -86,6 +90,9 @@ export type TelegramLocationSendOpts = TelegramThreadedSendOpts &
     TelegramSendOpts,
     | "buttons"
     | "quoteText"
+    | "quotePosition"
+    | "quoteEntities"
+    | "messageEffectId"
     | "promptContextProjectionPlan"
     | "silent"
     | "onDeliveryResult"

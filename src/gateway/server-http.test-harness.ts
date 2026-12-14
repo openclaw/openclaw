@@ -1,14 +1,15 @@
-// Gateway HTTP test harness.
-// Builds fake requests/responses and dispatches them through Gateway HTTP servers.
 import { EventEmitter } from "node:events";
 import { IncomingMessage, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { createGatewayRequest, createHooksConfig } from "./hooks-test-helpers.js";
 import { createGatewayHttpServer } from "./server-http.js";
+import { createGatewayRequestContext } from "./server-request-context.js";
+import { makeContextParams } from "./server-request-context.test-support.js";
 import { createHooksRequestHandler } from "./server/hooks-request-handler.js";
 import { withTempConfig } from "./test-temp-config.js";
 
@@ -31,7 +32,6 @@ export const AUTH_TOKEN: ResolvedGatewayAuth = {
   allowTailscale: false,
 };
 
-/** Build an IncomingMessage-like request for gateway HTTP handler tests. */
 export function createRequest(params: {
   path: string;
   authorization?: string;
@@ -50,7 +50,6 @@ export function createRequest(params: {
   });
 }
 
-/** Build a pre-authenticated hook POST request for hook HTTP tests. */
 export function createHookRequest(params?: {
   authorization?: string;
   remoteAddress?: string;
@@ -67,8 +66,7 @@ export function createHookRequest(params?: {
   });
 }
 
-/** Build a ServerResponse-like mock and body reader for handler tests. */
-export function createResponse(): {
+export function createResponse(req = new IncomingMessage(new Socket())): {
   res: ServerResponse;
   setHeader: ReturnType<typeof vi.fn>;
   end: ReturnType<typeof vi.fn>;
@@ -94,7 +92,7 @@ export function createResponse(): {
     resolveEnd();
   });
   const res = Object.assign(new EventEmitter(), {
-    req: new IncomingMessage(new Socket()),
+    req,
     writableFinished: false,
     headersSent: false,
     statusCode: 200,
@@ -111,7 +109,6 @@ export function createResponse(): {
   };
 }
 
-/** Emit one request through a gateway HTTP server and wait for response completion. */
 export async function dispatchRequest(
   server: GatewayHttpServer,
   req: IncomingMessage,
@@ -138,10 +135,7 @@ export async function dispatchRequest(
   }
 }
 
-export async function withGatewayTempConfig(
-  prefix: string,
-  run: () => Promise<void>,
-): Promise<void> {
+async function withGatewayTempConfig(prefix: string, run: () => Promise<void>): Promise<void> {
   await withTempConfig({
     cfg: { gateway: { trustedProxies: [] } },
     prefix,
@@ -153,6 +147,8 @@ export function createTestGatewayServer(options: {
   resolvedAuth: ResolvedGatewayAuth;
   overrides?: GatewayServerOptions;
 }): GatewayHttpServer {
+  const context = createGatewayRequestContext(makeContextParams());
+  context.resolveGatewayContext = () => context;
   return createGatewayHttpServer({
     clients: new Set(),
     controlUiEnabled: false,
@@ -160,6 +156,8 @@ export function createTestGatewayServer(options: {
     openAiChatCompletionsEnabled: false,
     openResponsesEnabled: false,
     handleHooksRequest: async () => false,
+    getGatewayRequestContext: context.resolveGatewayContext,
+    httpRequestLifetime: context,
     ...options.overrides,
     resolvedAuth: options.resolvedAuth,
   });
@@ -217,6 +215,7 @@ export function createHooksHandler(
   const options = typeof params === "string" ? { bindHost: params } : params;
   const hooksConfig = createHooksConfig();
   return createHooksRequestHandler({
+    scheduler: createTestGatewayScheduler("fake-timers"),
     getHooksConfig: () => hooksConfig,
     bindHost: options.bindHost ?? "127.0.0.1",
     port: 18789,

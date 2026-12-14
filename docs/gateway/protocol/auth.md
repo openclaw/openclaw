@@ -25,10 +25,31 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   auth check from request headers instead of `connect.params.auth.*`.
 - Private-ingress `gateway.auth.mode: "none"` skips shared-secret connect auth
   entirely; do not expose that mode on public/untrusted ingress.
+- While a browser waits for manual approval, `PAIRING_REQUIRED` can include
+  `waitForResolution: true` and `tickIntervalMs`. The Gateway sends `tick` events
+  on that socket but does not admit RPCs. A browser can reconnect after two
+  missed ticks. Without the interval, silence alone does not mean disconnection.
+  An explicit rejection or expiry still requires a manual retry.
 - After pairing, the gateway issues a device token scoped to the connection
   role + approved grant, returned in `hello-ok.auth.deviceToken`. Clients should
   persist it with `hello-ok.auth.scopes` after a successful connect when the token
   is new or different from the stored token.
+- A verified person's operator credential is bound to that canonical profile and
+  paired device. Its grant is the final sign-in decision, including approved
+  device scopes, verified identity grants, and the person's role ceiling. HTTP
+  and WebSocket requests use the same person and cannot expand that grant.
+  HTTP presents it as a bearer credential; WebSocket reconnects also require
+  the paired device's signed proof of possession.
+  Changing the sign-in policy requires a fresh identity sign-in; committed role
+  and access removals also apply to saved media links and plugin read cookies.
+  The credential is opaque to clients. Older Gateways reject its wire form, so
+  downgrading requires signing in again instead of treating it as an owner token.
+- Ambient Tailscale or trusted-proxy identity alone grants Control UI session
+  reads, not browser administration or standalone file access. Use the returned
+  personal device credential for the browser's approved permissions. Paired native
+  apps signed in through a trusted proxy use this credential to load plugin icons.
+  The `x-openclaw-scopes` header can narrow ambient reads but cannot expand them.
+  Direct trusted-proxy HTTP APIs retain their documented scope-header contract.
 - `hello-ok.auth.scopes` is the current socket's live authority and matches the
   scopes enforced by RPC dispatch.
 - When `hello-ok.auth.deviceToken` exactly matches the token already stored for
@@ -37,7 +58,7 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   rotated token uses `hello-ok.auth.scopes`; its approved grant matches that
   connection when it is issued.
 - Reconnecting with that stored device token should also reuse the stored
-  approved scope set for that token. This preserves read/probe/status access
+  approved scope set for that token. This preserves read/check/status access
   already granted and avoids silently collapsing reconnects to a narrower
   implicit admin-only scope.
 - Client-side connect auth assembly (`selectConnectAuth` in
@@ -61,6 +82,8 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   excludes pairing-mutation scopes and `operator.admin`.
 - `hello-ok.auth.deviceTokens` contains only additional bootstrap-handoff tokens.
   Do not use it as metadata for the primary `deviceToken` reconnect record.
+- A node-only bootstrap retry reuses an already-approved node pairing without
+  requesting an operator handoff or changing the node's pairing generation.
 - While a non-baseline setup-code bootstrap waits for approval,
   `PAIRING_REQUIRED` details include `recommendedNextStep: "wait_then_retry"`,
   `retryable: true`, and `pauseReconnect: false`. Keep reconnecting with the
@@ -97,13 +120,20 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
     `wait_then_retry`, `review_auth_configuration`
     (`packages/gateway-protocol/src/connect-error-details.ts`).
 - Client behavior for `AUTH_TOKEN_MISMATCH`:
-  - Trusted clients may attempt one bounded retry with a cached per-device
-    token.
+  - Native Apple clients require `canRetryWithDeviceToken=true` before one
+    bounded retry with a cached per-device token on a trusted endpoint. A false
+    or missing flag pauses automatic retries and keeps the stored device token
+    out of a later shared-token connection.
   - If that retry fails, stop automatic reconnect loops and surface operator
     action guidance.
 - `AUTH_SCOPE_MISMATCH` means the device token was recognized but does not
   cover the requested role/scopes. Do not present this as a bad token; prompt
   the operator to re-pair or approve the narrower/broader scope contract.
+- `OPERATOR_ACCESS_DENIED` means the person authenticated, but the Gateway's
+  operator access policy (for example, a role bound to an `accessPolicyPlugin`)
+  currently grants no access. This is not a credential problem. Keep reconnecting
+  with backoff so newly granted access applies without user action, and show
+  administrator guidance to assign a role or grant access.
 
 ## Device identity and pairing
 
@@ -114,6 +144,26 @@ Owner page: [Gateway pairing](/gateway/pairing) — the approval flow, device re
 - Gateways issue tokens per device + role.
 - Pairing approvals are required for new device IDs unless local
   auto-approval is enabled.
+- Control UI operator clients can keep their pre-approval socket open. A
+  `NOT_PAIRED` connect response with
+  `details.code: "PAIRING_REQUIRED"` and `details.waitForResolution: true` binds
+  the wait to `details.requestId` and `details.deviceId`. This is not an admitted
+  session: no RPCs, subscriptions, or other clients' pairing events are available.
+  The Gateway sends the existing `device.pair.resolved` event only for that exact
+  request/device, with `decision` set to `approved`, `rejected`, or `expired`,
+  then closes the socket. A superseded request only closes its waiting sockets,
+  without reporting an approval or rejection. Approval or a superseded-request
+  close prompts a fresh authenticated connect; the event itself never grants access. Rejection and
+  expiry stop automatic reconnect until explicit user action. The browser exposes
+  these terminal outcomes as `PAIRING_REJECTED` and `PAIRING_EXPIRED` error detail
+  codes. Waiters are connection-local and removed on disconnect; no denial history
+  is persisted. Clients that do not handle `waitForResolution` can still close
+  after the failed connect response. These are additive details and event
+  semantics, not a protocol version change.
+- If approval overlaps a reconnect, the Gateway checks the current paired device
+  before completing the handshake. The approved key, role, scopes, and pinned
+  client metadata must authorize that connection; a consumed request alone does
+  not grant access.
 - Pairing auto-approval is centered on direct local loopback connects.
 - OpenClaw also has a narrow backend/container-local self-connect path for
   trusted shared-secret helper flows.
@@ -149,7 +199,7 @@ Common migration failures:
 | `device signature invalid`  | `DEVICE_AUTH_SIGNATURE_INVALID`  | `device-signature`       | Signature payload does not match v2 payload.       |
 | `device signature expired`  | `DEVICE_AUTH_SIGNATURE_EXPIRED`  | `device-signature-stale` | Signed timestamp is outside allowed skew.          |
 | `device identity mismatch`  | `DEVICE_AUTH_DEVICE_ID_MISMATCH` | `device-id-mismatch`     | `device.id` does not match public key fingerprint. |
-| `device public key invalid` | `DEVICE_AUTH_PUBLIC_KEY_INVALID` | `device-public-key`      | Public key format/canonicalization failed.         |
+| `device public key invalid` | `DEVICE_AUTH_PUBLIC_KEY_INVALID` | `device-public-key`      | Public key format or normalization failed.         |
 
 Migration target:
 

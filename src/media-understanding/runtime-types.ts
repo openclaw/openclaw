@@ -1,14 +1,13 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
-// Public media-understanding runtime API types for file-based image/audio/video
-// helpers and direct structured extraction.
-import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import type { OpenClawConfig } from "../config/types.js";
 import type {
-  MediaUnderstandingDecision,
-  MediaUnderstandingOutput,
-  MediaUnderstandingProvider,
-  StructuredExtractionInput,
-} from "./types.js";
+  ImageDescriptionResult,
+  ImagesDescriptionInput,
+  RunMediaUnderstandingFileResult,
+  StructuredExtractionResult,
+} from "../../packages/media-understanding-common/src/types.js";
+import type { OpenClawConfig } from "../config/types.js";
+import type { StructuredExtractionRequest } from "./provider-types.js";
 
 export type RunMediaUnderstandingFileParams = {
   capability: "image" | "audio" | "video";
@@ -22,50 +21,34 @@ export type RunMediaUnderstandingFileParams = {
   activeModel?: ActiveMediaModel;
   prompt?: string;
   timeoutMs?: number;
-  scopeContext?: MediaUnderstandingScopeContext;
-};
-
-type MediaUnderstandingScopeContext = {
-  sessionKey?: string;
-  channel?: string;
-  chatType?: string;
-};
-
-export type RunMediaUnderstandingFileResult = {
-  text: string | undefined;
-  provider?: string;
-  model?: string;
-  output?: MediaUnderstandingOutput;
-  decision?: MediaUnderstandingDecision;
+  scopeContext?: {
+    sessionKey?: string;
+    channel?: string;
+    chatType?: string;
+  };
 };
 
 export type DescribeImageFileParams = Omit<RunMediaUnderstandingFileParams, "capability">;
 
-export type DescribeImageFileWithModelParams = {
-  filePath: string;
-  mediaUrl?: string;
-  cfg: OpenClawConfig;
-  agentId?: string;
-  agentDir?: string;
-  workspaceDir?: string;
-  mime?: string;
+export type DescribeImageFileWithModelParams = Omit<
+  RunMediaUnderstandingFileParams,
+  "capability" | "activeModel" | "scopeContext"
+> & {
   provider: string;
   model: string;
-  prompt: string;
   maxTokens?: number;
-  timeoutMs?: number;
-};
-
-export type PreparedImageDescriptionInput = {
-  buffer: Buffer;
-  fileName: string;
-  mime?: string;
 };
 
 export type PrepareImageDescriptionInputParams = Pick<
   DescribeImageFileWithModelParams,
   "filePath" | "mediaUrl" | "mime" | "cfg" | "timeoutMs"
->;
+> & {
+  modelCandidates?: readonly ProviderModelRef[];
+};
+
+type PreparedImageDescriptionInput = ImagesDescriptionInput & {
+  originalByteLength?: number;
+};
 
 export type DescribePreparedImageWithModelParams = Omit<
   DescribeImageFileWithModelParams,
@@ -74,30 +57,14 @@ export type DescribePreparedImageWithModelParams = Omit<
   image: PreparedImageDescriptionInput;
 };
 
-type DescribeImageFileWithModelResult = Awaited<
-  ReturnType<NonNullable<MediaUnderstandingProvider["describeImage"]>>
->;
-
-export type ExtractStructuredWithModelParams = {
-  /** At least one image input is required; text inputs provide supplemental context. */
-  input: StructuredExtractionInput[];
-  instructions: string;
-  schemaName?: string;
-  jsonSchema?: unknown;
-  jsonMode?: boolean;
-  cfg: OpenClawConfig;
+export type ExtractStructuredWithModelParams = Omit<
+  StructuredExtractionRequest,
+  "input" | "agentDir" | "signal" | "timeoutMs"
+> & {
+  input: StructuredExtractionRequest["input"];
   agentDir?: string;
-  provider: string;
-  model: string;
-  profile?: string;
-  preferredProfile?: string;
-  authStore?: AuthProfileStore;
   timeoutMs?: number;
 };
-
-type ExtractStructuredWithModelResult = Awaited<
-  ReturnType<NonNullable<MediaUnderstandingProvider["extractStructured"]>>
->;
 
 export type DescribeVideoFileParams = Omit<
   DescribeImageFileParams,
@@ -122,13 +89,13 @@ export type MediaUnderstandingRuntime = {
   ) => Promise<PreparedImageDescriptionInput>;
   describePreparedImageWithModel: (
     params: DescribePreparedImageWithModelParams,
-  ) => Promise<DescribeImageFileWithModelResult>;
+  ) => Promise<ImageDescriptionResult>;
   describeImageFileWithModel: (
     params: DescribeImageFileWithModelParams,
-  ) => Promise<DescribeImageFileWithModelResult>;
+  ) => Promise<ImageDescriptionResult>;
   extractStructuredWithModel: (
     params: ExtractStructuredWithModelParams,
-  ) => Promise<ExtractStructuredWithModelResult>;
+  ) => Promise<StructuredExtractionResult>;
   describeVideoFile: (params: DescribeVideoFileParams) => Promise<RunMediaUnderstandingFileResult>;
   transcribeAudioFile: (
     params: TranscribeAudioFileParams,

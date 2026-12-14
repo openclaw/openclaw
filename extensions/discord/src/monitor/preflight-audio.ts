@@ -28,10 +28,12 @@ function inferAudioAttachmentMime(attachment: DiscordAudioAttachment): string | 
   if (contentType?.startsWith("audio/")) {
     return contentType;
   }
-  if (
-    typeof attachment.duration_secs === "number" ||
-    typeof normalizeOptionalString(attachment.waveform) === "string"
-  ) {
+  if (typeof normalizeOptionalString(attachment.waveform) === "string") {
+    return "audio/ogg";
+  }
+  const definitiveVisual =
+    contentType?.startsWith("video/") === true || contentType?.startsWith("image/") === true;
+  if (!definitiveVisual && typeof attachment.duration_secs === "number") {
     return "audio/ogg";
   }
   const ext = getFileExtension(attachment.filename ?? attachment.url);
@@ -42,49 +44,38 @@ const discordPreflightAudio = createChannelPreflightAudio({
   channel: "discord",
   isAudio: (attachment: DiscordAudioAttachment) =>
     Boolean(normalizeOptionalString(attachment.url) && inferAudioAttachmentMime(attachment)),
-  // Discord uses this transcript only for mention admission and has no deferred
-  // admitted-message echo, so its transcription config must remain unchanged.
-  deferTranscriptEcho: false,
 });
 
-function collectAudioAttachments(
-  attachments: DiscordAudioAttachment[] | undefined,
-): DiscordAudioAttachment[] {
-  if (!Array.isArray(attachments)) {
-    return [];
-  }
-  return attachments.filter(discordPreflightAudio.isAudio);
-}
+export const sendDiscordPreflightAudioTranscriptEcho =
+  discordPreflightAudio.send.bind(discordPreflightAudio);
 
 export async function resolveDiscordPreflightAudioMentionContext(params: {
   message: {
     attachments?: DiscordAudioAttachment[];
     content?: string;
   };
-  isDirectMessage: boolean;
+  chatType: "direct" | "group" | "channel";
+  sessionKey: string;
   shouldRequireMention: boolean;
   mentionRegexes: RegExp[];
   cfg: OpenClawConfig;
   abortSignal?: AbortSignal;
-}): Promise<{
-  hasAudioAttachment: boolean;
-  hasTypedText: boolean;
-  transcript?: string;
-}> {
-  const audioAttachments = collectAudioAttachments(params.message.attachments);
+}) {
+  const audioAttachments = Array.isArray(params.message.attachments)
+    ? params.message.attachments.filter(discordPreflightAudio.isAudio)
+    : [];
   const hasAudioAttachment = audioAttachments.length > 0;
   const hasTypedText = Boolean(params.message.content?.trim());
   const needsPreflightTranscription =
     hasAudioAttachment &&
-    // Caption text suppresses preflight; media-only messages remain eligible.
     !hasTypedText &&
-    (params.isDirectMessage || (params.shouldRequireMention && params.mentionRegexes.length > 0));
+    (params.chatType === "direct" ||
+      (params.shouldRequireMention && params.mentionRegexes.length > 0));
 
   let transcript: string | undefined;
   if (needsPreflightTranscription) {
     if (params.abortSignal?.aborted) {
       return {
-        hasAudioAttachment,
         hasTypedText,
       };
     }
@@ -95,7 +86,13 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
     if (media.length > 0) {
       transcript = await discordPreflightAudio.resolve({
         request: {
-          ctx: { media },
+          ctx: {
+            media,
+            Provider: "discord",
+            Surface: "discord",
+            ChatType: params.chatType,
+            SessionKey: params.sessionKey,
+          },
           cfg: params.cfg,
           agentDir: undefined,
         },
@@ -105,7 +102,6 @@ export async function resolveDiscordPreflightAudioMentionContext(params: {
   }
 
   return {
-    hasAudioAttachment,
     hasTypedText,
     transcript,
   };

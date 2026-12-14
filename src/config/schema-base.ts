@@ -1,11 +1,9 @@
-// Builds base config schema metadata shared across generated config surfaces.
 import { VERSION } from "../version.js";
 import { FIELD_HELP } from "./schema.help.js";
-import { buildBaseHints, mapSensitivePaths } from "./schema.hints.js";
+import { buildBaseHints, mapSensitivePaths, type ConfigUiHints } from "./schema.hints.js";
 import { FIELD_LABELS } from "./schema.labels.js";
 import {
   asSchemaObject,
-  cloneSchema,
   type ConfigJsonSchemaObject as JsonSchemaObject,
   type ConfigSchemaResponse,
 } from "./schema.shared.js";
@@ -14,53 +12,26 @@ import { OpenClawSchema } from "./zod-schema.js";
 
 type ConfigSchema = Record<string, unknown>;
 
-/**
- * Recursively walk a JSON Schema object and apply field docs using dot-path
- * matching. Existing titles/descriptions (for example from Zod metadata) are
- * preserved.
- */
 function applyFieldDocumentation(node: JsonSchemaObject, prefixes: readonly string[] = [""]): void {
-  const props = node.properties;
-  if (props) {
-    for (const [key, child] of Object.entries(props)) {
-      const childObj = asSchemaObject(child);
-      if (!childObj) {
-        continue;
-      }
-      const childPrefixes = prefixes.map((prefix) => (prefix ? `${prefix}.${key}` : key));
-      applyNodeDocumentation(childObj, childPrefixes);
-      applyFieldDocumentation(childObj, childPrefixes);
-    }
+  for (const [key, child] of Object.entries(node.properties ?? {})) {
+    applyChildDocumentation(
+      child,
+      prefixes.map((prefix) => (prefix ? `${prefix}.${key}` : key)),
+    );
   }
-  // Handle additionalProperties (wildcard keys like "models.providers.*")
-  if (node.additionalProperties && typeof node.additionalProperties === "object") {
-    const addObj = asSchemaObject(node.additionalProperties);
-    if (addObj) {
-      const wildcardPrefixes = prefixes.map((prefix) => (prefix ? `${prefix}.*` : "*"));
-      applyNodeDocumentation(addObj, wildcardPrefixes);
-      applyFieldDocumentation(addObj, wildcardPrefixes);
-    }
+  if (node.additionalProperties) {
+    applyChildDocumentation(
+      node.additionalProperties,
+      prefixes.map((prefix) => (prefix ? `${prefix}.*` : "*")),
+    );
   }
-  // Handle array items. Help/labels may use either "[]" notation
-  // (bindings[].type) or wildcard "*" notation (agents.list.*.skills).
   if (node.items) {
-    const itemsObj = asSchemaObject(node.items);
-    if (itemsObj) {
-      const itemPrefixes = Array.from(
-        new Set(
-          prefixes.flatMap((prefix) => {
-            const arrayPath = prefix ? `${prefix}[]` : "[]";
-            const wildcardAlias = prefix ? `${prefix}.*` : "*";
-            return wildcardAlias === arrayPath ? [arrayPath] : [wildcardAlias, arrayPath];
-          }),
-        ),
-      );
-      applyNodeDocumentation(itemsObj, itemPrefixes);
-      applyFieldDocumentation(itemsObj, itemPrefixes);
-    }
+    applyChildDocumentation(node.items, [
+      ...new Set(
+        prefixes.flatMap((prefix) => (prefix ? [`${prefix}.*`, `${prefix}[]`] : ["*", "[]"])),
+      ),
+    ]);
   }
-  // Recurse into composition branches (anyOf, oneOf, allOf) using the same
-  // path aliases so union/intersection variants inherit the same field docs.
   for (const keyword of ["anyOf", "oneOf", "allOf"] as const) {
     const branches = node[keyword];
     if (Array.isArray(branches)) {
@@ -74,7 +45,11 @@ function applyFieldDocumentation(node: JsonSchemaObject, prefixes: readonly stri
   }
 }
 
-function applyNodeDocumentation(node: JsonSchemaObject, pathCandidates: readonly string[]): void {
+function applyChildDocumentation(value: unknown, pathCandidates: readonly string[]): void {
+  const node = asSchemaObject(value);
+  if (!node) {
+    return;
+  }
   for (const path of pathCandidates) {
     const title = FIELD_LABELS[path];
     if (!node.title && title) {
@@ -85,31 +60,34 @@ function applyNodeDocumentation(node: JsonSchemaObject, pathCandidates: readonly
       node.description = description;
     }
   }
+  applyFieldDocumentation(node, pathCandidates);
 }
 
 type BaseConfigSchemaStablePayload = Omit<ConfigSchemaResponse, "generatedAt">;
 
 function preparePublicSchema(schema: ConfigSchema): ConfigSchema {
-  // Zod returns an independent JSON tree; prepare it before publishing the cache.
   const root = asSchemaObject(schema);
   if (!root || !root.properties) {
     return schema;
   }
-  // Allow `$schema` in config files for editor tooling, but hide it from the
-  // Control UI form schema so it does not show up as a configurable section.
   delete root.properties.$schema;
   if (Array.isArray(root.required)) {
     root.required = root.required.filter((key) => key !== "$schema");
   }
   const channelsNode = asSchemaObject(root.properties.channels);
   if (channelsNode) {
-    // Keep plugin config permissive without advertising an untyped lookup wildcard.
     channelsNode.additionalProperties = true;
   }
   return schema;
 }
 
 let baseConfigSchemaStablePayload: BaseConfigSchemaStablePayload | null = null;
+let baseConfigUiHints: ConfigUiHints | undefined;
+
+export function computeBaseConfigUiHints(): ConfigUiHints {
+  baseConfigUiHints ??= mapSensitivePaths(OpenClawSchema, "", buildBaseHints());
+  return structuredClone(baseConfigUiHints);
+}
 
 function computeBaseConfigSchemaStablePayload(): BaseConfigSchemaStablePayload {
   if (baseConfigSchemaStablePayload) {
@@ -125,7 +103,7 @@ function computeBaseConfigSchemaStablePayload(): BaseConfigSchemaStablePayload {
   if (schemaRoot) {
     applyFieldDocumentation(schemaRoot);
   }
-  const baseHints = mapSensitivePaths(OpenClawSchema, "", buildBaseHints());
+  const baseHints = computeBaseConfigUiHints();
   const publicSchema = preparePublicSchema(schema);
   const stablePayload = {
     schema: publicSchema,
@@ -141,8 +119,8 @@ export function computeBaseConfigSchemaResponse(params?: {
 }): ConfigSchemaResponse {
   const stablePayload = computeBaseConfigSchemaStablePayload();
   return {
-    schema: cloneSchema(stablePayload.schema),
-    uiHints: cloneSchema(stablePayload.uiHints),
+    schema: structuredClone(stablePayload.schema),
+    uiHints: structuredClone(stablePayload.uiHints),
     version: stablePayload.version,
     generatedAt: params?.generatedAt ?? new Date().toISOString(),
   };

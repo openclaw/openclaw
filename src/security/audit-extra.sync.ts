@@ -1,21 +1,30 @@
-import { expectDefined } from "@openclaw/normalization-core";
-// Runs synchronous extra security audit checks.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import {
+  listAgentEntries,
+  resolveAgentWorkspaceDir,
+  resolveEffectiveAgentDir,
+} from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
-import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import {
+  isLocalSandboxWorkspaceBackend,
+  resolveSandboxConfigForAgent,
+} from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
-import { getBlockedBindReason } from "../agents/sandbox/validate-sandbox-security.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import {
+  getBlockedBindReason,
+  iterateSandboxBindRefusals,
+} from "../agents/sandbox/validate-sandbox-security.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
+import { isProbablyCloudSyncedPath } from "../commands/doctor-state-storage-platform.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
-import { hasUnresolvedConfigPath } from "../config/resolution-facts.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
@@ -27,28 +36,14 @@ import {
   resolveNodePairingCommandAllowlist,
 } from "../gateway/node-command-policy.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
-import { collectAuditModelRefs } from "./audit-model-refs.js";
+import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
+import { levenshteinDistance } from "../shared/levenshtein-distance.js";
+import { isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
+import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
 
-/**
- * Synchronous security audit collector functions.
- *
- * These functions analyze config-based security properties without I/O.
- */
-
-type SecurityAuditFinding = {
-  checkId: string;
-  severity: "info" | "warn" | "critical";
-  title: string;
-  detail: string;
-  remediation?: string;
-};
-
-type HooksHardeningAuditOptions = {
-  gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
-};
-
-type GatewayHttpNoAuthAuditOptions = {
+type GatewayAuthAuditOptions = {
   gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
 };
 
@@ -57,98 +52,30 @@ type GatewayAuthSharedSecretReuse = {
   label: GatewayAuthSharedSecretLabel;
   source: "config" | "override";
 };
-type ActiveGatewaySharedSecret = {
-  label: GatewayAuthSharedSecretLabel;
-  value?: string;
-};
-
-// --------------------------------------------------------------------------
-// Helpers
-// --------------------------------------------------------------------------
-
-function isProbablySyncedPath(p: string): boolean {
-  const s = p.toLowerCase();
-  return (
-    s.includes("icloud") ||
-    s.includes("dropbox") ||
-    s.includes("google drive") ||
-    s.includes("googledrive") ||
-    s.includes("onedrive")
-  );
-}
-
-function isGatewayRemotelyExposed(cfg: OpenClawConfig): boolean {
-  const bind = typeof cfg.gateway?.bind === "string" ? cfg.gateway.bind : "loopback";
-  if (bind !== "loopback") {
-    return true;
-  }
-  const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
-  return tailscaleMode === "serve" || tailscaleMode === "funnel";
-}
-
-function formatGatewayAuthDisplayLabel(label: GatewayAuthSharedSecretLabel): string {
-  if (label === "gateway auth password") {
-    return "Gateway password";
-  }
-  return "Gateway token";
-}
-
-function formatHooksTokenReuseDetail(reusedGatewayAuthLabel: GatewayAuthSharedSecretLabel): string {
-  if (reusedGatewayAuthLabel === "gateway auth password") {
-    return "hooks.token matches gateway.auth password; compromise of hooks expands blast radius to Gateway password auth.";
-  }
-  return "hooks.token matches gateway.auth token; compromise of hooks expands blast radius to the Gateway API.";
-}
-
-function listActiveGatewaySharedSecrets(auth: ResolvedGatewayAuth): ActiveGatewaySharedSecret[] {
-  if (auth.mode === "token") {
-    return [{ label: "gateway auth token", value: auth.token }];
-  }
-  if (auth.mode === "password" || auth.mode === "trusted-proxy") {
-    return [{ label: "gateway auth password", value: auth.password }];
-  }
-  return [];
-}
-
-function findGatewayAuthLabelMatchingHooksToken(params: {
-  hooksToken: string;
-  auth: ResolvedGatewayAuth;
-}): GatewayAuthSharedSecretLabel | undefined {
-  return listActiveGatewaySharedSecrets(params.auth).find(
-    (candidate) => normalizeOptionalString(candidate.value) === params.hooksToken,
-  )?.label;
-}
 
 function findHooksTokenGatewayAuthReuse(params: {
   hooksToken: string;
   configGatewayAuth: ResolvedGatewayAuth;
   overrideGatewayAuth?: ResolvedGatewayAuth;
 }): GatewayAuthSharedSecretReuse | undefined {
-  const configReuseLabel = findGatewayAuthLabelMatchingHooksToken({
-    hooksToken: params.hooksToken,
-    auth: params.configGatewayAuth,
-  });
-  if (configReuseLabel) {
-    return { label: configReuseLabel, source: "config" };
+  for (const [source, auth] of [
+    ["config", params.configGatewayAuth],
+    ["override", params.overrideGatewayAuth],
+  ] as const) {
+    if (!auth) {
+      continue;
+    }
+    if (auth.mode === "token" && normalizeOptionalString(auth.token) === params.hooksToken) {
+      return { label: "gateway auth token", source };
+    }
+    if (
+      (auth.mode === "password" || auth.mode === "trusted-proxy") &&
+      normalizeOptionalString(auth.password) === params.hooksToken
+    ) {
+      return { label: "gateway auth password", source };
+    }
   }
-
-  const overrideReuseLabel = params.overrideGatewayAuth
-    ? findGatewayAuthLabelMatchingHooksToken({
-        hooksToken: params.hooksToken,
-        auth: params.overrideGatewayAuth,
-      })
-    : undefined;
-  if (!overrideReuseLabel) {
-    return undefined;
-  }
-  return { label: overrideReuseLabel, source: "override" };
-}
-
-function formatHooksTokenReuseRemediation(reuse: GatewayAuthSharedSecretReuse): string {
-  if (reuse.source === "override") {
-    return "Rotate hooks.token or the runtime Gateway shared-secret auth value used for this audit; doctor can only repair reuse that is present in persisted config or process env.";
-  }
-  return `Run ${formatCliCommand("openclaw doctor --fix")} to rotate a persisted hooks.token, then update external hook senders to use the new hook token.`;
+  return undefined;
 }
 
 function hasResolvedGatewayHttpAuth(auth: ResolvedGatewayAuth): boolean {
@@ -162,35 +89,6 @@ function hasResolvedGatewayHttpAuth(auth: ResolvedGatewayAuth): boolean {
     return true;
   }
   return false;
-}
-
-const LEGACY_MODEL_PATTERNS: Array<{ id: string; re: RegExp; label: string }> = [
-  { id: "openai.gpt35", re: /\bgpt-3\.5\b/i, label: "GPT-3.5 family" },
-  { id: "anthropic.claude2", re: /\bclaude-(instant|2)\b/i, label: "Claude 2/Instant family" },
-  { id: "openai.gpt4_legacy", re: /\bgpt-4-(0314|0613)\b/i, label: "Legacy GPT-4 snapshots" },
-];
-
-const WEAK_TIER_MODEL_PATTERNS: Array<{ id: string; re: RegExp; label: string }> = [
-  { id: "anthropic.haiku", re: /\bhaiku\b/i, label: "Haiku tier (smaller model)" },
-];
-
-function isGptModel(id: string): boolean {
-  return /\bgpt-/i.test(id);
-}
-
-function isGpt5OrHigher(id: string): boolean {
-  return /\bgpt-5(?:\b|[.-])/i.test(id);
-}
-
-function isClaudeModel(id: string): boolean {
-  return /\bclaude-/i.test(id);
-}
-
-function isClaude45OrHigher(id: string): boolean {
-  // Match claude-*-4-5+, claude-*-45+, claude-*4.5+, or future 5.x+ majors.
-  return /\bclaude-[^\s/]*?(?:-4-?(?:[5-9]|[1-9]\d)\b|4\.(?:[5-9]|[1-9]\d)\b|-[5-9](?:\b|[.-]))/i.test(
-    id,
-  );
 }
 
 function hasConfiguredDockerConfig(
@@ -230,34 +128,22 @@ function listKnownNodeCommands(cfg: OpenClawConfig): Set<string> {
     { platform: "windows", deviceFamily: "Windows" },
     { platform: "unknown" },
   ];
-  for (const node of platformNodes) {
-    const allow = resolveNodePairingCommandAllowlist(baseCfg, node);
-    for (const cmd of allow) {
+  for (const commands of [
+    ...platformNodes.map((node) => resolveNodePairingCommandAllowlist(baseCfg, node)),
+    resolveNodePairingCommandAllowlist(baseCfg, { caps: ["talk"] }),
+    DEFAULT_DANGEROUS_NODE_COMMANDS,
+  ]) {
+    for (const cmd of commands) {
       const normalized = normalizeNodeCommand(cmd);
       if (normalized) {
         out.add(normalized);
       }
     }
   }
-  for (const cmd of resolveNodePairingCommandAllowlist(baseCfg, { caps: ["talk"] })) {
-    const normalized = normalizeNodeCommand(cmd);
-    if (normalized) {
-      out.add(normalized);
-    }
-  }
-  for (const cmd of DEFAULT_DANGEROUS_NODE_COMMANDS) {
-    const normalized = normalizeNodeCommand(cmd);
-    if (normalized) {
-      out.add(normalized);
-    }
-  }
   return out;
 }
 
 function looksLikeNodeCommandPattern(value: string): boolean {
-  if (!value) {
-    return false;
-  }
   if (/[?*[\]{}(),|]/.test(value)) {
     return true;
   }
@@ -272,44 +158,7 @@ function looksLikeNodeCommandPattern(value: string): boolean {
   return /\s/.test(value) || value.includes("group:");
 }
 
-function editDistance(a: string, b: string): number {
-  if (a === b) {
-    return 0;
-  }
-  if (!a) {
-    return b.length;
-  }
-  if (!b) {
-    return a.length;
-  }
-
-  const dp: number[] = Array.from({ length: b.length + 1 }, (_, j) => j);
-
-  for (let i = 1; i <= a.length; i++) {
-    let prev = expectDefined(dp[0], "dp entry at 0");
-    dp[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const temp = dp[j];
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[j] = Math.min(
-        expectDefined(dp[j], "dp entry at j") + 1,
-        expectDefined(dp[j - 1], "dp entry at j 1") + 1,
-        prev + cost,
-      );
-      prev = expectDefined(temp, "audit extra.sync temp");
-    }
-  }
-
-  return expectDefined(dp[b.length], "dp entry at b.length");
-}
-
-function suggestKnownNodeCommands(unknown: string, known: Set<string>): string[] {
-  const needle = unknown.trim();
-  if (!needle) {
-    return [];
-  }
-
-  // Fast path: prefix-ish suggestions.
+function suggestKnownNodeCommands(needle: string, known: Set<string>): string[] {
   const prefix = needle.includes(".") ? needle.split(".").slice(0, 2).join(".") : needle;
   const prefixHits = Array.from(known)
     .filter((cmd) => cmd.startsWith(prefix))
@@ -318,9 +167,8 @@ function suggestKnownNodeCommands(unknown: string, known: Set<string>): string[]
     return prefixHits;
   }
 
-  // Fuzzy: Levenshtein over a small-ish known set.
   const ranked = Array.from(known)
-    .map((cmd) => ({ cmd, d: editDistance(needle, cmd) }))
+    .map((cmd) => ({ cmd, d: levenshteinDistance(needle, cmd) }))
     .toSorted((a, b) => a.d - b.d || a.cmd.localeCompare(b.cmd));
 
   const best = ranked[0]?.d ?? Infinity;
@@ -331,48 +179,6 @@ function suggestKnownNodeCommands(unknown: string, known: Set<string>): string[]
     .map((r) => r.cmd);
 }
 
-function listOpenInboundPolicies(cfg: OpenClawConfig): string[] {
-  const out: string[] = [];
-  const channels = cfg.channels as Record<string, unknown> | undefined;
-  if (!channels || typeof channels !== "object") {
-    return out;
-  }
-
-  const inspectSection = (section: Record<string, unknown>, basePath: string) => {
-    if (section.groupPolicy === "open") {
-      out.push(`${basePath}.groupPolicy`);
-    }
-    const dm = section.dm;
-    const legacyDmPolicy =
-      dm && typeof dm === "object" ? (dm as Record<string, unknown>).policy : undefined;
-    const dmPolicy = section.dmPolicy ?? legacyDmPolicy;
-    if (dmPolicy === "open") {
-      out.push(`${basePath}.${section.dmPolicy == null ? "dm.policy" : "dmPolicy"}`);
-    }
-  };
-
-  for (const [channelId, value] of Object.entries(channels)) {
-    if (!value || typeof value !== "object") {
-      continue;
-    }
-    const section = value as Record<string, unknown>;
-    // Root policy can govern an implicit/default env-backed account. Named account overrides
-    // do not prove this scope is inactive, so audit it independently.
-    inspectSection(section, `channels.${channelId}`);
-    const accounts = section.accounts;
-    if (accounts && typeof accounts === "object") {
-      for (const [accountId, accountVal] of Object.entries(accounts)) {
-        if (!accountVal || typeof accountVal !== "object") {
-          continue;
-        }
-        const acc = accountVal as Record<string, unknown>;
-        inspectSection(acc, `channels.${channelId}.accounts.${accountId}`);
-      }
-    }
-  }
-  return out;
-}
-
 function hasConfiguredGroupTargets(section: Record<string, unknown>): boolean {
   const groupKeys = ["groups", "guilds", "channels", "rooms"];
   return groupKeys.some((key) => {
@@ -381,8 +187,15 @@ function hasConfiguredGroupTargets(section: Record<string, unknown>): boolean {
   });
 }
 
-export function listPotentialMultiUserSignals(cfg: OpenClawConfig): string[] {
-  const out = new Set<string>();
+export function listPotentialMultiUserSignals(
+  cfg: OpenClawConfig,
+  openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
+): string[] {
+  const out = new Set(
+    openInboundPolicies.map(({ path, resolved }) =>
+      resolved ? `${path} admits any group sender` : `${path}="open"`,
+    ),
+  );
   const channels = cfg.channels as Record<string, unknown> | undefined;
   if (!channels || typeof channels !== "object") {
     return [];
@@ -390,15 +203,8 @@ export function listPotentialMultiUserSignals(cfg: OpenClawConfig): string[] {
 
   const inspectSection = (section: Record<string, unknown>, basePath: string) => {
     const groupPolicy = typeof section.groupPolicy === "string" ? section.groupPolicy : null;
-    if (groupPolicy === "open") {
-      out.add(`${basePath}.groupPolicy="open"`);
-    } else if (groupPolicy === "allowlist" && hasConfiguredGroupTargets(section)) {
+    if (groupPolicy === "allowlist" && hasConfiguredGroupTargets(section)) {
       out.add(`${basePath}.groupPolicy="allowlist" with configured group targets`);
-    }
-
-    const dmPolicy = typeof section.dmPolicy === "string" ? section.dmPolicy : null;
-    if (dmPolicy === "open") {
-      out.add(`${basePath}.dmPolicy="open"`);
     }
 
     const allowFrom = Array.isArray(section.allowFrom) ? section.allowFrom : [];
@@ -414,10 +220,6 @@ export function listPotentialMultiUserSignals(cfg: OpenClawConfig): string[] {
     const dm = section.dm;
     if (dm && typeof dm === "object") {
       const dmSection = dm as Record<string, unknown>;
-      const dmLegacyPolicy = typeof dmSection.policy === "string" ? dmSection.policy : null;
-      if (dmLegacyPolicy === "open") {
-        out.add(`${basePath}.dm.policy="open"`);
-      }
       const dmAllowFrom = Array.isArray(dmSection.allowFrom) ? dmSection.allowFrom : [];
       if (dmAllowFrom.some((entry) => isWildcardEntry(entry))) {
         out.add(`${basePath}.dm.allowFrom includes "*"`);
@@ -473,11 +275,13 @@ function listAuditAgentToolContexts(cfg: OpenClawConfig): AuditAgentToolContext[
   return contexts;
 }
 
-function collectRiskyToolExposureContexts(cfg: OpenClawConfig): {
+function collectToolExposureContexts(cfg: OpenClawConfig): {
   riskyContexts: string[];
   hasRuntimeRisk: boolean;
+  controlPlaneContexts: string[];
 } {
   const riskyContexts: string[] = [];
+  const controlPlaneContexts: string[] = [];
   let hasRuntimeRisk = false;
   for (const context of listAuditAgentToolContexts(cfg)) {
     const sandboxMode = resolveSandboxConfigForAgent(cfg, context.agentId).mode;
@@ -487,6 +291,15 @@ function collectRiskyToolExposureContexts(cfg: OpenClawConfig): {
       sandboxMode,
       agentId: context.agentId ?? null,
     });
+    const controlPlaneTools = GATEWAY_CONTROL_PLANE_TOOLS.filter((tool) =>
+      isToolAllowedByPolicies(tool, policies),
+    );
+    if (controlPlaneTools.length > 0) {
+      const profile = context.tools?.profile ?? cfg.tools?.profile ?? "none";
+      controlPlaneContexts.push(
+        `${context.label} (profile=${profile}; controlPlane=[${controlPlaneTools.join(", ")}])`,
+      );
+    }
     const runtimeTools = ["exec", "process"].filter((tool) =>
       isToolAllowedByPolicies(tool, policies),
     );
@@ -509,87 +322,49 @@ function collectRiskyToolExposureContexts(cfg: OpenClawConfig): {
     );
   }
 
-  return { riskyContexts, hasRuntimeRisk };
+  return { riskyContexts, hasRuntimeRisk, controlPlaneContexts };
 }
-
-function collectControlPlaneToolExposureContexts(cfg: OpenClawConfig): string[] {
-  const exposedContexts: string[] = [];
-  for (const context of listAuditAgentToolContexts(cfg)) {
-    const sandboxMode = resolveSandboxConfigForAgent(cfg, context.agentId).mode;
-    const policies = resolveConfiguredToolPolicies({
-      cfg,
-      agentTools: context.tools,
-      sandboxMode,
-      agentId: context.agentId ?? null,
-    });
-    const controlPlaneTools = GATEWAY_CONTROL_PLANE_TOOLS.filter((tool) =>
-      isToolAllowedByPolicies(tool, policies),
-    );
-    if (controlPlaneTools.length === 0) {
-      continue;
-    }
-    const profile = context.tools?.profile ?? cfg.tools?.profile ?? "none";
-    exposedContexts.push(
-      `${context.label} (profile=${profile}; controlPlane=[${controlPlaneTools.join(", ")}])`,
-    );
-  }
-  return exposedContexts;
-}
-
-// --------------------------------------------------------------------------
-// Exported collectors
-// --------------------------------------------------------------------------
 
 export function collectSyncedFolderFindings(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
   stateDir: string;
   configPath: string;
 }): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
-  if (isProbablySyncedPath(params.stateDir) || isProbablySyncedPath(params.configPath)) {
+  const { stateDir, configPath, env } = params;
+  if (isProbablyCloudSyncedPath(stateDir, env) || isProbablyCloudSyncedPath(configPath, env)) {
     findings.push({
       checkId: "fs.synced_dir",
       severity: "warn",
       title: "State/config path looks like a synced folder",
-      detail: `stateDir=${params.stateDir}, configPath=${params.configPath}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and transcripts onto other devices.`,
-      remediation: `Keep OPENCLAW_STATE_DIR on a local-only volume and re-run "${formatCliCommand("openclaw security audit --fix")}".`,
-    });
-  }
-  return findings;
-}
-
-export function collectSecretsInConfigFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
-  const findings: SecurityAuditFinding[] = [];
-  const password = normalizeOptionalString(cfg.gateway?.auth?.password) ?? "";
-  if (password && !hasUnresolvedConfigPath(cfg, "gateway.auth.password")) {
-    findings.push({
-      checkId: "config.secrets.gateway_password_in_config",
-      severity: "warn",
-      title: "Gateway password is stored in config",
-      detail:
-        "gateway.auth.password is set in the config file; prefer environment variables for secrets when possible.",
+      detail: `stateDir=${params.stateDir}, configPath=${params.configPath}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
       remediation:
-        "Prefer OPENCLAW_GATEWAY_PASSWORD (env) and remove gateway.auth.password from disk.",
+        "Move any synced paths to a local-only volume and update OPENCLAW_STATE_DIR or OPENCLAW_CONFIG_PATH as needed.",
     });
   }
-
-  const hooksToken = normalizeOptionalString(cfg.hooks?.token) ?? "";
-  if (cfg.hooks?.enabled === true && hooksToken && !hasUnresolvedConfigPath(cfg, "hooks.token")) {
-    findings.push({
-      checkId: "config.secrets.hooks_token_in_config",
-      severity: "info",
-      title: "Hooks token is stored in config",
-      detail:
-        "hooks.token is set in the config file; keep config perms tight and treat it like an API secret.",
-    });
+  for (const agent of listAgentEntries(params.cfg)) {
+    if (!normalizeOptionalString(agent.agentDir)) {
+      continue;
+    }
+    const agentDir = resolveEffectiveAgentDir(params.cfg, agent.id, params);
+    if (isProbablyCloudSyncedPath(agentDir, env)) {
+      findings.push({
+        checkId: "fs.synced_dir",
+        severity: "warn",
+        title: "Agent directory looks like a synced folder",
+        detail: `agents.entries.${agent.id}.agentDir=${agentDir}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
+        remediation: "Move the agent directory to a local-only volume and update its agentDir.",
+      });
+    }
   }
-
   return findings;
 }
 
 export function collectHooksHardeningFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
-  options: HooksHardeningAuditOptions = {},
+  options: GatewayAuthAuditOptions = {},
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   if (cfg.hooks?.enabled !== true) {
@@ -625,12 +400,18 @@ export function collectHooksHardeningFindings(
     overrideGatewayAuth,
   });
   if (reusedGatewayAuth) {
+    const password = reusedGatewayAuth.label === "gateway auth password";
     findings.push({
       checkId: "hooks.token_reuse_gateway_token",
       severity: "critical",
-      title: `Hooks token reuses the ${formatGatewayAuthDisplayLabel(reusedGatewayAuth.label)}`,
-      detail: formatHooksTokenReuseDetail(reusedGatewayAuth.label),
-      remediation: formatHooksTokenReuseRemediation(reusedGatewayAuth),
+      title: `Hooks token reuses the Gateway ${password ? "password" : "token"}`,
+      detail: password
+        ? "hooks.token matches gateway.auth password; a stolen hooks token also grants Gateway password access."
+        : "hooks.token matches gateway.auth token; a stolen hooks token also grants Gateway API access.",
+      remediation:
+        reusedGatewayAuth.source === "override"
+          ? "Rotate hooks.token or the runtime Gateway shared-secret auth value used for this audit; doctor can only repair reuse that is present in persisted config or process env."
+          : `Run ${formatCliCommand("openclaw doctor --fix")} to rotate a persisted hooks.token, then update external hook senders to use the new hook token.`,
     });
   }
 
@@ -646,25 +427,13 @@ export function collectHooksHardeningFindings(
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;
-  const defaultSessionKey = normalizeOptionalString(cfg.hooks?.defaultSessionKey) ?? "";
   const allowedAgentIds = resolveAllowedAgentIds(cfg.hooks?.allowedAgentIds);
   const allowedPrefixes = Array.isArray(cfg.hooks?.allowedSessionKeyPrefixes)
     ? cfg.hooks.allowedSessionKeyPrefixes
         .map((prefix) => prefix.trim())
         .filter((prefix) => prefix.length > 0)
     : [];
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
-
-  if (!defaultSessionKey) {
-    findings.push({
-      checkId: "hooks.default_session_key_unset",
-      severity: "warn",
-      title: "hooks.defaultSessionKey is not configured",
-      detail:
-        "Hook agent runs without explicit sessionKey use generated per-request keys. Set hooks.defaultSessionKey to keep hook ingress scoped to a known session.",
-      remediation: 'Set hooks.defaultSessionKey (for example, "hook:ingress").',
-    });
-  }
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
 
   if (allowedAgentIds === undefined) {
     findings.push({
@@ -735,7 +504,7 @@ export function collectGatewayHttpSessionKeyOverrideFindings(
 export function collectGatewayHttpNoAuthFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  options: GatewayHttpNoAuthAuditOptions = {},
+  options: GatewayAuthAuditOptions = {},
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
@@ -759,7 +528,7 @@ export function collectGatewayHttpNoAuthFindings(
     adminHttpRpcEnabled ? "/api/v1/admin/rpc" : null,
   ].filter((entry): entry is string => Boolean(entry));
 
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
+  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
   findings.push({
     checkId: "gateway.http.no_auth",
     severity: remoteExposure ? "critical" : "warn",
@@ -828,12 +597,23 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
   const findings: SecurityAuditFinding[] = [];
   const agents = listAgentEntries(cfg);
 
-  const configs: Array<{ source: string; docker: Record<string, unknown> }> = [];
-  const defaultDocker = cfg.agents?.defaults?.sandbox?.docker;
+  const configs: Array<{
+    source: string;
+    docker: Record<string, unknown>;
+    backend: string;
+    network: unknown;
+    networkSource: string;
+  }> = [];
+  const defaultSandbox = cfg.agents?.defaults?.sandbox;
+  const defaultBackend = defaultSandbox?.backend?.trim() || "docker";
+  const defaultDocker = defaultSandbox?.docker;
   if (defaultDocker && typeof defaultDocker === "object") {
     configs.push({
       source: "agents.defaults.sandbox.docker",
+      networkSource: "agents.defaults.sandbox.docker",
       docker: defaultDocker as Record<string, unknown>,
+      backend: defaultBackend,
+      network: defaultDocker.network,
     });
   }
   for (const entry of agents) {
@@ -841,15 +621,22 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       continue;
     }
     const agentDocker = entry.sandbox?.docker;
-    if (agentDocker && typeof agentDocker === "object") {
+    const backend = entry.sandbox?.backend?.trim() || defaultBackend;
+    if (agentDocker || (backend === "podman" && backend !== defaultBackend)) {
+      const resolved =
+        backend === "podman" ? resolveSandboxConfigForAgent(cfg, entry.id) : undefined;
+      const source = `agents.entries.${entry.id}.sandbox.docker`;
       configs.push({
-        source: `agents.entries.${entry.id}.sandbox.docker`,
-        docker: agentDocker as Record<string, unknown>,
+        source,
+        networkSource: resolved?.scope === "shared" ? "agents.defaults.sandbox.docker" : source,
+        docker: agentDocker ?? {},
+        backend,
+        network: resolved?.docker.network ?? agentDocker?.network,
       });
     }
   }
 
-  for (const { source, docker } of configs) {
+  for (const { source, docker, backend, network: configuredNetwork, networkSource } of configs) {
     const binds = Array.isArray(docker.binds) ? docker.binds : [];
     for (const bind of binds) {
       if (typeof bind !== "string") {
@@ -871,9 +658,6 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
         });
         continue;
       }
-      if (blocked.kind !== "covers" && blocked.kind !== "targets") {
-        continue;
-      }
       const verb = blocked.kind === "covers" ? "covers" : "targets";
       findings.push({
         checkId: "sandbox.dangerous_bind_mount",
@@ -886,22 +670,26 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       });
     }
 
-    const network = typeof docker.network === "string" ? docker.network : undefined;
+    const network = typeof configuredNetwork === "string" ? configuredNetwork : undefined;
     const normalizedNetwork = normalizeNetworkMode(network);
-    if (isDangerousNetworkMode(network)) {
+    if (isDangerousNetworkMode(network, backend)) {
       const modeLabel = normalizedNetwork === "host" ? '"host"' : `"${network}"`;
       const detail =
         normalizedNetwork === "host"
-          ? `${source}.network is "host" which bypasses container network isolation entirely.`
-          : `${source}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`;
+          ? `${networkSource}.network is "host" which bypasses container network isolation entirely.`
+          : normalizedNetwork?.startsWith("container:")
+            ? `${networkSource}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`
+            : `${networkSource}.network resolves to ${modeLabel} on Podman, which can reach services on the host.`;
       findings.push({
         checkId: "sandbox.dangerous_network_mode",
         severity: "critical",
         title: "Dangerous network mode in sandbox config",
         detail,
         remediation:
-          `Set ${source}.network to "bridge", "none", or a custom bridge network name.` +
-          ` Use ${source}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`,
+          `Set ${networkSource}.network to "bridge", "none", or a custom bridge network name.` +
+          (normalizedNetwork === "host" || normalizedNetwork?.startsWith("container:")
+            ? ` Use ${networkSource}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`
+            : ` To allow it, set ${networkSource.replace(/\.docker$/, "")}.dangerous_network_mode=true.`),
       });
     }
 
@@ -930,8 +718,48 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
     }
   }
 
-  // CDP source range is now auto-derived at runtime from the Docker network gateway
-  // for all bridge-like networks, so an unset cdpSourceRange is no longer a security gap.
+  const bindAgents = agents.length > 0 ? agents : [{ id: DEFAULT_AGENT_ID, sandbox: undefined }];
+  for (const agent of bindAgents) {
+    if (!defaultDocker?.binds?.length && !agent.sandbox?.docker?.binds?.length) {
+      continue;
+    }
+    const sandbox = resolveSandboxConfigForAgent(cfg, agent.id);
+    if (
+      sandbox.mode === "off" ||
+      !isLocalSandboxWorkspaceBackend(sandbox.backend) ||
+      !sandbox.docker.binds?.length
+    ) {
+      continue;
+    }
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: sandbox,
+      agentId: agent.id,
+      rawSessionKey: resolveAgentMainSessionKey({ cfg, agentId: agent.id }),
+      workspaceDir: resolveAgentWorkspaceDir(cfg, agent.id),
+    });
+    for (const refusal of iterateSandboxBindRefusals(
+      {
+        ...sandbox.docker,
+        allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
+      },
+      sandbox.backend,
+    )) {
+      if (
+        refusal.kind !== "outside_allowed_roots" &&
+        refusal.kind !== "reserved_target" &&
+        refusal.kind !== "podman_init_target"
+      ) {
+        continue;
+      }
+      findings.push({
+        checkId: "sandbox.refused_bind_mount",
+        severity: "warn",
+        title: "Configured sandbox bind mount is refused",
+        detail: `Agent "${agent.id}" (configured main-session layout, no session overrides): ${refusal.message}`,
+        remediation: `Remove the bind or adjust its source or target. Run openclaw sandbox explain --agent ${agent.id} --session <key> to check a specific sandboxed session.`,
+      });
+    }
+  }
 
   return findings;
 }
@@ -1004,7 +832,7 @@ export function collectNodeDangerousAllowCommandFindings(
     return findings;
   }
 
-  const allow = new Set(normalizeUniqueStringEntries(allowRaw.map(normalizeNodeCommand)));
+  const allow = new Set(allowRaw.map(normalizeNodeCommand).filter(Boolean));
   if (allow.size === 0) {
     return findings;
   }
@@ -1020,7 +848,7 @@ export function collectNodeDangerousAllowCommandFindings(
 
   findings.push({
     checkId: "gateway.nodes.allow_commands_dangerous",
-    severity: isGatewayRemotelyExposed(cfg) ? "critical" : "warn",
+    severity: isAuditGatewayRemotelyExposed(cfg.gateway) ? "critical" : "warn",
     title: "Dangerous node commands explicitly enabled",
     detail:
       `gateway.nodes.commands.allow includes: ${dangerousAllowed.join(", ")}. ` +
@@ -1069,98 +897,20 @@ export function collectMinimalProfileOverrideFindings(cfg: OpenClawConfig): Secu
   return findings;
 }
 
-export function collectModelHygieneFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
+export function collectExposureMatrixFindings(
+  cfg: OpenClawConfig,
+  openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
+): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
-  const models = collectAuditModelRefs(cfg);
-  if (models.length === 0) {
-    return findings;
-  }
-
-  const weakMatches = new Map<string, { model: string; source: string; reasons: string[] }>();
-  const addWeakMatch = (model: string, source: string, reason: string) => {
-    const key = `${model}@@${source}`;
-    const existing = weakMatches.get(key);
-    if (!existing) {
-      weakMatches.set(key, { model, source, reasons: [reason] });
-      return;
-    }
-    if (!existing.reasons.includes(reason)) {
-      existing.reasons.push(reason);
-    }
-  };
-
-  for (const entry of models) {
-    for (const pat of WEAK_TIER_MODEL_PATTERNS) {
-      if (pat.re.test(entry.id)) {
-        addWeakMatch(entry.id, entry.source, pat.label);
-        break;
-      }
-    }
-    if (isGptModel(entry.id) && !isGpt5OrHigher(entry.id)) {
-      addWeakMatch(entry.id, entry.source, "Below GPT-5 family");
-    }
-    if (isClaudeModel(entry.id) && !isClaude45OrHigher(entry.id)) {
-      addWeakMatch(entry.id, entry.source, "Below Claude 4.5");
-    }
-  }
-
-  const matches: Array<{ model: string; source: string; reason: string }> = [];
-  for (const entry of models) {
-    for (const pat of LEGACY_MODEL_PATTERNS) {
-      if (pat.re.test(entry.id)) {
-        matches.push({ model: entry.id, source: entry.source, reason: pat.label });
-        break;
-      }
-    }
-  }
-
-  if (matches.length > 0) {
-    const lines = matches
-      .slice(0, 12)
-      .map((m) => `- ${m.model} (${m.reason}) @ ${m.source}`)
-      .join("\n");
-    const more = matches.length > 12 ? `\n…${matches.length - 12} more` : "";
-    findings.push({
-      checkId: "models.legacy",
-      severity: "warn",
-      title: "Some configured models look legacy",
-      detail:
-        "Older/legacy models can be less robust against prompt injection and tool misuse.\n" +
-        lines +
-        more,
-      remediation: "Prefer modern, instruction-hardened models for any bot that can run tools.",
-    });
-  }
-
-  if (weakMatches.size > 0) {
-    const lines = Array.from(weakMatches.values())
-      .slice(0, 12)
-      .map((m) => `- ${m.model} (${m.reasons.join("; ")}) @ ${m.source}`)
-      .join("\n");
-    const more = weakMatches.size > 12 ? `\n…${weakMatches.size - 12} more` : "";
-    findings.push({
-      checkId: "models.weak_tier",
-      severity: "warn",
-      title: "Some configured models are below recommended tiers",
-      detail:
-        "Smaller/older models are generally more susceptible to prompt injection and tool misuse.\n" +
-        lines +
-        more,
-      remediation:
-        "Use the latest, top-tier model for any bot with tools or untrusted inboxes. Avoid Haiku tiers; prefer GPT-5+ and Claude 4.5+.",
-    });
-  }
-
-  return findings;
-}
-
-export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
-  const findings: SecurityAuditFinding[] = [];
-  const openInboundPolicies = listOpenInboundPolicies(cfg);
   if (openInboundPolicies.length === 0) {
     return findings;
   }
 
+  const hasResolvedAccess = openInboundPolicies.some(({ resolved }) => resolved);
+  const openAccessDetail =
+    (hasResolvedAccess ? "Found open inbound access at:\n" : 'Found inbound policy="open" at:\n') +
+    openInboundPolicies.map(({ path }) => `- ${path}`).join("\n") +
+    "\n";
   const elevatedEnabled = cfg.tools?.elevated?.enabled !== false;
   if (elevatedEnabled) {
     findings.push({
@@ -1168,14 +918,15 @@ export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAudi
       severity: "critical",
       title: "Open group/DM policy with elevated tools enabled",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         "With tools.elevated enabled, a prompt injection in those conversations can become a high-impact incident.",
-      remediation:
-        'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
+      remediation: hasResolvedAccess
+        ? "Restrict inbound senders on the listed channels and keep elevated allowlists extremely tight."
+        : 'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
     });
   }
 
-  const { riskyContexts, hasRuntimeRisk } = collectRiskyToolExposureContexts(cfg);
+  const { riskyContexts, hasRuntimeRisk, controlPlaneContexts } = collectToolExposureContexts(cfg);
 
   if (riskyContexts.length > 0) {
     findings.push({
@@ -1183,7 +934,7 @@ export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAudi
       severity: hasRuntimeRisk ? "critical" : "warn",
       title: "Open group/DM policy with runtime/filesystem tools exposed",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         `Risky tool exposure contexts:\n${riskyContexts.map((line) => `- ${line}`).join("\n")}\n` +
         "Prompt injection in open conversations can trigger command/file actions in these contexts.",
       remediation:
@@ -1191,14 +942,13 @@ export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAudi
     });
   }
 
-  const controlPlaneContexts = collectControlPlaneToolExposureContexts(cfg);
   if (controlPlaneContexts.length > 0) {
     findings.push({
       checkId: "security.exposure.open_groups_with_control_plane_tools",
       severity: "critical",
       title: "Open group/DM policy with control-plane tools exposed",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        openAccessDetail +
         `Control-plane tool exposure contexts:\n${controlPlaneContexts.map((line) => `- ${line}`).join("\n")}\n` +
         "Prompt injection in open conversations can trigger OpenClaw updates, plugin changes, or scheduled automation.",
       remediation: `For open groups or DMs, deny control-plane tools (${GATEWAY_CONTROL_PLANE_TOOLS.map((tool) => `\`${tool}\``).join(", ")}) and prefer tools.profile="messaging". Tighten dmPolicy/groupPolicy to pairing or allowlist when possible.`,
@@ -1208,7 +958,10 @@ export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAudi
   return findings;
 }
 
-export function collectLikelyMultiUserSetupFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
+export function collectLikelyMultiUserSetupFindings(
+  cfg: OpenClawConfig,
+  openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
+): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const mainGroupScopes = listEffectiveGroupRouteBindings(cfg)
     .filter((binding) => binding.session?.groupScope === "main")
@@ -1235,12 +988,12 @@ export function collectLikelyMultiUserSetupFindings(cfg: OpenClawConfig): Securi
     });
   }
 
-  const signals = listPotentialMultiUserSignals(cfg);
+  const signals = listPotentialMultiUserSignals(cfg, openInboundPolicies);
   if (signals.length === 0) {
     return findings;
   }
 
-  const { riskyContexts, hasRuntimeRisk } = collectRiskyToolExposureContexts(cfg);
+  const { riskyContexts, hasRuntimeRisk } = collectToolExposureContexts(cfg);
   const impactLine = hasRuntimeRisk
     ? "Runtime/process tools are exposed without full sandboxing in at least one context."
     : "No unguarded runtime/process tools were detected by this heuristic.";
@@ -1257,11 +1010,10 @@ export function collectLikelyMultiUserSetupFindings(cfg: OpenClawConfig): Securi
       "Heuristic signals indicate this gateway may be reachable by multiple users:\n" +
       signals.map((signal) => `- ${signal}`).join("\n") +
       `\n${impactLine}\n${riskyContextsDetail}\n` +
-      "OpenClaw's default security model is personal-assistant (one trusted operator boundary), not hostile multi-tenant isolation on one shared gateway. For multiple users or organizations, run one isolated Gateway cell per tenant: https://docs.openclaw.ai/gateway/multi-tenant-hosting",
+      "OpenClaw's default security model is personal-assistant (one trusted operator boundary), not hostile multi-tenant isolation on one shared gateway. For mutually untrusted users or organizations, run separate Gateways with separate credentials, ideally under separate OS users or hosts: https://docs.openclaw.ai/gateway/security/trust-model",
     remediation:
       'If users may be mutually untrusted, split trust boundaries (separate gateways + credentials, ideally separate OS users/hosts). If you intentionally run shared-user access, set agents.defaults.sandbox.mode="all", keep tools.fs.workspaceOnly=true, deny runtime/fs/web tools unless required, and keep personal/private identities + credentials off that runtime.',
   });
 
   return findings;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

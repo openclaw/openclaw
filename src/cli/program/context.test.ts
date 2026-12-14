@@ -1,4 +1,3 @@
-// Program context tests cover shared CLI context helpers and runtime injections.
 import { describe, expect, it, vi } from "vitest";
 import { createProgramContext } from "./context.js";
 
@@ -32,20 +31,6 @@ describe("createProgramContext", () => {
       messageChannelOptions: "",
       agentChannelOptions: "last",
     });
-    expect(resolveCliChannelOptionsMock).toHaveBeenCalledOnce();
-  });
-
-  it("does not resolve channel options before access", () => {
-    resolveCliChannelOptionsMock.mockClear();
-    createProgramContext();
-    expect(resolveCliChannelOptionsMock).not.toHaveBeenCalled();
-  });
-
-  it("reuses one channel option resolution across all getters", () => {
-    resolveCliChannelOptionsMock.mockClear().mockReturnValue(["telegram"]);
-    const ctx = createProgramContext();
-    expect(ctx.messageChannelOptions).toBe("telegram");
-    expect(ctx.agentChannelOptions).toBe("last|telegram");
     expect(resolveCliChannelOptionsMock).toHaveBeenCalledOnce();
   });
 

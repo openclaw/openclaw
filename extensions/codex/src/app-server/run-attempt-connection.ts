@@ -1,23 +1,28 @@
+import { createAgentHarnessAttemptCancellation } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   isActiveHarnessContextEngine,
   resolveSandboxContext,
   resolveUserPath,
   type FastModeAutoProgressState,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  retainNativeSessionGenerationAuthority,
+  type RetainedNativeSessionGenerationAuthority,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { prepareAgentWorkspaceAttachments } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import {
   createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
   resolveDiagnosticModelContentCapturePolicy,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { loadExecApprovals } from "openclaw/plugin-sdk/exec-approvals-runtime";
+import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approvals-runtime";
+import { createStageTimingTracker } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
-import {
-  resolveCodexAppServerAuthProfileId,
-  resolveCodexAppServerAuthProfileIdForAgent,
-} from "./auth-profile.js";
+import { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
+import type { CodexAppServerAuthRequirement } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   resolveCodexBindingAppServerConnection,
@@ -34,16 +39,17 @@ import {
   resolveOpenClawExecPolicyForCodexAppServer,
   type CodexAppServerRuntimeOptions,
 } from "./config.js";
-import { createCodexDynamicToolBuildStageTracker } from "./dynamic-tool-build.js";
+import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
+import { createCodexWorkerClientFactory } from "./node-app-server-transport.js";
 import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { ensureCodexWorkspaceDirOnce } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptInput } from "./run-attempt-types.js";
 import { scopeCodexRunBindingStore } from "./session-binding-scope.js";
 import {
   createCodexSessionGenerationSupersededError,
   resolveCodexSessionBinding,
-  resolveCodexRunSessionBindingAuthority,
   sessionBindingIdentity,
   type CodexAppServerBindingIdentity,
   type CodexAppServerThreadBinding,
@@ -61,21 +67,18 @@ import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.j
 
 export async function prepareCodexAttemptConnection({ params, options }: CodexRunAttemptInput) {
   const attemptStartedAt = Date.now();
+  const attemptStartedAtMonotonicMs = performance.now();
   const profilerEnabled = isCodexAppServerProfilerEnabled(params.config);
   const codexModelCallTrace = freezeDiagnosticTraceContext(
     createDiagnosticTraceContextFromActiveScope(),
   );
   const codexModelContentCapture = resolveDiagnosticModelContentCapturePolicy(params.config);
   const codexModelCallId = `${params.runId}:codex-model:1`;
-  const fastModeAutoStartedAtMs =
-    typeof params.fastModeStartedAtMs === "number" && Number.isFinite(params.fastModeStartedAtMs)
-      ? params.fastModeStartedAtMs
-      : undefined;
   const fastModeAutoProgressState: FastModeAutoProgressState = params.fastModeAutoProgressState ?? {
     offAnnounced: false,
     resetAnnounced: false,
   };
-  const preDynamicStartupStages = createCodexDynamicToolBuildStageTracker();
+  const preDynamicStartupStages = createStageTimingTracker();
   const runtimeArtifactRequest =
     params.captureRuntimeArtifact || params.expectedRuntimeArtifact
       ? params.expectedRuntimeArtifact
@@ -90,8 +93,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     config: params.config,
     agentId: params.agentId,
   });
-  // Retained policy owns native and dynamic restrictions; execution identity still owns
-  // credentials, hooks, and bindings.
   const policyAgentId = params.sandboxAgentId ?? sessionAgentId;
   preDynamicStartupStages.mark("config");
   const resolvedWorkspace = resolveUserPath(params.workspaceDir);
@@ -109,18 +110,39 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
           sessionKey: sandboxSessionKey,
           workspaceDir: resolvedWorkspace,
         });
-  // Upstream cannot remove registered environments, so node leases own one disposable client.
+  const ownedSandbox = params.sandbox === undefined ? sandbox : undefined;
+  let sandboxTransferred = false;
+  using _ = {
+    [Symbol.dispose]: () => {
+      if (!sandboxTransferred) {
+        ownedSandbox?.[Symbol.dispose]?.();
+      }
+    },
+  };
+  const workerHostedCloud =
+    pluginConfig.appServer?.workerHostedCloud === true &&
+    isCodexRemoteExecPlacementSandbox(sandbox);
   const attemptClientFactory =
     options.clientFactory ??
-    (isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)
-      ? createIsolatedCodexAppServerClient
-      : getLeasedSharedCodexAppServerClient);
+    (workerHostedCloud && sandbox
+      ? createCodexWorkerClientFactory({
+          runtime: options.runtime,
+          permissionMode: params.permissionMode,
+          sandbox,
+          signal: params.abortSignal ?? new AbortController().signal,
+          assertCurrent: () => assertCurrent(),
+          workspaceReadiness: params.hostCapabilities.workspaceReadiness,
+        })
+      : isCodexPairedNodeRemoteExecPlacementSandbox(sandbox) ||
+          (params.oneShotCliRun === true && params.cleanupBundleMcpOnRunEnd === true)
+        ? createIsolatedCodexAppServerClient
+        : getLeasedSharedCodexAppServerClient);
   preDynamicStartupStages.mark("sandbox");
   const execPolicy = resolveOpenClawExecPolicyForCodexAppServer({
-    // Explicit modes replace legacy fields; full also replaces approval-file floors.
     permissionMode: params.permissionMode,
     execOverrides: params.execOverrides,
-    approvals: params.permissionMode === "full" ? undefined : loadExecApprovals(),
+    approvals:
+      params.permissionMode === "full" ? undefined : await loadExecApprovalsReadOnlyAsync(),
     config: params.config,
     agentId: policyAgentId,
   });
@@ -138,31 +160,53 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   const preparedShellEnvironment = preparedEnvironment
     ? {
         ...preparedEnvironment.credentialScrubEnv,
-        ...(sandbox?.enabled || remoteExec ? undefined : preparedEnvironment.localIdentityEnv),
+        ...(sandbox?.enabled || remoteExec || preparedEnvironment.hostExecutionRequired
+          ? undefined
+          : preparedEnvironment.localIdentityEnv),
         ...preparedEnvironment.localProcessEnv,
       }
     : undefined;
-  const shellEnvironment =
+  const baseShellEnvironment =
     preparedShellEnvironment && Object.keys(preparedShellEnvironment).length > 0
       ? preparedShellEnvironment
       : undefined;
-  // An empty system-detected overlay intentionally keeps the runtime user's native shell identity.
-  // Selected, scrubbed, or remote identities must not let a later profile replace that decision.
   const disableLoginShell =
     remoteExec ||
     preparedEnvironment?.localProcessEnv !== undefined ||
     preparedEnvironment?.managedLocalIdentity === true ||
     (preparedEnvironment !== undefined &&
       Object.keys(preparedEnvironment.credentialScrubEnv).length > 0);
+  const ownsLocalExecution = (appServer: CodexAppServerRuntimeOptions) =>
+    !sandbox?.enabled &&
+    !remoteExec &&
+    appServer.start.transport === "stdio" &&
+    !isCodexAppServerProxyLaunch(appServer.start.args) &&
+    !appServer.remoteWorkspaceRoot;
+  let scratchEnv: Record<string, string> | undefined;
+  let shellEnvironment = baseShellEnvironment;
+  let shellPathPrepend: readonly string[] | undefined;
+  let shellGitConfigParameters: string | undefined;
   const withPreparedProcessEnv = <T extends CodexAppServerRuntimeOptions>(appServer: T) => {
-    // Peer locality is not process ownership: disconnected socket turns can outlive recovery.
     assertLocalTargetSupported(
       appServer.start.transport !== "stdio" || Boolean(appServer.remoteWorkspaceRoot),
     );
-    return shellEnvironment
+    const ownedLocalProcess = ownsLocalExecution(appServer);
+    const localToolEnv = ownedLocalProcess ? preparedEnvironment?.localToolEnv : undefined;
+    shellGitConfigParameters = ownedLocalProcess
+      ? preparedEnvironment?.localGitConfigParameters
+      : undefined;
+    const hasLocalToolEnv = localToolEnv && Object.keys(localToolEnv).length > 0;
+    shellPathPrepend = hasLocalToolEnv ? preparedEnvironment?.localToolPathPrepend : undefined;
+    const processEnvironment = hasLocalToolEnv
+      ? { ...baseShellEnvironment, ...localToolEnv }
+      : baseShellEnvironment;
+    shellEnvironment = ownedLocalProcess
+      ? { ...processEnvironment, ...scratchEnv }
+      : processEnvironment;
+    return processEnvironment
       ? {
           ...appServer,
-          start: { ...appServer.start, env: { ...appServer.start.env, ...shellEnvironment } },
+          start: { ...appServer.start, env: { ...appServer.start.env, ...processEnvironment } },
         }
       : appServer;
   };
@@ -179,20 +223,27 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     : undefined;
   const isInactiveThreadBootstrapBinding = (binding: CodexAppServerThreadBinding | undefined) =>
     !activeContextEngine && binding?.contextEngine?.projection?.mode === "thread_bootstrap";
-  // Only a durable session row authorizes stable-key ownership. Caller-owned
-  // transcripts omit a store target, so classify them against the default store too.
+  let generationAuthority: RetainedNativeSessionGenerationAuthority | undefined;
+  let generationAuthorityTransferred = false;
+  using captures = new DisposableStack();
+  captures.defer(() => {
+    if (!generationAuthorityTransferred) {
+      generationAuthority?.release();
+    }
+  });
   if (bindingIdentity.kind === "session" && bindingIdentity.sessionKey) {
-    const authority = resolveCodexRunSessionBindingAuthority({
-      identity: bindingIdentity,
+    generationAuthority = await retainNativeSessionGenerationAuthority({
       config: params.config,
       storePath: params.sessionTarget?.storePath,
+      target: bindingIdentity,
+      createSupersededError: createCodexSessionGenerationSupersededError,
     });
-    if (authority === "superseded") {
+    if (generationAuthority.state === "superseded") {
       throw createCodexSessionGenerationSupersededError(bindingIdentity.sessionId);
     }
-    if (authority === "ephemeral") {
-      // Stable-key fences protect only durable session rows. Ephemeral callers rotate
-      // physical ids, so sharing that owner would strand every run after the first.
+    if (generationAuthority.state === "ephemeral") {
+      generationAuthority.release();
+      generationAuthority = undefined;
       const logicalIdentity = bindingIdentity;
       const physicalIdentity = {
         kind: "session",
@@ -207,8 +258,16 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       bindingIdentity = physicalIdentity;
     }
   }
-  const { binding: admittedBinding, assertCurrent } = await resolveCodexSessionBinding({
+  let modelExecution: ReturnType<NonNullable<typeof params.hostCapabilities.bindModelExecution>>;
+  const assertModelExecutionCurrent = () => modelExecution?.assertCurrent();
+  generationAuthorityTransferred = true;
+  const {
+    binding: admittedBinding,
+    authority: bindingAuthority,
+    release: releaseBindingAuthority,
+  } = await resolveCodexSessionBinding({
     reclaimStale: true,
+    generationAuthority,
     bindingStore,
     identity: bindingIdentity,
     config: params.config,
@@ -220,9 +279,32 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
           assertCodexSessionRuntimeOwnership(binding, params.expectedSessionRuntimeOwnership)
       : undefined,
   });
+  let bindingAuthorityTransferred = false;
+  captures.defer(() => {
+    if (!bindingAuthorityTransferred) {
+      releaseBindingAuthority();
+    }
+  });
+  const assertCurrent = () => {
+    bindingAuthority.assertCurrent();
+    assertModelExecutionCurrent();
+  };
+  const authority = bindingAuthority.withLiveness(assertCurrent);
   let startupBinding = admittedBinding;
   preDynamicStartupStages.mark("read-binding");
   const usesSupervisionConnection = startupBinding?.connectionScope === "supervision";
+  const selectedAuthProfileId =
+    params.runtimePlan?.auth.forwardedAuthProfileId ??
+    params.authProfileId ??
+    startupBinding?.authProfileId;
+  if (workerHostedCloud && (usesSupervisionConnection || selectedAuthProfileId)) {
+    throw new Error("Use worker auth: detach supervision and clear the Gateway auth profile.");
+  }
+  if (usesSupervisionConnection && isCodexResponsesOAuthRun(params)) {
+    throw new Error(
+      "ChatGPT subscription sharing requires an OpenClaw-owned Codex session; detach from native supervision first.",
+    );
+  }
   if (usesSupervisionConnection) {
     activeContextEngine = undefined;
   }
@@ -252,58 +334,53 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     ).appServer;
   const initialStartupBindingHadInactiveThreadBootstrap =
     isInactiveThreadBootstrapBinding(startupBinding);
-  const appServerHomeScope = resolveCodexAppServerHomeScope({
-    appServer: pluginConfig.appServer,
-  });
+  const appServerHomeScope = resolveCodexAppServerHomeScope({ appServer: pluginConfig.appServer });
+  const nativeCommandAuth = params.runtimePlan?.auth.selectedAuthMode === "native-command";
+  if (nativeCommandAuth && usesSupervisionConnection) {
+    throw new Error("Native command auth requires an OpenClaw-owned Codex session.");
+  }
   const preparedAuthRoute = usesSupervisionConnection
     ? undefined
     : params.runtimePlan?.auth.modelRoute;
-  const startupAuthProfileCandidate = usesSupervisionConnection
-    ? undefined
-    : preparedAuthRoute
-      ? params.runtimePlan?.auth.forwardedAuthProfileId
-      : (params.runtimePlan?.auth.forwardedAuthProfileId ??
-        params.authProfileId ??
-        startupBinding?.authProfileId);
-  const resolvedStartupAuthProfileId = usesSupervisionConnection
-    ? undefined
-    : preparedAuthRoute
-      ? startupAuthProfileCandidate
-      : params.authProfileStore
-        ? resolveCodexAppServerAuthProfileId({
-            authProfileId: startupAuthProfileCandidate,
-            store: params.authProfileStore,
-            config: params.config,
-          })
-        : resolveCodexAppServerAuthProfileIdForAgent({
-            authProfileId: startupAuthProfileCandidate,
+  const startupAuthRequirement: CodexAppServerAuthRequirement | undefined = nativeCommandAuth
+    ? "native-command"
+    : preparedAuthRoute?.authRequirement;
+  const nativeAuthOwned = usesSupervisionConnection || workerHostedCloud || nativeCommandAuth;
+  const resolvedStartupAuthProfileId = nativeCommandAuth
+    ? params.authProfileId || params.runtimePlan?.auth.forwardedAuthProfileId
+    : nativeAuthOwned
+      ? undefined
+      : preparedAuthRoute
+        ? params.runtimePlan?.auth.forwardedAuthProfileId
+        : await resolveCodexAppServerAuthProfileIdForAgent({
+            authProfileId: selectedAuthProfileId,
+            authProfileStore: params.authProfileStore,
             agentDir,
             config: params.config,
           });
-  const authHandoff = usesSupervisionConnection
-    ? { authProfileId: undefined, nativeAuthProfile: true, preparedAuth: undefined }
-    : await resolveCodexAppServerPreparedAuthHandoff({
-        authRequirement: preparedAuthRoute?.authRequirement,
-        resolvedApiKey: params.resolvedApiKey,
-        authProfileId: resolvedStartupAuthProfileId,
-        authProfileStore: params.authProfileStore,
-        agentDir,
-        homeScope: appServerHomeScope,
-        requirePreparedAuth: isCodexRemoteExecPlacementSandbox(sandbox),
-        config: params.config,
-        subscriptionProfileRequiredError:
-          "Prepared Codex subscription route requires a forwarded OpenAI OAuth or token profile.",
-        subscriptionProfileUnusableError: "Prepared Codex subscription auth profile is unusable.",
-      });
+  const authHandoff =
+    usesSupervisionConnection || workerHostedCloud
+      ? { authProfileId: undefined, nativeAuthProfile: true, preparedAuth: undefined }
+      : await resolveCodexAppServerPreparedAuthHandoff({
+          authRequirement: startupAuthRequirement,
+          resolvedApiKey: params.resolvedApiKey,
+          authProfileId: resolvedStartupAuthProfileId,
+          authProfileStore: params.authProfileStore,
+          agentDir,
+          homeScope: appServerHomeScope,
+          requirePreparedAuth: isCodexRemoteExecPlacementSandbox(sandbox),
+          config: params.config,
+          subscriptionProfileRequiredError:
+            "Prepared Codex subscription route requires a forwarded OpenAI OAuth or token profile.",
+          subscriptionProfileUnusableError: "Prepared Codex subscription auth profile is unusable.",
+        });
   const {
     authProfileId: startupAuthProfileId,
     nativeAuthProfile,
     preparedAuth: startupPreparedAuth,
   } = authHandoff;
   const startupClientAuthProfileId =
-    usesSupervisionConnection ||
-    appServerHomeScope === "user" ||
-    startupPreparedAuth?.kind === "api-key"
+    nativeAuthOwned || appServerHomeScope === "user" || startupPreparedAuth?.kind === "api-key"
       ? null
       : startupAuthProfileId;
   const resolveReviewerPolicyContext = (binding: CodexAppServerThreadBinding | undefined) => {
@@ -318,15 +395,18 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   };
   let reviewerPolicyContext = resolveReviewerPolicyContext(startupBinding);
   preDynamicStartupStages.mark("auth-profile");
-  let configuredAppServer = await resolveRuntimeOptionsForBinding(startupBinding, {
-    modelProvider: reviewerPolicyContext.modelProvider,
-    model: reviewerPolicyContext.model,
-  });
-  const effectiveWorkspace = sandbox?.enabled
-    ? sandbox.workspaceAccess === "rw"
-      ? resolvedWorkspace
-      : sandbox.workspaceDir
-    : resolvedWorkspace;
+  let configuredAppServer = await resolveRuntimeOptionsForBinding(
+    startupBinding,
+    reviewerPolicyContext,
+  );
+  const effectiveWorkspace =
+    workerHostedCloud && sandbox
+      ? sandbox.containerWorkdir
+      : sandbox?.enabled
+        ? sandbox.workspaceAccess === "rw"
+          ? resolvedWorkspace
+          : sandbox.workspaceDir
+        : resolvedWorkspace;
   const requestedCwd = params.cwd ? resolveUserPath(params.cwd) : undefined;
   if (sandbox?.enabled && requestedCwd && requestedCwd !== resolvedWorkspace) {
     throw new Error(
@@ -341,16 +421,16 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     fallbackCwd: effectiveWorkspace,
   });
   const effectiveCwd = sandbox?.enabled ? effectiveWorkspace : sessionPermissionCwd;
-  if (effectiveWorkspace !== resolvedWorkspace) {
+  if (!workerHostedCloud && effectiveWorkspace !== resolvedWorkspace) {
     await ensureCodexWorkspaceDirOnce(effectiveWorkspace);
   }
   preDynamicStartupStages.mark("effective-workspace");
-  const applySessionPermissionPolicy = (
-    appServer: typeof configuredAppServer,
+  const resolveFinalAppServer = (
+    configured: typeof configuredAppServer,
     selection: { modelProvider?: string; model?: string },
-  ) =>
-    applyCodexSessionPermissionPolicy({
-      appServer,
+  ) => {
+    const session = applyCodexSessionPermissionPolicy({
+      appServer: configured,
       permissionMode: params.permissionMode,
       sessionRoot: params.sessionRoot,
       defaultRoot: effectiveWorkspace,
@@ -359,20 +439,15 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         modelProvider: selection.modelProvider,
         model: selection.model,
         config: params.config,
-        env: { ...process.env, ...appServer.start.env, ...shellEnvironment },
+        env: { ...process.env, ...configured.start.env, ...shellEnvironment },
         agentDir,
-        homeScope: appServer.start.homeScope,
-        codexArgs: appServer.start.args,
+        homeScope: configured.start.homeScope,
+        codexArgs: configured.start.args,
       }),
       requirementsToml,
       policyLocked: startupBinding?.connectionScope === "supervision",
       execMode: execPolicy.mode,
     });
-  const resolveFinalAppServer = (
-    configured: typeof configuredAppServer,
-    selection: { modelProvider?: string; model?: string },
-  ) => {
-    const session = applySessionPermissionPolicy(configured, selection);
     const trusted = resolveCodexAppServerForModelProvider({
       appServer: session,
       provider: selection.modelProvider,
@@ -381,10 +456,13 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       env: { ...process.env, ...session.start.env, ...shellEnvironment },
       agentDir,
     });
-    return { session, appServer: withPreparedProcessEnv(trusted) };
+    return withPreparedProcessEnv(
+      workerHostedCloud && sandbox
+        ? { ...trusted, connectionClass: "remote", remoteWorkspaceRoot: sandbox.containerWorkdir }
+        : trusted,
+    );
   };
-  let resolvedAppServer = resolveFinalAppServer(configuredAppServer, reviewerPolicyContext);
-  let appServer = resolvedAppServer.appServer;
+  let appServer = resolveFinalAppServer(configuredAppServer, reviewerPolicyContext);
   preDynamicStartupStages.mark("app-server-policy");
   preDynamicStartupStages.mark("native-hook-relay");
   const terminalState = {
@@ -395,39 +473,48 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     terminalOutcomeFrozen: false,
     sharedAbortAllowedAfterTerminalOutcome: false,
   };
-  const runAbortController = new AbortController();
-  let attemptAbortNotified = false;
-  const notifyAttemptAbort = () => {
-    if (attemptAbortNotified) {
+  const cancellation = createAgentHarnessAttemptCancellation({
+    upstreamSignal: params.abortSignal,
+    onAttemptAbort: () => params.onAttemptAbort?.(),
+    state: terminalState,
+  });
+  const { controller: runAbortController, abortExplicitly } = cancellation;
+  let detachModelAbort: (() => void) | undefined;
+  const releaseModelExecution = () => {
+    detachModelAbort?.();
+    detachModelAbort = undefined;
+    modelExecution?.release();
+  };
+  const bindModelExecution = (
+    model: Parameters<NonNullable<typeof params.hostCapabilities.bindModelExecution>>[0],
+  ) => {
+    assertCurrent();
+    const bind = params.hostCapabilities.bindModelExecution;
+    if (!bind) {
+      throw new Error("Codex inference requires host model execution authority.");
+    }
+    const execution = bind(model);
+    releaseModelExecution();
+    modelExecution = execution;
+    if (!execution) {
       return;
     }
-    attemptAbortNotified = true;
-    params.onAttemptAbort?.();
-  };
-  const abortExplicitly = (reason: unknown) => {
-    if (terminalState.terminalOutcomeFrozen) {
-      if (terminalState.sharedAbortAllowedAfterTerminalOutcome) {
-        notifyAttemptAbort();
-      }
-      return;
+    const abortModelExecution = () => abortExplicitly(execution.signal.reason);
+    execution.signal.addEventListener("abort", abortModelExecution, { once: true });
+    detachModelAbort = () => execution.signal.removeEventListener("abort", abortModelExecution);
+    if (execution.signal.aborted) {
+      abortModelExecution();
     }
-    notifyAttemptAbort();
-    terminalState.explicitCancellationObserved = true;
-    terminalState.explicitCancellationReason ??= reason;
-    runAbortController.abort(reason);
+    execution.assertCurrent();
   };
-  const abortFromUpstream = () => {
-    abortExplicitly(params.abortSignal?.reason ?? "upstream_abort");
-  };
-  if (params.abortSignal?.aborted) {
-    abortFromUpstream();
-  } else {
-    params.abortSignal?.addEventListener("abort", abortFromUpstream, { once: true });
-  }
   try {
+    if (workerHostedCloud) {
+      bindModelExecution({ provider: params.provider, model: params.modelId });
+    }
     const startupBindingBeforeRotation = startupBinding;
     const startupBindingResolution = await rotateOversizedCodexAppServerStartupBinding({
       assertCurrent,
+      authority,
       binding: startupBinding,
       bindingStore,
       identity: bindingIdentity,
@@ -441,16 +528,13 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     const initialInactiveThreadBootstrapBindingForcedFreshStart =
       initialStartupBindingHadInactiveThreadBootstrap && !startupBinding?.threadId;
     preDynamicStartupStages.mark("rotate-binding");
-    // Rotation returns the original binding on the common resume path; only a
-    // cleared or replaced native thread changes its model, policy, or connection.
     if (startupBinding !== startupBindingBeforeRotation) {
       reviewerPolicyContext = resolveReviewerPolicyContext(startupBinding);
-      configuredAppServer = await resolveRuntimeOptionsForBinding(startupBinding, {
-        modelProvider: reviewerPolicyContext.modelProvider,
-        model: reviewerPolicyContext.model,
-      });
-      resolvedAppServer = resolveFinalAppServer(configuredAppServer, reviewerPolicyContext);
-      appServer = resolvedAppServer.appServer;
+      configuredAppServer = await resolveRuntimeOptionsForBinding(
+        startupBinding,
+        reviewerPolicyContext,
+      );
+      appServer = resolveFinalAppServer(configuredAppServer, reviewerPolicyContext);
     }
     const sessionPermissionPolicy = resolveCodexEffectiveSessionPermissionPolicy({
       appServer,
@@ -463,6 +547,13 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       params.sessionRoot = sessionPermissionPolicy.root;
       (params.execOverrides ??= {}).mode = sessionPermissionPolicy.execMode;
     }
+    if (ownsLocalExecution(appServer)) {
+      scratchEnv = await params.hostCapabilities.prepareLocalExecScratch?.({
+        cwd: params.sessionRoot ?? effectiveCwd,
+      });
+      shellEnvironment = { ...shellEnvironment, ...scratchEnv };
+      params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: effectiveCwd });
+    }
     const nativeHookRelayEvents = resolveCodexNativeHookRelayEvents({
       configuredEvents: options.nativeHookRelay?.events,
       appServer,
@@ -471,8 +562,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       startupBinding,
       startupContextTokens: startupBindingResolution.startupContextTokens,
       pluginAppServer: appServer,
-      // Captured before rotation: a rotated-away thread's observed density is the
-      // best available sample for sizing the fresh thread's continuity projection.
       continuityCalibration: startupBindingBeforeRotation?.continuityCalibration,
     };
     const resolveRuntimeOptionsForCurrentBinding = async (selection: {
@@ -482,22 +571,82 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       resolveFinalAppServer(
         await resolveRuntimeOptionsForBinding(mutable.startupBinding, selection),
         selection,
-      ).appServer;
+      );
     assertCurrent();
-    // Host capabilities are identity-keyed; carry generation proof separately.
+    sandboxTransferred = true;
+    bindingAuthorityTransferred = true;
     return {
       params,
+      prepareInputAttachments: async (
+        request: Omit<
+          Parameters<NonNullable<typeof params.hostCapabilities.prepareInputAttachments>>[0],
+          "placement"
+        >,
+      ) => {
+        const assertPreparationCurrent = () => {
+          assertCurrent();
+          request.signal?.throwIfAborted();
+          request.assertCurrent();
+        };
+        assertPreparationCurrent();
+        if (request.turn) {
+          const remoteNote = await prepareAgentWorkspaceAttachments({
+            workspaceDir: params.workspaceDir,
+            turn: {
+              ...request.turn,
+              config: params.config,
+              timeoutMs: params.timeoutMs,
+              abortSignal: request.signal,
+            },
+            assertCurrent: assertPreparationCurrent,
+          });
+          assertPreparationCurrent();
+          if (remoteNote) {
+            return { text: remoteNote, required: true };
+          }
+        }
+        if (
+          sandbox?.enabled ||
+          params.disableTools ||
+          params.toolsAllow?.length === 0 ||
+          params.toolExecutionAllow?.length === 0 ||
+          remoteExec ||
+          appServer.start.transport !== "stdio" ||
+          appServer.remoteWorkspaceRoot ||
+          (params.permissionMode && params.permissionMode !== "full")
+        ) {
+          return undefined;
+        }
+        const note = await params.hostCapabilities.prepareInputAttachments?.({
+          ...request,
+          placement: "local-host",
+          assertCurrent: assertPreparationCurrent,
+        });
+        assertPreparationCurrent();
+        return note ? { text: note, required: false } : undefined;
+      },
       assertCurrent,
+      authority,
+      releaseBindingAuthority,
+      withCurrent: authority.withCurrent,
+      assertLegacyCurrent: authority.assertLegacyCurrent,
+      assertModelExecutionCurrent,
+      bindModelExecution,
+      releaseModelExecution,
       options,
       attemptStartedAt,
+      attemptStartedAtMonotonicMs,
       profilerEnabled,
       codexModelCallTrace,
       codexModelContentCapture,
       codexModelCallId,
-      fastModeAutoStartedAtMs,
+      fastModeAutoStartedAtMs: params.fastModeStartedAtMs,
       fastModeAutoProgressState,
       preDynamicStartupStages,
       attemptClientFactory,
+      workerHostedCloud,
+      callerOwnedAttemptClient:
+        workerHostedCloud || attemptClientFactory === createIsolatedCodexAppServerClient,
       runtimeArtifactRequest,
       pluginConfig,
       computerUseConfig,
@@ -507,8 +656,11 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       sandboxSessionKey,
       contextSessionKey,
       sandbox,
+      releaseSandboxContext: () => ownedSandbox?.[Symbol.dispose]?.(),
       agentDir,
       shellEnvironment,
+      shellPathPrepend,
+      shellGitConfigParameters,
       disableLoginShell,
       bindingIdentity,
       bindingStore,
@@ -516,27 +668,30 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       isInactiveThreadBootstrapBinding,
       usesSupervisionConnection,
       startupAuthProfileId,
-      startupAuthRequirement: preparedAuthRoute?.authRequirement,
+      startupAuthRequirement,
+      nativeCommandAuth,
       startupPreparedAuth,
       startupClientAuthProfileId,
       effectiveWorkspace,
       effectiveCwd,
       appServer,
+      ownsLocalExecution,
       sessionPermissionPolicy,
       nativeHookRelayEvents,
       runAbortController,
       terminalState,
       abortExplicitly,
-      abortFromUpstream,
+      cancellation,
       resolveReviewerPolicyContext,
       resolveRuntimeOptionsForCurrentBinding,
       mutable,
       initialStartupBindingHadInactiveThreadBootstrap,
       initialInactiveThreadBootstrapBindingForcedFreshStart,
+      initialNativeThreadId: startupBindingBeforeRotation?.threadId,
     };
   } catch (error) {
-    // The attempt owns this listener only after connection preparation returns.
-    params.abortSignal?.removeEventListener("abort", abortFromUpstream);
+    cancellation.dispose();
+    releaseModelExecution();
     throw error;
   }
 }

@@ -1,20 +1,16 @@
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
-import { formatErrorMessage } from "../../infra/errors.js";
 
 export function isStaleGatewayAgentRuntimeIdentityRejection(error: unknown): boolean {
   const message = formatErrorMessage(error);
-  if (
+  return (
     message.includes(
       "gateway rejected required agent runtime identity auth field; refusing to retry without it",
-    )
-  ) {
-    return true;
-  }
-  return (
-    message.includes("invalid connect params") &&
-    message.includes("/auth") &&
-    message.includes("unexpected property 'agentRuntimeIdentityToken'")
+    ) ||
+    (message.includes("invalid connect params") &&
+      message.includes("/auth") &&
+      message.includes("unexpected property 'agentRuntimeIdentityToken'"))
   );
 }
 
@@ -27,8 +23,6 @@ export function isStaleGatewayNodeInvokeTurnSourceRejection(error: unknown): boo
     return false;
   }
   const details = asNullableRecord(requestError.details);
-  // Only explicit pre-dispatch provenance makes a second invoke safe. Older
-  // gateways without this fact must fail rather than risk duplicate execution.
   if (details?.nodeCommandDispatched !== false) {
     return false;
   }

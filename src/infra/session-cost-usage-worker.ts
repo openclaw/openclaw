@@ -1,75 +1,106 @@
-import type { ModelCostConfig } from "@openclaw/llm-core";
+import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { materializeSessionArchiveForRead } from "../config/sessions/archive-compression.js";
-import type { SqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
-  listSessionTranscriptInstances,
-  readTranscriptStatsBatchReadOnlySync,
-} from "../config/sessions/session-accessor.js";
-import type { SessionTranscriptStats } from "../config/sessions/session-accessor.sqlite-contract.js";
+  isSessionArchiveDecodeError,
+  resolveSessionArchiveReadPathPrefix,
+} from "../config/sessions/archive-compression.js";
 import {
-  getSessionKysely,
-  resolveSqliteReadScope,
-  toDatabaseOptions,
-} from "../config/sessions/session-accessor.sqlite-scope.js";
-import { readHotSessionTranscriptSnapshot } from "../config/sessions/session-cold-storage-read.js";
-import { SessionTranscriptColdError } from "../config/sessions/session-cold-storage-state.js";
-import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
+  formatSqliteSessionFileMarker,
+  parseSqliteSessionFileMarker,
+  type SqliteSessionFileMarker,
+} from "../config/sessions/legacy-sqlite-marker.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import { isIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
-import { executeSqliteQuerySync } from "./kysely-sync.js";
+import { hasErrnoCode } from "./errno.js";
+import { formatErrorMessage } from "./errors.js";
 import {
-  readSessionCostUsageRollupRowsInDatabase,
+  readSessionCostUsageRollupPageInDatabase,
+  readSessionCostUsageRollupBodyInDatabase,
   type SessionCostUsageRollupRow,
+  type UsageCostRollupPageScope,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
-  listUsageCountedTranscriptStats,
-  resolveUsageCostTranscriptSources,
+  readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
-  type UsageCostCollectionAccess,
+  resolveUsageCostTranscriptPaths,
+  resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
+import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import {
-  projectCostUsageSummary,
-  projectSessionCostSummaries,
-} from "./session-cost-usage-projection.js";
-import { UsageCostRefreshCheckpoints } from "./session-cost-usage-refresh-checkpoints.js";
+  readUsageLatencyInDatabase,
+  type UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
-  decodeUsageCostRollup,
+  partitionUsageCostRollup,
+  type UsageCostPartition,
+} from "./session-cost-usage-partitions.js";
+import {
+  readBehindSessionUsageSourcesPageInDatabase,
+  readSessionCostUsageRollupWithPartitionsInDatabase,
+  readSessionUsageSourceUpdatesInDatabase,
+  type SessionUsageRowsWrite,
+} from "./session-cost-usage-partitions.worker.js";
+import {
+  deriveUsageCostQuarterBackfill,
+  listUsageCostQuarterGapsInDatabase,
+  readUsageCostQuarterDatesInDatabase,
+  type UsageCostQuarterBackfillRow,
+} from "./session-cost-usage-quarters.worker.js";
+import {
+  createUsageCostCollectionAccess,
+  matchesUsageCostSqliteMutation,
+  usageRefreshInputs,
+} from "./session-cost-usage-refresh-inputs.worker.js";
+import {
+  canUseUsageCostRollupForPartial,
+  decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
+  type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
   USAGE_COST_ROLLUP_VERSION,
-  type UsageCostStoredRollup,
+  type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import { projectUsageCostQuartersInWorker } from "./session-cost-usage-worker-overview.js";
+import {
+  carryUsageCostRollupToFile,
+  isCarriedArchiveCurrent,
+  createSupersededArchiveKeyResolver,
+  loadUsageCostRollupEntry,
+  createUsageCostRollupPruner,
+} from "./session-cost-usage-worker-prune.js";
+import {
+  createUsageCostWorkerPriceResolver,
+  createUsageCostTranscriptReader,
+  scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
+} from "./session-cost-usage-worker-refresh.js";
+import { projectUsageCostSessionsInWorker } from "./session-cost-usage-worker-report.js";
 import type {
   UsageCostWorkerDatabase,
   UsageCostWorkerHostEffects,
-  UsageCostWorkerHostReply,
   UsageCostWorkerInput,
   UsageCostWorkerReply,
   UsageCostWorkerResult,
 } from "./session-cost-usage-worker.types.js";
+import type { EngineConnection } from "./sql-connection.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { isTransientSqliteError } from "./unhandled-rejections.js";
-import type { WorkerTaskControl } from "./worker-task-native-sections.js";
 import type { WorkerTaskChannel } from "./worker-task-server.js";
-
-class UsageCostHostEffectError extends Error {
-  constructor(
-    readonly origin: number,
-    message: string,
-  ) {
-    super(message);
-    this.name = "UsageCostHostEffectError";
-  }
-}
 
 type ReadDatabase = <T>(
   database: UsageCostWorkerDatabase,
   read: () => T | Promise<T>,
 ) => Promise<T>;
 
-const refreshCheckpoints = new UsageCostRefreshCheckpoints();
+function usageHeapBudgetExceeded(): boolean {
+  const { used_heap_size, heap_size_limit } = getHeapStatistics();
+  return used_heap_size > Math.min(256 * 1024 * 1024, heap_size_limit / 2);
+}
 
 export async function executeUsageCostWorker(
   input: UsageCostWorkerInput,
@@ -77,6 +108,12 @@ export async function executeUsageCostWorker(
   control: WorkerTaskControl,
   readDatabase: ReadDatabase,
 ): Promise<UsageCostWorkerResult> {
+  const checkProgress = () => {
+    control.throwIfCancelled();
+    if (usageHeapBudgetExceeded()) {
+      throw new UsageMemoryLimitError();
+    }
+  };
   const { location, operation } = input;
   const { env } = location;
   channel.consumeInput();
@@ -87,20 +124,17 @@ export async function executeUsageCostWorker(
   ): Promise<UsageCostWorkerHostEffects[Kind]["output"]> => {
     control.throwIfCancelled();
     const response = await channel.request({ kind, input: value }, transfer);
-    // SAFETY: The paired host constructs this reply on the operation's private channel.
-    const reply = response.input as UsageCostWorkerHostReply;
     response.consumed();
-    if (!reply.ok) {
-      throw new UsageCostHostEffectError(reply.origin, reply.message);
-    }
     control.throwIfCancelled();
     // SAFETY: Channel request IDs pair this value with the host dispatch for the requested kind.
-    return reply.value as UsageCostWorkerHostEffects[Kind]["output"];
+    return response.input as UsageCostWorkerHostEffects[Kind]["output"];
   };
   const target = (agentId: string, storePath: string) => {
-    const options = toDatabaseOptions(resolveSqliteReadScope({ agentId, storePath, env }));
+    const binding = input.stores.find(
+      (entry) => entry.agentId === agentId && entry.storePath === storePath,
+    )?.database;
     const owned = input.databases.find(
-      (entry) => entry.agentId === options.agentId && entry.path === options.path,
+      (entry) => entry.agentId === binding?.agentId && entry.path === binding.path,
     );
     if (!owned) {
       throw new Error("Usage worker requested an unowned database");
@@ -109,367 +143,826 @@ export async function executeUsageCostWorker(
   };
   const readStore = <T>(agentId: string, storePath: string, read: () => T) => {
     const database = target(agentId, storePath);
-    if (isIncognitoOpenClawAgentSqlitePath(database.path, { agentId: database.agentId, env })) {
-      throw new Error("Memory transcript reads require the host owner");
-    }
     return control.runNativeSection(() => readDatabase(database, read));
   };
-  const access: UsageCostCollectionAccess = {
+  if (operation.kind === "logs" || operation.kind === "timeseries") {
+    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
+    return readUsageDetailInWorker({
+      operation,
+      target,
+      readDatabase,
+      env,
+      control,
+      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
+    });
+  }
+  const { yieldRead, readRows, settleReadPacing } = createUsageCostTranscriptReader({
+    target,
+    readStore,
+    readFacts: (marker) => readFacts(marker),
+    control,
     env,
-    materializeArchive: (sourcePath) =>
-      control.runNativeSection(() => materializeSessionArchiveForRead(sourcePath)),
-    readSqliteMetadata: (storePath, read) => readStore(location.agentId, storePath, read),
-    listSqliteInstances: async (agentId, storePath) => {
-      const database = target(agentId, storePath);
-      return isIncognitoOpenClawAgentSqlitePath(database.path, { agentId: database.agentId, env })
-        ? host("memory-instances", { agentId, storePath })
-        : readStore(agentId, storePath, () =>
-            listSessionTranscriptInstances({ agentId, storePath, env, projection: "list" }),
-          );
-    },
-    readSqliteStats: async (markers) => {
-      const result: Array<SessionTranscriptStats | undefined> = Array(markers.length);
-      const groups = new Map<string, Array<{ marker: SqliteSessionFileMarker; index: number }>>();
-      for (const [index, marker] of markers.entries()) {
-        const database = target(marker.agentId, marker.storePath);
-        const key = JSON.stringify(database);
-        const group = groups.get(key) ?? [];
-        group.push({ marker, index });
-        groups.set(key, group);
+    cooperativePacing: operation.kind === "refresh" && operation.background === true,
+  });
+  const refreshInputs =
+    operation.kind === "refresh" ? usageRefreshInputs(location.databasePath) : undefined;
+  const { access, readFacts, readFreshness, readLiveForks } = createUsageCostCollectionAccess({
+    input,
+    target,
+    readStore,
+    yieldRead,
+    readCheckpoint: async (marker) => {
+      if (operation.kind !== "refresh") {
+        return undefined;
       }
-      for (const group of groups.values()) {
-        const marker = group[0]!.marker;
-        const database = target(marker.agentId, marker.storePath);
-        const stats = isIncognitoOpenClawAgentSqlitePath(database.path, {
-          agentId: database.agentId,
-          env,
-        })
-          ? await host(
-              "memory-stats",
-              group.map((item) => item.marker),
-            )
-          : await readStore(marker.agentId, marker.storePath, () =>
-              readTranscriptStatsBatchReadOnlySync(group.map((item) => ({ ...item.marker, env }))),
-            );
-        for (const [index, item] of group.entries()) {
-          result[item.index] = stats[index] ?? undefined;
-        }
+      const database = target(marker.agentId, marker.storePath);
+      const row = await readMetadata(
+        formatSqliteSessionFileMarker({ ...marker, storePath: database.path }),
+      );
+      const checkpoint = row && decodeEnvelope(row)?.checkpoint;
+      if (checkpoint?.kind === "sqlite") {
+        const { eventCount, maxSeq, size, mtimeMs, generation } = checkpoint;
+        return { eventCount, maxSeq, size, mtimeMs, generation };
       }
-      return result;
+      return undefined;
     },
-  };
-  const inventory = (minMtimeMs?: number, sessionsDir?: string) =>
-    listUsageCountedTranscriptStats(location.agentId, {
+  });
+  if (operation.kind === "inventory") {
+    const files = await listUsageCountedTranscriptSources(location.agentId, {
       ...access,
       storePath: location.storePath,
-      sessionsDir,
-      minMtimeMs,
+      minMtimeMs: operation.minMtimeMs,
     });
-  if (operation.kind === "inventory") {
-    const files = operation.sessionFiles
-      ? (await resolveUsageCostTranscriptSources(operation.sessionFiles, access)).filter(
-          (file) => file !== undefined,
-        )
-      : await listUsageCountedTranscriptSources(location.agentId, {
-          ...access,
-          storePath: location.storePath,
-          minMtimeMs: operation.minMtimeMs,
-        });
     return {
       kind: "inventory",
-      files: files.map(({ kind, sourcePath, sessionId, mtimeMs }) => ({
-        kind,
-        sourcePath,
-        sessionId,
-        mtimeMs,
+      files: files.map((file) => ({
+        kind: file.kind,
+        sourcePath: file.sourcePath,
+        sessionId: file.sessionId,
+        mtimeMs: file.mtimeMs,
       })),
     };
   }
 
-  // Selected reads resolve canonical keys first; aggregate and refresh reads snapshot before inventory.
-  const selectedFiles =
+  const sessionPaths =
     operation.kind === "sessions"
-      ? await resolveUsageCostTranscriptFiles(
+      ? await resolveUsageCostTranscriptPaths(
           operation.sessions.map((session) => session.sessionFile),
           access,
         )
-      : [];
-  const selectedPaths =
-    operation.kind === "sessions"
-      ? selectedFiles.flatMap((file) => (file ? [file.filePath] : []))
       : undefined;
-  let rows: SessionCostUsageRollupRow[];
-  let cacheIncarnation: string | undefined;
-  if (
-    isIncognitoOpenClawAgentSqlitePath(location.databasePath, { agentId: location.agentId, env })
-  ) {
-    const bytes = await host("memory-cache", { filePaths: selectedPaths });
-    rows = bytes.map((row) => ({
-      key: row.key,
-      updatedAt: row.updatedAt,
-      valueJson: Buffer.from(
-        row.valueJson.buffer,
-        row.valueJson.byteOffset,
-        row.valueJson.byteLength,
-      ).toString("utf8"),
-    }));
-  } else {
-    const database = input.databases.find(
-      (entry) => entry.path === location.databasePath && entry.agentId === location.agentId,
-    );
-    if (!database) {
-      throw new Error("Usage cache database is not owned by this worker operation");
+  const cacheDatabase = input.databases.find(
+    (entry) => entry.path === location.databasePath && entry.agentId === location.agentId,
+  );
+  if (!cacheDatabase) {
+    throw new Error("Usage cache database is not owned by this worker operation");
+  }
+  const readCache = <T>(
+    read: (db: EngineConnection) => T,
+    missing: T,
+    database = cacheDatabase,
+  ): T => {
+    const result = withOpenClawAgentDatabaseReadOnly(({ db }) => read(db), {
+      ...database,
+      env,
+    });
+    return result.found ? result.value : missing;
+  };
+  const readPartitionedBody = async (row: SessionCostUsageRollupRow) => {
+    const receipt = refreshInputs?.rollupReceipt();
+    const cached = refreshInputs?.readRollup(row.key, receipt);
+    if (cached?.body) {
+      return cached.body;
     }
-    rows = await control.runNativeSection(() =>
+    const body = await control.runNativeSection(() =>
+      readDatabase(cacheDatabase, () =>
+        readCache(
+          (db) =>
+            runSqliteReadSnapshotSync(db, () => {
+              const stored = readSessionCostUsageRollupWithPartitionsInDatabase(db, row.key);
+              return (
+                stored && {
+                  ...stored,
+                  quarterDates: readUsageCostQuarterDatesInDatabase(db, row.key),
+                }
+              );
+            }),
+          undefined,
+        ),
+      ),
+    );
+    if (body) {
+      refreshInputs?.retainRollup(receipt, { row, body });
+    }
+    return body;
+  };
+  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
+  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
+  const readCacheOrEmpty = <T>(
+    read: (db: EngineConnection) => T,
+    empty: () => T,
+    database = cacheDatabase,
+  ): Promise<T> =>
+    control.runNativeSection(() =>
       readDatabase(database, () => {
         try {
-          const result = withOpenClawAgentDatabaseReadOnly(
-            (opened) => {
-              if (operation.kind === "refresh") {
-                cacheIncarnation = readOpenClawAgentDatabaseIdentity(opened).incarnation;
-              }
-              return readSessionCostUsageRollupRowsInDatabase(opened.db, selectedPaths);
-            },
-            { ...database, env },
-          );
-          return result.found ? result.value : [];
+          return readCache(read, empty(), database);
         } catch (error) {
           if (!isTransientSqliteError(error)) {
             throw error;
           }
-          return [];
+          return empty();
         }
       }),
     );
-  }
-  const byPath = new Map(rows.map((row) => [row.key, row]));
-  const consumed = new Set<string>();
-  const source = {
-    readRow(filePath: string) {
-      consumed.add(filePath);
-      return byPath.get(filePath);
-    },
-    remainingRows: (function* () {
-      for (const row of rows) {
-        if (!consumed.has(row.key)) {
-          yield row;
-        }
-      }
-    })(),
+  const isCacheStore = (marker: SqliteSessionFileMarker) => {
+    const database = target(marker.agentId, marker.storePath);
+    return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
   };
-  if (operation.kind === "summary") {
-    const files = await inventory();
-    return {
-      kind: "summary",
-      summary: projectCostUsageSummary({ ...source, ...operation, files, refreshing: false }),
-    };
+  if (operation.kind === "latency") {
+    return readCacheOrEmpty(
+      (db) => readUsageLatencyInDatabase(db, operation),
+      (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+      target(location.agentId, location.storePath),
+    );
+  }
+  if (operation.kind === "overview-sql") {
+    const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      listFiles: () =>
+        listUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      sessionFileOf: (sessionId) =>
+        formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
+      readCache: readCacheOrEmpty,
+      isCacheStore,
+    });
+  }
+  const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
+    loadUsageCostRollupEntry(row, envelope, {
+      pricingFingerprint: operation.pricingFingerprint,
+      readPartitionedBody,
+      readBody: (key) =>
+        control.runNativeSection(() =>
+          readDatabase(cacheDatabase, () =>
+            readCache((db) => readSessionCostUsageRollupBodyInDatabase(db, key), undefined),
+          ),
+        ),
+    });
+
+  if (operation.kind === "summary" || operation.kind === "overview") {
+    return projectUsageCostQuartersInWorker({
+      operation,
+      access,
+      inventory: async () =>
+        (
+          await listUsageCountedTranscriptSources(location.agentId, {
+            ...access,
+            storePath: location.storePath,
+          })
+        ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
+      readFreshness,
+      isCacheStore,
+      readCache: readCacheOrEmpty,
+      scan: {
+        pricingFingerprint: operation.pricingFingerprint,
+        resolveCosts,
+        readGeneration,
+        readRows,
+      },
+      throwIfCancelled: checkProgress,
+    });
   }
   if (operation.kind === "sessions") {
-    return {
-      kind: "sessions",
-      ...projectSessionCostSummaries({
-        ...source,
-        ...operation,
-        files: selectedFiles,
-        refreshing: false,
-      }),
-    };
+    return projectUsageCostSessionsInWorker({
+      operation,
+      sessionPaths: sessionPaths ?? [],
+      access,
+      readFreshness,
+      readCache: readCacheOrEmpty,
+      scan: {
+        pricingFingerprint: operation.pricingFingerprint,
+        resolveCosts,
+        readGeneration,
+        readRows,
+      },
+      throwIfCancelled: checkProgress,
+    });
   }
 
-  const discovered = await inventory(undefined, operation.sessionsDir);
-  const requestedFiles = (
-    await resolveUsageCostTranscriptFiles(operation.sessionFiles ?? [], access)
-  ).filter((file) => file !== undefined);
-  const filesByPath = new Map(discovered.map((file) => [file.filePath, file]));
-  for (const file of requestedFiles) {
-    filesByPath.set(file.filePath, file);
+  const readPage = (scope: UsageCostRollupPageScope) =>
+    readCacheOrEmpty(
+      (db) => readSessionCostUsageRollupPageInDatabase(db, scope),
+      () => ({ rows: [], nextKey: undefined }),
+    );
+  async function* metadataPages(scope: UsageCostRollupPageScope) {
+    let after: string | undefined;
+    do {
+      checkProgress();
+      const page = await readPage({ ...scope, after });
+      yield page.rows;
+      after = page.nextKey;
+    } while (after !== undefined);
   }
-  refreshCheckpoints.prepare(
-    cacheIncarnation !== undefined
-      ? JSON.stringify([
-          location.agentId,
-          location.databasePath,
-          cacheIncarnation,
-          operation.pricingFingerprint,
-          USAGE_COST_ROLLUP_VERSION,
-        ])
-      : undefined,
-    filesByPath,
+  async function readMetadata(key: string) {
+    checkProgress();
+    const receipt = refreshInputs?.rollupReceipt();
+    const cached = refreshInputs?.readRollup(key, receipt);
+    if (cached) {
+      return cached.row;
+    }
+    const {
+      rows: [row],
+    } = await readPage({ key });
+    if (row) {
+      refreshInputs?.retainRollup(receipt, { row });
+    }
+    return row;
+  }
+  const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
+    decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
+  const selectedFiles = operation.sessionFiles
+    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
+    : [];
+
+  const disappearedDuringScan: string[] = [];
+  const requestedFiles = selectedFiles.filter((file) => file !== undefined);
+  const sources = operation.sessionFiles
+    ? []
+    : await listUsageCountedTranscriptSources(location.agentId, {
+        ...access,
+        storePath: location.storePath,
+        sessionsDir: operation.sessionsDir,
+      });
+  const sourcesByPath = new Map(
+    sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
-  for (const row of rows) {
-    if (filesByPath.has(row.key)) {
-      continue;
-    }
-    const bytes = new TextEncoder().encode(row.valueJson);
-    await host("prune-row", { key: row.key, value: bytes, updatedAt: row.updatedAt }, [
-      bytes.buffer,
-    ]);
-  }
-  await host("prune", {});
-  const requestedPaths = new Set(requestedFiles.map((file) => file.filePath));
-  const stale = [];
-  for (const file of filesByPath.values()) {
-    if (
-      requestedPaths.size > 0
-        ? !requestedPaths.has(file.filePath)
-        : operation.startMs !== undefined && file.mtimeMs < operation.startMs
-    ) {
-      continue;
-    }
-    const row = byPath.get(file.filePath);
-    if (row && cacheIncarnation !== undefined && refreshCheckpoints.isFresh(row, file)) {
-      continue;
-    }
-    const entry = row
-      ? decodeUsageCostRollup(row.valueJson, operation.pricingFingerprint)
-      : undefined;
-    const previous: UsageCostStoredRollup | undefined =
-      entry && row ? { entry, valueJson: row.valueJson } : undefined;
-    if (!isUsageCostRollupFresh({ checkpoint: entry?.checkpoint, file })) {
-      stale.push({ file, previous });
-    } else if (entry && row) {
-      refreshCheckpoints.remember(file.filePath, row.valueJson, entry.checkpoint);
+  const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
+  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
+    (db) =>
+      [
+        listUsageCostQuarterGapsInDatabase(db, gapIds),
+        readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+      ] as const,
+    () => [new Set<string>(), undefined] as const,
+  );
+  const behindRebuild = new Set<string>();
+  if (!operation.sessionFiles) {
+    let after: number | undefined = 0;
+    while (after !== undefined) {
+      control.throwIfCancelled();
+      const cursor: number = after;
+      const page: ReturnType<typeof readBehindSessionUsageSourcesPageInDatabase> =
+        await readCacheOrEmpty<ReturnType<typeof readBehindSessionUsageSourcesPageInDatabase>>(
+          (db) => readBehindSessionUsageSourcesPageInDatabase(db, cursor, 50),
+          () => ({ rebuild: [], tails: [] }),
+        );
+      for (const key of page.rebuild) {
+        behindRebuild.add(key);
+        quarterGaps.add(key);
+      }
+      if (page.tails.length > 0) {
+        await host("write-quarters", { quarters: [], usage: page.tails });
+      }
+      after = page.next;
     }
   }
-  stale.sort((a, b) => a.file.size - b.file.size || a.file.filePath.localeCompare(b.file.filePath));
+  const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
   const maxFiles =
     operation.maxFiles !== undefined &&
     Number.isFinite(operation.maxFiles) &&
     operation.maxFiles > 0
       ? Math.floor(operation.maxFiles)
       : undefined;
-  const prices = new Map<string, ModelCostConfig | undefined>();
-  const resolveCosts = async (pairs: Array<{ provider?: string; model?: string }>) => {
-    const missing = new Map(
-      pairs
-        .filter((pair) => !prices.has(JSON.stringify(pair)))
-        .map((pair) => [JSON.stringify(pair), pair]),
-    );
-    if (missing.size > 0) {
-      const keys = [...missing.keys()];
-      const costs = await host("pricing", [...missing.values()]);
-      keys.forEach((key, index) => prices.set(key, costs[index]));
-    }
-    return pairs.map((pair) => prices.get(JSON.stringify(pair)));
-  };
-  let readId = 0;
-  const readRows = async (
-    marker: SqliteSessionFileMarker,
-    afterSeq: number,
-    throughSeq: number,
-  ): Promise<Array<{ seq: number; event: unknown }>> => {
-    if (throughSeq <= afterSeq) {
-      return [];
-    }
-    const database = target(marker.agentId, marker.storePath);
-    if (isIncognitoOpenClawAgentSqlitePath(database.path, { agentId: database.agentId, env })) {
-      const request = { marker, afterSeq, throughSeq, readId: ++readId };
-      const events: Array<{ seq: number; event: unknown }> = [];
-      let chunks: Uint8Array[] = [];
-      for (;;) {
-        const frame = await host("memory-transcript", request);
-        if (frame.type === "source-unavailable") {
-          throw new Error("Usage memory transcript changed while scanning");
+  const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
+  const currentSqlite = new Set<string>();
+  if (sourcesByPath.size > 0) {
+    for await (const rows of metadataPages({
+      include: ({ key, updatedAt }) => {
+        const source = sourcesByPath.get(key);
+        if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
+          quarterGaps.add(key);
         }
-        if (frame.type === "source-end") {
-          return events;
-        }
-        chunks.push(frame.bytes);
-        if (frame.final) {
-          events.push({
-            seq: frame.seq,
-            event: JSON.parse(Buffer.concat(chunks).toString("utf8")),
-          });
-          chunks = [];
+        return (
+          source?.kind === "sqlite" &&
+          !quarterGaps.has(key) &&
+          !rebuildByPath.has(key) &&
+          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
+        );
+      },
+    })) {
+      for (const row of rows) {
+        const source = sourcesByPath.get(row.key)!;
+        const envelope = decodeEnvelope(row);
+        const checkpoint = envelope?.checkpoint;
+        if (
+          source.kind === "sqlite" &&
+          checkpoint?.kind === "sqlite" &&
+          matchesUsageCostSqliteMutation(checkpoint, source) &&
+          envelope?.projection &&
+          row.bodyBytes === envelope.body.storedBytes
+        ) {
+          currentSqlite.add(row.key);
         }
       }
     }
-    const read = async () => {
-      const stored = await readStore(marker.agentId, marker.storePath, () => {
-        const result = withOpenClawAgentDatabaseReadOnly(
-          (opened) =>
-            readHotSessionTranscriptSnapshot(opened, marker.sessionId, "incremental", () => {
-              const query = getSessionKysely(opened.db)
-                .selectFrom("transcript_events")
-                .select(["seq", "event_json"])
-                .where("session_id", "=", marker.sessionId)
-                .where("seq", ">", afterSeq)
-                .where("seq", "<=", throughSeq)
-                .orderBy("seq", "asc");
-              return executeSqliteQuerySync(opened.db, query).rows;
-            }),
-          { ...database, env },
+  }
+  const forkRecount =
+    operation.sessionFiles && !operation.forkRecount
+      ? undefined
+      : await listForksToRecount(operation.forkRecount, !operation.sessionFiles);
+  async function listForksToRecount(
+    outstanding: readonly string[] | undefined,
+    listSources: boolean,
+  ): Promise<Set<string> | undefined> {
+    const complete = await readCacheOrEmpty<boolean | undefined>(
+      readForkRecountCompleteInDatabase,
+      () => undefined,
+    );
+    if (complete === true || (complete === undefined && !outstanding)) {
+      return undefined;
+    }
+    if (complete === undefined || !listSources) {
+      return new Set(outstanding);
+    }
+    const candidates = new Map<string, SqliteSessionFileMarker>();
+    for (const key of [...(outstanding ?? []), ...sourcesByPath.keys()]) {
+      const kind = sourcesByPath.get(key)?.kind;
+      const marker =
+        kind === undefined || kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
+      if (marker) {
+        candidates.set(key, marker);
+      }
+    }
+    const live = await readLiveForks([...candidates.values()], true);
+    return new Set([...candidates.keys()].filter((_key, index) => live[index]));
+  }
+  const lagging = new Set(
+    [...sourcesByPath].flatMap(([key, source]) =>
+      behindRebuild.has(key) ||
+      (source.kind === "sqlite" && sourceUpdates !== undefined && !sourceUpdates.has(key))
+        ? [key]
+        : [],
+    ),
+  );
+  const selectedSources = [...sourcesByPath]
+    .filter(
+      ([key, source]) =>
+        forkRecount?.has(key) ||
+        quarterGaps.has(key) ||
+        (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
+    )
+    .toSorted(
+      ([left], [right]) =>
+        Number(forkRecount?.has(right) ?? false) - Number(forkRecount?.has(left) ?? false) ||
+        Number(lagging.has(right)) - Number(lagging.has(left)),
+    );
+  const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
+  if (forkRecount && operation.forkRecount) {
+    const batch = operation.sessionFiles
+      ? requestedFiles.map((file) => file.filePath)
+      : selectedSources.map(([key]) => key);
+    const carried = batch.flatMap((key) => {
+      const marker = forkRecount.has(key) ? parseSqliteSessionFileMarker(key) : undefined;
+      return marker ? [{ key, marker }] : [];
+    });
+    const live = await readLiveForks(
+      carried.map(({ marker }) => marker),
+      false,
+    );
+    carried.forEach(({ key }, index) => {
+      if (!live[index]) {
+        forkRecount.delete(key);
+      }
+    });
+  }
+  const files = operation.sessionFiles
+    ? requestedFiles
+    : await readUsageCostTranscriptSourceStats(
+        selectedSources.map(([, source]) => source),
+        access,
+      );
+  const filesByPath = new Map(files.map((file) => [file.filePath, file]));
+  const livePaths = new Set(sourcesByPath.keys());
+  for (const [filePath] of selectedSources) {
+    livePaths.delete(filePath);
+  }
+  for (const file of files) {
+    livePaths.add(file.filePath);
+  }
+  const supersededArchiveKey = createSupersededArchiveKeyResolver([
+    ...files,
+    ...deferredSources.map(([filePath, source]) => ({ ...source, filePath })),
+  ]);
+  const unreadable = new Map<string, unknown>();
+  const retainedArchiveKeys = new Set<string>();
+  const missingArchiveRollups = new Map<string, string>();
+  const remaining: typeof files = [];
+  let changed = false;
+  const pruner = createUsageCostRollupPruner((batch) =>
+    host(
+      "prune-rows",
+      batch,
+      batch.map((row) => row.value.buffer),
+    ),
+  );
+  const prune = async (scope: UsageCostRollupPageScope) => {
+    for await (const rows of metadataPages(scope)) {
+      for (const row of rows) {
+        await pruner.prune(row);
+        changed = true;
+      }
+    }
+  };
+  let hasSupersededArchives = false;
+  if (!operation.sessionFiles) {
+    await prune({
+      include: ({ key }) => {
+        if (livePaths.has(key)) {
+          return false;
+        }
+        if (supersededArchiveKey(key)) {
+          hasSupersededArchives = true;
+          return false;
+        }
+        return true;
+      },
+    });
+    await pruner.flush();
+  }
+  const ordered = [...filesByPath.values()].toSorted(
+    (a, b) =>
+      Number(forkRecount?.has(b.filePath) ?? false) -
+        Number(forkRecount?.has(a.filePath) ?? false) ||
+      Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
+      a.size - b.size ||
+      a.filePath.localeCompare(b.filePath),
+  );
+  const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
+  let attemptedFiles = 0;
+  let replayBytes = 0;
+  let pending: UsageCostWorkerHostEffects["write"]["input"] = [];
+  let pendingRollups: Array<Parameters<ReturnType<typeof usageRefreshInputs>["retainRollup"]>[1]> =
+    [];
+  let pendingTransfers: ArrayBuffer[] = [];
+  let pendingBytes = 0;
+  let pendingQuarters: UsageCostQuarterBackfillRow[] = [];
+  let pendingUsageRows: SessionUsageRowsWrite[] = [];
+  let pendingQuarterBytes = 0;
+  let flushAt = performance.now() + 1_000;
+  const flush = async () => {
+    if (pendingQuarters.length > 0 || pendingUsageRows.length > 0) {
+      const written = await host(
+        "write-quarters",
+        { quarters: pendingQuarters, usage: pendingUsageRows },
+        pendingQuarters.map((row) => row.blob.buffer),
+      );
+      if (!written) {
+        throw new Error("Usage quarter batch was not committed");
+      }
+      pendingQuarters = [];
+      pendingUsageRows = [];
+      pendingQuarterBytes = 0;
+    }
+    if (pending.length === 0) {
+      return;
+    }
+    const written = await host("write", pending, pendingTransfers);
+    if (!written) {
+      throw new Error("Usage rollup batch was not committed");
+    }
+    const receipt = refreshInputs?.rollupReceipt();
+    for (const rollup of pendingRollups) {
+      refreshInputs?.retainRollup(receipt, rollup);
+    }
+    pending = [];
+    pendingRollups = [];
+    pendingTransfers = [];
+    pendingBytes = 0;
+    flushAt = performance.now() + 1_000;
+  };
+  const recounted = new Set<string>();
+  for (const file of ordered) {
+    const { filePath, sourcePath } = file;
+    const recount = forkRecount?.has(filePath) === true;
+    const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs;
+    if (old && !quarterGaps.has(filePath) && !recount) {
+      continue;
+    }
+    if (operation.background && attemptedFiles > 0 && usageHeapBudgetExceeded()) {
+      remaining.push(file);
+      continue;
+    }
+    const row = await readMetadata(filePath);
+    if (
+      operation.sessionFiles &&
+      row &&
+      sourceUpdates &&
+      sourceUpdates.get(filePath) !== row.updatedAt
+    ) {
+      quarterGaps.add(filePath);
+    }
+    const archivePrefix =
+      file.kind === "jsonl" && filePath !== sourcePath
+        ? resolveSessionArchiveReadPathPrefix(sourcePath)
+        : undefined;
+    if (operation.sessionFiles && archivePrefix && !row) {
+      missingArchiveRollups.set(filePath, archivePrefix);
+    }
+    const envelope = row && decodeEnvelope(row);
+    const invalid = rebuildByPath.get(filePath);
+    let rebuild =
+      recount ||
+      (row &&
+        ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
+          (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes)));
+    const checkpoint = envelope?.checkpoint;
+    const outdated =
+      rebuild ||
+      (!isCarriedArchiveCurrent(checkpoint, file) &&
+        (!envelope?.projection ||
+          (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
+          !isUsageCostRollupFresh({ checkpoint, file })));
+    const backfill = !outdated && row && quarterGaps.has(filePath);
+    if ((!outdated || old) && !backfill && !recount) {
+      continue;
+    }
+    if (
+      attemptedFiles > 0 &&
+      (remaining.length > 0 ||
+        attemptedFiles === maxFiles ||
+        performance.now() >= batchDeadline ||
+        (operation.background && replayBytes + file.size > USAGE_REPLAY_BYTES))
+    ) {
+      remaining.push(file);
+      continue;
+    }
+    attemptedFiles++;
+    replayBytes += file.size;
+    if (backfill && row && envelope) {
+      const loaded = await loadRollupEntry(row, envelope);
+      const derived =
+        loaded.entry &&
+        deriveUsageCostQuarterBackfill(row.key, {
+          partitions: loaded.priorPartitions,
+          quarterDates: loaded.priorQuarterDates,
+        });
+      if (loaded.entry && derived) {
+        const { partitions, untimestampedRows } = partitionUsageCostRollup(
+          loaded.entry,
+          checkProgress,
         );
-        return result.found ? result.value : [];
-      });
-      return stored.map((row) => ({ seq: row.seq, event: JSON.parse(row.event_json) as unknown }));
-    };
+        pendingQuarters.push(...derived);
+        pendingUsageRows.push({
+          rollupId: row.key,
+          pricingFingerprint: loaded.entry.pricingFingerprint,
+          facts: encodeUsageCostRollupFacts(loaded.entry, row.updatedAt),
+          updatedAt: row.updatedAt,
+          months: partitions.map((partition) => ({ date: partition.date, rows: partition.rows })),
+          replace: true,
+          untimestamped: untimestampedRows,
+        });
+        pendingQuarterBytes += derived.reduce(
+          (bytes, quarter) => bytes + quarter.blob.byteLength,
+          0,
+        );
+        if (
+          pendingQuarterBytes >= 1024 * 1024 ||
+          pendingUsageRows.length >= 256 ||
+          performance.now() >= flushAt
+        ) {
+          await flush();
+        }
+        changed = true;
+        continue;
+      }
+      rebuild = true;
+    }
+    await host("refresh-session", {
+      sessionFile: filePath,
+      ...(archivePrefix ? { sourcePath } : {}),
+    });
+    let previous: UsageCostRollupEntry | undefined;
+    let priorPartitions: UsageCostPartition[] = [];
+    let priorQuarterDates: ReadonlySet<string> = new Set();
+    if (
+      !rebuild &&
+      row &&
+      envelope?.includesTimedUsage &&
+      canUseUsageCostRollupForPartial({ checkpoint: envelope.checkpoint, file })
+    ) {
+      ({
+        entry: previous,
+        priorPartitions,
+        priorQuarterDates,
+      } = await loadRollupEntry(row, envelope));
+    }
+    let entry: UsageCostRollupEntry;
     try {
-      return await read();
+      entry =
+        previous &&
+        !envelope?.projection &&
+        isUsageCostRollupFresh({ checkpoint: previous.checkpoint, file })
+          ? { ...previous, version: USAGE_COST_ROLLUP_VERSION }
+          : await scanUsageCostRollupInWorker({
+              file,
+              previous,
+              sqliteRollup: { kind: "quarters" },
+              pricingFingerprint: operation.pricingFingerprint,
+              resolveCosts,
+              readGeneration,
+              readRows,
+              checkProgress,
+            });
     } catch (error) {
-      if (!(error instanceof SessionTranscriptColdError) || error.sessionId !== marker.sessionId) {
+      if (
+        file.kind === "jsonl" &&
+        error instanceof Error &&
+        "path" in error &&
+        error.path === sourcePath &&
+        hasErrnoCode(error, "ENOENT")
+      ) {
+        disappearedDuringScan.push(sourcePath);
+        retainedArchiveKeys.add(filePath);
+        continue;
+      }
+      if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
       }
-      await host("restore", marker);
-      return read();
+      unreadable.set(file.sourcePath, error);
+      const kept =
+        row ??
+        (archivePrefix &&
+          (
+            await readPage({
+              archive: { prefix: archivePrefix, currentKey: filePath },
+              first: true,
+            })
+          ).rows[0]);
+      const keptEnvelope = kept && decodeEnvelope(kept);
+      const carried = kept && keptEnvelope && (await loadRollupEntry(kept, keptEnvelope)).entry;
+      const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
+      if (!carriedEntry) {
+        retainedArchiveKeys.add(file.filePath);
+        continue;
+      }
+      entry = carriedEntry;
     }
-  };
-  for (const { file, previous } of stale.slice(0, maxFiles)) {
-    control.throwIfCancelled();
-    const entry = await scanUsageCostRollupInWorker({
-      file,
-      previous,
-      pricingFingerprint: operation.pricingFingerprint,
-      resolveCosts,
-      readRows,
-      access,
-    });
-    const valueJson = JSON.stringify(entry);
-    const value = new TextEncoder().encode(valueJson);
-    const rawPrevious = byPath.get(file.filePath)?.valueJson;
-    const previousValue = rawPrevious === undefined ? null : new TextEncoder().encode(rawPrevious);
-    const written = await host(
-      "write",
-      { key: file.filePath, previousValue, value, updatedAt: entry.scannedAt },
-      [value.buffer, ...(previousValue ? [previousValue.buffer] : [])],
+    const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(
+      entry,
+      checkProgress,
     );
-    if (!written) {
-      throw new Error(`usage rollup changed while refreshing: ${file.filePath}`);
+    const replacePartitions =
+      previous === undefined || !envelope?.projection || quarterGaps.has(file.filePath);
+    const previousPartitions = new Map(
+      priorPartitions.map((partition) => [partition.date, partition.valueJson]),
+    );
+    const changedPartitions = partitions.filter(
+      (partition) =>
+        replacePartitions ||
+        previousPartitions.get(partition.date) !== partition.valueJson ||
+        !priorQuarterDates.has(partition.date),
+    );
+    const dates = new Set(partitions.map((partition) => partition.date));
+    const removedDates = envelope?.projection?.dates.filter((date) => !dates.has(date)) ?? [];
+    const value = new TextEncoder().encode(valueJson);
+    const retainedBytes =
+      2 * valueJson.length +
+      blob.byteLength +
+      partitions.reduce(
+        (bytes, partition) => bytes + 2 * partition.valueJson.length + partition.blob.byteLength,
+        0,
+      );
+    const body =
+      retainedBytes <= 8 * 1024 * 1024
+        ? {
+            blob,
+            partitions: partitions.map(
+              ({ quarters: _quarters, rows: _rows, ...partition }) => partition,
+            ),
+            quarterDates: dates,
+          }
+        : undefined;
+    pendingBytes += value.byteLength + retainedBytes;
+    pending.push({
+      key: file.filePath,
+      ...(archivePrefix && !unreadable.has(sourcePath) ? { sourcePath } : {}),
+      value,
+      blob,
+      updatedAt: entry.scannedAt,
+      partitions: changedPartitions,
+      removedDates,
+      replacePartitions,
+      ...(recount ? { recount } : {}),
+      usage: {
+        pricingFingerprint: entry.pricingFingerprint,
+        facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
+        untimestamped: untimestampedRows,
+      },
+    });
+    pendingRollups.push({
+      row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },
+      body,
+    });
+    pendingTransfers.push(
+      value.buffer,
+      ...changedPartitions.flatMap((partition) =>
+        partition.quarters ? [partition.quarters.blob.buffer] : [],
+      ),
+    );
+    if (!body) {
+      pendingTransfers.push(
+        blob.buffer,
+        ...changedPartitions.map((partition) => partition.blob.buffer),
+      );
     }
-    refreshCheckpoints.remember(file.filePath, valueJson, entry.checkpoint);
+    if (pending.length === 50 || pendingBytes >= 1024 * 1024 || performance.now() >= flushAt) {
+      await flush();
+    }
+    if (recount) {
+      recounted.add(filePath);
+    }
+    changed = true;
   }
-  return { kind: "refresh" };
+  await flush();
+  const forkRecountPending =
+    forkRecount &&
+    [...forkRecount].filter(
+      (key) =>
+        !recounted.has(key) && (operation.sessionFiles !== undefined || sourcesByPath.has(key)),
+    );
+  if (forkRecountPending?.length === 0) {
+    await host("write-quarters", { quarters: [], usage: [], forkRecountCompletedAt: Date.now() });
+  }
+  const remainingPaths = new Set(remaining.map((file) => file.filePath));
+  const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
+  const canPruneArchive = (key: string) => !retainedArchiveKeys.has(key) && !unscanned.has(key);
+  if (operation.sessionFiles) {
+    for (const [currentKey, prefix] of missingArchiveRollups) {
+      if (canPruneArchive(currentKey)) {
+        await prune({ archive: { prefix, currentKey } });
+      }
+    }
+  } else if (hasSupersededArchives) {
+    await prune({
+      include: ({ key }) => {
+        const current = supersededArchiveKey(key);
+        return current !== undefined && !livePaths.has(key) && canPruneArchive(current);
+      },
+    });
+  }
+  await pruner.flush();
+  await settleReadPacing();
+  const refreshResult = {
+    kind: "refresh" as const,
+    changed,
+    ...(disappearedDuringScan.length ? { disappearedDuringScan } : {}),
+    ...(operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length
+      ? { missingTranscripts: operation.sessionFiles.filter((_, index) => !selectedFiles[index]) }
+      : {}),
+  };
+  const unreadableFiles = unreadable.size
+    ? {
+        unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
+          sessionFile,
+          message: formatErrorMessage(error),
+        })),
+      }
+    : {};
+  const pendingForks = forkRecountPending?.length ? { forkRecount: forkRecountPending } : {};
+  if (remaining.length === 0 && deferredSources.length === 0) {
+    return { ...refreshResult, ...unreadableFiles, ...pendingForks };
+  }
+  return {
+    ...refreshResult,
+    ...unreadableFiles,
+    ...pendingForks,
+    remainingFiles: [
+      ...(operation.sessionFiles
+        ? requestedFiles.filter((file) => remainingPaths.has(file.filePath))
+        : remaining
+      ).map((file) => ({ sessionFile: file.sourcePath, rollupId: file.filePath })),
+      ...deferredSources.map(([rollupId, source]) => ({
+        sessionFile: source.sourcePath,
+        rollupId,
+      })),
+    ],
+  };
 }
 
 export function usageCostWorkerFailure(
   error: unknown,
 ): Extract<UsageCostWorkerReply, { ok: false }> {
-  const pending = [error];
-  const seen = new Set<unknown>();
-  let hostFailure: UsageCostHostEffectError | undefined;
-  for (const entry of pending) {
-    if (seen.has(entry)) {
-      continue;
-    }
-    seen.add(entry);
-    if (entry instanceof UsageCostHostEffectError) {
-      hostFailure ??= entry;
-    }
-    if (entry instanceof Error && entry.cause) {
-      pending.push(entry.cause);
-    }
-    if (entry instanceof AggregateError) {
-      pending.push(...entry.errors);
-    }
-  }
   return {
     ok: false,
     error: {
       message: toErrorObject(error, "Usage cost worker failed").message,
       error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-      ...(hostFailure
-        ? { hostOrigin: hostFailure.origin, hostFailureOnly: error === hostFailure }
-        : {}),
     },
   };
 }

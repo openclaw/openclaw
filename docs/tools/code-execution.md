@@ -21,11 +21,11 @@ registered by the bundled `xai` plugin under the `tools` contract.
 | Tool name          | `code_execution`                                                                  |
 | Provider plugin    | `xai` (bundled, `enabledByDefault: true`)                                         |
 | Auth               | xAI auth profile, `XAI_API_KEY`, or `plugins.entries.xai.config.webSearch.apiKey` |
-| Default model      | `grok-4.6`                                                                        |
-| Default timeout    | 30 seconds                                                                        |
+| Default model      | `grok-4.7`                                                                        |
+| Default timeout    | 60 seconds                                                                        |
 | Default `maxTurns` | unset (xAI applies its own internal limit)                                        |
 
-Existing installations that omit the tool model setting also use Grok 4.6.
+Existing installations that omit the tool model setting also use Grok 4.7.
 An explicit model setting remains selected.
 
 Use it for calculations, tabulation, quick statistics, and chart-style
@@ -105,7 +105,7 @@ For local execution, use [`exec`](/tools/exec) instead.
                 enabled: true, // required for a known non-xAI model provider
                 model: "grok-4.3", // override the default xAI code-execution model
                 maxTurns: 2,            // optional cap on internal tool turns
-                timeoutSeconds: 30,     // request timeout (default: 30)
+                timeoutSeconds: 60,     // request timeout (default: 60)
               },
             },
           },

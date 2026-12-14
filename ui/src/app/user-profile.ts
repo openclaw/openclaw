@@ -37,7 +37,6 @@ export function resolveSelfPresenceUser(
   return entry?.user?.id ? entry.user : null;
 }
 
-/** Gateway state owns live identity updates and local profile edits; hello may be stale. */
 export function resolveCurrentSelfUser({
   snapshotUser,
   presenceEntries,
@@ -47,5 +46,7 @@ export function resolveCurrentSelfUser({
   presenceEntries?: readonly PresenceEntry[];
   presenceInstanceId?: string;
 }): AuthenticatedUser | null {
-  return snapshotUser ?? resolveSelfPresenceUser(presenceEntries ?? [], presenceInstanceId);
+  return snapshotUser !== undefined
+    ? snapshotUser
+    : resolveSelfPresenceUser(presenceEntries ?? [], presenceInstanceId);
 }

@@ -1,9 +1,12 @@
-// Shared content signatures and complete output inventories for build artifacts.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { acquireFileLock, acquireFileLockSync } from "@openclaw/fs-safe/file-lock";
+import {
+  acquireFileLock,
+  acquireFileLockSync,
+  type FileLockHandle,
+} from "@openclaw/fs-safe/file-lock";
 
 export const ARTIFACT_CACHE_VERSION = 6;
 export type BuildCachePath = {
@@ -66,7 +69,6 @@ function collectCacheFiles(
 }
 
 export function listCacheFiles(rootDir: string, entries: BuildCacheEntry[], fsImpl: typeof fs) {
-  // One inventory avoids copying each subtree and spreading unbounded argument lists.
   const files: string[] = [];
   for (const entry of entries) {
     const cacheEntry = typeof entry === "string" ? { path: entry } : entry;
@@ -79,13 +81,14 @@ export function portableRelativePath(rootDir: string, filePath: string) {
   return path.relative(rootDir, filePath).split(path.sep).join("/");
 }
 
-function hashInputFiles(
+export function hashInputFiles(
   rootDir: string,
   files: string[],
   fsImpl: typeof fs,
   envEntries: string[] = [],
   env: NodeJS.ProcessEnv = process.env,
   compilerIdentity = "",
+  fileDigests?: Map<string, string>,
 ) {
   const hash = createHash("sha256");
   hash.update(`v${ARTIFACT_CACHE_VERSION}\0node:${process.versions.node}\0${compilerIdentity}\0`);
@@ -98,13 +101,21 @@ function hashInputFiles(
   for (const file of files) {
     hash.update(portableRelativePath(rootDir, file));
     hash.update("\0");
-    hash.update(fsImpl.readFileSync(file));
+    if (fileDigests) {
+      let digest = fileDigests.get(file);
+      if (digest === undefined) {
+        digest = createHash("sha256").update(fsImpl.readFileSync(file)).digest("hex");
+        fileDigests.set(file, digest);
+      }
+      hash.update(digest);
+    } else {
+      hash.update(fsImpl.readFileSync(file));
+    }
     hash.update("\0");
   }
   return hash.digest("hex");
 }
 
-/** Records every successful output byte; a surviving barrel is not a complete generation. */
 function collectArtifactRecord(
   rootDir: string,
   signature: string,
@@ -204,7 +215,6 @@ export function writeArtifactRecord(file: string, record: ArtifactRecord) {
   }
 }
 
-/** Copy only changed bytes, and prune only the caller's previous owned inventory. */
 export function publishArtifactFiles(
   sourceRoot: string,
   targetRoot: string,
@@ -215,14 +225,13 @@ export function publishArtifactFiles(
   for (const file of files) {
     const source = path.resolve(sourceRoot, file);
     const target = path.resolve(targetRoot, file);
-    const bytes = fs.readFileSync(source);
-    if (fs.existsSync(target) && fs.readFileSync(target).equals(bytes)) {
+    if (fs.existsSync(target) && fs.readFileSync(target).equals(fs.readFileSync(source))) {
       continue;
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const temporary = `${target}.${randomUUID()}.tmp`;
     try {
-      fs.writeFileSync(temporary, bytes, { flag: "wx" });
+      fs.copyFileSync(source, temporary, fs.constants.COPYFILE_FICLONE);
       fs.renameSync(temporary, target);
     } finally {
       fs.rmSync(temporary, { force: true });
@@ -235,29 +244,56 @@ export function publishArtifactFiles(
   }
 }
 
-/** Identify the emitter selected from tsdown, not a separately hoisted dependency. */
+function copyArtifactFilesToStaging(sourceRoot: string, targetRoot: string, files: string[]) {
+  for (const file of files) {
+    const target = path.resolve(targetRoot, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.resolve(sourceRoot, file), target, fs.constants.COPYFILE_FICLONE);
+  }
+}
+
 export function resolveTsdownCompilerFiles() {
   const require = createRequire(import.meta.url);
   const tsdown = fs.realpathSync(require.resolve("tsdown"));
   const tsdownRequire = createRequire(tsdown);
   const dts = fs.realpathSync(tsdownRequire.resolve("rolldown-plugin-dts"));
-  const compilerRequire = createRequire(dts);
+  const compilerPackage = require.resolve("typescript/package.json");
+  const compilerRoot = path.dirname(compilerPackage);
+  const platformPackage = createRequire(compilerPackage).resolve(
+    `@typescript/typescript-${process.platform}-${process.arch}/package.json`,
+  );
+  const platformRoot = path.dirname(platformPackage);
   return [
     tsdown,
     require.resolve("tsdown/package.json"),
     dts,
     tsdownRequire.resolve("rolldown-plugin-dts/package.json"),
-    compilerRequire.resolve("typescript"),
-    compilerRequire.resolve("typescript/package.json"),
+    compilerPackage,
+    platformPackage,
+    path.join(compilerRoot, "bin/tsc"),
+    ...listCacheFiles(
+      compilerRoot,
+      [
+        { path: "lib", extensions: [".js", ".cjs", ".json"] },
+        { path: "dist", extensions: [".js", ".json"] },
+        { path: "vendor", extensions: [".js", ".json"] },
+      ],
+      fs,
+    ),
+    ...listCacheFiles(platformRoot, ["lib"], fs),
   ];
 }
 
-function resolveTsdownCompilerIdentity() {
+let tsdownCompilerIdentity: string | undefined;
+export function resolveTsdownCompilerIdentity() {
+  if (tsdownCompilerIdentity) {
+    return tsdownCompilerIdentity;
+  }
   const hash = createHash("sha256");
   for (const file of resolveTsdownCompilerFiles()) {
     hash.update(fs.readFileSync(file));
   }
-  return hash.digest("hex");
+  return (tsdownCompilerIdentity = hash.digest("hex"));
 }
 
 function ownerIsDead(payload: unknown) {
@@ -291,18 +327,20 @@ function buildArtifactLockOptions(timeoutMs: number) {
   };
 }
 
-/** Snapshot locks never own subprocess lifetimes. */
 export function acquireBuildArtifactLock(target: string, timeoutMs = 600_000) {
   return acquireFileLockSync(target, buildArtifactLockOptions(timeoutMs));
 }
 
-export function acquireBuildArtifactLockAsync(target: string, timeoutMs = 600_000) {
+export function acquireBuildArtifactLockAsync(
+  target: string,
+  timeoutMs = 600_000,
+): Promise<FileLockHandle> {
   return acquireFileLock(target, buildArtifactLockOptions(timeoutMs));
 }
 
 export type BuildCache = {
   env?: string[];
-  inputs: BuildCacheEntry[];
+  inputs: BuildCacheEntry[] | ((rootDir: string) => BuildCacheEntry[]);
   outputs: BuildCacheEntry[];
   requiredOutputs?: string[] | ((env: NodeJS.ProcessEnv) => string[]);
   restore?: "always";
@@ -314,12 +352,9 @@ export type BuildCacheStep = { label: string; env?: NodeJS.ProcessEnv; cache?: B
 type BuildCacheFs = typeof fs;
 export type BuildCacheParams = {
   rootDir?: string;
-  // A producer may publish from a private stage while its inputs remain checkout-relative.
   artifactRoot?: string;
   fs?: BuildCacheFs;
   env?: NodeJS.ProcessEnv;
-  // Compiler-owned membership replaces the static byte set, retaining this same
-  // whole-generation record, output validation, lock and publication owner.
   inputSignature?: (inputs: string[]) => string;
 };
 
@@ -336,8 +371,6 @@ function resolveCacheRequiredOutputs(cache: BuildCache, env: NodeJS.ProcessEnv) 
 }
 
 function resolveBuildCacheRoot(rootDir: string, env: NodeJS.ProcessEnv) {
-  // Dev update preflight and final builds run in separate worktrees. A shared
-  // root lets content signatures decide reuse without relocating built trees.
   const configuredRoot = env?.BUILD_ALL_CACHE_ROOT?.trim();
   if (!configuredRoot) {
     return path.resolve(rootDir, ".artifacts/build-all-cache");
@@ -355,6 +388,37 @@ function resolveCachePaths(rootDir: string, step: BuildCacheStep, env: NodeJS.Pr
     outputRoot: path.join(cacheDir, "outputs"),
     stampPath: path.join(cacheDir, "stamp.json"),
   };
+}
+
+const BUILD_CACHE_INPUT_DIRECTORY = ".artifacts/build-cache-inputs";
+
+export function resetBuildCacheInputs(rootDir: string) {
+  fs.rmSync(path.join(rootDir, BUILD_CACHE_INPUT_DIRECTORY), { recursive: true, force: true });
+}
+
+function recordBuildCacheInput(rootDir: string, step: BuildCacheStep, signature: string) {
+  const directory = path.join(rootDir, BUILD_CACHE_INPUT_DIRECTORY);
+  fs.mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, `${step.label.replace(/[^a-zA-Z0-9._-]+/g, "_")}.json`);
+  fs.writeFileSync(file, JSON.stringify({ label: step.label, inputHash: signature }));
+}
+
+export function writeBuildCacheInputs(rootDir: string) {
+  const directory = path.join(rootDir, BUILD_CACHE_INPUT_DIRECTORY);
+  const steps: Record<string, string> = {};
+  if (fs.existsSync(directory)) {
+    for (const file of fs.readdirSync(directory).toSorted()) {
+      const receipt: { label: string; inputHash: string } = JSON.parse(
+        fs.readFileSync(path.join(directory, file), "utf8"),
+      );
+      steps[receipt.label] = receipt.inputHash;
+    }
+  }
+  fs.mkdirSync(path.join(rootDir, "dist"), { recursive: true });
+  fs.writeFileSync(
+    path.join(rootDir, "dist/build-cache-inputs.json"),
+    `${JSON.stringify({ version: 1, steps }, null, 2)}\n`,
+  );
 }
 
 function hasAllFiles(rootDir: string, relativeFiles: string[], fsImpl: BuildCacheFs) {
@@ -377,7 +441,9 @@ export function resolveBuildStepCacheState(
   const rootDir = params.rootDir ?? process.cwd();
   const artifactRoot = params.artifactRoot ?? rootDir;
   const fsImpl = params.fs ?? fs;
-  const inputFiles = listCacheFiles(rootDir, step.cache.inputs, fsImpl);
+  const inputs =
+    typeof step.cache.inputs === "function" ? step.cache.inputs(rootDir) : step.cache.inputs;
+  const inputFiles = listCacheFiles(rootDir, inputs, fsImpl);
   if (inputFiles.length === 0) {
     return { cacheable: true, fresh: false, reason: "missing-inputs" };
   }
@@ -385,19 +451,16 @@ export function resolveBuildStepCacheState(
   const lock = acquireBuildArtifactLock(stampPath);
   try {
     const stamp = readArtifactRecord(stampPath);
-    let signature: string;
+    let signature: string | undefined;
     let consumedInputs: string[] | undefined;
     if (params.inputSignature) {
-      signature = params.inputSignature([]);
       try {
         if (stamp?.inputs) {
           signature = params.inputSignature(stamp.inputs);
           consumedInputs = stamp.inputs;
         }
-      } catch {
-        // Missing previous inputs invalidate normally; the successful compiler
-        // supplies the next membership before this owner can seal a generation.
-      }
+      } catch {}
+      signature ??= params.inputSignature([]);
     } else {
       signature = hashInputFiles(
         rootDir,
@@ -415,17 +478,17 @@ export function resolveBuildStepCacheState(
     const actualOutputsAcceptable =
       step.cache.restore !== "always" &&
       artifactRecordMismatch(artifactRoot, stamp, signature, requiredOutputs) === undefined;
-    const cachedOutputMismatch = artifactRecordMismatch(
-      outputRoot,
-      stamp,
-      signature,
-      requiredOutputs,
-    );
+    const cachedOutputMismatch = actualOutputsAcceptable
+      ? undefined
+      : artifactRecordMismatch(outputRoot, stamp, signature, requiredOutputs);
     const cachedOutputsPresent = cachedOutputMismatch === undefined;
     const stampMatches =
       (!params.inputSignature || consumedInputs !== undefined) && stamp?.signature === signature;
     const restorable = stampMatches && cachedOutputsPresent && !actualOutputsAcceptable;
     const fresh = stampMatches && (actualOutputsAcceptable || cachedOutputsPresent);
+    if (fresh) {
+      recordBuildCacheInput(rootDir, step, signature);
+    }
     return {
       cacheable: true,
       fresh,
@@ -487,8 +550,6 @@ export function writeBuildStepCacheStamp(
   const relativeOutputSet = new Set(
     cacheState.relativeOutputFiles.map((output) => normalizePortablePath(output)),
   );
-  // Validate before copying so an incomplete run cannot mutate the cached tree
-  // while leaving its previous stamp in place.
   if (
     !requiredOutputs.every((output) => relativeOutputSet.has(output)) ||
     !hasAllFiles(rootDir, requiredOutputs, fsImpl)
@@ -505,19 +566,16 @@ export function writeBuildStepCacheStamp(
     if (cacheState.consumedInputs) {
       record.inputs = cacheState.consumedInputs;
     }
-    // Invalidate before the first copied byte; readers and publishers use this
-    // same lock, so neither crashes nor overlap can expose a partial snapshot.
     fsImpl.rmSync(cacheState.stampPath, { force: true });
-    // This cache tree belongs entirely to the step. Replace it even when an old
-    // or missing record cannot enumerate obsolete bytes for pruning.
     fsImpl.rmSync(cacheState.outputRoot, { force: true, recursive: true });
-    publishArtifactFiles(rootDir, cacheState.outputRoot, Object.keys(record.outputs));
+    copyArtifactFilesToStaging(rootDir, cacheState.outputRoot, Object.keys(record.outputs));
     if (
       artifactRecordMismatch(cacheState.outputRoot, record, cacheState.signature, requiredOutputs)
     ) {
       throw new Error(`Incomplete build cache snapshot: ${step.label}`);
     }
     writeArtifactRecord(cacheState.stampPath, record);
+    recordBuildCacheInput(params.rootDir ?? process.cwd(), step, cacheState.signature);
   } finally {
     lock.release();
   }
@@ -543,7 +601,7 @@ export function resolveBuildStepCacheStampState(
 
 export function restoreBuildStepCacheOutputs(
   cacheState: BuildCacheState,
-  params: Pick<BuildCacheParams, "rootDir" | "artifactRoot" | "fs"> = {},
+  params: Pick<BuildCacheParams, "rootDir" | "artifactRoot" | "fs"> & { staging?: true } = {},
 ) {
   if (!cacheState.restorable || !cacheState.outputRoot || !cacheState.stampedOutputs?.length) {
     return false;
@@ -560,12 +618,17 @@ export function restoreBuildStepCacheOutputs(
     ) {
       return false;
     }
-    publishArtifactFiles(
-      cacheState.outputRoot,
-      params.artifactRoot ?? params.rootDir ?? process.cwd(),
-      cacheState.stampedOutputs,
-      cacheState.relativeOutputFiles,
-    );
+    const targetRoot = params.artifactRoot ?? params.rootDir ?? process.cwd();
+    if (params.staging) {
+      copyArtifactFilesToStaging(cacheState.outputRoot, targetRoot, cacheState.stampedOutputs);
+    } else {
+      publishArtifactFiles(
+        cacheState.outputRoot,
+        targetRoot,
+        cacheState.stampedOutputs,
+        cacheState.relativeOutputFiles,
+      );
+    }
     return true;
   } finally {
     lock.release();
@@ -580,8 +643,6 @@ export function finalizeBuildStepCache(
   if (params.reusedCache && step.cache?.runOnHit?.finalize !== "refresh") {
     return restoreBuildStepCacheOutputs(cacheState, params);
   }
-  // Validator-style cache hits may update a restored seed. Capture that result;
-  // restoring the old seed here would silently discard the validated refresh.
   writeBuildStepCacheStamp(step, resolveBuildStepCacheStampState(step, cacheState, params), params);
   return true;
 }

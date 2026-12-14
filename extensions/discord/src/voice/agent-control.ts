@@ -13,13 +13,10 @@ import type { VoiceSessionEntry } from "./session.js";
 
 const logger = createSubsystemLogger("discord/voice");
 
-type DiscordVoiceAgentControlOutcome =
-  | { handled: true; result: RealtimeVoiceAgentControlResult; speakText?: string }
-  | { handled: false; result?: RealtimeVoiceAgentControlResult };
-
 type DiscordVoiceAgentControlParams = {
   entry: VoiceSessionEntry;
   accountId: string;
+  userId: string;
   text: string;
   mode?: unknown;
   toolsAllow?: string[];
@@ -49,9 +46,10 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
     sessionKey: params.entry.route.sessionKey,
     text: params.text,
     ...(params.mode !== undefined ? { mode: params.mode } : {}),
-    getToolAuthorityOverlay: () => {
+    assertCurrent,
+    getToolAuthorityOverlayAsync: async () => {
       assertCurrent();
-      const session = getDiscordRuntime().agent.session.getSessionEntry({
+      const session = await getDiscordRuntime().agent.session.getSessionEntryAsync({
         agentId: params.entry.route.agentId,
         sessionKey: params.entry.route.sessionKey,
         readConsistency: "latest",
@@ -61,6 +59,10 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
         originatingChannel: "discord",
         messageProvider: "discord-voice",
         agentAccountId: params.accountId,
+        ...params.entry.agentSessionContext,
+        senderId: params.userId,
+        senderName: context?.senderName,
+        senderUsername: context?.senderUsername,
         senderIsOwner: params.context.senderIsOwner,
         disableTools: false,
         traceAuthorized: false,
@@ -76,7 +78,10 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
 
 export async function maybeControlDiscordVoiceAgentRun(
   params: DiscordVoiceAgentControlParams,
-): Promise<DiscordVoiceAgentControlOutcome> {
+): Promise<
+  | { handled: true; result: RealtimeVoiceAgentControlResult; speakText?: string }
+  | { handled: false; result?: RealtimeVoiceAgentControlResult }
+> {
   if (!shouldAutoControlRealtimeVoiceAgentText(params.text)) {
     return { handled: false };
   }
@@ -95,9 +100,11 @@ export function logDiscordVoiceAgentControlResult(
   entry: VoiceSessionEntry,
   result: RealtimeVoiceAgentControlResult,
 ): void {
-  logger.info(
-    `discord voice: realtime active-run control handled mode=${result.mode} ok=${result.ok} active=${result.active} reason=${result.reason ?? "none"} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId}`,
-  );
+  if (result.active && !result.ok) {
+    logger.warn(
+      `discord voice: realtime active-run control failed mode=${result.mode} reason=${result.reason ?? "none"} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId}`,
+    );
+  }
 }
 
 export async function handleDiscordVoiceAgentControlToolCall(params: {

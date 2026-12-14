@@ -1,4 +1,3 @@
-// Durable final-reply delivery for inbound channel turns.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
@@ -8,39 +7,35 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isProvenDeliveryNotSentError } from "../../infra/delivery-recovery.shared.js";
 import { normalizeDeliverableOutboundChannel } from "../../infra/outbound/channel-resolution.js";
+import { isOutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import {
-  type DeliverOutboundPayloadsParams,
   type DurableFinalDeliveryRequirement,
-  type DurableFinalDeliveryRequirements,
-  type OutboundDeliveryIntent,
   resolveOutboundDurableFinalDeliverySupport,
 } from "../../infra/outbound/deliver.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { deriveDurableFinalDeliveryRequirements } from "../message/capabilities.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
   sendStructuredDurableMessageBatchCore,
 } from "../message/send.js";
+import { runAdmittingGatewayDelivery } from "./admitting-gateway-delivery.js";
 import {
   createChannelDeliveryResultFromReceipt,
   createChannelPartialDeliveryError,
 } from "./delivery-result.js";
-import type { ChannelDeliveryInfo, ChannelDeliveryResult } from "./types.js";
+import type {
+  ChannelDeliveryInfo,
+  ChannelDeliveryResult,
+  ChannelTurnDurableDeliveryOptions,
+} from "./types.js";
 
-/** Options controlling durable final delivery for inbound channel replies. */
-export type DurableInboundReplyDeliveryOptions = Pick<
-  DeliverOutboundPayloadsParams,
-  "deps" | "formatting" | "identity" | "mediaAccess" | "replyToMode" | "silent" | "threadId"
-> & {
-  to?: string | null;
-  replyToId?: string | null;
-  requiredCapabilities?: DurableFinalDeliveryRequirements;
-};
+export type DurableInboundReplyDeliveryOptions = ChannelTurnDurableDeliveryOptions;
 
-/** Full context required to deliver one inbound final reply through durable message sending. */
 export type DurableInboundReplyDeliveryParams = DurableInboundReplyDeliveryOptions & {
   cfg: OpenClawConfig;
   channel: string;
@@ -58,7 +53,6 @@ export type StructuredDurableInboundReplyDeliveryParams = Omit<
   "payload"
 > & { plan: OutboundPayloadPlan };
 
-/** Outcome of attempting durable final delivery for an inbound reply payload. */
 type DurableInboundReplyDeliveryResult =
   | { status: "not_applicable"; reason: "non_final" }
   | {
@@ -72,15 +66,12 @@ type DurableInboundReplyDeliveryResult =
     }
   | { status: "handled_visible"; delivery: ChannelDeliveryResult }
   | { status: "handled_no_send"; reason: "no_visible_result"; delivery: ChannelDeliveryResult }
-  | { status: "failed"; error: unknown; sentBeforeError?: true };
-
-function resolveDeliveryTarget(params: DurableInboundReplyDeliveryParams): string | undefined {
-  return (
-    normalizeOptionalString(params.to) ??
-    normalizeOptionalString(params.ctxPayload.OriginatingTo) ??
-    normalizeOptionalString(params.ctxPayload.To)
-  );
-}
+  | {
+      status: "failed";
+      error: unknown;
+      sentBeforeError?: boolean;
+      retainedForRecovery?: true;
+    };
 
 function resolveDurableInboundReplyToId(
   params: Pick<DurableInboundReplyDeliveryParams, "ctxPayload" | "payload" | "replyToId">,
@@ -88,7 +79,6 @@ function resolveDurableInboundReplyToId(
   if (isReplyPayloadTargetSuppressed(params.payload)) {
     return null;
   }
-  // Explicit null means "do not reply to a source message"; do not fall back to context ids.
   if (params.replyToId === null || params.payload.replyToId === null) {
     return null;
   }
@@ -98,27 +88,6 @@ function resolveDurableInboundReplyToId(
     normalizeOptionalString(params.ctxPayload.ReplyToIdFull) ??
     normalizeOptionalString(params.ctxPayload.ReplyToId)
   );
-}
-
-function resolveDurableInboundReplyThreadId(
-  params: DurableInboundReplyDeliveryParams,
-): string | number | null | undefined {
-  if ("threadId" in params) {
-    return params.threadId;
-  }
-  return params.ctxPayload.MessageThreadId;
-}
-
-function stringifyThreadId(value: string | number | null | undefined): string | undefined {
-  return value == null ? undefined : String(value);
-}
-
-function toDeliveryIntent(intent: OutboundDeliveryIntent): ChannelDeliveryResult["deliveryIntent"] {
-  return {
-    id: intent.id,
-    kind: "outbound_queue",
-    queuePolicy: intent.queuePolicy,
-  };
 }
 
 function resolveDurableSuppression(
@@ -134,7 +103,6 @@ function resolveDurableSuppression(
   };
 }
 
-/** Narrows durable delivery results that handled the payload without caller fallback. */
 export function isDurableInboundReplyDeliveryHandled(
   result: DurableInboundReplyDeliveryResult,
 ): result is Extract<
@@ -144,7 +112,6 @@ export function isDurableInboundReplyDeliveryHandled(
   return result.status === "handled_visible" || result.status === "handled_no_send";
 }
 
-/** Throws failed durable delivery results, preserving visible-send metadata when applicable. */
 export function throwIfDurableInboundReplyDeliveryFailed(
   result: DurableInboundReplyDeliveryResult,
 ): void {
@@ -153,24 +120,12 @@ export function throwIfDurableInboundReplyDeliveryFailed(
   }
 }
 
-function resolveAcceptedVisibleContent(
-  results: readonly { meta?: Record<string, unknown> }[],
-): string | undefined {
-  const content = results
-    .map((result) => result.meta?.visibleText)
-    .filter((value): value is string => typeof value === "string")
-    .join("");
-  return content || undefined;
-}
-
-/** Delivers final inbound replies through the durable message-send context when supported. */
 export async function deliverInboundReplyWithMessageSendContextCore(
   params: DurableInboundReplyDeliveryParams,
 ): Promise<DurableInboundReplyDeliveryResult> {
   return await deliverInboundReplyWithMessageSendContext(params, sendDurableMessageBatchCore);
 }
 
-/** Delivers a prepared final reply through the same durable owner without parsing its text. */
 export async function deliverStructuredInboundReplyWithMessageSendContextCore(
   params: StructuredDurableInboundReplyDeliveryParams,
 ): Promise<DurableInboundReplyDeliveryResult> {
@@ -190,6 +145,32 @@ async function deliverInboundReplyWithMessageSendContext(
     return { status: "not_applicable", reason: "non_final" };
   }
 
+  try {
+    const deliver = (cfg: OpenClawConfig, assertCurrent?: () => void) =>
+      deliverAdmittedInboundReply({ ...input, cfg }, sendBatch, assertCurrent);
+    const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+    if (!registry) {
+      return await deliver(input.cfg);
+    }
+    return await runAdmittingGatewayDelivery(
+      {
+        registry,
+        cfg: input.cfg,
+        channel: input.channel,
+        prepareRuntimeHandoff: input.prepareRuntimeHandoff,
+      },
+      deliver,
+    );
+  } catch (error) {
+    return { status: "failed", error };
+  }
+}
+
+async function deliverAdmittedInboundReply(
+  input: DurableInboundReplyDeliveryParams,
+  sendBatch: typeof sendDurableMessageBatchCore,
+  assertCurrent?: () => void,
+): Promise<DurableInboundReplyDeliveryResult> {
   const group = getGroupThreadDispatchContext();
   const params = group
     ? {
@@ -201,7 +182,10 @@ async function deliverInboundReplyWithMessageSendContext(
       }
     : input;
   const channel = normalizeDeliverableOutboundChannel(params.channel);
-  const to = resolveDeliveryTarget(params);
+  const to =
+    normalizeOptionalString(params.to) ??
+    normalizeOptionalString(params.ctxPayload.OriginatingTo) ??
+    normalizeOptionalString(params.ctxPayload.To);
   if (!channel) {
     return { status: "unsupported", reason: "missing_channel" };
   }
@@ -210,7 +194,7 @@ async function deliverInboundReplyWithMessageSendContext(
   }
 
   const replyToId = resolveDurableInboundReplyToId(params);
-  const threadId = resolveDurableInboundReplyThreadId(params);
+  const threadId = "threadId" in params ? params.threadId : params.ctxPayload.MessageThreadId;
   const requiredCapabilities =
     params.requiredCapabilities ??
     deriveDurableFinalDeliveryRequirements({
@@ -222,17 +206,12 @@ async function deliverInboundReplyWithMessageSendContext(
   const durability =
     requiredCapabilities.reconcileUnknownSend === true ? "required" : "best_effort";
 
-  let support: Awaited<ReturnType<typeof resolveOutboundDurableFinalDeliverySupport>>;
-  try {
-    support = await resolveOutboundDurableFinalDeliverySupport({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      channel,
-      requirements: requiredCapabilities,
-    });
-  } catch (err: unknown) {
-    return { status: "failed", error: err };
-  }
+  const support = await resolveOutboundDurableFinalDeliverySupport({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    channel,
+    requirements: requiredCapabilities,
+  });
   if (!support.ok) {
     return {
       status: "unsupported",
@@ -253,12 +232,15 @@ async function deliverInboundReplyWithMessageSendContext(
     requesterSenderUsername: params.ctxPayload.SenderUsername,
     requesterSenderE164: params.ctxPayload.SenderE164,
   });
+  assertCurrent?.();
   const send = await sendBatch({
+    assertDirectAdapterHandoff: assertCurrent,
     cfg: params.cfg,
     channel,
     to,
     accountId: params.accountId,
     payloads: [params.payload],
+    retryAmbiguousFinalText: true,
     ...((params.runId ?? params.executionIdentityToken?.runId)
       ? { runId: params.runId ?? params.executionIdentityToken?.runId }
       : {}),
@@ -283,43 +265,57 @@ async function deliverInboundReplyWithMessageSendContext(
     gatewayClientScopes: params.ctxPayload.GatewayClientScopes ?? [],
   });
   if (send.status === "failed") {
-    return { status: "failed" as const, error: send.error };
+    const provenNotSent =
+      !durableMessageBatchMayHaveReachedRecipient(send) && isProvenDeliveryNotSentError(send.error);
+    return {
+      status: "failed" as const,
+      error: send.error,
+      ...(provenNotSent ? { sentBeforeError: false } : {}),
+      ...(provenNotSent && isOutboundDeliveryError(send.error) && send.error.queueCustody === "held"
+        ? { retainedForRecovery: true as const }
+        : {}),
+    };
   }
+  const content =
+    send.status === "partial_failed"
+      ? send.results
+          .map((result) => result.meta?.visibleText)
+          .filter((value): value is string => typeof value === "string")
+          .join("")
+      : undefined;
+  const receiptDelivery = createChannelDeliveryResultFromReceipt({
+    receipt: send.receipt,
+    threadId: threadId == null ? undefined : String(threadId),
+    ...(replyToId ? { replyToId } : {}),
+    visibleReplySent: send.status !== "suppressed",
+    ...(content ? { content } : {}),
+    ...(send.deliveryIntent
+      ? {
+          deliveryIntent: {
+            id: send.deliveryIntent.id,
+            kind: "outbound_queue",
+            queuePolicy: send.deliveryIntent.queuePolicy,
+          },
+        }
+      : {}),
+  });
   if (send.status === "partial_failed") {
-    const content = resolveAcceptedVisibleContent(send.results);
-    const delivery = createChannelDeliveryResultFromReceipt({
-      receipt: send.receipt,
-      threadId: stringifyThreadId(threadId),
-      ...(replyToId ? { replyToId } : {}),
-      visibleReplySent: true,
-      ...(content ? { content } : {}),
-      ...(send.deliveryIntent ? { deliveryIntent: toDeliveryIntent(send.deliveryIntent) } : {}),
-    });
     return {
       status: "failed" as const,
       error: createChannelPartialDeliveryError(send.error, {
-        ...delivery,
+        ...receiptDelivery,
         visibleReplySent: true,
       }),
       sentBeforeError: true,
     };
   }
 
-  const receiptDelivery = createChannelDeliveryResultFromReceipt({
-    receipt: send.receipt,
-    threadId: stringifyThreadId(threadId),
-    ...(replyToId ? { replyToId } : {}),
-    visibleReplySent: durableMessageBatchMayHaveReachedRecipient(send),
-    ...(send.deliveryIntent ? { deliveryIntent: toDeliveryIntent(send.deliveryIntent) } : {}),
-  });
-  const delivery: ChannelDeliveryResult =
-    send.status === "suppressed"
-      ? { ...receiptDelivery, suppression: resolveDurableSuppression(send) }
-      : receiptDelivery;
   if (send.status === "suppressed") {
-    return delivery.visibleReplySent === true
-      ? { status: "handled_visible", delivery }
-      : { status: "handled_no_send", reason: "no_visible_result", delivery };
+    return {
+      status: "handled_no_send",
+      reason: "no_visible_result",
+      delivery: { ...receiptDelivery, suppression: resolveDurableSuppression(send) },
+    };
   }
-  return { status: "handled_visible", delivery };
+  return { status: "handled_visible", delivery: receiptDelivery };
 }

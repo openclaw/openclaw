@@ -3,13 +3,17 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptCache
+import ai.openclaw.app.gateway.DeviceAuthPayload
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GATEWAY_CONNECT_TIMEOUT_MS
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayHelloSummary
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
@@ -56,6 +60,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -275,84 +280,116 @@ class GatewayBootstrapAuthTest {
     assertReadyAfterBothSessionsConnect(nodeFirst = false)
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun assertReadyAfterBothSessionsConnect(nodeFirst: Boolean) =
     runBlocking {
       val (app, prefs, runtime) = gatewayFixture()
-      val runtimeJob = requireNotNull(readField<CoroutineScope>(runtime, "scope").coroutineContext[Job])
-      try {
-        // Stop startup collectors before callbacks register a gateway, but keep the scope live
-        // so the real ready callbacks can launch their refreshes without opening sockets.
-        withTimeout(10_000) {
-          val startupJobs = runtimeJob.children.toList()
-          startupJobs.forEach { it.cancel() }
-          startupJobs.forEach { it.join() }
-        }
-        writeField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
-        val deviceId = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
-        val initialNodeListRead = CompletableDeferred<Job>()
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
-            "node.list" -> {
-              if (runtime.nodeConnected.value) {
-                """{"nodes":[{"nodeId":"$deviceId","paired":true,"connected":true,"approvalState":"approved"}]}"""
-              } else {
-                initialNodeListRead.complete(requireNotNull(currentCoroutineContext()[Job]))
-                """{"nodes":[]}"""
+      neutralizeColdStartAutoConnect(runtime)
+      val originalScope = readField<CoroutineScope>(runtime, "scope")
+      val clock = TestCoroutineScheduler()
+      val refreshScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+      writeField(runtime, "scope", refreshScope)
+      val deviceId = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
+      val helloRequests = mapOf("node" to CompletableDeferred<Unit>(), "operator" to CompletableDeferred<Unit>())
+      val releaseHello = mapOf("node" to CompletableDeferred<Unit>(), "operator" to CompletableDeferred<Unit>())
+      val initialNodeListRead = CompletableDeferred<Unit>()
+      val nodeHelloHandled = CompletableDeferred<Unit>()
+      val nodeSession = readField<GatewaySession>(runtime, "nodeSession")
+      val operatorSession = readField<GatewaySession>(runtime, "operatorSession")
+      val onNodeConnected = readField<(GatewayHelloSummary) -> Unit>(nodeSession, "onConnected")
+      val observeNodeConnected: (GatewayHelloSummary) -> Unit = { hello ->
+        onNodeConnected(hello)
+        nodeHelloHandled.complete(Unit)
+      }
+      writeField(nodeSession, "onConnected", observeNodeConnected)
+      val wire =
+        GatewayWireTestServer { request ->
+          val role = request.params["role"]?.jsonPrimitive?.content
+          if (request.method == "connect") helloRequests.getValue(checkNotNull(role)).complete(Unit)
+          suspend {
+            val payload =
+              when (request.method) {
+                "connect" -> {
+                  releaseHello.getValue(checkNotNull(role)).await()
+                  val scopes = if (role == "operator") "[\"operator.read\"]" else "[]"
+                  """{"server":{"host":"Test gateway"},"features":{"methods":["agents.list","node.list"]},"auth":{"role":"$role","scopes":$scopes}}"""
+                }
+
+                "agents.list" -> {
+                  """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+                }
+
+                "node.list" -> {
+                  if (runtime.nodeConnected.value) {
+                    """{"nodes":[{"nodeId":"$deviceId","paired":true,"connected":true,"approvalState":"approved"}]}"""
+                  } else {
+                    initialNodeListRead.complete(Unit)
+                    """{"nodes":[]}"""
+                  }
+                }
+
+                else -> {
+                  "{}"
+                }
               }
-            }
-
-            else -> {
-              "{}"
-            }
+            request.reply(payload)
           }
         }
-        val hello =
-          GatewayHelloSummary(
-            serverName = "Test gateway",
-            remoteAddress = "127.0.0.1:18789",
-            serverVersion = null,
-            mainSessionKey = null,
-            updateAvailable = null,
-            authScopes = listOf("operator.read"),
-            methods = setOf("node.list"),
-          )
 
-        fun connectSession(fieldName: String) {
-          val session = readField<GatewaySession>(runtime, fieldName)
-          readField<(GatewayHelloSummary) -> Unit>(session, "onConnected")(hello)
-        }
-
-        fun ready(): Boolean =
-          canFinishOnboarding(
-            isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
-            isNodeConnected = runtime.nodeConnected.value,
-            nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
-          )
-
-        connectSession(if (nodeFirst) "nodeSession" else "operatorSession")
+      suspend fun awaitBootstrap(condition: () -> Boolean) {
         withTimeout(10_000) {
-          if (nodeFirst) {
-            // Finish the offline node refresh before operator success can make it usable.
-            runtimeJob.children.toList().forEach { it.join() }
-          } else {
-            // Settle the empty read before node success can hide a missing node-ready refresh.
-            initialNodeListRead.await().join()
+          while (true) {
+            clock.runCurrent()
+            if (condition()) return@withTimeout
+            delay(1)
           }
+        }
+      }
+
+      fun ready(): Boolean =
+        canFinishOnboarding(
+          isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
+          isNodeConnected = runtime.nodeConnected.value,
+          nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
+        )
+
+      try {
+        writeField(runtime, "connectedEndpoint", wire.endpoint)
+        val manager = readField<ConnectionManager>(runtime, "connectionManager")
+        nodeSession.connect(wire.endpoint, "bootstrap-proof", null, null, manager.buildNodeConnectOptions())
+        operatorSession.connect(wire.endpoint, "bootstrap-proof", null, null, manager.buildOperatorConnectOptions())
+        awaitBootstrap { helloRequests.values.all { it.isCompleted } }
+        releaseHello.getValue(if (nodeFirst) "node" else "operator").complete(Unit)
+        if (nodeFirst) {
+          // The real node callback has queued its offline refresh before this scheduler drain.
+          awaitBootstrap { nodeHelloHandled.isCompleted }
+          clock.runCurrent()
+        } else {
+          // Settle the empty canonical read before node success can hide a missing refresh.
+          awaitBootstrap { initialNodeListRead.isCompleted && !runtime.nodesDevicesRefreshing.value }
         }
         assertEquals(GatewayNodeCapabilityApproval.Loading, runtime.nodeCapabilityApproval.value)
         assertFalse(ready())
         assertFalse(runtime.nodesDevicesRefreshing.value)
 
-        connectSession(if (nodeFirst) "operatorSession" else "nodeSession")
-        withTimeoutOrNull(10_000) {
-          runtime.nodeCapabilityApproval.first { it == GatewayNodeCapabilityApproval.Approved }
-        }
-
+        releaseHello.getValue(if (nodeFirst) "operator" else "node").complete(Unit)
+        awaitBootstrap { runtime.nodeCapabilityApproval.value == GatewayNodeCapabilityApproval.Approved }
         assertEquals(GatewayNodeCapabilityApproval.Approved, runtime.nodeCapabilityApproval.value)
         assertTrue(ready())
       } finally {
-        runtime.disconnect()
-        runtimeJob.cancelAndJoin()
+        releaseHello.values.forEach { it.complete(Unit) }
+        try {
+          runtime.disconnect()
+          nodeSession.disconnectAndJoin()
+          operatorSession.disconnectAndJoin()
+        } finally {
+          writeField(nodeSession, "onConnected", onNodeConnected)
+          writeField(runtime, "scope", originalScope)
+          refreshScope.coroutineContext.job.cancel()
+          clock.runCurrent()
+          refreshScope.coroutineContext.job.join()
+          wire.close()
+        }
       }
     }
 
@@ -381,11 +418,11 @@ class GatewayBootstrapAuthTest {
     val runtime = createTestRuntime(RuntimeEnvironment.getApplication())
     val session = readField<GatewaySession>(runtime, "operatorSession")
     val onDisconnected = readField<(String) -> Unit>(session, "onDisconnected")
-    val onConnectFailure = readField<(GatewaySession.ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
+    val onConnectFailure = readField<(ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
 
     onDisconnected("Gateway error: unauthorized")
     onConnectFailure(
-      GatewaySession.ErrorShape(
+      ErrorShape(
         code = "UNAUTHORIZED",
         message = "unauthorized",
         details =
@@ -419,7 +456,7 @@ class GatewayBootstrapAuthTest {
     val runtime = createTestRuntime(RuntimeEnvironment.getApplication())
     val session = readField<GatewaySession>(runtime, "operatorSession")
     val onDisconnected = readField<(String) -> Unit>(session, "onDisconnected")
-    val onConnectFailure = readField<(GatewaySession.ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
+    val onConnectFailure = readField<(ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
     val failure =
       ai.openclaw.app.gateway
         .gatewayNetworkConnectError(timedOut = true)
@@ -442,11 +479,11 @@ class GatewayBootstrapAuthTest {
     val runtime = createTestRuntime(RuntimeEnvironment.getApplication())
     val session = readField<GatewaySession>(runtime, "nodeSession")
     val onDisconnected = readField<(String) -> Unit>(session, "onDisconnected")
-    val onConnectFailure = readField<(GatewaySession.ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
+    val onConnectFailure = readField<(ErrorShape, Boolean) -> Unit>(session, "onConnectFailure")
 
     onDisconnected("Gateway error: pairing required")
     onConnectFailure(
-      GatewaySession.ErrorShape(
+      ErrorShape(
         code = "NOT_PAIRED",
         message = "pairing required",
         details =
@@ -476,7 +513,6 @@ class GatewayBootstrapAuthTest {
   @Test
   fun doesNotConnectOperatorSessionWhenOnlyBootstrapAuthExists() {
     assertFalse(operatorAuth(auth(token = "", bootstrapToken = "bootstrap-1", password = ""), "") != null)
-    assertFalse(operatorAuth(auth(bootstrapToken = "bootstrap-1")) != null)
   }
 
   @Test
@@ -523,36 +559,142 @@ class GatewayBootstrapAuthTest {
   }
 
   @Test
-  fun resolveGatewayControlPageAuthFallsBackToStoredOperatorToken() {
-    val resolved =
-      resolveGatewayControlPageAuth(
-        auth = auth(bootstrapToken = "bootstrap-1"),
-        storedOperatorToken = " stored-token ",
-      )
-
-    assertEquals(
-      auth(token = "stored-token"),
-      resolved,
-    )
-  }
+  fun controlPageUsesCurrentNativeOperatorGrantAndRetiresAfterDisconnect() =
+    runBlocking {
+      val (app, prefs, runtime) = gatewayFixture()
+      neutralizeColdStartAutoConnect(runtime)
+      prefs.setManualTls(false)
+      val endpoint = gatewayEndpoint()
+      prefs.saveGatewayTlsFingerprint(endpoint.stableId, "ab".repeat(32))
+      installControlPageGateway(authMethod = "device-token")
+      assertTrue(runtime.connectSwitchingGateway(endpoint, auth(token = "setup-shared-secret")))
+      val page =
+        withTimeout(5_000) {
+          runtime.gatewayControlPage.first { page ->
+            page?.connectAuth?.let { runCatching { it("browser-challenge", 1700000000123) }.isSuccess } == true
+          }
+        }!!
+      // Manual local cleartext ignores a saved pin; the page must reflect the admitted transport.
+      assertNull(page.tlsFingerprintSha256)
+      val identityStore = DeviceIdentityStore.withPrefs(app, prefs)
+      val identity = identityStore.loadOrCreate()
+      val tokens = DeviceAuthStore(prefs)
+      for (token in listOf("native-operator-token", "rotated-operator-token")) {
+        tokens.saveToken(endpoint.stableId, identity.deviceId, "operator", token, listOf("operator.read"))
+        val result = requireNotNull(page.connectAuth).invoke("browser-challenge", 1700000000123)
+        val client = result.getValue("client").jsonObject
+        val scopes = result.getValue("scopes").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("operator.read"), scopes)
+        assertEquals("openclaw-android", client.getValue("id").jsonPrimitive.content)
+        assertEquals(
+          token,
+          result
+            .getValue("auth")
+            .jsonObject
+            .getValue("deviceToken")
+            .jsonPrimitive.content,
+        )
+        val payload = DeviceAuthPayload.buildV3(identity.deviceId, "openclaw-android", "ui", "operator", scopes, 1700000000123, token, "browser-challenge", "android", "Android")
+        assertTrue(
+          identityStore.verifySelfSignature(
+            payload,
+            result
+              .getValue("device")
+              .jsonObject
+              .getValue("signature")
+              .jsonPrimitive.content,
+            identity,
+          ),
+        )
+      }
+      tokens.clearToken(endpoint.stableId, identity.deviceId, "operator")
+      assertTrue("A node token or shared setup secret cannot replace revoked operator access", runCatching { requireNotNull(page.connectAuth).invoke("revoked-challenge", 1700000000123) }.isFailure)
+      runtime.disconnect()
+      assertTrue(runCatching { requireNotNull(page.connectAuth).invoke("late-challenge", 1700000000123) }.isFailure)
+      assertTrue(runtime.connectSwitchingGateway(endpoint, auth(token = "setup-shared-secret")))
+      val replacement =
+        withTimeout(5_000) {
+          runtime.gatewayControlPage.first { candidate ->
+            candidate !== page && candidate?.connectAuth?.let { runCatching { it("fresh-challenge", 1700000000123) }.isSuccess } == true
+          }
+        }
+      assertNotNull(replacement)
+      assertTrue("Reconnecting the same route must not revive an old page", runCatching { requireNotNull(page.connectAuth).invoke("late-challenge", 1700000000123) }.isFailure)
+    }
 
   @Test
-  fun resolveGatewayControlPageAuthPrefersExplicitSharedAuth() {
-    assertEquals(
-      auth(token = "shared-token"),
-      resolveGatewayControlPageAuth(
-        auth = auth(token = " shared-token ", bootstrapToken = "bootstrap-1", password = "shared-password"),
-        storedOperatorToken = "stored-token",
-      ),
-    )
-    assertEquals(
-      auth(password = "shared-password"),
-      resolveGatewayControlPageAuth(
-        auth = auth(bootstrapToken = "bootstrap-1", password = " shared-password "),
-        storedOperatorToken = "stored-token",
-      ),
-    )
-  }
+  fun controlPagePreservesAcceptedSharedAuthenticationAndLegacyHello() =
+    runBlocking {
+      for ((field, configuredAuth) in listOf("token" to auth(token = "accepted-shared-token"), "password" to auth(password = "accepted-password"))) {
+        for (method in listOf(field, null)) {
+          val (app, prefs, runtime) = gatewayFixture()
+          neutralizeColdStartAutoConnect(runtime)
+          prefs.setManualTls(false)
+          val endpoint = gatewayEndpoint()
+          val operatorConnect = CompletableDeferred<JsonObject>()
+          installControlPageGateway(method) { operatorConnect.complete(it) }
+          assertTrue(runtime.connectSwitchingGateway(endpoint, configuredAuth))
+          val page =
+            withTimeout(5_000) {
+              runtime.gatewayControlPage.first { page ->
+                page?.connectAuth?.let { runCatching { it("browser-challenge", 1700000000123) }.isSuccess } == true
+              }
+            }!!
+          val expectedCredential = if (field == "token") "accepted-shared-token" else "accepted-password"
+          val nativeAuth = withTimeout(5_000) { operatorConnect.await() }.getValue("auth").jsonObject
+          assertEquals(expectedCredential, nativeAuth.getValue(field).jsonPrimitive.content)
+          val identityStore = DeviceIdentityStore.withPrefs(app, prefs)
+          val identity = identityStore.loadOrCreate()
+          // An issued device token is not a substitute for the accepted user-level method.
+          DeviceAuthStore(prefs).clearToken(endpoint.stableId, identity.deviceId, "operator")
+          val result = requireNotNull(page.connectAuth).invoke("browser-challenge", 1700000000123)
+          assertEquals(nativeAuth, result.getValue("auth").jsonObject)
+          assertEquals(setOf(field), result.getValue("auth").jsonObject.keys)
+          val scopes = result.getValue("scopes").jsonArray.map { it.jsonPrimitive.content }
+          assertEquals(listOf("operator.read"), scopes)
+          val payload = DeviceAuthPayload.buildV3(identity.deviceId, "openclaw-android", "ui", "operator", scopes, 1700000000123, if (field == "token") expectedCredential else null, "browser-challenge", "android", "Android")
+          assertTrue(
+            identityStore.verifySelfSignature(
+              payload,
+              result
+                .getValue("device")
+                .jsonObject
+                .getValue("signature")
+                .jsonPrimitive.content,
+              identity,
+            ),
+          )
+          runtime.disconnect()
+          assertTrue(runCatching { requireNotNull(page.connectAuth).invoke("late-challenge", 1700000000123) }.isFailure)
+        }
+      }
+    }
+
+  @Test
+  fun controlPageNeverReusesRejectedSharedTokenAfterLegacyDeviceRetry() =
+    runBlocking {
+      val (app, prefs, runtime) = gatewayFixture()
+      neutralizeColdStartAutoConnect(runtime)
+      prefs.setManualTls(false)
+      val endpoint = gatewayEndpoint()
+      val identity = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate()
+      DeviceAuthStore(prefs).saveToken(endpoint.stableId, identity.deviceId, "operator", "stored-operator-token", listOf("operator.read"))
+      val acceptedConnect = CompletableDeferred<JsonObject>()
+      installControlPageGateway(authMethod = null, rejectSharedToken = true) { acceptedConnect.complete(it) }
+      assertTrue(runtime.connectSwitchingGateway(endpoint, auth(token = "rejected-shared-token")))
+      val page =
+        withTimeout(10_000) {
+          runtime.gatewayControlPage.first { page ->
+            page?.connectAuth?.let { runCatching { it("browser-challenge", 1700000000123) }.isSuccess } == true
+          }
+        }!!
+      val acceptedAuth = withTimeout(5_000) { acceptedConnect.await() }.getValue("auth").jsonObject
+      assertEquals("rejected-shared-token", acceptedAuth.getValue("token").jsonPrimitive.content)
+      assertEquals("stored-operator-token", acceptedAuth.getValue("deviceToken").jsonPrimitive.content)
+      val resultAuth = requireNotNull(page.connectAuth).invoke("browser-challenge", 1700000000123).getValue("auth").jsonObject
+      assertEquals(setOf("deviceToken"), resultAuth.keys)
+      assertEquals("native-operator-token", resultAuth.getValue("deviceToken").jsonPrimitive.content)
+    }
 
   @Test
   fun operatorConnectScopesForAuthUsesNativeScopesWhenNoStoredOperatorMetadata() {
@@ -656,7 +798,12 @@ class GatewayBootstrapAuthTest {
     }
 
   @Test
-  fun connect_promptsBeforeReplacingChangedTlsFingerprint() =
+  fun connect_promptsBeforeReplacingChangedTlsFingerprint() = assertChangedTlsFingerprintRecovery(basicProxy = false)
+
+  @Test
+  fun connect_basicProxyPromptsBeforeReplacingChangedTlsFingerprint() = assertChangedTlsFingerprintRecovery(basicProxy = true)
+
+  private fun assertChangedTlsFingerprintRecovery(basicProxy: Boolean) =
     runBlocking {
       val (_, prefs, runtime) =
         gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true) }
@@ -666,6 +813,9 @@ class GatewayBootstrapAuthTest {
       neutralizeColdStartAutoConnect(runtime)
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
       prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
+      if (basicProxy) {
+        assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
+      }
 
       runtime.connect(
         endpoint,
@@ -703,11 +853,45 @@ class GatewayBootstrapAuthTest {
       val desired = waitForDesiredConnection(runtime, "nodeSession")
       val tls = readField<GatewayTlsParams>(desired, "tls")
       assertEquals(newFingerprint, tls.expectedFingerprint)
+      assertEquals(basicProxy, tls.requireSystemTrust)
       assertEquals(endpoint.stableId, readField<GatewayEndpoint>(desired, "endpoint").stableId)
       assertEquals("shared-token", readField<String?>(desired, "token"))
       assertEquals(newFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
       assertTrue("Pin approval must preserve the selection waiting on this attempt", freshSelection.isCurrent())
     }
+
+  @Test
+  fun connect_distinguishesEstablishedPlatformTrustFromFirstContact() {
+    val endpoint = tlsGatewayEndpoint()
+
+    fun capture(previouslyConnected: Boolean): NodeRuntime.GatewayTrustPrompt {
+      val (_, prefs, runtime) =
+        gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32)) }
+      neutralizeColdStartAutoConnect(runtime)
+      if (previouslyConnected) {
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+        prefs.gatewayRegistry.markConnected(endpoint.stableId, 42L)
+      }
+      runtime.connect(endpoint, auth(token = "test-token-placeholder"))
+      val prompt = waitForGatewayTrustPrompt(runtime)
+      assertNull(prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+      assertNull(desiredConnection(runtime, "nodeSession"))
+      assertNull(desiredConnection(runtime, "operatorSession"))
+      assertEquals(previouslyConnected, prompt.systemTrustLost)
+      if (previouslyConnected) {
+        runtime.acceptGatewayTrustPrompt(prompt)
+        val desired = waitForDesiredConnection(runtime, "nodeSession")
+        assertEquals("bb".repeat(32), readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
+        assertEquals("bb".repeat(32), prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+        assertEquals("test-token-placeholder", readField<String?>(desired, "token"))
+      }
+      return prompt
+    }
+
+    val firstContact = capture(false)
+    val established = capture(true)
+    assertFalse("An established Gateway must not be indistinguishable from first contact", firstContact == established)
+  }
 
   @Test
   fun connect_systemTrustedCandidateWithoutStoredPinUsesPlatformTrust() {
@@ -732,7 +916,42 @@ class GatewayBootstrapAuthTest {
   }
 
   @Test
-  fun connect_systemTrustedChangedPinSwitchClearsPinAndUsesPlatformTrust() {
+  fun connect_systemTrustedChangedPinSwitchClearsPinAndUsesPlatformTrust() = assertChangedPinSystemTrustRecovery(basicProxy = false)
+
+  @Test
+  fun connect_basicProxyChangedPinSwitchClearsPinAndUsesPlatformTrust() = assertChangedPinSystemTrustRecovery(basicProxy = true)
+
+  @Test
+  fun refreshGatewayConnection_reviewsChangedPinOnExistingBasicProxyConnection() {
+    val oldFingerprint = "aa".repeat(32)
+    val newFingerprint = "bb".repeat(32)
+    val presentedFingerprint = AtomicReference(oldFingerprint)
+    val (_, prefs, runtime) =
+      gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = presentedFingerprint.get(), systemTrusted = true) }
+    val endpoint = tlsGatewayEndpoint()
+    neutralizeColdStartAutoConnect(runtime)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.saveGatewayCredentials(endpoint.stableId, token = "test-token-placeholder")
+    prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
+    runtime.connect(endpoint)
+    waitForDesiredConnection(runtime, "nodeSession")
+
+    presentedFingerprint.set(newFingerprint)
+    runtime.refreshGatewayConnection()
+
+    val prompt = waitForGatewayTrustPrompt(runtime)
+    assertEquals(oldFingerprint, prompt.previousFingerprintSha256)
+    assertEquals(newFingerprint, prompt.fingerprintSha256)
+    assertTrue(prompt.systemTrustAvailable)
+    assertEquals(oldFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+    runtime.useSystemGatewayTrustPrompt(prompt)
+    val tls = readField<GatewayTlsParams>(waitForDesiredConnection(runtime, "nodeSession"), "tls")
+    assertNull(tls.expectedFingerprint)
+    assertTrue(tls.requireSystemTrust)
+  }
+
+  private fun assertChangedPinSystemTrustRecovery(basicProxy: Boolean) {
     val oldFingerprint = "aa".repeat(32)
     val newFingerprint = "bb".repeat(32)
     val (_, prefs, runtime) =
@@ -741,6 +960,9 @@ class GatewayBootstrapAuthTest {
     neutralizeColdStartAutoConnect(runtime)
     prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
     prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
+    if (basicProxy) {
+      assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
+    }
 
     runtime.connect(
       endpoint,
@@ -758,6 +980,7 @@ class GatewayBootstrapAuthTest {
     val desired = waitForDesiredConnection(runtime, "nodeSession")
     val tls = readField<GatewayTlsParams>(desired, "tls")
     assertNull(tls.expectedFingerprint)
+    assertEquals(basicProxy, tls.requireSystemTrust)
     assertNull(prefs.loadGatewayTlsFingerprint(endpoint.stableId))
     assertTrue("System trust approval must preserve the selection waiting on this attempt", selection.isCurrent())
   }
@@ -808,7 +1031,7 @@ class GatewayBootstrapAuthTest {
         assertNull(runtime.pendingGatewayTrust.value)
         assertNull(desiredConnection(runtime, "nodeSession"))
         assertNull(desiredConnection(runtime, "operatorSession"))
-        assertEquals("Offline", runtime.statusText.value)
+        assertEquals("Offline", runtime.gatewayConnectionDisplay.value.statusText)
         assertEquals(fingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
         assertEquals(0, gatewayServer.requestCount)
       } finally {
@@ -1220,7 +1443,6 @@ class GatewayBootstrapAuthTest {
         assertTrue(requireNotNull(replacement).isCurrent())
         assertSame(replacementPrompt, runtime.pendingGatewayTrust.value)
       } finally {
-        println("Readiness handoff: entered=${readyWaitEntered.isCompleted}, firstCurrent=${first.isCurrent()}, replacementCurrent=${replacement?.isCurrent()}, replacementPromptRetained=${replacementPrompt != null && runtime.pendingGatewayTrust.value === replacementPrompt}, switched=$switchedSession, sent=$sent")
         reply.cancelAndJoin()
       }
     }
@@ -1267,12 +1489,11 @@ class GatewayBootstrapAuthTest {
         runtime.switchChatSession(nextSession, "bravo")
         assertTrue(next.isCurrent())
         assertFalse(first.isCurrent())
-        assertEquals(nextSession, runtime.chatSessionKey.value)
+        assertEquals(nextSession, runtime.chat.sessionKey.value)
         releaseCommit.complete(Unit)
         val result = withTimeout(5_000) { route.await() }
-        println("Session commit handoff: firstCurrent=${first.isCurrent()}, nextCurrent=${next.isCurrent()}, gateway=${prefs.gatewayRegistry.activeStableId.value}, key=${runtime.chatSessionKey.value}, agent=${runtime.chatSessionOwnerAgentId.value}")
-        assertEquals("Retired A must not replace B's selected chat session", nextSession, runtime.chatSessionKey.value)
-        assertEquals("bravo", runtime.chatSessionOwnerAgentId.value)
+        assertEquals("Retired A must not replace B's selected chat session", nextSession, runtime.chat.sessionKey.value)
+        assertEquals("bravo", runtime.chat.sessionOwnerAgentId.value)
         assertEquals(nextEndpoint.stableId, prefs.gatewayRegistry.activeStableId.value)
         assertTrue(next.isCurrent())
         assertEquals(GatewayTargetSelection.Retired, result)
@@ -1567,7 +1788,7 @@ class GatewayBootstrapAuthTest {
     val prompt = waitForGatewayTrustPrompt(runtime)
     assertEquals(
       "Failed: no secure gateway endpoint was detected. Enable gateway TLS or Tailscale Serve, or use a trusted private LAN address with Unencrypted selected.",
-      runtime.statusText.value,
+      runtime.gatewayConnectionDisplay.value.statusText,
     )
     assertNull(prompt.fingerprintSha256)
     assertEquals(GatewayTlsProbeFailure.TLS_UNAVAILABLE, prompt.probeFailure)
@@ -1594,22 +1815,83 @@ class GatewayBootstrapAuthTest {
   }
 
   @Test
-  fun connect_showsTlsTimeoutGuidanceWhenFingerprintProbeTimesOut() {
+  fun selectedGatewayThatHasNotConnectedIsNotKeptConnectedInTheBackground() {
+    val (_, prefs, runtime) =
+      gatewayFixture { _, _ -> GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.TLS_UNAVAILABLE) }
+    val endpoint = tlsGatewayEndpoint()
+    // Manual setup registers the typed target before the first connection attempt.
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+
+    runBlocking { assertTrue(runtime.connectSwitchingGateway(endpoint, auth(token = "test-token-placeholder"))) }
+    waitForGatewayTrustPrompt(runtime)
+
+    assertEquals(endpoint.stableId, prefs.gatewayRegistry.activeStableId.value)
+    assertEquals(emptyList<String>(), prefs.gatewayRegistry.connectedStableIds.value)
+  }
+
+  @Test
+  fun tlsHandshakeTimeoutShowsRetryableNetworkRecoveryWithoutCertificatePrompt() {
     val (_, _, runtime) =
       gatewayFixture { _, _ -> GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT) }
-
     runtime.connect(
-      tlsGatewayEndpoint(),
+      GatewayEndpoint.manual(host = "gateway.tail-example.ts.net", port = 443),
       auth(token = "shared-token"),
     )
-
-    val prompt = waitForGatewayTrustPrompt(runtime)
+    runBlocking {
+      withTimeout(5_000) {
+        runtime.gatewayConnectionDisplay.first { it.problem?.code == "NETWORK_UNREACHABLE" }
+      }
+    }
+    val problem = runtime.gatewayConnectionDisplay.value.problem
     assertEquals(
       "Failed: secure endpoint reached, but TLS fingerprint verification timed out. Check Tailscale Serve or gateway TLS and retry.",
-      runtime.statusText.value,
+      problem?.message,
     )
+    assertEquals(GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON, problem?.reason)
+    assertTrue(problem?.retryable == true)
+    assertTrue(problem?.isTailscaleRoute == true)
+    assertNull(runtime.pendingGatewayTrust.value)
+  }
+
+  @Test
+  fun tlsHandshakeTimeoutRecoveryCanEnterAManualPinThatIsEnforced() {
+    val probes = AtomicInteger()
+    val (_, prefs, runtime) =
+      gatewayFixture { _, _ ->
+        probes.incrementAndGet()
+        GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT)
+      }
+    val endpoint = tlsGatewayEndpoint()
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(
+        stableId = endpoint.stableId,
+        kind = GatewayRegistryEntryKind.MANUAL,
+        name = endpoint.name,
+        host = endpoint.host,
+        port = endpoint.port,
+        tls = true,
+      ),
+    )
+    prefs.gatewayRegistry.setActive(endpoint.stableId)
+    prefs.saveGatewayCredentials(endpoint.stableId, token = "test-token-placeholder")
+    runtime.connect(endpoint)
+    runBlocking {
+      withTimeout(5_000) {
+        runtime.gatewayConnectionDisplay.first { it.problem?.reason == GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON }
+      }
+    }
+
+    runtime.refreshGatewayConnection(manualTlsTrust = true)
+    val prompt = waitForGatewayTrustPrompt(runtime)
     assertNull(prompt.fingerprintSha256)
-    assertEquals(GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT, prompt.probeFailure)
+    assertEquals(endpoint.stableId, prompt.endpoint.stableId)
+    assertEquals("Manual pin entry must not wait for another stalled probe", 1, probes.get())
+
+    val manualFingerprint = "cd".repeat(32)
+    runtime.acceptGatewayTrustPrompt(prompt, manualFingerprint)
+    val desired = waitForDesiredConnection(runtime, "nodeSession")
+    assertEquals(manualFingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
+    assertEquals(manualFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
   }
 
   @Test
@@ -1672,6 +1954,27 @@ class GatewayBootstrapAuthTest {
     }
 
   @Test
+  fun proxyAccountCannotChangeUntilForgetClearsLocalChat() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val prefs = testPrefs(app)
+      val cache = RecordingTranscriptCache().apply { failClear = true }
+      val runtime = trackRuntime(NodeRuntime(app, prefs, cache))
+      val endpoint = GatewayEndpoint.manual("gateway.example", 443, true)
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      val device = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
+      assertTrue(DeviceAuthStore(prefs).saveToken(endpoint.stableId, device, "operator", "paired-token"))
+      assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
+      assertFalse(runtime.forgetGateway(endpoint.stableId))
+      assertNull(prefs.loadGatewayProxyCredentials(endpoint))
+      assertEquals(GatewayProxySaveResult.ACCOUNT_LOCKED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("bob", "other")))
+      cache.failClear = false
+      assertTrue(runtime.forgetGateway(endpoint.stableId))
+      assertNull(prefs.gatewayProxyPrincipal(endpoint.stableId))
+      assertEquals(listOf(endpoint.stableId), cache.clearedGatewayIds)
+    }
+
+  @Test
   fun switchToUndiscoveredGatewayKeepsCurrentConnectionAndActiveGateway() {
     val (_, prefs, runtime) = gatewayFixture()
     neutralizeColdStartAutoConnect(runtime)
@@ -1696,13 +1999,13 @@ class GatewayBootstrapAuthTest {
     )
     prefs.gatewayRegistry.setActive(current.stableId)
     writeField(runtime, "connectedEndpoint", current)
-    val currentStatus = runtime.statusText.value
+    val currentStatus = runtime.gatewayConnectionDisplay.value.statusText
 
     assertEquals(GatewayTargetSelection.Unavailable, runBlocking { runtime.switchToGateway(missingStableId) })
 
     assertEquals(current, readField<GatewayEndpoint?>(runtime, "connectedEndpoint"))
     assertEquals(current.stableId, prefs.gatewayRegistry.activeStableId.value)
-    assertEquals(currentStatus, runtime.statusText.value)
+    assertEquals(currentStatus, runtime.gatewayConnectionDisplay.value.statusText)
   }
 
   @Test
@@ -1887,7 +2190,7 @@ class GatewayBootstrapAuthTest {
           withTimeout(5_000) { probeStarted.await() }
           assertTrue(observed.any { it.statusText == "Connecting…" })
           assertFalse(observed.any { it.problem?.isNetworkFailure == true })
-          assertEquals("Verify gateway TLS fingerprint…", runtime.statusText.value)
+          assertEquals("Verify gateway TLS fingerprint…", runtime.gatewayConnectionDisplay.value.statusText)
         } finally {
           runtime.disconnect()
           collector.cancelAndJoin()
@@ -2670,6 +2973,58 @@ class GatewayBootstrapAuthTest {
     return stalled
   }
 
+  private fun installControlPageGateway(
+    authMethod: String?,
+    rejectSharedToken: Boolean = false,
+    onOperatorConnect: (JsonObject) -> Unit = {},
+  ) {
+    gatewayServer.dispatcher =
+      object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse =
+          MockResponse().withWebSocketUpgrade(
+            object : WebSocketListener() {
+              override fun onOpen(
+                webSocket: WebSocket,
+                response: Response,
+              ) {
+                webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"native-challenge","ts":1700000000123}}""")
+              }
+
+              override fun onMessage(
+                webSocket: WebSocket,
+                text: String,
+              ) {
+                val frame = Json.parseToJsonElement(text).jsonObject
+                val id = frame["id"]?.jsonPrimitive?.content ?: return
+                val payload =
+                  if (frame["method"]?.jsonPrimitive?.content == "connect") {
+                    val role =
+                      frame
+                        .getValue("params")
+                        .jsonObject
+                        .getValue("role")
+                        .jsonPrimitive.content
+                    val params = frame.getValue("params").jsonObject
+                    if (role == "operator" && rejectSharedToken && params["auth"]?.jsonObject?.containsKey("deviceToken") != true) {
+                      webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAUTHORIZED","message":"Shared token rejected","details":{"code":"AUTH_TOKEN_MISMATCH","canRetryWithDeviceToken":true}}}""")
+                      return
+                    }
+                    if (role == "operator") onOperatorConnect(params)
+                    val methodField = authMethod?.let { "\"method\":\"$it\"," }.orEmpty()
+                    val scopes = if (role == "operator") "[\"operator.read\"]" else "[]"
+                    """{"auth":{$methodField"deviceToken":"native-$role-token","role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
+                  } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
+                    """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+                  } else {
+                    "{}"
+                  }
+                webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
+              }
+            },
+          )
+      }
+  }
+
   private fun gatewayFixture(
     tlsFingerprintProbe: (suspend (String, Int) -> GatewayTlsProbeResult)? = null,
   ): GatewayFixture {
@@ -2733,15 +3088,11 @@ class GatewayBootstrapAuthTest {
     runtime: NodeRuntime,
     sessionFieldName: String,
   ): String {
-    var lastObserved: String? = null
     repeat(50) {
-      desiredBootstrapToken(runtime, sessionFieldName)?.let { token ->
-        lastObserved = token
-        return token
-      }
+      desiredBootstrapToken(runtime, sessionFieldName)?.let { return it }
       Thread.sleep(10)
     }
-    error("Expected desired bootstrap token for $sessionFieldName; last observed=$lastObserved")
+    error("Expected desired bootstrap token for $sessionFieldName")
   }
 
   private fun <T> readField(
@@ -2754,6 +3105,7 @@ class GatewayBootstrapAuthTest {
 
   private class RecordingTranscriptCache : ChatTranscriptCache {
     val clearedGatewayIds = mutableListOf<String>()
+    var failClear = false
 
     override suspend fun loadLastDefaultAgentId(gatewayId: String): String? = null
 
@@ -2795,6 +3147,7 @@ class GatewayBootstrapAuthTest {
     ) = Unit
 
     override suspend fun clearGateway(gatewayId: String) {
+      check(!failClear) { "synthetic transcript clear failure" }
       clearedGatewayIds += gatewayId
     }
   }

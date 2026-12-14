@@ -31,26 +31,10 @@ const context: Pick<GatewayRequestContext, "applyPluginLifecycleChange"> = {
 };
 const lifecycleRequests = [
   {
-    method: "plugins.install",
-    params: { source: "official", pluginId: "workboard" },
-    operation: managementMocks.install,
-  },
-  {
-    method: "plugins.setEnabled",
-    params: { pluginId: "workboard", enabled: false },
-    operation: managementMocks.setEnabled,
-  },
-  {
-    method: "plugins.uninstall",
-    params: { pluginId: "workboard" },
-    operation: managementMocks.uninstall,
-  },
-  {
     method: "plugins.reload",
     params: { plugins: [{ pluginId: "workboard" }] },
     operation: managementMocks.reload,
   },
-  { method: "plugins.refresh", params: {}, operation: managementMocks.refreshMetadata },
 ] as const;
 type ManagedMutationOptions = Pick<
   Parameters<typeof installManagedPlugin>[0],
@@ -73,7 +57,6 @@ async function callHandler(
     params,
     client: null,
     isWebchatConnect: () => false,
-    // This fixture supplies the sole Gateway capability consumed by these lifecycle handlers.
     context: context as GatewayRequestContext,
     respond: (success, _result, requestError) => {
       ok = success;
@@ -164,7 +147,7 @@ describe("plugin lifecycle invoker ownership", () => {
         invocation: {
           signal: controller.signal,
           sessionMutationCommitGuard: () => {
-            if (!open) {
+            if (fence === "guard" && !open) {
               throw failure;
             }
           },

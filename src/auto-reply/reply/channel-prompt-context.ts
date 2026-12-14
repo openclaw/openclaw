@@ -1,22 +1,15 @@
-/** Appends channel-supplied prompt context to the user-role body under a marked label. */
-import { truncateUtf16Safe } from "../../utils.js";
+import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import { mapNestedStrings } from "../../shared/map-nested-strings.js";
 import type { TemplateContext } from "../templating.js";
+import { resolvePromptHistoryLimit } from "./history-limit.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 
-/**
- * The fixed marker lets strippers recognize OpenClaw-injected context; it is not
- * a trust guardrail. Trust guidance travels with each entry instead
- * (`buildChannelMetadata` wraps entries in `wrapExternalContent`, whose SECURITY
- * NOTICE carries the do-not-obey clause).
- */
 export function appendChannelPromptContext(base: string, channelPromptContext?: string[]): string {
-  if (!Array.isArray(channelPromptContext) || channelPromptContext.length === 0) {
+  if (!channelPromptContext?.length) {
     return base;
   }
-  const entries = channelPromptContext
-    .map((entry) => normalizeInboundTextNewlines(entry))
-    .filter((entry) => Boolean(entry));
+  const entries = channelPromptContext.map(normalizeInboundTextNewlines).filter(Boolean);
   if (entries.length === 0) {
     return base;
   }
@@ -31,37 +24,43 @@ export function neutralizeMarkdownFences(value: string): string {
   return value.replaceAll("```", "`\u200b``");
 }
 
-function truncateContextJsonString(value: string): string {
-  if (value.length <= MAX_CONTEXT_JSON_STRING_CHARS) {
-    return value;
+function sanitizeContextJsonString(value: string, preserveSuffix?: string): string {
+  if (preserveSuffix && value.endsWith(preserveSuffix)) {
+    const prefix = neutralizeMarkdownFences(value.slice(0, MAX_CONTEXT_JSON_STRING_CHARS + 1));
+    const marker = `…[truncated]${preserveSuffix}`;
+    return truncateWithMarker(prefix, MAX_CONTEXT_JSON_STRING_CHARS, {
+      marker,
+      reserve: marker.length,
+      trimEnd: true,
+    });
   }
-  return `${truncateUtf16Safe(value, Math.max(0, MAX_CONTEXT_JSON_STRING_CHARS - 14)).trimEnd()}…[truncated]`;
-}
-
-function sanitizeContextJsonValue(value: unknown): unknown {
-  if (typeof value === "string") {
-    return neutralizeMarkdownFences(truncateContextJsonString(value));
-  }
-  if (Array.isArray(value)) {
-    return value.map((entry) => sanitizeContextJsonValue(entry));
-  }
-  if (!value || typeof value !== "object") {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [key, sanitizeContextJsonValue(entry)]),
+  return neutralizeMarkdownFences(
+    truncateWithMarker(value, MAX_CONTEXT_JSON_STRING_CHARS, {
+      marker: "…[truncated]",
+      reserve: 14,
+      trimEnd: true,
+    }),
   );
 }
 
-export function formatContextJsonBlock(label: string, payload: unknown): string {
-  return [label, "```json", JSON.stringify(sanitizeContextJsonValue(payload)), "```"].join("\n");
+export function formatContextJson(payload: unknown, preserveSuffix?: string): string {
+  return JSON.stringify(
+    mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
+  );
 }
 
-/** Preserve a platform-selected window; legacy pending buffers keep their defensive tail cap. */
+export function formatContextJsonBlock(
+  label: string,
+  payload: unknown,
+  preserveSuffix?: string,
+): string {
+  return [label, "```json", formatContextJson(payload, preserveSuffix), "```"].join("\n");
+}
+
 export function selectInboundHistoryContext(
   ctx: Pick<TemplateContext, "InboundHistory" | "SessionTranscriptContext">,
 ) {
-  const history = Array.isArray(ctx.InboundHistory) ? ctx.InboundHistory : [];
+  const history = ctx.InboundHistory ?? [];
   const recent = ctx.SessionTranscriptContext?.historyKind === "recent";
   const configuredLimit = ctx.SessionTranscriptContext?.historyLimit;
   const limit =
@@ -69,9 +68,10 @@ export function selectInboundHistoryContext(
     typeof configuredLimit === "number" &&
     Number.isSafeInteger(configuredLimit) &&
     configuredLimit >= 0
-      ? configuredLimit
+      ? resolvePromptHistoryLimit(configuredLimit, 20)
       : 20;
   return {
+    limit,
     boundedHistory: limit > 0 ? history.slice(-limit) : [],
     historyLabel: recent ? "Recent chat history:" : "Chat history since last reply:",
     truncated: history.length > limit,

@@ -1,12 +1,8 @@
-// State dir environment helpers isolate state paths during tests.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 
-// OPENCLAW_STATE_DIR test helpers isolate stateful tests and restore the caller
-// environment even when session cleanup fails.
 export function snapshotStateDirEnv() {
   return captureEnv(["OPENCLAW_STATE_DIR"]);
 }
@@ -24,15 +20,15 @@ export async function withStateDirEnv<T>(
   fn: (ctx: { tempRoot: string; stateDir: string }) => Promise<T>,
 ): Promise<T> {
   const snapshot = snapshotStateDirEnv();
+  const { cleanupSessionStateForTest } = await import("../test-utils/session-state-cleanup.js");
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-  const stateDir = path.join(tempRoot, "state");
-  await fs.mkdir(stateDir, { recursive: true });
+  const requestedStateDir = path.join(tempRoot, "state");
+  await fs.mkdir(requestedStateDir, { recursive: true });
+  const stateDir = await fs.realpath(requestedStateDir);
   setStateDirEnv(stateDir);
   try {
     return await fn({ tempRoot, stateDir });
   } finally {
-    // Session state cleanup may race with assertions in failing tests; never let
-    // that cleanup failure hide the original test error or skip env restoration.
     await cleanupSessionStateForTest({ stateDir }).catch(() => undefined);
     restoreStateDirEnv(snapshot);
     await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });

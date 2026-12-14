@@ -1,6 +1,5 @@
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
-/** Adjusts cross-tool guidance from the final authorized tool set. */
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import {
   describeExecTool,
@@ -17,12 +16,6 @@ function replaceDescription(tool: AnyAgentTool, description: string): AnyAgentTo
 
 const TOOL_FOLLOWUPS = [
   [
-    "gateway",
-    "openclaw",
-    "Never via shell.",
-    "Never via shell. Other system changes: use openclaw tool.",
-  ],
-  [
     "sessions_search",
     "sessions_history",
     "Search visible past sessions for matching user and assistant text.",
@@ -36,16 +29,15 @@ const TOOL_FOLLOWUPS = [
   ],
   ["sessions_spawn", "agents_list", "configured agent;", "configured agent (see agents_list);"],
   [
-    "sessions_yield",
-    "agents_wait",
-    "Collector runs require explicit collection instead.",
-    "Collector runs require agents_wait instead.",
+    "nodes",
+    "exec",
+    "fs.listDir returns sub-directories only)",
+    "fs.listDir returns sub-directories only; use the exec tool with host=node to list files)",
   ],
 ] as const;
 
 function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<string>): string {
   let description = tool.description;
-  // Preserve byte-stable default prompt placement while gating every named sibling.
   for (const [sourceTool, requiredTool, original, expanded] of TOOL_FOLLOWUPS) {
     if (sourceTool === tool.name && availableTools.has(requiredTool)) {
       description = description.replace(original, expanded);
@@ -58,8 +50,8 @@ function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<s
     if (availableTools.has("conversations_list") && deliveryTools.length > 0) {
       const guidance = `For an exact external destination, use \`conversations_list\` plus ${deliveryTools.map((name) => `\`${name}\``).join("/")}.`;
       description = description.replace(
-        " Thread chats rejected:",
-        ` ${guidance} Thread chats rejected:`,
+        / (?=Thread chats rejected:|Missing configured-agent main created\.)/,
+        ` ${guidance} `,
       );
     }
   }
@@ -74,11 +66,16 @@ function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<s
         `No spawn for quick lookup/single read. Check spawns via ${guidance}.`,
       );
     }
+    if (availableTools.has("subagents")) {
+      description = description.replace(
+        "After spawn, do non-overlap work; follow the receipt's completion mode.",
+        "After spawn, do non-overlap work; follow the receipt's completion mode. When diagnosing a missing result from an announcing child, use `subagents` to inspect execution and delivery status. Recover existing results or follow up within the still-authorized task; respect intentional cancellation and never loop-poll.",
+      );
+    }
   }
   return description;
 }
 
-/** Return tools with cross-tool guidance adjusted for the tools that survived filtering. */
 export function applyToolAvailabilityDescriptions(tools: AnyAgentTool[]): AnyAgentTool[] {
   finalizeAgentToolAvailability(tools);
   const availableTools = new Set(tools.map((tool) => tool.name));

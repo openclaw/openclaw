@@ -1,13 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import type { BuildContext } from "tsdown";
-import type ts from "typescript";
 import { portableRelativePath } from "./build-artifact-cache.mts";
-import {
-  createDeclarationInputBoundary,
-  resolveDeclarationInputCaptureModule,
-} from "./tsdown-declaration-boundary.mts";
+import { createDeclarationInputBoundary } from "./local-check-runtime.mts";
+import { readDeclarationBuildInputs } from "./tsdown-declaration-boundary.mts";
 
 const stagePrefix = (root: string) =>
   path.join(fs.realpathSync.native(root), ".artifacts/plugin-sdk-staging-");
@@ -18,7 +14,6 @@ export function createDeclarationStage(root: string) {
   return fs.mkdtempSync(stagePrefix(root));
 }
 
-/** Requests and receipts belong only to the writer's fresh, joined private stage. */
 export function requestDeclarationInputs(output: string, name: string, roots: string[]) {
   const file = receiptPath(output, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -30,8 +25,6 @@ export function createDeclarationInputCapture(name: string) {
     const boundary = createDeclarationInputBoundary(options.cwd);
     const stage = path.dirname(boundary.resolve(options.outDir));
     const prefix = stagePrefix(options.cwd);
-    // Only the writer's private stage owns receipts. A direct build's sibling
-    // compiler-inputs directory is ordinary checkout data, even if names match.
     if (
       path.basename(options.outDir) !== "dist" ||
       path.dirname(stage) !== path.dirname(prefix) ||
@@ -44,26 +37,13 @@ export function createDeclarationInputCapture(name: string) {
       return;
     }
     const request: { roots: string[] } = JSON.parse(fs.readFileSync(file, "utf8"));
-    const { globalContext }: { globalContext: { programs: ts.Program[] } } = await import(
-      pathToFileURL(resolveDeclarationInputCaptureModule()).href
-    );
-    const roots = new Set(
-      globalContext.programs.flatMap((program) =>
-        program.getRootFileNames().map((root) => fs.realpathSync.native(root)),
-      ),
-    );
-    if (request.roots.some((root) => !roots.has(fs.realpathSync.native(boundary.resolve(root))))) {
+    const compilation = readDeclarationBuildInputs(options);
+    if (request.roots.some((root) => !compilation.roots.has(boundary.resolve(root)))) {
       throw new Error(`Incomplete compiler membership for ${name}`);
     }
-    const inputs = [
-      ...new Set(
-        globalContext.programs.flatMap((program) =>
-          program
-            .getSourceFiles()
-            .map((source) => portableRelativePath(boundary.root, boundary.assert(source.fileName))),
-        ),
-      ),
-    ].toSorted();
+    const inputs = [...compilation.inputs]
+      .map((input) => portableRelativePath(boundary.root, boundary.assert(input)))
+      .toSorted();
     fs.writeFileSync(file, JSON.stringify({ ...request, inputs }));
   };
 }
@@ -74,8 +54,6 @@ export function readDeclarationInputs(output: string, name: string) {
   );
   if (
     !Array.isArray(receipt.inputs) ||
-    // Bounded selections can leave empty partitions; only those requests
-    // may finish successfully without creating a compiler Program.
     (!receipt.inputs.length && receipt.roots.length > 0) ||
     !receipt.inputs.every((input): input is string => typeof input === "string")
   ) {

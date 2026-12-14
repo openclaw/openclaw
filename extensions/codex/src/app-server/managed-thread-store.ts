@@ -22,26 +22,6 @@ export type CodexManagedThreadStore = {
   snapshot(): Promise<ReadonlyMap<string, ReadonlySet<string>>>;
 };
 
-export async function markStartedCodexManagedThread(
-  store: CodexManagedThreadStore | undefined,
-  params: { sourceHomeId: string; rolloutPath?: string; threadId: string },
-): Promise<void> {
-  if (!store) {
-    return;
-  }
-  try {
-    await store.mark({
-      sourceHomeId: params.sourceHomeId,
-      threadId: params.threadId,
-      ...(params.rolloutPath ? { rolloutPath: params.rolloutPath } : {}),
-    });
-  } catch (error) {
-    // Keep this boundary fail-open even for a custom or legacy store implementation.
-    // A catalog duplicate is less harmful than rejecting an otherwise valid new session.
-    embeddedAgentLog.warn("failed to record Codex managed thread ownership", { error });
-  }
-}
-
 function managedThreadStoreKey(sourceHomeId: string, threadId: string): string {
   return `sha256:${createHash("sha256")
     .update("openclaw:codex-managed-thread:v1\0")
@@ -51,7 +31,6 @@ function managedThreadStoreKey(sourceHomeId: string, threadId: string): string {
     .digest("hex")}`;
 }
 
-/** Durable ownership index for Codex threads created by OpenClaw. */
 export function createCodexManagedThreadStore(
   state: Pick<PluginStateKeyedStore<StoredCodexManagedThread>, "entries" | "registerIfAbsent">,
 ): CodexManagedThreadStore {
@@ -65,11 +44,8 @@ export function createCodexManagedThreadStore(
       return key;
     }
     memberships.set(key, { sourceHomeId, threadId });
-    let ids = byHome.get(sourceHomeId);
-    if (!ids) {
-      ids = new Set();
-      byHome.set(sourceHomeId, ids);
-    }
+    const ids = byHome.get(sourceHomeId) ?? new Set<string>();
+    byHome.set(sourceHomeId, ids);
     ids.add(threadId);
     if (memberships.size > CODEX_MANAGED_THREAD_MAX_ENTRIES) {
       const oldest = memberships.entries().next().value;
@@ -97,8 +73,6 @@ export function createCodexManagedThreadStore(
             marked.delete(remember(parsed.data));
           }
         }
-        // Marks absent from the loaded snapshot arrived during hydration. Append
-        // those only; marking an existing key must not refresh its eviction age.
         for (const membership of marked.values()) {
           remember(membership);
         }
@@ -130,8 +104,6 @@ export function createCodexManagedThreadStore(
         remember(value);
         return true;
       } catch (error) {
-        // Catalog ownership is advisory bookkeeping. Losing an old catalog exclusion is safer
-        // than aborting a real Codex session start when plugin state is full or unavailable.
         embeddedAgentLog.warn("failed to record Codex managed thread ownership", { error });
         return false;
       }

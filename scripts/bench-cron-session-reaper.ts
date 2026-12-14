@@ -1,4 +1,3 @@
-// Standalone real-SQLite proof; run with node --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,7 +11,6 @@ process.env.OPENCLAW_HOME = root;
 process.env.OPENCLAW_STATE_DIR = path.join(root, "state");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "state", "openclaw.json");
 
-// Import only after binding every state resolver to disposable synthetic state.
 const { replaceSessionEntry, listSessionEntriesReadOnly } =
   await import("../src/config/sessions/session-accessor.js");
 const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesForTest } =
@@ -22,7 +20,7 @@ const { sweepCronRunSessions } = await import("../src/cron/session-reaper.js");
 
 const now = Date.now();
 const hour = 3_600_000;
-const targets: Array<{ agentId: string; storePath: string; databasePath: string }> = [];
+const targets: Array<{ agentId: string; storePath: string }> = [];
 const warnings: unknown[][] = [];
 const log = {
   debug: () => {},
@@ -41,7 +39,6 @@ function expectedEntries(agentId: string) {
 }
 
 async function sweep(nowMs: number, expectedPruned: number) {
-  // Cold process handles, not cold OS page cache. Seeding and verification are untimed.
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
   let previous = performance.now();
@@ -59,7 +56,6 @@ async function sweep(nowMs: number, expectedPruned: number) {
   try {
     await delay(30);
     const start = performance.now();
-    // Same sequential await ordering as service/timer-scheduler.ts; no extra yields.
     for (const { agentId, storePath } of targets) {
       const result = await sweepCronRunSessions({
         agentId,
@@ -71,7 +67,6 @@ async function sweep(nowMs: number, expectedPruned: number) {
       pruned += result.pruned;
     }
     elapsedMs = performance.now() - start;
-    // Let a timer blocked by the final sweep report its delay before clearing it.
     await delay(30);
   } finally {
     clearInterval(timer);
@@ -106,8 +101,6 @@ try {
     const agentId = `proof-${index}`;
     const database = openOpenClawAgentDatabase({ agentId });
     const storePath = database.path;
-    // Existing cache table supplies ~512 KiB of unrelated data for integrity scans.
-    // No custom schema or mocked SQLite/open/accessor implementation is involved.
     database.db
       .prepare(
         "INSERT INTO cache_entries (scope, key, value_json, blob, expires_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)",
@@ -116,16 +109,15 @@ try {
     for (const { sessionKey, entry } of expectedEntries(agentId)) {
       await replaceSessionEntry({ agentId, storePath, sessionKey }, entry);
     }
-    targets.push({ agentId, storePath, databasePath: database.path });
+    targets.push({ agentId, storePath });
   }
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
   const databaseBytes = targets.reduce(
-    (sum, target) => sum + fs.statSync(target.databasePath).size,
+    (sum, target) => sum + fs.statSync(target.storePath).size,
     0,
   );
   const discovery = await sweep(now, 0);
-  // Six minutes crosses both retention and the five-minute reaper throttle.
   const pruning = await sweep(now + 6 * 60_000, agentCount);
   console.log(
     "REAPER_PROOF " +

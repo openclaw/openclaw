@@ -1,4 +1,3 @@
-// All public plugin SDK contracts are experimental; see docs/plugins/sdk-overview.md#api-stability.
 import { emptyPluginConfigSchema } from "../plugins/config-schema.js";
 import type {
   OpenClawPluginConfigSchema,
@@ -6,12 +5,25 @@ import type {
   ProviderBuiltInModelSuppressionContext as ProviderBuiltInModelSuppressionContextType,
 } from "../plugins/types.js";
 import { createCachedLazyValueGetter } from "./lazy-value.js";
+
+export type {
+  StorageProvider,
+  StorageProviderOpenParams,
+  StorageBackend,
+  StorageObjectInfo,
+} from "../storage/types.js";
 export type {
   PluginCapabilityCatalogContext,
   PluginCapabilityCatalogEntry,
+  PluginCapabilityCatalogHostContext,
+  PluginCapabilityCatalogHostEntry,
 } from "../plugins/capability-catalog-context.types.js";
 export type { PluginCapabilityCatalog } from "../plugins/capability-catalog.types.js";
 export type { OpenClawConfig } from "../config/types.openclaw.js";
+export type {
+  SuggestedWorkerProfile,
+  WorkerProfileSuggestionDiscovery,
+} from "../plugins/worker-profile-suggestion.types.js";
 
 export type {
   AgentHarness,
@@ -44,6 +56,12 @@ export type {
   OpenClawPluginSecurityAuditContext,
   OpenClawPluginService,
   OpenClawPluginServiceContext,
+  OpenClawPluginServiceContextV2,
+  OpenClawPluginServiceV2,
+  OpenClawPluginServiceV3,
+  OpenClawPluginServiceContextV3,
+  PluginServiceSessionWorkV1,
+  PluginServiceSessionWorkContextV1,
   OpenClawPluginToolContext,
   OpenClawPluginToolFactory,
   PluginAgentEventEmitParams,
@@ -64,6 +82,7 @@ export type {
   PluginRunContextGetParams,
   PluginRunContextPatch,
   PluginRuntimeLifecycleRegistration,
+  PluginServiceSchedulerV1,
   PluginSessionActionContext,
   PluginSessionActionRegistration,
   PluginSessionActionResult,
@@ -104,11 +123,12 @@ export type {
   ProviderNormalizeResolvedModelContext,
   ProviderNormalizeToolSchemasContext,
   ProviderNormalizeTransportContext,
-  // The plugin-authoring scaffold imports ProviderPlugin from this entrypoint.
   ProviderPlugin,
   ProviderPrepareDynamicModelContext,
   ProviderPrepareExtraParamsContext,
   ProviderPrepareRuntimeAuthContext,
+  ProviderPrepareRuntimeAuthContextV2,
+  ProviderRuntimeAuthModel,
   ProviderPreparedRuntimeAuth,
   ProviderReconcileLocalServiceContext,
   ProviderReasoningOutputMode,
@@ -117,6 +137,7 @@ export type {
   ProviderReplayPolicyContext,
   ProviderReplaySessionEntry,
   ProviderReplaySessionState,
+  ProviderReplaySessionStateV2,
   ProviderResolveConfigApiKeyContext,
   ProviderResolveDynamicModelContext,
   ProviderResolveTransportTurnStateContext,
@@ -124,6 +145,7 @@ export type {
   ProviderResolveWebSocketSessionPolicyContext,
   ProviderResolvedUsageAuth,
   ProviderSanitizeReplayHistoryContext,
+  ProviderSanitizeReplayHistoryContextV2,
   ProviderThinkingPolicyContext,
   ProviderThinkingProfile,
   ProviderToolSchemaDiagnostic,
@@ -141,6 +163,10 @@ export type {
   WorkerDesktopEndpoint,
   WorkerLease,
   WorkerLeaseStatus,
+  WorkerResourceReceipt,
+  WorkerRetentionObservation,
+  WorkerRetentionOperation,
+  WorkerRetentionPolicy,
   WorkerMachineOption,
   WorkerProfile,
   WorkerProvider,
@@ -149,8 +175,6 @@ export type {
   WorkerSshIdentityRequest,
 } from "../plugins/types.js";
 
-// A direct re-export would inherit upstream @deprecated metadata, while this
-// entrypoint's established surface exposes the same type without deprecating it.
 export type ProviderBuiltInModelSuppressionContext = ProviderBuiltInModelSuppressionContextType;
 
 export type {
@@ -175,17 +199,13 @@ export type {
   PluginHookMessageReceivedEvent,
   PluginHookProviderUpdate,
   PluginHookSkillArtifact,
-  PluginHookSkillBundleFile,
-  PluginHookSkillBundleSnapshot,
   PluginHookSkillChangedEvent,
   PluginHookSkillContext,
-  PluginHookSkillEvaluationFinding,
-  PluginHookSkillProposalChangedEvent,
-  PluginHookSkillProposalEvaluateEvent,
-  PluginHookSkillProposalEvaluateResult,
-  PluginHookSkillProposalEvaluationOutcome,
-  PluginHookSkillProposalKind,
 } from "../plugins/hook-types.js";
+export type {
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "./provider-model-types.js";
 export type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 export type {
   UnifiedModelCatalogEntry,
@@ -199,7 +219,6 @@ export {
   emptyPluginConfigSchema,
 } from "../plugins/config-schema.js";
 
-/** Options for a plugin entry that registers providers, tools, commands, or services. */
 type DefinePluginEntryOptions = {
   id: string;
   name: string;
@@ -217,7 +236,6 @@ type DefinePluginEntryOptions = {
   register: NonNullable<OpenClawPluginDefinition["register"]>;
 };
 
-/** Normalized object shape that OpenClaw loads from a plugin entry module. */
 type DefinedPluginEntry = Omit<DefinePluginEntryOptions, "configSchema"> & {
   configSchema: OpenClawPluginConfigSchema;
 };
@@ -257,3 +275,28 @@ export function definePluginEntry({
     register,
   };
 }
+
+export type {
+  PluginHookBeforeChannelIngressContext,
+  PluginHookBeforeChannelIngressEvent,
+  PluginHookBeforeChannelIngressResult,
+} from "../plugins/hook-message.types.js";
+export type {
+  PluginHookBeforeModelRequestEvent,
+  PluginHookBeforeModelRequestResult,
+} from "../plugins/hook-model.types.js";
+export type {
+  PluginMetricFamily,
+  PluginMetricFamilyDeclaration,
+  PluginMetricLabels,
+  PluginMetrics,
+} from "../plugins/plugin-metrics.js";
+
+export type {
+  RepositoryIntegration,
+  RepositoryActor,
+  RepositoryOperation,
+  RepositoryCredentialScope,
+  RepositoryConnectionIdentity,
+  RepositoryAdmission,
+} from "../plugins/repository-integration.types.js";

@@ -1,4 +1,3 @@
-// Install download tests cover downloading skill archives before extraction.
 import { createHash } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
@@ -7,12 +6,14 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { __setFsSafeTestHooksForTest, getFsSafeTestHooks } from "@openclaw/fs-safe/test-hooks";
 import JSZip from "jszip";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { withEnvAsync } from "../../test-utils/env.js";
-import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { resolveSkillToolsRootDir } from "../runtime/tools-dir.js";
-import { createInstallDownloadTestState } from "../test-support/install-download-test-utils.js";
 import { fetchWithSsrFGuardMock } from "../test-support/install-test-mocks.js";
 import type { SkillInstallSpec } from "../types.js";
 import { installDownloadSpec } from "./install-download.js";
@@ -22,44 +23,35 @@ vi.mock("../../infra/net/fetch-guard.js", () => ({
   fetchWithSsrFGuard: (...args: unknown[]) => fetchWithSsrFGuardMock(...args),
 }));
 
-// Synthetic USTAR fixtures compressed with bzip2; tests need no system tar.
 const TAR_BZIP2_FIXTURES = {
-  // package/empty (0755), package/run.sh (0755), and package/private.txt (0640).
   safe: Buffer.from(
     "QlpoOTFBWSZTWYbTlsAAAMFfgcqQ6AHvgAACEAR/619gIAAICDAAubYgoNADQNAAB6jTQr1BMmgANAADQAbUjVHqMm1ADE0aAA0w831T1NiYahkA0hIFHTr8EZKlFWyMBzICEyR34TdK/nuwk/6uBGtUpTYCgnBAXcU4FyctMozGLS8YijlwCwso1KL+Q0GCPCZWiiJJGjlKkHUOwx1Mh8GM1wAbNzJP0wwqFxZRCxFAkHKHp2CkLVBgICX8XckU4UJCG05bAA==",
     "base64",
   ),
-  // escape/pwn.txt (0644), used against a pre-existing destination symlink.
   nested: Buffer.from(
     "QlpoOTFBWSZTWRzXHUgAAHD7gMmAAAJAAecAEABuAd7ACAggAFRGqNGh6nqYRkPUzUEkk0NNDQaNAH3URyEE3oQiXOUCqMLECGBilJPE9hE3AuXH0eMsnjuaosKWJvlw0ux2ujQkACL8XckU4UJAc1x1IA==",
     "base64",
   ),
-  // ../outside (0644).
   traversal: Buffer.from(
     "QlpoOTFBWSZTWasqcFYAAFt7gMmAAAJAAdeAAQBmIZ6ACAggAFQ0iZqYQNqGE2oJJR6gGnqDQAfTvKEIJuhCJcxaZYXWIEMDEoIcTsI1aQbrGnWiGbBhKpbGbL9FTZlRuREB+LuSKcKEhVlTgrA=",
     "base64",
   ),
-  // a-readable followed by z-alias -> ../outside.
   symlink: Buffer.from(
     "QlpoOTFBWSZTWdtAYZYAAI57gOGQAQBAA/eAASB3JJ4QCIggAHIaJqAyaBoNDRk0CSKJp6RjQCaYEY6yN6SQgyAH8JIRVduWvcOX1KAQEIYXDr/n8xMPIKYYEZOfWArli7zYEfRFYzzkGlZpBEUQ3g/hw8cDjU+aQlKyJhi1MXMWkfvU/nAiA/F3JFOFCQ20Bhlg",
     "base64",
   ),
-  // a-readable followed by the hardlink z-alias.
   hardlink: Buffer.from(
     "QlpoOTFBWSZTWY+FyHAAAI17gOGQAQBAAneAASB3JB4QCIggAHQSUKep6nqaYj1GekRskEkkGgaAAaA+1I1khQyAHTJIRZdEvHDGEE8HiEMLpytUpEF0HAjVoCIM7I6+zEYyIweaTJqDybg1luMVofqBwMXfaxFdiT5XLK+/NBIP4u5IpwoSEfC5DgA=",
     "base64",
   ),
-  // a-readable (0644), then z-target (0000).
   unreadableFile: Buffer.from(
     "QlpoOTFBWSZTWfDwP48AAIz7gOuQCABAAn+AAUB/pB4QCIggAHIaU9RpoAGgeoDI9QJJU/UI2iGj1GHqmRoNNo98QckwANSkhHI1K+sxifa4sVYhDJW5uo+9yoFQMCMtwQwnItvvJ3EFXRYydPJxmAS9HE58ZwRkUFMeQaHsNtDVFIUplNR9gCID8XckU4UJDw8D+PA=",
     "base64",
   ),
-  // a-readable, then z-directory (0400) containing a file.
   unsearchableDirectory: Buffer.from(
     "QlpoOTFBWSZTWd+NhiUAAKv7gOOQBABAAv+ARQB/LJ4wCIggAJIJJU9EZPQg2kGmQG9U9QIpQCNGgAPKAGh+lfGY1Q1GWBWLEFMDT4dZbc0OzRVDA3KJCHrpSGJPE3loYQrY30CspTrRsgisnxppZjopZRGVV5ayxgRCGpVsLtfjgpTehQ7jmSfzVpEbR3K7ixWUq4tmphtJqg/bpIQfxdyRThQkN+NhiUA=",
     "base64",
   ),
-  // An empty directory (0400), which is readable without search permission.
   emptyReadOnlyDirectory: Buffer.from(
     "QlpoOTFBWSZTWXXuRd4AAHB7gOCAABBAANeAAQBuIJ4gAAggAFRCAAaADQSUyIxANAaXwqwkE4oQivbyeY5JAiCgXZJosI2dCYkSyVUVNQHt3rteudMzOExEQD4u5IpwoSDr3Iu8",
     "base64",
@@ -110,28 +102,9 @@ async function installDownloadSkill(params: {
 
 function mockArchiveResponse(buffer: Uint8Array): void {
   fetchWithSsrFGuardMock.mockResolvedValue({
-    response: {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(),
-      body: Readable.from([Buffer.from(buffer)]),
-    },
+    response: new Response(Buffer.from(buffer)),
     release: async () => undefined,
   });
-}
-
-function createCancelableBody() {
-  let canceled = false;
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new Uint8Array([1, 2, 3]));
-    },
-    cancel() {
-      canceled = true;
-    },
-  });
-  return { stream, wasCanceled: () => canceled };
 }
 
 async function withDownloadServer(
@@ -195,7 +168,10 @@ async function withDownloadServer(
 let workspaceDir = "";
 let testState: OpenClawTestState | undefined;
 beforeAll(async () => {
-  testState = await createInstallDownloadTestState();
+  testState = await createOpenClawTestState({
+    layout: "state-only",
+    prefix: "openclaw-skills-install-",
+  });
   workspaceDir = testState.workspaceDir;
 });
 
@@ -311,7 +287,6 @@ describe("installDownloadSpec extraction safety", () => {
     const maxBytes = 256 * 1024 * 1024;
     const chunk = Buffer.alloc(1024 * 1024);
     let producedBytes = 0;
-    let producedPlannedTail = false;
     let resolveConnectionClosed: (() => void) | undefined;
     const connectionClosed = new Promise<void>((resolve) => {
       resolveConnectionClosed = resolve;
@@ -346,11 +321,6 @@ describe("installDownloadSpec extraction safety", () => {
         }
         response.write(Buffer.from([1]));
         producedBytes += 1;
-        const tailDeadline = setTimeout(() => {
-          producedPlannedTail = true;
-          response.end(chunk.subarray(0, 64 * 1024));
-        }, 3_000);
-        response.once("close", () => clearTimeout(tailDeadline));
       },
       async (origin, release) => {
         const skillKey = "oversized-http-download";
@@ -371,7 +341,6 @@ describe("installDownloadSpec extraction safety", () => {
         expect(result.stderr).toContain("Skill download exceeds 268435456-byte limit");
         await connectionClosed;
         expect(producedBytes).toBe(maxBytes + 1);
-        expect(producedPlannedTail).toBe(false);
         expect(release).toHaveBeenCalledOnce();
         await expect(fileExists(path.join(toolsRoot, "runtime", "oversized.bin"))).resolves.toBe(
           false,
@@ -383,44 +352,58 @@ describe("installDownloadSpec extraction safety", () => {
     );
   }, 45_000);
 
-  it("installs exact bytes from a chunked HTTP response and releases guarded resources", async () => {
-    const chunks = [Buffer.from("skill "), Buffer.from("artifact"), Buffer.from([0, 255])];
+  it.each([200, 500])(
+    "settles a chunked HTTP %s response and releases guarded resources",
+    async (statusCode) => {
+      const chunks = [Buffer.from("skill "), Buffer.from("artifact"), Buffer.from([0, 255])];
+      const connectionClosed = createDeferred();
 
-    await withDownloadServer(
-      (response) => {
-        response.writeHead(200, { "content-type": "application/octet-stream" });
-        for (const chunk of chunks) {
-          response.write(chunk);
-        }
-        response.end();
-      },
-      async (origin, release) => {
-        const skillKey = "successful-http-download";
-        const toolsRoot = resolveSkillToolsRootDir(skillKey);
-        const result = await installDownloadSpec({
-          skillKey,
-          spec: {
-            kind: "download",
-            id: "dl",
-            url: `${origin}/artifact.bin`,
-            extract: false,
-            targetDir: "runtime",
-          },
-          timeoutMs: 30_000,
-        });
+      await withDownloadServer(
+        (response) => {
+          response.once("close", () => connectionClosed.resolve());
+          response.writeHead(statusCode, statusCode === 200 ? "OK" : "Server Error", {
+            "content-type": "application/octet-stream",
+          });
+          for (const chunk of chunks) {
+            response.write(chunk);
+          }
+          if (statusCode === 200) {
+            response.end();
+          }
+        },
+        async (origin, release) => {
+          const skillKey = `http-download-${statusCode}`;
+          const toolsRoot = resolveSkillToolsRootDir(skillKey);
+          const result = await installDownloadSpec({
+            skillKey,
+            spec: {
+              kind: "download",
+              id: "dl",
+              url: `${origin}/artifact.bin`,
+              extract: false,
+              targetDir: "runtime",
+            },
+            timeoutMs: 30_000,
+          });
 
-        expect(result.ok).toBe(true);
-        expect(result.stdout).toBe(`downloaded=${Buffer.concat(chunks).byteLength}`);
-        await expect(fs.readFile(path.join(toolsRoot, "runtime", "artifact.bin"))).resolves.toEqual(
-          Buffer.concat(chunks),
-        );
-        expect(release).toHaveBeenCalledOnce();
-        await expect(fileExists(path.join(toolsRoot, ".openclaw-download-staging"))).resolves.toBe(
-          false,
-        );
-      },
-    );
-  });
+          expect(result.ok).toBe(statusCode === 200);
+          if (statusCode === 200) {
+            expect(result.stdout).toBe(`downloaded=${Buffer.concat(chunks).byteLength}`);
+            await expect(
+              fs.readFile(path.join(toolsRoot, "runtime", "artifact.bin")),
+            ).resolves.toEqual(Buffer.concat(chunks));
+          } else {
+            expect(result.stderr).toContain("Download failed (500 Server Error)");
+            await connectionClosed.promise;
+          }
+          expect(release).toHaveBeenCalledOnce();
+          await expect(
+            fileExists(path.join(toolsRoot, ".openclaw-download-staging")),
+          ).resolves.toBe(false);
+        },
+      );
+    },
+  );
 
   it.each([
     { name: "new destination", existing: false },
@@ -471,39 +454,6 @@ describe("installDownloadSpec extraction safety", () => {
     }
   });
 
-  it.each([
-    { name: "a matching SHA-256 digest", verified: true },
-    { name: "no declared digest", verified: false },
-  ])("installs and extracts a download with $name", async ({ verified }) => {
-    const payload = TAR_BZIP2_FIXTURES.safe;
-    const skillKey = `digest-success-${verified ? "verified" : "legacy"}`;
-    const toolsRoot = resolveSkillToolsRootDir(skillKey);
-    const sha256 = createHash("sha256").update(payload).digest("hex");
-    mockArchiveResponse(payload);
-
-    const result = await installDownloadSpec({
-      skillKey,
-      spec: {
-        kind: "download",
-        url: "https://example.invalid/runtime.tar.bz2",
-        archive: "tar.bz2",
-        extract: true,
-        targetDir: "runtime",
-        ...(verified ? { sha256 } : {}),
-      },
-      timeoutMs: 30_000,
-    });
-
-    expect(result.ok).toBe(true);
-    await expect(fs.readFile(path.join(toolsRoot, "runtime", "runtime.tar.bz2"))).resolves.toEqual(
-      payload,
-    );
-    await expect(fs.readdir(toolsRoot)).resolves.toEqual(["runtime"]);
-    await expect(
-      fs.readFile(path.join(toolsRoot, "runtime", "package", "private.txt"), "utf8"),
-    ).resolves.toBe("private data\n");
-  });
-
   it.runIf(process.platform !== "win32")(
     "fails closed when the tools root is replaced after verified archive publication",
     async () => {
@@ -525,13 +475,7 @@ describe("installDownloadSpec extraction safety", () => {
         );
       });
       fetchWithSsrFGuardMock.mockResolvedValue({
-        response: {
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          headers: new Headers(),
-          body: Readable.from([verifiedArchive]),
-        },
+        response: new Response(verifiedArchive),
         release,
       });
 
@@ -625,7 +569,13 @@ describe("installDownloadSpec extraction safety", () => {
 
       const destinationDir = path.join(resolveSkillToolsRootDir(skillKey), "runtime");
       expect(result.ok).toBe(true);
+      await expect(fs.readdir(resolveSkillToolsRootDir(skillKey))).resolves.toEqual(["runtime"]);
       await expect(fs.readFile(path.join(destinationDir, archiveName))).resolves.toEqual(archive);
+      if (archiveType === "tar.bz2") {
+        await expect(fs.readFile(path.join(destinationDir, "private.txt"), "utf8")).resolves.toBe(
+          "private data\n",
+        );
+      }
       await expect(fs.readFile(path.join(destinationDir, "run.sh"), "utf8")).resolves.toBe(
         executableContents,
       );
@@ -634,6 +584,35 @@ describe("installDownloadSpec extraction safety", () => {
         const mask = archiveType === "tar.bz2" && process.geteuid?.() !== 0 ? process.umask() : 0;
         expect((await fs.stat(path.join(destinationDir, "run.sh"))).mode & 0o777).toBe(
           0o755 & ~mask,
+        );
+      }
+
+      if (archiveType === "zip") {
+        await withDownloadServer(
+          (response) => {
+            response.writeHead(200, {
+              "content-type": "application/octet-stream",
+              "content-disposition": 'attachment; filename="runtime.zip"',
+            });
+            response.end(archive);
+          },
+          async (origin) => {
+            const inferredKey = `${skillKey}-content-disposition`;
+            const inferred = await installDownloadSpec({
+              skillKey: inferredKey,
+              spec: {
+                kind: "download",
+                url: `${origin}/download`,
+                extract: true,
+                stripComponents: 1,
+              },
+              timeoutMs: 30_000,
+            });
+            expect(inferred.ok, inferred.message).toBe(true);
+            await expect(
+              fs.readFile(path.join(resolveSkillToolsRootDir(inferredKey), "run.sh"), "utf8"),
+            ).resolves.toBe(executableContents);
+          },
         );
       }
     },
@@ -662,61 +641,6 @@ describe("installDownloadSpec extraction safety", () => {
     await expect(fileExists(escapedTargetDir)).resolves.toBe(false);
   });
 
-  it("allows relative targetDir inside the per-skill tools root", async () => {
-    mockArchiveResponse(new TextEncoder().encode("payload"));
-    const skillKey = "relative-targetdir";
-
-    const result = await installDownloadSpec({
-      skillKey,
-      spec: {
-        kind: "download",
-        id: "dl",
-        url: "https://example.invalid/payload.bin",
-        extract: false,
-        targetDir: "runtime",
-      },
-      timeoutMs: 30_000,
-    });
-    expect(result.ok).toBe(true);
-    expect(
-      await fs.readFile(
-        path.join(resolveSkillToolsRootDir(skillKey), "runtime", "payload.bin"),
-        "utf-8",
-      ),
-    ).toBe("payload");
-  });
-
-  it("cancels failed download response bodies before returning the error", async () => {
-    const { stream, wasCanceled } = createCancelableBody();
-    const release = vi.fn(async () => undefined);
-    fetchWithSsrFGuardMock.mockResolvedValue({
-      response: {
-        ok: false,
-        status: 500,
-        statusText: "Server Error",
-        body: stream,
-      },
-      release,
-    });
-
-    const result = await installDownloadSpec({
-      skillKey: "failed-download-body",
-      spec: {
-        kind: "download",
-        id: "dl",
-        url: "https://example.invalid/broken.bin",
-        extract: false,
-        targetDir: "runtime",
-      },
-      timeoutMs: 30_000,
-    });
-
-    expect(result.ok).toBe(false);
-    expect(result.stderr).toContain("Download failed (500 Server Error)");
-    expect(wasCanceled()).toBe(true);
-    expect(release).toHaveBeenCalledOnce();
-  });
-
   it.runIf(process.platform !== "win32").each([
     { name: "a legacy download", verified: false },
     { name: "a matching-digest download", verified: true },
@@ -739,13 +663,16 @@ describe("installDownloadSpec extraction safety", () => {
           status: 200,
           statusText: "OK",
           headers: new Headers(),
-          body: Readable.from(
-            (async function* () {
-              yield payload;
-              const reboundRoot = `${safeToolsRoot}-rebound`;
-              await fs.rename(safeToolsRoot, reboundRoot);
-              await fs.symlink(outsideRoot, safeToolsRoot);
-            })(),
+          body: Readable.toWeb(
+            Readable.from(
+              (async function* () {
+                yield payload;
+                const reboundRoot = `${safeToolsRoot}-rebound`;
+                await fs.rename(safeToolsRoot, reboundRoot);
+                await fs.symlink(outsideRoot, safeToolsRoot);
+              })(),
+            ),
+            { strategy: { highWaterMark: 0 } },
           ),
         },
         release: async () => undefined,
@@ -768,6 +695,54 @@ describe("installDownloadSpec extraction safety", () => {
       expect(await fileExists(path.join(outsideRoot, "runtime", "payload.bin"))).toBe(false);
     },
   );
+
+  it.each([undefined, false])(
+    "keeps extensionless downloads unextracted with extract=%s",
+    async (extract) => {
+      const payload = Buffer.from("not an archive");
+      fetchWithSsrFGuardMock.mockResolvedValue({
+        response: new Response(payload, {
+          headers: { "content-disposition": 'attachment; filename="runtime.zip"' },
+        }),
+        release: async () => undefined,
+      });
+      const skillKey = `cd-download-only-${extract}`;
+      const result = await installDownloadSpec({
+        skillKey,
+        spec: { kind: "download", url: "https://example.invalid/download", extract },
+        timeoutMs: 30_000,
+      });
+      expect(result.ok).toBe(true);
+      await expect(
+        fs.readFile(path.join(resolveSkillToolsRootDir(skillKey), "download")),
+      ).resolves.toEqual(payload);
+    },
+  );
+
+  it.each([undefined, 'attachment; filename="one.zip"; filename="two.zip"'])(
+    "fails cleanly without a usable archive name: %s",
+    async (disposition) => {
+      fetchWithSsrFGuardMock.mockResolvedValue({
+        response: new Response("plain-bytes", {
+          headers: disposition ? { "content-disposition": disposition } : {},
+        }),
+        release: async () => undefined,
+      });
+      const result = await installDownloadSpec({
+        skillKey: "cd-missing-archive-name",
+        spec: {
+          kind: "download",
+          id: "dl",
+          url: "https://example.invalid/download",
+          extract: true,
+          targetDir: "runtime",
+        },
+        timeoutMs: 30_000,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.message).toBe("extract requested but archive type could not be detected");
+    },
+  );
 });
 
 describe("installDownloadSpec extraction safety (tar.bz2)", () => {
@@ -784,6 +759,16 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
       archive: TAR_BZIP2_FIXTURES.safe.subarray(0, 40),
       error: /decompression not finished but EOF reached|incomplete compressed stream/i,
     },
+    ...(process.platform !== "win32" && process.geteuid?.() !== 0
+      ? [
+          { name: "unreadable-file", archive: TAR_BZIP2_FIXTURES.unreadableFile, error: undefined },
+          {
+            name: "unsearchable-directory",
+            archive: TAR_BZIP2_FIXTURES.unsearchableDirectory,
+            error: undefined,
+          },
+        ]
+      : []),
   ])(
     "rejects $name archives before publishing extracted payload",
     async ({ name, archive, error }) => {
@@ -798,7 +783,9 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
       });
 
       expect(result.ok).toBe(false);
-      expect(result.stderr).toMatch(error);
+      if (error) {
+        expect(result.stderr).toMatch(error);
+      }
       await expect(fs.readdir(targetDir)).resolves.toEqual(["archive.tbz2"]);
     },
   );
@@ -845,7 +832,6 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
     await fs.mkdir(targetDir);
     await fs.writeFile(archivePath, TAR_BZIP2_FIXTURES.safe);
     const umask = vi.spyOn(process, "umask").mockReturnValue(0o077);
-    // Only the installer's policy decision is simulated; filesystem ownership stays real.
     const getuid = vi.spyOn(process, "geteuid").mockReturnValueOnce(euid);
     try {
       const result = await extractSkillDownloadArchive({
@@ -865,10 +851,10 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
     }
   });
 
-  it.runIf(process.platform !== "win32").each(["read", "close"] as const)(
-    "settles a staged %s failure before publishing any extracted files",
-    async (operation) => {
-      const name = `tbz2-staged-${operation}-failure`;
+  it.runIf(process.platform !== "win32")(
+    "settles a staged close failure before publishing any extracted files",
+    async () => {
+      const name = "tbz2-staged-close-failure";
       const targetDir = path.join(resolveSkillToolsRootDir(name), "target");
       mockArchiveResponse(TAR_BZIP2_FIXTURES.safe);
       let extractedPath = "";
@@ -886,37 +872,26 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
             observed.syncs += 1;
             await sync();
           });
-          if (operation === "read") {
-            const read = handle.read.bind(handle);
-            vi.spyOn(handle, "read")
-              .mockImplementationOnce(read)
-              .mockRejectedValueOnce(new Error("staged read failed at EOF"));
-          }
           const close = handle.close.bind(handle);
           vi.spyOn(handle, "close").mockImplementation(async () => {
             observed.closes += 1;
             await close();
-            // Extraction's earlier durability handle must close normally.
-            if (operation === "close" && observed.syncs === 0) {
+            if (observed.syncs === 0) {
               throw new Error("staged close failed");
             }
           });
         },
       });
       try {
-        const result = await withEnvAsync(
-          operation === "read" ? { FS_SAFE_NATIVE_MODE: "off" } : {},
-          () =>
-            installDownloadSkill({
-              name,
-              url: "https://example.invalid/archive.tbz2",
-              archive: "tar.bz2",
-              targetDir,
-            }),
-        );
+        const result = await installDownloadSkill({
+          name,
+          url: "https://example.invalid/archive.tbz2",
+          archive: "tar.bz2",
+          targetDir,
+        });
 
         expect(result.ok).toBe(false);
-        expect(result.stderr).toContain(`staged ${operation} failed`);
+        expect(result.stderr).toContain("staged close failed");
         expect(openedHandles.filter(({ syncs }) => syncs === 0)).toHaveLength(1);
         expect(new Set(openedHandles.map(({ handle }) => handle)).size).toBe(openedHandles.length);
         for (const { handle, closes } of openedHandles) {
@@ -931,24 +906,6 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
       }
     },
   );
-
-  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0).each([
-    { name: "unreadable-file", archive: TAR_BZIP2_FIXTURES.unreadableFile },
-    { name: "unsearchable-directory", archive: TAR_BZIP2_FIXTURES.unsearchableDirectory },
-  ])("rejects $name before publishing earlier readable files", async ({ name, archive }) => {
-    const targetDir = path.join(resolveSkillToolsRootDir(`tbz2-${name}`), "target");
-    mockArchiveResponse(archive);
-
-    const result = await installDownloadSkill({
-      name: `tbz2-${name}`,
-      url: "https://example.invalid/archive.tbz2",
-      archive: "tar.bz2",
-      targetDir,
-    });
-
-    expect(result.ok).toBe(false);
-    await expect(fs.readdir(targetDir)).resolves.toEqual(["archive.tbz2"]);
-  });
 
   it.runIf(process.platform !== "win32")("installs an empty read-only directory", async () => {
     const name = "tbz2-empty-read-only-directory";

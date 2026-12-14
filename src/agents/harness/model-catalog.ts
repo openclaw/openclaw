@@ -1,4 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ProviderCatalogOutcome } from "../../plugins/provider-catalog-outcome.js";
+import { copyProviderCatalogOutcomes } from "../../plugins/provider-catalog-result.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -6,12 +10,13 @@ import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generati
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { normalizeOptionalAgentRuntimeId, isDefaultAgentRuntimeId } from "../agent-runtime-id.js";
 import {
-  resolveAgentEffectiveModelPrimary,
+  resolveNativeModelPrimary,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
 } from "../agent-scope.js";
 import { resolveConfiguredModelEntries } from "../configured-model-entries.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
+import { enrichHarnessRows, modelCatalogRouteVariantKey } from "../model-catalog-entry.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../model-catalog.types.js";
 import type { ModelRef } from "../model-ref-shared.js";
 import {
@@ -28,101 +33,33 @@ import type {
   PreparedModelRuntimePluginGeneration,
   PreparedNativeModelSelection,
 } from "../prepared-model-runtime.types.js";
-import { resolveDefaultAgentWorkspaceDir } from "../workspace.js";
+import { resolveDefaultAgentWorkspaceDir } from "../workspace-default-path.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
 import { getRegisteredAgentHarness } from "./registry.js";
-import type { AgentHarnessModelCatalogParams } from "./types.js";
+import type { AgentHarnessModelCatalogParams, AgentHarnessModelCatalogResult } from "./types.js";
 
-function normalizeRouteBaseUrl(value: string | undefined): string {
-  if (!value) {
-    return "";
-  }
-  try {
-    const url = new URL(value);
-    url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
-    return url.toString();
-  } catch {
-    return value.trim();
-  }
+function isCatalogRowList(
+  result: AgentHarnessModelCatalogResult,
+): result is readonly ModelCatalogEntry[] {
+  return Array.isArray(result);
 }
 
-function routeVariantKey(entry: ModelCatalogEntry, identityKey: string): string {
-  return [
-    identityKey,
-    entry.nativeRuntime ?? "",
-    entry.api ?? "",
-    normalizeRouteBaseUrl(entry.baseUrl),
-  ].join("\0");
-}
-
-function mergeHarnessCompat(
-  observed: ModelCatalogEntry["compat"],
-  provider: ModelCatalogEntry["compat"],
-): ModelCatalogEntry["compat"] {
-  if (!observed && !provider) {
-    return undefined;
+function replaceRuntimeScope<T>(
+  previous: Readonly<Record<string, readonly T[]>> | undefined,
+  runtime: string,
+  rows: readonly T[],
+  retain: (row: T) => boolean,
+) {
+  const before = previous && Object.hasOwn(previous, runtime) ? (previous[runtime] ?? []) : [];
+  const next = [...before.filter(retain), ...rows];
+  if (isDeepStrictEqual(before, next)) {
+    return previous;
   }
-  const compat = { ...provider, ...observed };
-  if (observed?.supportedReasoningEfforts?.length === 0) {
-    return { ...compat, supportsReasoningEffort: false, supportedReasoningEfforts: [] };
+  const updated = { ...previous, [runtime]: next };
+  if (!next.length) {
+    delete updated[runtime];
   }
-  const efforts = [
-    ...new Set([
-      ...(provider?.supportedReasoningEfforts ?? []),
-      ...(observed?.supportedReasoningEfforts ?? []),
-    ]),
-  ];
-  return efforts.length > 0
-    ? { ...compat, supportsReasoningEffort: true, supportedReasoningEfforts: efforts }
-    : compat;
-}
-
-function enrichHarnessRows(
-  rows: readonly ModelCatalogEntry[],
-  snapshot: ModelCatalogSnapshot,
-): ModelCatalogEntry[] {
-  const keyOf = createModelCatalogIdentityKeyResolver();
-  const routeDonors = new Map<string, ModelCatalogEntry>();
-  const identityDonors = new Map<string, ModelCatalogEntry>();
-  let donorsPrepared = false;
-  return rows.map((entry) => {
-    // Native discovery owns these capabilities; host donors cannot invent its transport.
-    if (entry.nativeRuntime) {
-      return entry;
-    }
-    if (!donorsPrepared) {
-      // First donor wins: live snapshot entries take precedence over static rows.
-      for (const donor of [...snapshot.entries, ...(snapshot.staticEntries ?? [])]) {
-        const identityKey = keyOf(donor);
-        const routeKey = routeVariantKey(donor, identityKey);
-        if (!routeDonors.has(routeKey)) {
-          routeDonors.set(routeKey, donor);
-        }
-        if (!identityDonors.has(identityKey)) {
-          identityDonors.set(identityKey, donor);
-        }
-      }
-      donorsPrepared = true;
-    }
-    const identityKey = keyOf(entry);
-    const donor =
-      routeDonors.get(routeVariantKey(entry, identityKey)) ??
-      (entry.api === undefined && entry.baseUrl === undefined
-        ? identityDonors.get(identityKey)
-        : undefined);
-    if (!donor) {
-      return entry;
-    }
-    const compat = mergeHarnessCompat(entry.compat, donor.compat);
-    const mergedParams =
-      donor.params || entry.params ? { ...donor.params, ...entry.params } : undefined;
-    return {
-      ...donor,
-      ...entry,
-      ...(mergedParams ? { params: mergedParams } : {}),
-      ...(compat ? { compat } : {}),
-    };
-  });
+  return updated;
 }
 
 export async function augmentModelCatalogWithAgentHarness(params: {
@@ -132,23 +69,23 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   workspaceDir: string;
   defaultProvider: string;
   defaultModel?: string;
-  /** Concrete runtime already selected for a turn; omitted for configured inventory reads. */
   agentRuntime?: string;
   nativeSelection?: PreparedNativeModelSelection;
   snapshot: ModelCatalogSnapshot;
-  /** Current route and donor facts stay separate from retained raw inventory. */
   preparedSnapshot?: ModelCatalogSnapshot;
-  /** Explicit inventory acquisition; ordinary thinking reads stay selected-harness-only. */
   includePickerRuntimes?: boolean;
   pluginRegistry?: PluginRegistry | null;
-  isCurrent?: () => boolean;
   observationConfig?: OpenClawConfig;
+  providerIds?: readonly string[];
+  requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
+  normalizeProvider?: (provider: string) => string;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;
 }): Promise<ModelCatalogSnapshot> {
   const prepared = params.preparedSnapshot ?? params.snapshot;
+  const normalizeProvider = params.normalizeProvider ?? normalizeProviderId;
   const runtimeProviders = new Map<string, Set<string>>();
   const addRuntime = (value: string, provider: string) => {
     const runtime = normalizeOptionalAgentRuntimeId(value);
@@ -206,12 +143,9 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   const pluginRegistry = params.observationConfig
     ? params.pluginRegistry
     : (params.pluginRegistry ?? getActivePluginRegistry());
-  if (!pluginRegistry || params.isCurrent?.() === false) {
+  if (!pluginRegistry) {
     return params.snapshot;
   }
-  const isCurrent = () =>
-    params.isCurrent?.() !== false &&
-    (Boolean(params.pluginRegistry) || getActivePluginRegistry() === pluginRegistry);
   if (params.includePickerRuntimes) {
     for (const { harness } of pluginRegistry.agentHarnesses) {
       if (harness.loadModelCatalog && !runtimeProviders.has(harness.id)) {
@@ -244,15 +178,17 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   }
   let result = params.snapshot;
   const completedRows: ModelCatalogEntry[] = [];
+  const requestedProviderIds = params.nativeSelection
+    ? [params.nativeSelection.provider]
+    : params.providerIds;
+  const includesProvider =
+    params.includesProvider ??
+    (requestedProviderIds
+      ? (provider: string) =>
+          requestedProviderIds.some((id) => normalizeProvider(id) === normalizeProvider(provider))
+      : undefined);
   let discovered = false;
   for (const [runtime, providers] of runtimeProviders) {
-    const scopedProviders = [...providers].filter(
-      (provider) => !params.includesProvider || params.includesProvider(provider),
-    );
-    if (providers.size > 0 && scopedProviders.length === 0) {
-      continue;
-    }
-    // The scoped lookup retains transient catalog resources for executable CLI cleanup.
     const harness = withPluginRuntimeRegistryScope(
       pluginRegistry,
       () => getRegisteredAgentHarness(runtime)?.harness,
@@ -260,39 +196,99 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     if (!harness?.loadModelCatalog) {
       continue;
     }
-    if (params.isCurrent?.() === false) {
-      return params.snapshot;
+    const discoveryProviders =
+      harness.modelCatalogProviderIds ?? (params.requireProviderOwnership ? [] : [...providers]);
+    const scopedProviders = discoveryProviders.filter(
+      (provider) => !includesProvider || includesProvider(provider),
+    );
+    if (
+      scopedProviders.length === 0 &&
+      (params.requireProviderOwnership ||
+        discoveryProviders.length > 0 ||
+        harness.modelCatalogProviderIds !== undefined ||
+        requestedProviderIds?.length === 0)
+    ) {
+      continue;
     }
     for (const provider of scopedProviders) {
       params.onDiscoveryStarted?.(provider);
     }
+    const outsideScope = ({ provider }: { provider: string }) =>
+      includesProvider !== undefined && !includesProvider(provider);
     let listedRows: readonly ModelCatalogEntry[];
+    let outcomes: readonly ProviderCatalogOutcome[] = [];
     try {
-      listedRows = await harness.loadModelCatalog({
+      const loaded = await harness.loadModelCatalog({
         config: params.observationConfig ?? params.cfg,
         agentId: params.agentId,
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
         configuredModelRefs,
+        ...(requestedProviderIds ? { providerIds: requestedProviderIds } : {}),
       });
-    } catch (error) {
-      if (!isCurrent()) {
-        return params.snapshot;
+      if (isCatalogRowList(loaded)) {
+        listedRows = loaded;
+      } else {
+        listedRows = loaded.entries;
+        outcomes = copyProviderCatalogOutcomes(loaded);
+        for (const outcome of outcomes) {
+          outcome.provider = normalizeProvider(outcome.provider);
+        }
       }
+    } catch (error) {
+      const failedProviders = new Set(
+        [
+          ...scopedProviders,
+          ...[...result.entries, ...result.routeVariants]
+            .filter((entry) => entry.nativeRuntime === runtime && !outsideScope(entry))
+            .map((entry) => entry.provider),
+        ].map(normalizeProvider),
+      );
+      if (result === params.snapshot) {
+        result = { ...params.snapshot };
+      }
+      result.nativeProviderOutcomes = replaceRuntimeScope<ProviderCatalogOutcome>(
+        result.nativeProviderOutcomes,
+        runtime,
+        [...failedProviders].map((provider) => ({ provider, status: "unavailable" })),
+        outsideScope,
+      );
       params.onError?.(error, scopedProviders);
       continue;
     }
-    if (!isCurrent()) {
-      return params.snapshot;
-    }
-    const includesProvider = params.includesProvider;
     const scopedRows = includesProvider
       ? listedRows.filter((entry) => includesProvider(entry.provider))
       : listedRows;
+    const nativeProviderOutcomes = replaceRuntimeScope(
+      result.nativeProviderOutcomes,
+      runtime,
+      outcomes.filter((outcome) => !outsideScope(outcome)),
+      outsideScope,
+    );
+    const failedProviders = new Set(
+      outcomes.filter((outcome) => outcome.status !== "ready").map(({ provider }) => provider),
+    );
+    const nativeHostRows = replaceRuntimeScope(
+      result.nativeHostRows,
+      runtime,
+      scopedRows.filter(
+        (row) => !row.nativeRuntime && !failedProviders.has(normalizeProvider(row.provider)),
+      ),
+      (row) => outsideScope(row) || failedProviders.has(normalizeProvider(row.provider)),
+    );
+    if (
+      nativeProviderOutcomes !== result.nativeProviderOutcomes ||
+      nativeHostRows !== result.nativeHostRows
+    ) {
+      if (result === params.snapshot) {
+        result = { ...params.snapshot };
+      }
+      result.nativeProviderOutcomes = nativeProviderOutcomes;
+      result.nativeHostRows = nativeHostRows;
+    }
     completedRows.push(...scopedRows);
     discovered = true;
     const rows = enrichHarnessRows(scopedRows, prepared);
-    // Discovery can replace the policy owner.
     const keyOf = createModelCatalogIdentityKeyResolver();
     const configuredKeys = new Set([
       ...configuredModelRefs.map(({ provider, model }) => keyOf({ provider, id: model })),
@@ -301,10 +297,9 @@ export async function augmentModelCatalogWithAgentHarness(params: {
         workspaceDir: params.workspaceDir,
       }).map(keyOf),
     ]);
-    // Successful discovery replaces its native scope; authored membership survives an empty list.
-    // The scope predicate can change owners between rows, so retention keeps identity live.
     const retain = (entry: ModelCatalogEntry) =>
       entry.nativeRuntime !== runtime ||
+      failedProviders.has(normalizeProvider(entry.provider)) ||
       configuredKeys.has(resolveModelCatalogIdentityKey(entry)) ||
       (includesProvider !== undefined && !includesProvider(entry.provider));
     const retainedEntries = result.entries.filter(retain);
@@ -319,18 +314,14 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     if (result === params.snapshot) {
       result = { ...params.snapshot };
     }
-    // Optional native inventory must not replace the configured base's logical row.
     result.entries = dedupeByKey(
       runtime === defaultRuntime ? [...rows, ...retainedEntries] : [...retainedEntries, ...rows],
       createModelCatalogIdentityKeyResolver(),
     );
     const variantKeyOf = createModelCatalogIdentityKeyResolver();
     result.routeVariants = dedupeByKey([...rows, ...retainedVariants], (entry) =>
-      routeVariantKey(entry, variantKeyOf(entry)),
+      modelCatalogRouteVariantKey(entry, variantKeyOf(entry)),
     );
-  }
-  if (!isCurrent()) {
-    return params.snapshot;
   }
   if (discovered) {
     params.onDiscoveryCompleted?.(completedRows);
@@ -357,36 +348,55 @@ export function isPreparedNativeModelCatalogReady(params: {
   input: PreparedModelRuntimeInput;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   snapshot: ModelCatalogSnapshot;
-  selection: PreparedNativeModelSelection;
+  selection?: PreparedNativeModelSelection;
+  catalogAcquired?: boolean;
 }): boolean {
   const { selection, snapshot, pluginGeneration } = params;
-  if (
-    ![...snapshot.entries, ...snapshot.routeVariants].some(
-      (entry) =>
-        entry.provider === selection.provider &&
-        entry.id === selection.modelId &&
-        entry.nativeRuntime === selection.runtime,
-    )
-  ) {
+  if (!selection && params.catalogAcquired !== true) {
     return false;
   }
-  const harness = pluginGeneration.pluginRegistry?.agentHarnesses.find(
-    (registration) => registration.harness.id === selection.runtime,
-  )?.harness;
-  return (
-    !harness?.readModelCatalogReadiness ||
-    withPluginRuntimeGenerationScope(
-      {
-        metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
-        pluginRegistry: pluginGeneration.pluginRegistry,
-      },
-      () =>
-        harness.readModelCatalogReadiness?.({
-          ...preparedHarnessCatalogScope(params.input),
-          provider: selection.provider,
-          modelId: selection.modelId,
-        }),
-    ) !== undefined
+  if (!selection && !snapshot.routeVariants.some((entry) => entry.nativeRuntime)) {
+    return true;
+  }
+  let scope: AgentHarnessModelCatalogParams | undefined;
+  const readReady = (entry: ModelCatalogEntry) => {
+    const harness = pluginGeneration.pluginRegistry?.agentHarnesses.find(
+      (registration) => registration.harness.id === entry.nativeRuntime,
+    )?.harness;
+    return (
+      !harness?.readModelCatalogReadiness ||
+      harness.readModelCatalogReadiness({
+        ...(scope ??= preparedHarnessCatalogScope(params.input)),
+        provider: entry.provider,
+        modelId: entry.id,
+      }) !== undefined
+    );
+  };
+  return withPluginRuntimeGenerationScope(
+    {
+      metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
+      pluginRegistry: pluginGeneration.pluginRegistry,
+    },
+    () => {
+      if (selection) {
+        const matches = (entry: ModelCatalogEntry) =>
+          entry.provider === selection.provider &&
+          entry.id === selection.modelId &&
+          entry.nativeRuntime === selection.runtime;
+        const entry = snapshot.entries.find(matches) ?? snapshot.routeVariants.find(matches);
+        return entry !== undefined && readReady(entry);
+      }
+      return snapshot.routeVariants.every(
+        (entry) =>
+          !entry.nativeRuntime ||
+          (snapshot.nativeProviderOutcomes &&
+            Object.hasOwn(snapshot.nativeProviderOutcomes, entry.nativeRuntime) &&
+            snapshot.nativeProviderOutcomes[entry.nativeRuntime]?.some(
+              (outcome) => outcome.provider === entry.provider && outcome.status !== "ready",
+            )) ||
+          readReady(entry),
+      );
+    },
   );
 }
 
@@ -396,30 +406,25 @@ export function augmentPreparedModelCatalogWithAgentHarness(params: {
   snapshot: ModelCatalogSnapshot;
   preparedSnapshot?: ModelCatalogSnapshot;
   pluginRegistry?: PluginRegistry;
-  isCurrent?: () => boolean;
+  providerIds?: readonly string[];
+  requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
+  normalizeProvider?: (provider: string) => string;
   onDiscoveryStarted?: (provider: string) => void;
   onDiscoveryCompleted?: (rows: readonly ModelCatalogEntry[]) => void;
   onError?: (error: unknown, providers?: readonly string[]) => void;
 }): Promise<ModelCatalogSnapshot> {
-  const { config, agentId, agentDir, workspaceDir } = preparedHarnessCatalogScope(params.input);
+  const { input, ...catalogParams } = params;
+  const { config, agentId, agentDir, workspaceDir } = preparedHarnessCatalogScope(input);
   return augmentModelCatalogWithAgentHarness({
+    ...catalogParams,
     cfg: config,
     agentId,
     agentDir,
     workspaceDir,
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: resolveAgentEffectiveModelPrimary(params.input.config, agentId),
-    nativeSelection: params.nativeSelection,
-    snapshot: params.snapshot,
-    preparedSnapshot: params.preparedSnapshot,
+    defaultModel: resolveNativeModelPrimary(input.config, agentId),
     includePickerRuntimes: params.nativeSelection === undefined,
-    pluginRegistry: params.pluginRegistry,
-    isCurrent: params.isCurrent,
-    observationConfig: params.input.config,
-    includesProvider: params.includesProvider,
-    onDiscoveryStarted: params.onDiscoveryStarted,
-    onDiscoveryCompleted: params.onDiscoveryCompleted,
-    onError: params.onError,
+    observationConfig: input.config,
   });
 }

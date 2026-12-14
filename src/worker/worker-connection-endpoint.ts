@@ -1,19 +1,22 @@
 import path from "node:path";
-import type { ClientOptions } from "ws";
 import { z } from "zod";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { buildCloudflareAccessHeaders } from "../../packages/gateway-client/src/cloudflare-access.js";
 import {
+  formatUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
+import {
   GatewayWebSocketTransportConfigurationError,
   resolveGatewayWebSocketTransport,
 } from "../../packages/gateway-client/src/websocket-transport.js";
+import type { GatewayWebSocketClientOptions } from "../../packages/gateway-client/src/websocket.js";
 import { WORKER_PUBLIC_INGRESS_PATH } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { workerProtocolObject } from "./protocol-record.js";
 
 const ENDPOINT_FIELD_MAX_LENGTH = 4_096;
-// JSON needs at most six bytes per UTF-16 code unit (control/lone-surrogate escapes).
-// These closed shapes cover both endpoints; parsed TLS pins are 64 ASCII hex digits.
 export const WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES = Math.max(
   Buffer.byteLength(
     JSON.stringify({
@@ -35,10 +38,7 @@ export const WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES = Math.max(
 );
 
 export class WorkerConnectionEndpointError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "WorkerConnectionEndpointError";
-  }
+  override name = "WorkerConnectionEndpointError";
 }
 
 const AccessCredential = z
@@ -47,6 +47,7 @@ const AccessCredential = z
 const EndpointSchema = z.union([
   workerProtocolObject({
     kind: z.literal("unix"),
+    path: z.literal(WORKER_PUBLIC_INGRESS_PATH).optional(),
     socketPath: z
       .string()
       .refine(
@@ -91,13 +92,12 @@ export type WorkerConnectionEndpoint = z.infer<typeof EndpointSchema>;
 export function parseWorkerConnectionEndpoint(
   value: unknown,
 ): WorkerConnectionEndpoint | undefined {
-  const parsed = EndpointSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  return EndpointSchema.safeParse(value).data;
 }
 
 type WorkerConnectionTarget = {
   url: string;
-  options: ClientOptions;
+  options: GatewayWebSocketClientOptions;
 };
 
 export function resolveWorkerConnectionTarget(
@@ -105,9 +105,10 @@ export function resolveWorkerConnectionTarget(
   env: NodeJS.ProcessEnv = process.env,
 ): WorkerConnectionTarget {
   if (endpoint.kind === "unix") {
+    registerSecretValueForRedaction(endpoint.socketPath);
     return {
-      url: `ws+unix://${endpoint.socketPath}:/`,
-      options: {},
+      url: formatUnixGatewayUrl(endpoint.socketPath, endpoint.path),
+      options: unixWebSocketOptions(endpoint.socketPath),
     };
   }
   if (endpoint.cloudflareAccess && new URL(endpoint.url).protocol !== "wss:") {

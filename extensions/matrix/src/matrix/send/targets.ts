@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectMatrixDirectRooms, persistMatrixDirectRoomMapping } from "../direct-management.js";
 import { isStrictDirectRoom } from "../direct-room.js";
+import { setBoundedMap } from "../monitor/bounded-cache.js";
 import type { MatrixClient } from "../sdk.js";
 import { captureMatrixSendCurrentness } from "../sdk/send-currentness.js";
 import { isMatrixQualifiedUserId, normalizeMatrixResolvableTarget } from "../target-ids.js";
@@ -20,7 +21,6 @@ export function normalizeThreadId(raw?: string | number | null): string | null {
   return normalizeOptionalStringifiedId(raw) ?? null;
 }
 
-// Size-capped to prevent unbounded growth (#4948)
 const MAX_DIRECT_ROOM_CACHE_SIZE = 1024;
 const directRoomCacheByClient = new WeakMap<MatrixClient, Map<string, string>>();
 
@@ -32,17 +32,6 @@ function resolveDirectRoomCache(client: MatrixClient): Map<string, string> {
   const created = new Map<string, string>();
   directRoomCacheByClient.set(client, created);
   return created;
-}
-
-function setDirectRoomCached(client: MatrixClient, key: string, value: string): void {
-  const directRoomCache = resolveDirectRoomCache(client);
-  directRoomCache.set(key, value);
-  if (directRoomCache.size > MAX_DIRECT_ROOM_CACHE_SIZE) {
-    const oldest = directRoomCache.keys().next().value;
-    if (oldest !== undefined) {
-      directRoomCache.delete(oldest);
-    }
-  }
 }
 
 async function resolveDirectRoomId(
@@ -57,7 +46,6 @@ async function resolveDirectRoomId(
   const selfUserId = (await client.getUserId().catch(() => null))?.trim() || null;
 
   const directRoomCache = resolveDirectRoomCache(client);
-  // A read lookup must not suppress mapping repair on a later send.
   const cacheKey = persistDirectMapping ? trimmed : `read:${trimmed}`;
   const cached = directRoomCache.get(cacheKey);
   if (
@@ -81,12 +69,10 @@ async function resolveDirectRoomId(
         remoteUserId: trimmed,
         roomId: inspection.activeRoomId,
       }).catch(() => {
-        // A canceled repair must not cache a lookup that suppresses the next valid repair.
         captureMatrixSendCurrentness(client)?.();
-        // Ignore persistence errors when send resolution has already found a usable room.
       });
     }
-    setDirectRoomCached(client, cacheKey, inspection.activeRoomId);
+    setBoundedMap(directRoomCache, cacheKey, inspection.activeRoomId, MAX_DIRECT_ROOM_CACHE_SIZE);
     return inspection.activeRoomId;
   }
 

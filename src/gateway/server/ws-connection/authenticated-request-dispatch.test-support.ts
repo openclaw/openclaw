@@ -1,10 +1,11 @@
-// Shared fixture for tests driving createGatewayAuthenticatedRequestDispatcher.
 import { vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
+import { GatewayClientRegistry } from "../client-registry.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
+import { GatewayNodeLifecycleDispatchTracker } from "./node-lifecycle-dispatch.js";
 
 export type GatewayTestResponseFrame = {
   type: "res";
@@ -13,6 +14,13 @@ export type GatewayTestResponseFrame = {
   payload?: unknown;
   error?: { code?: string; message?: string } & Record<string, unknown>;
 };
+
+export const requestFrame = (id: string, method: string, params: unknown = {}) => ({
+  type: "req",
+  id,
+  method,
+  params,
+});
 
 export function createOperatorWsClient(
   overrides: {
@@ -48,13 +56,13 @@ export function createDispatchTestHarness(
     buildRequestContext?: () => unknown;
     isClosed?: () => boolean;
     getRequiredSharedGatewaySessionGeneration?: () => string | undefined;
+    getMethodRegistry?: GatewayWsMessageHandlerParams["getMethodRegistry"];
   } = {},
 ) {
+  const clients = new GatewayClientRegistry();
   const sentResponses: GatewayTestResponseFrame[] = [];
   const responseWaiters: { id: string; deferred: Deferred<GatewayTestResponseFrame> }[] = [];
   const send = vi.fn<GatewayWsMessageHandlerParams["send"]>(() => ({ kind: "sent" }));
-  // Recording lives outside the spy so tests may replace send's implementation
-  // (to observe call context) without silently breaking awaitResponseFrame.
   const sendForDispatcher = (frame: unknown) => {
     const response = frame as GatewayTestResponseFrame;
     if (response?.type === "res") {
@@ -72,22 +80,26 @@ export function createDispatchTestHarness(
   const close = vi.fn();
   const setCloseCause = vi.fn();
   const logGateway = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const config = {};
+  const context = { broadcast: vi.fn(), getRuntimeConfig: () => config };
   const dispatcher = createGatewayAuthenticatedRequestDispatcher({
     handler: {
+      socket: { acceptsDeflatedSegments: false },
+      clients,
+      nodeLifecycleDispatch: new GatewayNodeLifecycleDispatchTracker(),
       connId: options.connId ?? "dispatch-test-connection",
       extraHandlers: options.extraHandlers ?? {},
-      buildRequestContext: () => (options.buildRequestContext?.() ?? {}) as never,
+      buildRequestContext: () => (options.buildRequestContext?.() ?? context) as never,
       send: sendForDispatcher,
       close,
       isClosed: options.isClosed ?? (() => false),
       getRequiredSharedGatewaySessionGeneration: options.getRequiredSharedGatewaySessionGeneration,
+      getMethodRegistry: options.getMethodRegistry,
       setCloseCause,
       logGateway,
     } as unknown as GatewayWsMessageHandlerParams,
     isWebchatConnect: () => false,
   });
-  // A response can precede handler completion. Tests driving ongoing work wait
-  // for this event, then release their gates and join the original dispatch.
   const awaitResponseFrame = (id: string): Promise<GatewayTestResponseFrame> => {
     const already = sentResponses.find((frame) => frame.id === id);
     if (already) {
@@ -98,11 +110,23 @@ export function createDispatchTestHarness(
     return deferred.promise;
   };
   return {
+    clients,
     awaitResponseFrame,
     close,
     dispatcher: {
-      dispatch: (frame: unknown, client: GatewayWsClient) =>
-        dispatcher.dispatch(frame, client, Buffer.byteLength(JSON.stringify(frame))),
+      dispatch: (
+        frame: unknown,
+        client: GatewayWsClient,
+        admission?: "continuation",
+        sendResponse?: GatewayWsMessageHandlerParams["send"],
+      ) =>
+        dispatcher.dispatch(
+          frame,
+          client,
+          Buffer.byteLength(JSON.stringify(frame)),
+          admission,
+          sendResponse,
+        ),
     },
     logGateway,
     send,

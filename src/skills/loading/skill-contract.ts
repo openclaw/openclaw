@@ -1,48 +1,37 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-// Skill contract types describe loaded skill metadata, sources, and prompt surfaces.
 import type { SourceInfo } from "../../agents/sessions/source-info.js";
+import { decodeXml, escapeXml } from "../../shared/xml.js";
+import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
+
+export type SkillResourceRootIdentity = { realPath: string; dev: string; ino: string };
 
 export interface Skill {
   name: string;
-  /** Human-readable title from the first Markdown H1, falling back to the identifier. */
   displayName?: string;
   description: string;
-  /** Additional loading guidance rendered with the location in full and compact catalogs. */
   locationNote?: string;
-  /** Prepared instructions for transferred bundles or non-filesystem locators such as node://. */
   readContent?: string;
-  /** Prepared runtime identity of instruction bytes, or the complete delivered bundle tree. */
   contentHash?: string;
+  resourceRootIdentity?: SkillResourceRootIdentity | { error: string };
   filePath: string;
   baseDir: string;
-  /** Assigned by Gateway discovery, never accepted from the workspace provider. */
+  discoveryRoot?: { path: string; worktree: boolean };
   fileHost?: "gateway" | "workspace";
   /** @deprecated Ignored; retained for API compatibility until the next Plugin SDK major. */
   promptVersion?: string;
   sourceInfo: SourceInfo;
   disableModelInvocation: boolean;
-  // Preserve legacy source reads while keeping the canonical upstream shape.
   source: string;
 }
 
 export { createSyntheticSourceInfo } from "../../agents/sessions/source-info.js";
 
 export function escapeSkillXml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+  return escapeXml(str);
 }
 
 export function decodeSkillXml(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&");
+  return decodeXml(value);
 }
 
 export const COMPACT_DESCRIPTION_MAX_CHARS = 220;
@@ -58,7 +47,6 @@ function truncateSkillDescription(description: string, maxChars: number): string
   return `${truncateUtf16Safe(normalized, maxChars - 3).trimEnd()}...`;
 }
 
-/** Project descriptions for a model without changing admitted identities or loading instructions. */
 export function compactSkillsPromptForContext(prompt: string, contextTokenBudget?: number): string {
   if (!contextTokenBudget || !Number.isFinite(contextTokenBudget) || contextTokenBudget <= 0) {
     return prompt;
@@ -78,22 +66,22 @@ export function compactSkillsPromptForContext(prompt: string, contextTokenBudget
     catalog.replace(
       /<description>([\s\S]*?)<\/description>/gu,
       (_match, description: string) =>
-        `<description>${escapeSkillXml(truncateSkillDescription(decodeSkillXml(description), maxChars))}</description>`,
+        `<description>${escapeXml(truncateSkillDescription(decodeXml(description), maxChars))}</description>`,
     ) +
     prompt.slice(end);
-  // Names, mapped locations and loading notes are an identity floor, not optional prose.
-  // Keep a short matching description even when that floor exceeds the model's share.
   let lo = 64;
   let hi = COMPACT_DESCRIPTION_MAX_CHARS;
   let result = render(lo);
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    const candidate = render(mid);
-    if (candidate.length <= targetChars) {
-      result = candidate;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
+  if (result.length <= targetChars) {
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = render(mid);
+      if (candidate.length <= targetChars) {
+        result = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
   }
   return result.length < prompt.length ? result : prompt;
@@ -116,14 +104,14 @@ function formatSkillCatalog(
   ];
   for (const skill of skills) {
     lines.push("  <skill>");
-    lines.push(`    <name>${escapeSkillXml(skill.name)}</name>`);
+    lines.push(`    <name>${escapeXml(skill.name)}</name>`);
     const description = descriptionForSkill(skill);
     if (description !== undefined) {
-      lines.push(`    <description>${escapeSkillXml(description)}</description>`);
+      lines.push(`    <description>${escapeXml(description)}</description>`);
     }
-    lines.push(`    <location>${escapeSkillXml(skill.filePath)}</location>`);
+    lines.push(`    <location>${escapeXml(resolveSkillReadPath(skill))}</location>`);
     if (skill.locationNote) {
-      lines.push(`    <location_note>${escapeSkillXml(skill.locationNote)}</location_note>`);
+      lines.push(`    <location_note>${escapeXml(skill.locationNote)}</location_note>`);
     }
     lines.push("  </skill>");
   }
@@ -131,7 +119,6 @@ function formatSkillCatalog(
   return lines.join("\n");
 }
 
-/** Render the full catalog without importing the session runtime or reapplying visibility. */
 export function formatSkillsForPromptCore(skills: Skill[]): string {
   return formatSkillCatalog(
     skills,
@@ -140,7 +127,6 @@ export function formatSkillsForPromptCore(skills: Skill[]): string {
   );
 }
 
-/** Compact prompt catalog with descriptions bounded independently from identities. */
 export function formatSkillsCompactForPrompt(
   skills: Skill[],
   opts?: { descriptionMaxChars?: number },

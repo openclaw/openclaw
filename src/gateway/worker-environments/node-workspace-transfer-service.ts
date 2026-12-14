@@ -2,16 +2,21 @@ import fsp from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
+import { generateSecureToken } from "../../infra/secure-random.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import type { NodeWorkspaceTransferHttpRoute } from "./node-workspace-transfer-http-contract.js";
+import {
+  isNodeWorkspaceTransferOwnerCurrent,
+  type NodeWorkspaceTransferOwner,
+} from "./node-workspace-transfer-owner.js";
 import {
   nodeWorkspaceTransferEntryPath as entryPath,
   prepareNodeWorkspaceTransferSnapshot,
   type NodeWorkspaceTransferSnapshot,
 } from "./node-workspace-transfer-snapshot.js";
-import { mintNodeWorkspaceTransferToken } from "./node-workspace-transfer-token.js";
 import {
   readNodeWorkspaceUpload,
+  removeNodeWorkspaceUpload,
   type NodeWorkspaceTransferUpload,
 } from "./node-workspace-upload-reader.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
@@ -21,65 +26,40 @@ import {
   computeWorkspaceFileSnapshot,
 } from "./workspace-manifest-worker.js";
 
-export {
-  isNodeWorkspaceTransferLimitError,
-  nodeWorkspaceTransferInvalidReason,
-} from "./node-workspace-upload-reader.js";
-
 const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const MANIFEST_REF_PATTERN = /^sha256:[a-f0-9]{64}$/u;
 
-type TransferCredential = {
+type TransferBinding = {
+  environmentId: string;
   ownerEpoch: number;
   sessionId: string | null;
-};
-
-type TransferEnvironment = {
-  ownerEpoch: number;
-  attachedSessionIds: string[];
-  destroyRequestedAtMs: number | null;
-  state: string;
-};
-
-type TransferOwner = {
-  credential: TransferCredential | undefined;
-  environment: TransferEnvironment;
+  provisionOperationId?: string;
 };
 
 type DownloadCapability = {
   direction: "download";
   token: string;
-  environmentId: string;
-  ownerEpoch: number;
-  sessionId: string;
-  generation: number;
   manifestRef: string;
   expiresAtMs: number;
-  isAuthorized?: () => boolean;
+  isAuthorized: () => boolean;
   signal?: AbortSignal;
 };
 
 type UploadOperation = {
   direction: "upload";
   token: string;
-  environmentId: string;
-  ownerEpoch: number;
-  sessionId: string;
-  generation: number;
   baseManifestRef: string;
+  resultVersion?: 2;
   expiresAtMs: number;
   state: "ready" | "receiving" | "completed";
+  isAuthorized: () => boolean;
   uploaded?: NodeWorkspaceTransferUpload;
   abortController: AbortController;
   receiving?: { result: Promise<{ manifestRef: string }>; signal: AbortSignal };
   disposal?: Promise<void>;
 };
 
-type TransferContext = {
-  environmentId: string;
-  ownerEpoch: number;
-  sessionId: string;
-  generation: number;
+type TransferContext = TransferBinding & {
   localPath?: string;
   temporaryRoot: string;
   currentManifestRef: string;
@@ -87,9 +67,9 @@ type TransferContext = {
   baseCommit: string | null;
   pack?: Promise<string>;
   downloads: Map<string, DownloadCapability>;
-  upload?: UploadOperation;
+  uploads: Map<string, UploadOperation>;
   abortController: AbortController;
-  stopWatchingOwnerSignal?: () => void;
+  signal: AbortSignal;
   isAuthorized: () => boolean;
 };
 
@@ -99,40 +79,24 @@ type TransferAuthorization = {
   route: NodeWorkspaceTransferHttpRoute;
 };
 
-function contextOwnerValid(context: TransferContext, owner: TransferOwner | undefined): boolean {
-  const environment = owner?.environment;
-  const credential = owner?.credential;
-  // Deleting the credential fences teardown before its asynchronous tunnel stop.
-  // Its RPC admission expiry does not end the node workspace; each transfer has its own TTL.
-  return Boolean(
-    !context.abortController.signal.aborted &&
-    context.isAuthorized() &&
-    environment &&
-    credential &&
-    environment.state === "attached" &&
-    environment.destroyRequestedAtMs === null &&
-    environment.ownerEpoch === context.ownerEpoch &&
-    environment.attachedSessionIds.length === 1 &&
-    environment.attachedSessionIds[0] === context.sessionId &&
-    credential.ownerEpoch === context.ownerEpoch &&
-    credential.sessionId === context.sessionId,
-  );
-}
+type TransferPreparation = Pick<
+  TransferContext,
+  "environmentId" | "ownerEpoch" | "sessionId" | "provisionOperationId" | "isAuthorized"
+> & { signal?: AbortSignal; authorize?: () => void };
+type RepositoryPreparation = TransferPreparation & { baseCommit: string; baseManifestRef: string };
+type SyncPreparation = TransferPreparation & { localPath: string };
 
-function capabilityMatchesContext(
-  capability: DownloadCapability | UploadOperation,
-  context: TransferContext,
-): boolean {
-  return (
-    capability.environmentId === context.environmentId &&
-    capability.ownerEpoch === context.ownerEpoch &&
-    capability.sessionId === context.sessionId &&
-    capability.generation === context.generation
-  );
+function isOperationAuthorized(authorize: (() => void) | undefined): boolean {
+  try {
+    authorize?.();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function createNodeWorkspaceTransferService(options: {
-  getOwner: (environmentId: string) => TransferOwner | undefined;
+  getOwner: (environmentId: string) => NodeWorkspaceTransferOwner | undefined;
   now?: () => number;
   temporaryRoot?: string;
 }) {
@@ -145,7 +109,6 @@ export function createNodeWorkspaceTransferService(options: {
 
   const ensureTemporaryRoot = () => {
     temporaryRootReady ??= (async () => {
-      // The Gateway state lock proves no previous process still owns this private namespace.
       await fsp.rm(temporaryBaseRoot, { recursive: true, force: true });
       await fsp.mkdir(temporaryBaseRoot, { recursive: true, mode: 0o700 });
     })();
@@ -154,7 +117,9 @@ export function createNodeWorkspaceTransferService(options: {
 
   const isCurrentContext = (context: TransferContext): boolean =>
     contexts.get(context.environmentId) === context &&
-    contextOwnerValid(context, options.getOwner(context.environmentId));
+    !context.signal.aborted &&
+    context.isAuthorized() &&
+    isNodeWorkspaceTransferOwnerCurrent(context, options.getOwner(context.environmentId));
 
   const discardUpload = (context: TransferContext, operation: UploadOperation): Promise<void> => {
     if (!operation.disposal) {
@@ -170,14 +135,10 @@ export function createNodeWorkspaceTransferService(options: {
         } finally {
           try {
             if (operation.uploaded) {
-              await fsp.rm(operation.uploaded.stagingRoot, { recursive: true, force: true });
+              await removeNodeWorkspaceUpload(operation.uploaded);
             }
           } finally {
-            // Keep the slot until cleanup settles, including errors. Duplicate discard
-            // and context close join the same owner before a replacement can start.
-            if (context.upload === operation) {
-              context.upload = undefined;
-            }
+            context.uploads.delete(operation.token);
           }
         }
       })();
@@ -186,14 +147,10 @@ export function createNodeWorkspaceTransferService(options: {
   };
 
   const closeContext = async (context: TransferContext) => {
-    if (!context.abortController.signal.aborted) {
-      context.abortController.abort(new Error("Node workspace transfer context closed"));
-    }
-    context.stopWatchingOwnerSignal?.();
-    // Readers and pack processes must release scratch before its parent is removed.
+    context.abortController.abort(new Error("Node workspace transfer context closed"));
     const settled = await Promise.allSettled([
       context.pack?.catch(() => undefined),
-      context.upload ? discardUpload(context, context.upload) : undefined,
+      ...[...context.uploads.values()].map((operation) => discardUpload(context, operation)),
     ]);
     await fsp.rm(context.temporaryRoot, { recursive: true, force: true });
     if (contexts.get(context.environmentId) === context) {
@@ -216,24 +173,20 @@ export function createNodeWorkspaceTransferService(options: {
   const mintDownload = (
     context: TransferContext,
     manifestRef: string,
-    isAuthorized?: () => boolean,
+    isAuthorized: () => boolean,
     signal?: AbortSignal,
   ): string => {
     signal?.throwIfAborted();
-    if (!isCurrentContext(context) || isAuthorized?.() === false) {
+    if (!isCurrentContext(context) || !isAuthorized()) {
       throw new Error("Node workspace transfer owner is no longer current");
     }
-    const token = mintNodeWorkspaceTransferToken();
+    const token = generateSecureToken({ bytes: 32, redact: true });
     context.downloads.set(token, {
       direction: "download",
       token,
-      environmentId: context.environmentId,
-      ownerEpoch: context.ownerEpoch,
-      sessionId: context.sessionId,
-      generation: context.generation,
       manifestRef,
       expiresAtMs: now() + TRANSFER_TIMEOUT_MS,
-      ...(isAuthorized ? { isAuthorized } : {}),
+      isAuthorized,
       ...(signal ? { signal } : {}),
     });
     return token;
@@ -253,18 +206,15 @@ export function createNodeWorkspaceTransferService(options: {
 
   const authorizationCurrent = (authorization: TransferAuthorization): boolean => {
     const { capability, context } = authorization;
-    if (
-      !isCurrentContext(context) ||
-      !capabilityMatchesContext(capability, context) ||
-      capability.expiresAtMs <= now()
-    ) {
+    if (!isCurrentContext(context) || capability.expiresAtMs <= now()) {
       return false;
     }
     return capability.direction === "download"
       ? context.downloads.get(capability.token) === capability &&
           !capability.signal?.aborted &&
-          capability.isAuthorized?.() !== false
-      : context.upload === capability &&
+          capability.isAuthorized()
+      : context.uploads.get(capability.token) === capability &&
+          capability.isAuthorized() &&
           !capability.abortController.signal.aborted &&
           (capability.state === "receiving" || capability.state === "completed");
   };
@@ -294,6 +244,79 @@ export function createNodeWorkspaceTransferService(options: {
       : route.manifestRef === capability.manifestRef;
   };
 
+  function replaceContext(params: RepositoryPreparation & { kind: "repository" }): Promise<void>;
+  function replaceContext(
+    params: SyncPreparation & { kind: "sync" },
+  ): Promise<{ snapshot: NodeWorkspaceTransferSnapshot; token: string }>;
+  async function replaceContext(
+    params: (RepositoryPreparation & { kind: "repository" }) | (SyncPreparation & { kind: "sync" }),
+  ): Promise<void | { snapshot: NodeWorkspaceTransferSnapshot; token: string }> {
+    const { authorize, ...owner } = params;
+    const getOwner = options.getOwner;
+    const assertCurrent = () => {
+      owner.signal?.throwIfAborted();
+      authorize?.();
+      if (
+        !owner.isAuthorized() ||
+        !isNodeWorkspaceTransferOwnerCurrent(owner, getOwner(owner.environmentId))
+      ) {
+        throw new Error("Node workspace transfer owner is no longer current");
+      }
+    };
+    return await contextOperations.enqueue(params.environmentId, async () => {
+      assertCurrent();
+      const previous = contexts.get(params.environmentId);
+      if (previous) {
+        await closeContext(previous);
+        assertCurrent();
+      }
+      await ensureTemporaryRoot();
+      assertCurrent();
+      const abortController = new AbortController();
+      const context: TransferContext = {
+        ...owner,
+        temporaryRoot: await fsp.mkdtemp(path.join(temporaryBaseRoot, "context-")),
+        currentManifestRef: params.kind === "repository" ? params.baseManifestRef : "",
+        baseCommit: params.kind === "repository" ? params.baseCommit : null,
+        snapshots: new Map(),
+        downloads: new Map(),
+        uploads: new Map(),
+        abortController,
+        signal: params.signal
+          ? AbortSignal.any([params.signal, abortController.signal])
+          : abortController.signal,
+      };
+      try {
+        assertCurrent();
+        let snapshot: NodeWorkspaceTransferSnapshot | undefined;
+        if (params.kind === "sync") {
+          snapshot = await prepareNodeWorkspaceTransferSnapshot({
+            localPath: params.localPath,
+            temporaryRoot: context.temporaryRoot,
+            signal: AbortSignal.any([context.signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]),
+          });
+          assertCurrent();
+          context.snapshots.set(snapshot.manifestRef, snapshot);
+          context.localPath = snapshot.root;
+          context.baseCommit = snapshot.manifest.baseCommit;
+          context.currentManifestRef = snapshot.manifestRef;
+        }
+        contexts.set(context.environmentId, context);
+        return snapshot
+          ? {
+              snapshot,
+              token: mintDownload(context, snapshot.manifestRef, () =>
+                isOperationAuthorized(authorize),
+              ),
+            }
+          : undefined;
+      } catch (error) {
+        await closeContext(context);
+        throw error;
+      }
+    });
+  }
+
   return {
     initialize: ensureTemporaryRoot,
 
@@ -319,7 +342,6 @@ export function createNodeWorkspaceTransferService(options: {
       if (!isCurrentContext(context) || !params.isAuthorized()) {
         throw new Error("Worker attachment transfer authority closed");
       }
-      // Attachment snapshots are claim-scoped and must not advance the workspace base.
       const snapshot = {
         ...actual,
         root,
@@ -331,136 +353,52 @@ export function createNodeWorkspaceTransferService(options: {
       };
     },
 
-    async prepareRepository(params: {
-      environmentId: string;
-      ownerEpoch: number;
-      sessionId: string;
-      generation: number;
-      baseCommit: string;
-      baseManifestRef: string;
-      isAuthorized: () => boolean;
-      signal?: AbortSignal;
-    }): Promise<void> {
-      await contextOperations.enqueue(params.environmentId, async () => {
-        const previous = contexts.get(params.environmentId);
-        if (previous) {
-          await closeContext(previous);
-        }
-        await ensureTemporaryRoot();
-        params.signal?.throwIfAborted();
-        const abortController = new AbortController();
-        const context: TransferContext = {
-          ...params,
-          temporaryRoot: await fsp.mkdtemp(path.join(temporaryBaseRoot, "context-")),
-          currentManifestRef: params.baseManifestRef,
-          snapshots: new Map(),
-          downloads: new Map(),
-          abortController,
-        };
-        if (params.signal) {
-          const abort = () => abortController.abort(params.signal!.reason);
-          params.signal.addEventListener("abort", abort, { once: true });
-          context.stopWatchingOwnerSignal = () =>
-            params.signal?.removeEventListener("abort", abort);
-          if (params.signal.aborted) {
-            abort();
-          }
-        }
-        contexts.set(params.environmentId, context);
-        if (!isCurrentContext(context)) {
-          await closeContext(context);
-          throw new Error("Node repository workspace authority closed");
-        }
-      });
-    },
+    prepareRepository: (params: RepositoryPreparation) =>
+      replaceContext({ ...params, kind: "repository" }),
 
-    async prepareSync(params: {
-      environmentId: string;
-      ownerEpoch: number;
-      sessionId: string;
-      generation: number;
-      localPath: string;
-      isAuthorized: () => boolean;
-      signal?: AbortSignal;
-    }) {
-      return await contextOperations.enqueue(params.environmentId, async () => {
-        const previous = contexts.get(params.environmentId);
-        if (previous) {
-          await closeContext(previous);
-        }
-        await ensureTemporaryRoot();
-        const abortController = new AbortController();
-        const context: TransferContext = {
-          ...params,
-          localPath: await fsp.realpath(params.localPath),
-          temporaryRoot: await fsp.mkdtemp(path.join(temporaryBaseRoot, "context-")),
-          currentManifestRef: "",
-          snapshots: new Map(),
-          baseCommit: null,
-          downloads: new Map(),
-          abortController,
-        };
-        if (params.signal) {
-          const abortFromOwner = () => abortController.abort(params.signal!.reason);
-          params.signal.addEventListener("abort", abortFromOwner, { once: true });
-          context.stopWatchingOwnerSignal = () =>
-            params.signal?.removeEventListener("abort", abortFromOwner);
-          if (params.signal.aborted) {
-            abortFromOwner();
-          }
-        }
-        try {
-          const snapshot = await prepareNodeWorkspaceTransferSnapshot({
-            localPath: params.localPath,
-            temporaryRoot: context.temporaryRoot,
-            signal: AbortSignal.any([
-              context.abortController.signal,
-              AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-            ]),
-          });
-          context.snapshots.set(snapshot.manifestRef, snapshot);
-          context.baseCommit = snapshot.manifest.baseCommit;
-          context.currentManifestRef = snapshot.manifestRef;
-          contexts.set(context.environmentId, context);
-          return { snapshot, token: mintDownload(context, snapshot.manifestRef) };
-        } catch (error) {
-          await closeContext(context);
-          throw error;
-        }
-      });
-    },
+    prepareSync: (params: SyncPreparation) => replaceContext({ ...params, kind: "sync" }),
 
-    prepareUpload(environmentId: string, baseManifestRef: string): string {
+    prepareUpload(
+      environmentId: string,
+      baseManifestRef: string,
+      authorize?: () => void,
+      resultVersion?: 2,
+    ): string {
+      authorize?.();
       const context = contexts.get(environmentId);
       if (!context || !MANIFEST_REF_PATTERN.test(baseManifestRef) || !isCurrentContext(context)) {
         throw new Error("Node workspace transfer context is unavailable");
       }
-      if (context.upload) {
+      if (
+        context.uploads.size >= 2 ||
+        [...context.uploads.values()].some((upload) => upload.baseManifestRef === baseManifestRef)
+      ) {
         throw new Error("Node workspace transfer upload is already active");
       }
-      const token = mintNodeWorkspaceTransferToken();
-      context.upload = {
+      const token = generateSecureToken({ bytes: 32, redact: true });
+      context.uploads.set(token, {
         direction: "upload",
         token,
-        environmentId: context.environmentId,
-        ownerEpoch: context.ownerEpoch,
-        sessionId: context.sessionId,
-        generation: context.generation,
         baseManifestRef,
+        ...(resultVersion ? { resultVersion } : {}),
         expiresAtMs: now() + TRANSFER_TIMEOUT_MS,
         state: "ready",
+        isAuthorized: () => isOperationAuthorized(authorize),
         abortController: new AbortController(),
-      };
+      });
       return token;
     },
 
     takeUpload(environmentId: string, baseManifestRef: string): NodeWorkspaceTransferUpload {
       const context = contexts.get(environmentId);
-      const operation = context?.upload;
+      const operation = [...(context?.uploads.values() ?? [])].find(
+        (upload) => upload.baseManifestRef === baseManifestRef,
+      );
       if (
         !context ||
         !operation ||
         operation.state !== "completed" ||
+        !operation.isAuthorized() ||
         operation.abortController.signal.aborted ||
         operation.baseManifestRef !== baseManifestRef ||
         !operation.uploaded ||
@@ -468,16 +406,20 @@ export function createNodeWorkspaceTransferService(options: {
       ) {
         throw new Error("Node workspace transfer upload did not complete");
       }
-      context.upload = undefined;
+      context.uploads.delete(operation.token);
       return operation.uploaded;
     },
 
     async discardUpload(environmentId: string, token: string): Promise<void> {
       const context = contexts.get(environmentId);
-      const operation = context?.upload;
+      const operation = context?.uploads.get(token);
       if (context && operation?.token === token) {
         await discardUpload(context, operation);
       }
+    },
+
+    getBaseCommit(environmentId: string): string | null | undefined {
+      return contexts.get(environmentId)?.baseCommit;
     },
 
     getSnapshot(
@@ -487,25 +429,37 @@ export function createNodeWorkspaceTransferService(options: {
       return contexts.get(environmentId)?.snapshots.get(manifestRef);
     },
 
-    publishSnapshot(environmentId: string, snapshot: NodeWorkspaceTransferSnapshot): string {
+    publishSnapshot(
+      environmentId: string,
+      snapshot: NodeWorkspaceTransferSnapshot,
+      authorize?: () => void,
+      advanceWorkspace = true,
+    ): string {
+      authorize?.();
       const context = contexts.get(environmentId);
       if (!context || !isCurrentContext(context)) {
         throw new Error("Node workspace transfer context is unavailable");
       }
       context.snapshots.set(snapshot.manifestRef, snapshot);
-      context.currentManifestRef = snapshot.manifestRef;
+      if (advanceWorkspace) {
+        context.currentManifestRef = snapshot.manifestRef;
+      }
+      const token = mintDownload(context, snapshot.manifestRef, () =>
+        isOperationAuthorized(authorize),
+      );
       pruneSnapshots(context);
-      return mintDownload(context, snapshot.manifestRef);
+      return token;
     },
 
-    revoke(environmentId: string, token: string): void {
+    async revoke(environmentId: string, token: string): Promise<void> {
       const context = contexts.get(environmentId);
       context?.downloads.delete(token);
       if (context) {
         pruneSnapshots(context);
       }
-      if (context?.upload?.token === token && context.upload.state === "ready") {
-        context.upload = undefined;
+      const upload = context?.uploads.get(token);
+      if (context && upload?.token === token) {
+        await discardUpload(context, upload);
       }
     },
 
@@ -528,21 +482,20 @@ export function createNodeWorkspaceTransferService(options: {
         }
         return authorization;
       }
-      const upload = context.upload;
+      const upload = context.uploads.get(params.token);
       if (
         !upload ||
         !isCurrentContext(context) ||
         upload.token !== params.token ||
         upload.state !== "ready" ||
+        !upload.isAuthorized() ||
         upload.expiresAtMs <= now() ||
-        !capabilityMatchesContext(upload, context) ||
         params.route.kind !== "reconcile" ||
         params.route.environmentId !== context.environmentId ||
         params.route.baseManifestRef !== upload.baseManifestRef
       ) {
         return undefined;
       }
-      // Claim before body streaming. A retry must mint a fresh operation instead of replaying bytes.
       upload.state = "receiving";
       return { context, capability: upload, route: params.route };
     },
@@ -550,7 +503,7 @@ export function createNodeWorkspaceTransferService(options: {
     isAuthorizationCurrent: authorizationCurrent,
 
     authorizationSignal(authorization: TransferAuthorization): AbortSignal {
-      const signal = authorization.context.abortController.signal;
+      const signal = authorization.context.signal;
       const capability = authorization.capability;
       return capability.direction === "download" && capability.signal
         ? AbortSignal.any([signal, capability.signal])
@@ -576,21 +529,19 @@ export function createNodeWorkspaceTransferService(options: {
       }
       const { context, route } = authorization;
       const snapshot = context.snapshots.get(route.manifestRef);
+      if (snapshot?.gitPackPath) {
+        return snapshot.gitPackPath;
+      }
       const { baseCommit } = context;
       if (!context.localPath || !baseCommit || snapshot?.manifest.baseCommit !== baseCommit) {
         return undefined;
       }
       if (!context.pack) {
-        // Origin/seed sync needs only the manifest. Materialize its immutable Git base
-        // on first download; accepted manifests share this context-owned operation.
         context.pack = prepareWorkerWorkspaceGitPack({
           root: context.localPath,
           baseCommit,
           temporaryRoot: context.temporaryRoot,
-          signal: AbortSignal.any([
-            context.abortController.signal,
-            AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-          ]),
+          signal: AbortSignal.any([context.signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]),
         }).catch((error: unknown) => {
           context.pack = undefined;
           throw error;
@@ -649,6 +600,7 @@ export function createNodeWorkspaceTransferService(options: {
           uploaded = await readNodeWorkspaceUpload({
             request: params.request,
             baseManifestRef: operation.baseManifestRef,
+            resultVersion: operation.resultVersion,
             temporaryRoot: authorization.context.temporaryRoot,
             signal,
             assertCurrent,
@@ -663,8 +615,6 @@ export function createNodeWorkspaceTransferService(options: {
               context.pack = undefined;
               context.baseCommit = uploaded.base.baseCommit;
             }
-            // Reconnect may snapshot newer local files. Retain the authenticated original
-            // base before upload-token revocation; accepted publication needs its exact pack.
             context.snapshots.set(uploaded.baseManifestRef, {
               manifest: uploaded.base,
               manifestRef: uploaded.baseManifestRef,
@@ -678,10 +628,13 @@ export function createNodeWorkspaceTransferService(options: {
           return { manifestRef: uploaded.currentManifestRef };
         } catch (error) {
           if (uploaded) {
-            await fsp.rm(uploaded.stagingRoot, { recursive: true, force: true });
+            await removeNodeWorkspaceUpload(uploaded);
           }
-          if (authorization.context.upload === operation && !operation.disposal) {
-            authorization.context.upload = undefined;
+          if (
+            authorization.context.uploads.get(operation.token) === operation &&
+            !operation.disposal
+          ) {
+            authorization.context.uploads.delete(operation.token);
           }
           throw error;
         }
@@ -704,9 +657,7 @@ export function createNodeWorkspaceTransferService(options: {
 
     fenceEnvironment(environmentId: string, reason?: Error): void {
       const context = contexts.get(environmentId);
-      // Abort synchronously so every in-flight response and capability for this owner is
-      // fenced at once; cleanup (scratch removal, map entry) settles behind the queue.
-      if (context && !context.abortController.signal.aborted) {
+      if (context) {
         context.abortController.abort(reason ?? new Error("Worker environment credential revoked"));
       }
       void closeEnvironment(environmentId).catch(() => undefined);
@@ -717,7 +668,6 @@ export function createNodeWorkspaceTransferService(options: {
     async closeAll(): Promise<void> {
       await temporaryRootReady;
       const closed = await Promise.allSettled([...contexts.keys()].map(closeEnvironment));
-      // Shared scratch outlives every transfer context, including failed sibling cleanup.
       closed.push(
         ...(await Promise.allSettled([
           fsp.rm(temporaryBaseRoot, { recursive: true, force: true }),

@@ -1,4 +1,3 @@
-// Bootstrap policy is bundled separately so executable selection never loads runtime state.
 import path from "node:path";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -20,12 +19,9 @@ export function resolveNodeHostLauncherStateDir(
   if (parsed.profile) {
     applyCliProfileEnv({ profile: parsed.profile, env });
   }
-  // Workspace dotenv cannot set OPENCLAW_* selectors. Snapshot global paths once,
-  // and leave the actual child's environment loading and precedence unchanged.
   loadGlobalRuntimeDotEnvFilesCore({
     env,
     stateEnvPath: path.join(resolveStateDir(env), ".env"),
-    quiet: true,
     onWarning: (message) => process.stderr.write(`openclaw: ${message}\n`),
   });
   return resolveStateDir(env);

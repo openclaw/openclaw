@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 
-type VoiceCaptureEntry = {
+export type VoiceCaptureEntry = {
   stream?: Readable;
   stopInput?: () => void;
   startRecording?: () => void;
@@ -9,13 +9,8 @@ type VoiceCaptureEntry = {
 
 export type VoiceCaptureState = Map<string, VoiceCaptureEntry>;
 
-export function createVoiceCaptureState(): VoiceCaptureState {
-  return new Map();
-}
-
 export function stopVoiceCaptureState(state: VoiceCaptureState): void {
   const captures = [...state.values()];
-  // Retire every capture before stream teardown can invoke retained callbacks.
   state.clear();
   for (const capture of captures) {
     clearVoiceCaptureFinalizeTimer(capture);
@@ -47,7 +42,6 @@ export async function waitForVoiceCaptureAdmission(params: {
   try {
     await Promise.race([params.conversationAuthorized, recordingStarted]);
   } catch (error) {
-    // Receive owns conversation failures once recording has its own authority.
     if (!params.isRecordingCurrent()) {
       throw error;
     }
@@ -57,23 +51,12 @@ export async function waitForVoiceCaptureAdmission(params: {
   return params.isRecordingCurrent() || (await params.conversationAuthorized);
 }
 
-export function beginVoiceCapture(
-  state: VoiceCaptureState,
-  userId: string,
-  stream?: Readable,
-): VoiceCaptureEntry {
-  const capture = { stream };
-  state.set(userId, capture);
-  return capture;
-}
-
 export function finishVoiceCapture(
   state: VoiceCaptureState,
   userId: string,
   capture: VoiceCaptureEntry,
 ): boolean {
   clearVoiceCaptureFinalizeTimer(capture);
-  // An old decode can finish after silence finalized it and a new capture started.
   if (state.get(userId) !== capture) {
     return false;
   }
@@ -85,20 +68,17 @@ export function scheduleVoiceCaptureFinalize(params: {
   state: VoiceCaptureState;
   userId: string;
   delayMs: number;
-  onFinalize?: (capture: VoiceCaptureEntry) => void;
-}): boolean {
-  const { state, userId, delayMs, onFinalize } = params;
+}): void {
+  const { state, userId, delayMs } = params;
   const capture = state.get(userId);
   if (!capture) {
-    return false;
+    return;
   }
   clearVoiceCaptureFinalizeTimer(capture);
   capture.finalizeTimer = setTimeout(() => {
     if (!finishVoiceCapture(state, userId, capture)) {
       return;
     }
-    onFinalize?.(capture);
     capture.stream?.destroy();
   }, delayMs);
-  return true;
 }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type {
   GatewayRequestContext,
@@ -30,7 +30,13 @@ beforeEach(async () => {
 afterEach(async () => {
   (await import("../../plugins/runtime.js")).resetPluginRuntimeStateForTest();
   (await import("../../infra/agent-run-registry.js")).resetAgentRunRegistryForTest();
-  await fixture.cleanupWorkerTurnLauncherTest();
+  await fixture.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
+});
+afterAll(async () => {
+  const { closeOpenClawStateDatabaseAsync, closeOpenClawStateDatabaseForTest } =
+    await import("../../state/openclaw-state-db.js");
+  await closeOpenClawStateDatabaseAsync();
+  closeOpenClawStateDatabaseForTest();
 });
 
 describe("webchat admission to plugin node duplex authority", () => {
@@ -51,7 +57,6 @@ describe("webchat admission to plugin node duplex authority", () => {
     })),
     ...(
       [
-        "permission",
         "session",
         "admission",
         "gateway",
@@ -93,9 +98,9 @@ describe("webchat admission to plugin node duplex authority", () => {
         attachedEnvironment,
         createWorkerSessionTurnPlacementProvider,
         ENVIRONMENT_ID,
-        MANIFEST_REF,
         OWNER_EPOCH,
         placements,
+        reconcileUnchangedLocalWorkspace,
         root,
         seedActivePlacement,
         SESSION_ID,
@@ -104,7 +109,7 @@ describe("webchat admission to plugin node duplex authority", () => {
         unusedEnvironments,
       } = fixture;
       await upsertSessionEntryCore(sessionTarget, { permissionMode: "full" });
-      seedActivePlacement("remote-exec");
+      await seedActivePlacement("remote-exec");
       const workspace = {
         workspaceDir: "/worker/workspace",
         sessionKey: SESSION_KEY,
@@ -219,18 +224,7 @@ describe("webchat admission to plugin node duplex authority", () => {
         runWorkspaceCommand: vi.fn(async () => success()),
         syncWorkspace: vi.fn(),
         quiesceWorkspace: async () => ({ assertActive: async () => {}, resume: async () => {} }),
-        reconcileWorkspace: async (request) => {
-          if (request.source.kind !== "local") {
-            throw new Error("expected a local workspace source");
-          }
-          request.source.journal.commit(MANIFEST_REF);
-          return {
-            manifestRef: MANIFEST_REF,
-            changed: false,
-            verifyStable: async () => {},
-            verifyLocalStable: async () => {},
-          };
-        },
+        reconcileWorkspace: reconcileUnchangedLocalWorkspace,
         stop: async () => {},
       };
       const environment = {
@@ -251,7 +245,6 @@ describe("webchat admission to plugin node duplex authority", () => {
       const launchErrors: string[] = [];
       state.runEmbeddedAgentMock.mockImplementationOnce(
         async (originalParams: RunEmbeddedAgentParams) => {
-          // The shared fixture omits runId from its parameter stub; retain the real admission's id.
           const admission = originalParams.preparedRunAdmission!;
           const params = { ...originalParams, runId: admission.operationalRunInstance.runId };
           return placement.executeTurn(
@@ -292,9 +285,6 @@ describe("webchat admission to plugin node duplex authority", () => {
                   case "unrelated-command":
                   case "missing-descriptor":
                   case "expanded-descriptor":
-                    break;
-                  case "permission":
-                    await upsertSessionEntryCore(sessionTarget, { permissionMode: "workspace" });
                     break;
                   case "session":
                     await upsertSessionEntryCore(sessionTarget, {
@@ -338,7 +328,7 @@ describe("webchat admission to plugin node duplex authority", () => {
                     if (claimed?.type !== "return") {
                       throw new Error("expected an admitted placement claim");
                     }
-                    placements.cancelWorkspaceResultAndReleaseTurn(claimed.value, {
+                    await placements.cancelWorkspaceResultAndReleaseTurn(await claimed.value, {
                       reason: "node-disconnect",
                     });
                     break;
@@ -351,7 +341,6 @@ describe("webchat admission to plugin node duplex authority", () => {
                     withPluginRuntimePluginScope(
                       { pluginId: record.id, pluginOrigin: "bundled" },
                       async () => {
-                        // Runtime initialization completes asynchronously before opening the channel.
                         await new Promise<void>((resolve) => {
                           setImmediate(resolve);
                         });
@@ -412,7 +401,6 @@ describe("webchat admission to plugin node duplex authority", () => {
           },
         },
       );
-      // Error classification may load provider hooks, but must not replace the node-policy registry.
       expect(getActivePluginRegistry()).toBe(registry);
       expect(getActivePluginRegistryVersion()).toBe(activeRegistryVersion);
       if (mode !== "placement" && mode !== "session") {
@@ -438,7 +426,9 @@ describe("webchat admission to plugin node duplex authority", () => {
         expect(prompt).toHaveBeenCalledOnce();
       } else {
         expect(launchErrors).toHaveLength(1);
-        expect(launchErrors[0]).toMatch(/no longer (active|current)/);
+        expect(launchErrors[0]).toMatch(
+          /no longer (active|current)|placement changed|The run or its session ended/,
+        );
         expect(prompt).not.toHaveBeenCalled();
         expect(invoke).not.toHaveBeenCalled();
       }

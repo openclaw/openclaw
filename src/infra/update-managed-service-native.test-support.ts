@@ -1,5 +1,14 @@
 import fs from "node:fs/promises";
 
+export async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createManagedServiceActivationScript(params: {
   sourceRuntimeImport: string;
   statePath: string;
@@ -8,9 +17,6 @@ export function createManagedServiceActivationScript(params: {
   selectedDriver?: "2026.9.3";
 }): string {
   if (params.selectedDriver) {
-    // 2026.9.3, update-managed-service-handoff-B3PbeHMk.mjs:2380-2406:
-    // activateManagedServiceUpdateHandoff writes park\n and accepts only parked\n.
-    // Split that shipped request across an explicit gate to exercise partial frames.
     return `void (async () => {
       const legacyFs = require("node:fs");
       const legacyStatePath = ${JSON.stringify(params.statePath)};
@@ -57,11 +63,7 @@ export function createManagedServiceActivationScript(params: {
 }
 
 export async function readSavedFailure(contextPath: string) {
-  const exists = await fs.access(contextPath).then(
-    () => true,
-    () => false,
-  );
-  if (!exists) {
+  if (!(await pathExists(contextPath))) {
     return null;
   }
   return {

@@ -2,21 +2,30 @@ import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-run
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { buildOllamaBaseUrlSsrFPolicy, resolveOllamaApiBase } from "./provider-models.js";
 import { normalizeOllamaModelName } from "./setup-model-selection.js";
-import { checkNdjsonRecordCap } from "./stream-ndjson-cap.js";
+import { readOllamaNdjsonLines } from "./stream-ndjson.js";
 
 const OLLAMA_PULL_RESPONSE_TIMEOUT_MS = 30_000;
 const OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
 type OllamaPullChunk = {
   status?: string;
+  notice?: string;
   total?: number;
   completed?: number;
   error?: string;
 };
 
-type OllamaPullResult = { ok: true } | { ok: false; message: string };
+export type OllamaPullProgress = {
+  status?: string;
+  notice?: string;
+  total?: number;
+  completed?: number;
+};
+
+export type OllamaPullResult = { ok: true } | { ok: false; message: string };
 
 function formatOllamaPullStatus(status: string): { text: string; hidePercent: boolean } {
   const trimmed = status.trim();
@@ -30,30 +39,34 @@ function formatOllamaPullStatus(status: string): { text: string; hidePercent: bo
 
 async function readOllamaPullChunkWithIdleTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
+  serverLabel: string,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
-  return await new Promise((resolve, reject) => {
-    const timeoutId = setTimeout(() => {
+  return await raceWithTimeout(
+    () =>
+      reader.read().catch((error: unknown) => {
+        throw toErrorObject(error, "Non-Error rejection");
+      }),
+    OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS,
+    () => {
       void reader.cancel().catch(() => undefined);
-      reject(
-        new Error(
-          `Ollama pull stalled: no data received for ${Math.round(OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS / 1000)}s`,
-        ),
+      throw new Error(
+        `${serverLabel} pull stalled: no data received for ${Math.round(OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS / 1000)}s`,
       );
-    }, OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS);
-
-    void reader
-      .read()
-      .then(resolve, (error: unknown) => reject(toErrorObject(error, "Non-Error rejection")))
-      .finally(() => clearTimeout(timeoutId));
-  });
+    },
+  );
 }
 
-async function pullOllamaModelCore(params: {
+export async function pullOllamaModelCore(params: {
   baseUrl: string;
   modelName: string;
   onStatus?: (status: string, percent: number | null) => void;
+  onProgress?: (progress: OllamaPullProgress) => void;
   signal?: AbortSignal;
+  requestStream?: boolean;
+  serverLabel?: string;
+  auditContext?: string;
 }): Promise<OllamaPullResult> {
+  const serverLabel = params.serverLabel ?? "Ollama";
   const baseUrl = resolveOllamaApiBase(params.baseUrl);
   const modelName = normalizeOllamaModelName(params.modelName) ?? params.modelName.trim();
   const responseController = new AbortController();
@@ -68,19 +81,19 @@ async function pullOllamaModelCore(params: {
       init: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: modelName }),
+        body: JSON.stringify(
+          params.requestStream ? { model: modelName, stream: true } : { model: modelName },
+        ),
       },
       signal: params.signal
         ? AbortSignal.any([responseController.signal, params.signal])
         : responseController.signal,
       policy: buildOllamaBaseUrlSsrFPolicy(baseUrl),
-      auditContext: "ollama-setup.pull",
+      auditContext: params.auditContext ?? "ollama-setup.pull",
     });
     clearTimeout(responseTimeout);
     try {
       if (!response.ok) {
-        // Capture can retain a cloned tee branch, so cancellation must not delay
-        // the guard's bounded dispatcher release.
         void response.body?.cancel().catch(() => undefined);
         return { ok: false, message: `Failed to download ${modelName} (HTTP ${response.status})` };
       }
@@ -89,71 +102,51 @@ async function pullOllamaModelCore(params: {
       }
 
       const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let pendingRecordBytes = 0;
       const layers = new Map<string, { total: number; completed: number }>();
 
-      const parseLine = (line: string): OllamaPullResult | undefined => {
-        if (!line.trim()) {
-          return undefined;
-        }
+      for await (const line of readOllamaNdjsonLines(reader, {
+        decoder: new TextDecoder(),
+        read: () => readOllamaPullChunkWithIdleTimeout(reader, serverLabel),
+      })) {
+        let chunk: OllamaPullChunk | null;
         try {
-          const chunk = JSON.parse(line) as OllamaPullChunk;
-          if (chunk.error) {
-            return { ok: false, message: `Download failed: ${chunk.error}` };
-          }
-          if (!chunk.status || chunk.status === "success") {
-            return chunk.status ? { ok: true } : undefined;
-          }
-          if (chunk.total && chunk.completed !== undefined) {
-            layers.set(chunk.status, { total: chunk.total, completed: chunk.completed });
-            const totals = { total: 0, completed: 0 };
-            for (const layer of layers.values()) {
-              totals.total += layer.total;
-              totals.completed += layer.completed;
-            }
-            params.onStatus?.(
-              chunk.status,
-              totals.total > 0 ? Math.round((totals.completed / totals.total) * 100) : null,
-            );
-          } else {
-            params.onStatus?.(chunk.status, null);
-          }
+          chunk = JSON.parse(line) as OllamaPullChunk | null;
         } catch {
-          // Ignore malformed streaming lines from Ollama.
+          continue;
         }
-        return undefined;
-      };
-
-      try {
-        for (;;) {
-          const { done, value } = await readOllamaPullChunkWithIdleTimeout(reader);
-          if (done) {
-            const terminal = parseLine(buffer);
-            if (terminal) {
-              return terminal;
-            }
-            throw new Error("pull stream ended before success");
-          }
-          pendingRecordBytes = checkNdjsonRecordCap(value, pendingRecordBytes);
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const parsed = parseLine(line);
-            if (parsed) {
-              return parsed;
-            }
-          }
+        if (!chunk) {
+          continue;
         }
-      } finally {
-        // Overflow and parsed-error returns can leave unread response bytes.
-        // Start cancellation without awaiting a captured tee, then unlock so
-        // the guard's bounded dispatcher release can always run.
-        void reader.cancel().catch(() => undefined);
-        reader.releaseLock();
+        if (chunk.error) {
+          return { ok: false, message: `Download failed: ${chunk.error}` };
+        }
+        if (!chunk.status) {
+          if (chunk.notice) {
+            params.onProgress?.({ notice: chunk.notice });
+          }
+          continue;
+        }
+        if (chunk.status === "success") {
+          return { ok: true };
+        }
+        if (chunk.total && chunk.completed !== undefined) {
+          layers.set(chunk.status, { total: chunk.total, completed: chunk.completed });
+          const totals = { total: 0, completed: 0 };
+          for (const layer of layers.values()) {
+            totals.total += layer.total;
+            totals.completed += layer.completed;
+          }
+          params.onStatus?.(
+            chunk.status,
+            totals.total > 0 ? Math.round((totals.completed / totals.total) * 100) : null,
+          );
+          params.onProgress?.({ status: chunk.status, ...totals });
+        } else {
+          params.onStatus?.(chunk.status, null);
+          params.onProgress?.({ status: chunk.status });
+        }
       }
+      throw new Error("pull stream ended before success");
     } finally {
       await release();
     }

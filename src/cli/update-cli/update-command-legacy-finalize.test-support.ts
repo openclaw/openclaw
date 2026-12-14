@@ -1,7 +1,5 @@
-// Only external plugin work, disposable service discovery/policy and network health are fixtures. Keep
-// the migrated worker, finishUpdate, ledger, native client/receiver and effects real.
 import fs from "node:fs";
-import { registerHooks } from "node:module";
+import { registerUpdateFixtureModuleOverrides } from "./update-module-overrides.test-support.js";
 
 const scratch = process.env.OPENCLAW_STATE_DIR!;
 const source = (relative: string) =>
@@ -9,7 +7,6 @@ const source = (relative: string) =>
     import.meta.url.endsWith(".js") ? relative.replace(/\.ts$/u, ".js") : relative,
     import.meta.url,
   ).href;
-// Consume fixture metadata before the real worker interprets its own arguments.
 const runtimeEntry = process.argv.splice(2, 1)[0];
 if (!runtimeEntry) {
   throw new Error("Legacy finalizer fixture requires its read-only worker declaration.");
@@ -28,10 +25,6 @@ const overrides = new Map<string, string>([
       if(env.OPENCLAW_STATE_DIR!==${JSON.stringify(scratch)}) throw new Error("Non-fixture service environment");
       return undefined;
     }`,
-  ],
-  [
-    source("./update-command-repair-service.ts"),
-    `export async function repairUpdateService(p) { return p.result; }`,
   ],
   [
     source("../../infra/tmp-openclaw-dir.ts"),
@@ -103,17 +96,10 @@ if (process.env.OPENCLAW_TEST_COMPLETED_TERMINAL === "1") {
      }`,
   );
 }
-registerHooks({
-  load(url, context, nextLoad) {
-    const replacement = overrides.get(url);
-    return replacement === undefined
-      ? nextLoad(url, context)
-      : {
-          format: "module",
-          source: `export * from ${JSON.stringify(url + "?fixture-original")};\n${replacement}`,
-          shortCircuit: true,
-        };
-  },
-});
+const completeOverrides = new Set([
+  source("./update-command-convergence.ts"),
+  source("./update-command-restart-context.ts"),
+]);
+registerUpdateFixtureModuleOverrides(overrides, completeOverrides);
 fs.writeFileSync(scratch + "/finalizer-pid", String(process.pid));
 await import("../../infra/update-migrated-finalize.worker.js");

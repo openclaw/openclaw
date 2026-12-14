@@ -19,19 +19,11 @@ type QaSuiteProgressResult = {
   };
 };
 
-function cloneOutcome(outcome: QaLabScenarioOutcome): QaLabScenarioOutcome {
-  return {
-    ...outcome,
-    ...(outcome.steps ? { steps: outcome.steps.map((step) => ({ ...step })) } : {}),
-  };
-}
-
 export function createQaSuiteProgressController(params: {
   lab: QaLabServerHandle;
   scenarios: readonly QaSuiteProgressScenario[];
   startedAt: string;
 }) {
-  // Positions belong to this captured schedule; labels may repeat.
   const outcomes: QaLabScenarioOutcome[] = params.scenarios.map((scenario) => ({
     id: scenario.id,
     name: scenario.title,
@@ -44,7 +36,7 @@ export function createQaSuiteProgressController(params: {
       status,
       startedAt: params.startedAt,
       ...(finishedAt ? { finishedAt } : {}),
-      scenarios: outcomes.map(cloneOutcome),
+      scenarios: outcomes.slice(),
     });
   };
 
@@ -79,8 +71,6 @@ export function createQaSuiteProgressController(params: {
       emit("running");
     },
     recordScenarioResult(scenarioIndex: number, result: QaSuiteProgressResult["result"]) {
-      // Runner outcomes retain catalog titles and assign even empty details.
-      // Aggregate results below instead merge names/details from child reports.
       outcomes[scenarioIndex] = {
         ...outcomes[scenarioIndex]!,
         status: result.status,
@@ -104,8 +94,6 @@ export function createQaSuiteProgressController(params: {
           if (!next) {
             return;
           }
-          // The parent supplied this exact ordered child schedule. A child's
-          // repeated labels cannot update another scheduled instance.
           for (const [offset, nextOutcome] of next.scenarios.entries()) {
             const index = scenarioIndexes[offset];
             const current = index === undefined ? undefined : outcomes[index];
@@ -116,7 +104,6 @@ export function createQaSuiteProgressController(params: {
           }
           emit("running");
         },
-        // Child reports are partial; the unified owner publishes the aggregate.
         setLatestReport() {},
       };
     },

@@ -1,43 +1,43 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
   dispatchChannelInboundTurn,
-  resolveInboundReplyDispatchCounts,
   readAgentRunTerminalOutcome,
-  type InboundReplyRecordOptions,
   hasVisibleInboundReplyDispatch,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
-  defineFinalizableLivePreviewAdapter,
-  deliverWithFinalizableLivePreviewAdapter,
+  createMessageReceiptFromOutboundResults,
+  type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import {
   buildTtsSupplementMediaPayload,
   getReplyPayloadTtsSupplement,
-  isReplyPayloadNonTerminalToolErrorWarning,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { stripImplicitReplyToId } from "openclaw/plugin-sdk/reply-reference";
 import type { ReplyPayload, ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
-import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { resolveSlackMarkdownOptions } from "../../accounts.js";
 import { formatSlackError } from "../../errors.js";
 import { normalizeSlackOutboundText } from "../../format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
 import { emitSlackMessageSentHooks } from "../../message-sent-hook.js";
 import { resolveSlackReplyRenderPlan } from "../../reply-blocks.js";
-import {
-  clearSlackThreadFailureNotice,
-  hasSlackThreadFailureNotice,
-  hasSlackThreadParticipation,
-  recordSlackThreadFailureNotice,
-  recordSlackThreadParticipation,
-} from "../../sent-thread-cache.js";
+import { recordSlackThreadParticipation } from "../../sent-thread-cache.js";
+import { resolveSlackReplyThreadTs } from "../../thread-ts.js";
 import { countSlackTextUtf8Bytes } from "../../truncate.js";
 import { registerSlackSessionRun } from "../session-run-targets.js";
 import { resolveSlackBotLoopProtection } from "./dispatch-helpers.js";
 import { createSlackProgressRuntime } from "./dispatch-progress.js";
 import { createSlackDispatchSetup, type SlackDispatchSetup } from "./dispatch-setup.js";
 import { createSlackStreamingDeliveryRuntime } from "./dispatch-streaming.js";
+import {
+  createSlackFailureNoticePolicy,
+  createSlackQueuedFailureNoticePolicy,
+  isSlackTurnExplicitlyAddressed,
+} from "./failure-notice.js";
 import { finalizeSlackPreviewEdit } from "./preview-finalize.js";
 import type { PreparedSlackMessage } from "./types.js";
 
@@ -53,8 +53,13 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
       prepared.ctx,
       {
         channelId: prepared.message.channel,
-        // First-mode roots publish in a thread even without a status target.
         threadTs: setup.streamThreadHint,
+        requestRootTs:
+          (prepared.ctxPayload.ChatType === "group" ||
+            prepared.ctxPayload.ChatType === "channel") &&
+          !setup.isThreadReply
+            ? prepared.message.ts
+            : undefined,
         eventScope: prepared.eventScope,
       },
       {
@@ -75,7 +80,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
     },
     onSettled: () => {
       releaseDeferred?.();
-      upstreamLifecycle.onSettled?.();
+      return upstreamLifecycle.onSettled?.();
     },
   };
   const release = beginSessionRun();
@@ -90,21 +95,22 @@ async function dispatchSlackMessageWithSetup(
   turnAdoptionLifecycle: PreparedSlackMessage["turnAdoptionLifecycle"],
 ) {
   const { prepared } = setup;
+  const { account, ctx, message, route } = prepared;
+  const markdownOptions = resolveSlackMarkdownOptions({
+    cfg: ctx.cfg,
+    accountId: account.accountId,
+  });
   const {
-    account,
     cfg,
-    ctx,
     disableBlockStreaming,
     hasSlackCustomIdentity,
     hasRepliedRef,
-    message,
     messageSentHookContext,
     messageSentHookTarget,
     onModelSelected,
     previewStreamingEnabled,
     replyPipeline,
     replyPlan,
-    route,
     runtime,
     slackClient,
     slackStreaming,
@@ -115,194 +121,129 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
+  const addressedThreadTs = setup.streamThreadHint ?? message.ts;
+  if (
+    prepared.ctxPayload.ChatType === "channel" &&
+    addressedThreadTs &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
+  ) {
+    recordSlackThreadParticipation(account.accountId, message.channel, addressedThreadTs, {
+      agentId: route.agentId,
+      teamId: prepared.eventScope?.teamId,
+    });
+  }
   let dispatchError: unknown;
   const delivery = createSlackStreamingDeliveryRuntime(setup);
-  const draftPreviewCommitted = { value: false };
-  const progress = createSlackProgressRuntime({
-    setup,
-    delivery,
-    resetPreviewDeliveryState: () => {
-      draftPreviewCommitted.value = false;
-      delivery.observedFinalReplyDelivery = false;
-    },
-  });
-  const draftStream = progress.draftStream;
-  // A posted draft/progress message counts as visible output even before it is
-  // committed as the reply, so the status keepalive stops at the same moment
-  // Slack drops the status row.
+  const progress = createSlackProgressRuntime({ setup, delivery });
+  let shouldYieldDraftProgress = async () => false;
+  let turnCommentaryVisible = false;
+  const { draftStream, previewLifecycle } = progress;
   setup.threadStatusGate.hasVisibleOutput = () =>
     delivery.observedReplyDelivery ||
-    draftPreviewCommitted.value ||
+    previewLifecycle.previewFinalized ||
     Boolean(draftStream?.messageId());
-  const failureNoticeThreadTs = message.thread_ts;
-  const failureNoticeTeamId = prepared.eventScope?.teamId;
-  let sawTerminalFailurePayload = false;
-  let pendingFailureNotice:
-    | {
-        accountId: string;
-        channelId: string;
-        threadTs?: string;
-        failureText: string;
-        teamId?: string;
-      }
-    | undefined;
-
-  const filterPassiveThreadFailure = (payload: ReplyPayload): ReplyPayload | null => {
-    if (
-      payload.isError !== true ||
-      prepared.ctxPayload.ChatType !== "channel" ||
-      isReplyPayloadNonTerminalToolErrorWarning(payload)
-    ) {
-      return payload;
-    }
-    sawTerminalFailurePayload = true;
-    if (delivery.observedReplyDelivery || draftPreviewCommitted.value) {
-      return payload;
-    }
-
-    const explicitlyAddressed =
-      prepared.ctxPayload.ExplicitlyMentionedBot === true ||
-      prepared.ctxPayload.MentionSource === "explicit_bot" ||
-      prepared.ctxPayload.MentionSource === "subteam" ||
-      prepared.ctxPayload.MentionSource === "mention_pattern" ||
-      prepared.ctxPayload.MentionSource === "command_bypass" ||
-      (prepared.ctxPayload.CommandTurn?.kind !== undefined &&
-        prepared.ctxPayload.CommandTurn.kind !== "normal" &&
-        prepared.ctxPayload.CommandTurn.authorized);
-    const noticeThreadTs =
-      failureNoticeThreadTs ?? (explicitlyAddressed ? statusThreadTs : undefined);
-
-    const notice = {
-      accountId: account.accountId,
-      channelId: message.channel,
-      ...(noticeThreadTs ? { threadTs: noticeThreadTs } : {}),
-      failureText: payload.text ?? "",
-      ...(failureNoticeTeamId ? { teamId: failureNoticeTeamId } : {}),
-    };
-    if (
-      failureNoticeThreadTs &&
-      !explicitlyAddressed &&
-      prepared.ctxPayload.MentionSource !== "implicit_thread" &&
-      !hasSlackThreadParticipation(
-        notice.accountId,
-        notice.channelId,
-        failureNoticeThreadTs,
-        failureNoticeTeamId,
-      )
-    ) {
-      logVerbose("slack: suppressed passive failure before thread participation");
-      return null;
-    }
-
-    if (!explicitlyAddressed && hasSlackThreadFailureNotice(notice)) {
-      logVerbose("slack: suppressed repeated passive channel or thread failure");
-      return null;
-    }
-    pendingFailureNotice = notice;
-    return payload;
+  const failurePolicyParams = {
+    context: prepared.ctxPayload,
+    accountId: account.accountId,
+    channelId: message.channel,
+    failureNoticeThreadTs: message.thread_ts,
+    failureNoticeTeamId: prepared.eventScope?.teamId,
+    statusThreadTs,
   };
+  const failurePolicy = createSlackFailureNoticePolicy(
+    failurePolicyParams,
+    () => delivery.observedReplyDelivery || previewLifecycle.previewFinalized,
+  );
 
-  let compactFinalDeliveryStarted = false;
-  const clearCompactProgress = async () => {
-    try {
-      // clear also deletes this run's previews displaced by human replies.
-      await draftStream?.clear();
-    } catch (err) {
-      logVerbose(`slack: progress preview cleanup failed (${formatSlackError(err)})`);
-    }
-  };
   const deliverSlackPayload = async (
     incomingPayload: ReplyPayload,
     info: ReplyDispatchRuntimeInfo,
-  ): Promise<{ visibleReplySent: false } | void> => {
-    let payload = incomingPayload;
+  ): Promise<LivePreviewDeliveryResult> => {
+    let payload =
+      setup.replyDeliveryMode === "first"
+        ? stripImplicitReplyToId(incomingPayload)
+        : incomingPayload;
     if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
       payload = {
         ...payload,
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
     }
-    if (info.kind === "final" && slackStreaming.mode === "progress" && progress.isProgressMode) {
-      if (progress.useNativeProgressStreaming) {
-        await progress.deliverNativeFinal(payload, info.kind);
-        return;
-      }
-      progress.progressDraft.markFinalReplyStarted();
-      if (!progress.useDraftProgressCard) {
-        compactFinalDeliveryStarted = true;
-        // Compact progress is temporary. Stop its edits before posting a new
-        // final reply, and keep it visible until Slack confirms that send.
-        await draftStream?.discardPending();
-        const supplement = getReplyPayloadTtsSupplement(payload);
-        await delivery.deliverNormally({
-          payload:
-            supplement && !supplement.visibleTextAlreadyDelivered && !payload.text?.trim()
-              ? { ...payload, text: supplement.spokenText }
-              : payload,
-          kind: info.kind,
-          forcedThreadTs: delivery.usedReplyThreadTs,
-        });
-        if (delivery.observedFinalReplyDelivery) {
-          progress.progressDraft.markFinalReplyDelivered();
-          await clearCompactProgress();
-        }
-        return;
-      }
-      if (progress.useDraftProgressCard) {
-        await delivery.deliverNormally({
-          payload,
-          kind: info.kind,
-          forcedThreadTs: delivery.usedReplyThreadTs,
-        });
-        const finalized = await progress.finalizeDraftProgressCard(
-          payload.isError === true ? "error" : "success",
-        );
-        // The final reply already landed separately. A card that could not be
-        // terminalized would linger in its Working state and misrepresent an
-        // in-progress turn, so drop it (mirrors the pre-card preview cleanup).
-        if (!finalized) {
-          await draftStream?.clear();
-        }
-        progress.progressDraft.markFinalReplyDelivered();
-        return;
-      }
+    if (
+      info.kind === "final" &&
+      slackStreaming.mode === "progress" &&
+      (!progress.useNativeProgressStreaming ||
+        incomingPayload.isError === true ||
+        (isReplyPayloadTerminalContent(incomingPayload) && !isHostNoticePayload(incomingPayload)))
+    ) {
+      const supplement = getReplyPayloadTtsSupplement(payload);
+      const finalPayload =
+        !progress.useDraftProgressCard &&
+        !progress.useNativeProgressStreaming &&
+        supplement &&
+        !supplement.visibleTextAlreadyDelivered &&
+        !payload.text?.trim()
+          ? { ...payload, text: supplement.spokenText }
+          : payload;
+      const result = await previewLifecycle.deliver({
+        kind: info.kind,
+        payload: finalPayload,
+        isError: payload.isError === true,
+        deliverNormally: (reply) =>
+          progress.useNativeProgressStreaming
+            ? progress.deliverNativeFinal(reply, info.kind)
+            : delivery.deliverNormally({
+                payload: reply,
+                kind: info.kind,
+                forcedThreadTs:
+                  setup.replyDeliveryMode === "first" ? undefined : delivery.usedReplyThreadTs,
+              }),
+        onNormalDelivered: progress.useDraftProgressCard
+          ? async () => {
+              const finalized = await progress.finalizeDraftProgressCard(
+                payload.isError === true ? "error" : "success",
+              );
+              if (!finalized) {
+                await draftStream?.clear();
+              }
+            }
+          : undefined,
+      });
+      return result.deliveryResult ?? { visibleReplySent: false };
     }
     if (progress.useNativeProgressStreaming) {
-      if (info.kind !== "final" && payload.isError !== true) {
-        if (!delivery.isStreamingEligible(payload)) {
-          await delivery.deliverNormally({
-            payload,
-            kind: info.kind,
-            forcedThreadTs:
-              delivery.streamSession?.threadTs ?? delivery.nativeProgressStreamThreadTs,
-          });
-          return;
-        }
-        return (await progress.appendNativeNarration(payload, info.kind))
-          ? undefined
-          : { visibleReplySent: false };
+      if (
+        info.kind !== "final" &&
+        payload.isError !== true &&
+        delivery.isStreamingEligible(payload)
+      ) {
+        return await progress.appendNativeNarration(payload, info.kind);
       }
-      await delivery.deliverNormally({
+      return await delivery.deliverNormally({
         payload,
         kind: info.kind,
         forcedThreadTs: delivery.streamSession?.threadTs ?? delivery.nativeProgressStreamThreadTs,
       });
-      return;
     }
     if (useStreaming) {
-      await delivery.deliverWithStreaming({ payload, kind: info.kind });
-      return;
+      const result = await previewLifecycle.deliver({
+        kind: info.kind,
+        payload,
+        isError: payload.isError === true,
+        deliverNormally: (reply) =>
+          delivery.deliverWithStreaming({ payload: reply, kind: info.kind }),
+      });
+      return result.deliveryResult ?? { visibleReplySent: false };
     }
 
     const reply = resolveSendableOutboundReplyParts(payload);
     const ttsSupplement = getReplyPayloadTtsSupplement(payload);
     const replySourceText = payload.text ?? ttsSupplement?.spokenText;
-    const replyRenderPlan = resolveSlackReplyRenderPlan(payload, replySourceText);
-    const plannedBlocks =
+    const replyRenderPlan = resolveSlackReplyRenderPlan(payload, replySourceText, markdownOptions);
+    const slackBlocks =
       replyRenderPlan.mode === "single"
         ? replyRenderPlan.blocks
         : replyRenderPlan.blockPart?.blocks;
-    const slackBlocks = plannedBlocks;
     const requiresSeparateFallbackDelivery =
       replyRenderPlan.mode === "split" || replyRenderPlan.textIsSlackPlainText === true;
     const trimmedFinalText =
@@ -312,46 +253,35 @@ async function dispatchSlackMessageWithSetup(
     const previewFinalText =
       replyRenderPlan.mode === "single" && replyRenderPlan.textIsSlackMrkdwn
         ? trimmedFinalText
-        : normalizeSlackOutboundText((replySourceText ?? "").trim(), {
-            tableMode: resolveMarkdownTableMode({
-              cfg,
-              channel: "slack",
-              accountId: account.accountId,
-            }),
-          });
+        : normalizeSlackOutboundText((replySourceText ?? "").trim(), markdownOptions);
     const previewFinalTextFitsEdit =
       countSlackTextUtf8Bytes(previewFinalText) <= SLACK_EDIT_TEXT_MAX_BYTES;
     const shouldRestoreTtsSupplementTextForPreviewFallback =
       Boolean(ttsSupplement) &&
       ttsSupplement?.visibleTextAlreadyDelivered !== true &&
       Boolean(draftStream) &&
-      !draftPreviewCommitted.value &&
-      !delivery.observedFinalReplyDelivery &&
+      !previewLifecycle.previewFinalized &&
+      !previewLifecycle.finalDelivered &&
       previewStreamingEnabled &&
       !payload.text?.trim();
 
     let ttsPreviewFinalization: { threadTs: string | undefined } | undefined;
-    await deliverWithFinalizableLivePreviewAdapter({
+    const result = await previewLifecycle.deliver({
       kind: info.kind,
       payload,
-      adapter: defineFinalizableLivePreviewAdapter({
-        draft:
-          draftStream && !draftPreviewCommitted.value && !delivery.observedFinalReplyDelivery
-            ? {
-                flush: draftStream.flush,
-                clear: () => draftStream.clear({ preserveHumanReplies: true }),
-                discardPending: draftStream.discardPending,
-                seal: draftStream.seal,
-                id: () => {
-                  const channelId = draftStream.channelId();
-                  const messageId = draftStream.messageId();
-                  return channelId && messageId ? { channelId, messageId } : undefined;
-                },
-              }
-            : undefined,
+      isError: payload.isError === true,
+      adapter: {
         buildFinalEdit: () => {
+          const threadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
+          const finalThreadTs = resolveSlackReplyThreadTs({
+            replyToMode: setup.replyDeliveryMode,
+            replyToId: payload.replyToId,
+            threadId: replyPlan.peekThreadTs(),
+            replyToCurrent: payload.replyToCurrent,
+          });
           if (
             hasSlackCustomIdentity ||
+            finalThreadTs !== threadTs ||
             !previewStreamingEnabled ||
             (reply.hasMedia && !ttsSupplement) ||
             payload.isError ||
@@ -364,13 +294,10 @@ async function dispatchSlackMessageWithSetup(
           return {
             text: previewFinalText,
             blocks: slackBlocks,
-            threadTs: delivery.usedReplyThreadTs ?? statusThreadTs,
+            threadTs,
           };
         },
         editFinal: async (preview, edit) => {
-          if (delivery.hasDelivered({ kind: info.kind, payload, threadTs: edit.threadTs })) {
-            return;
-          }
           if (ttsSupplement) {
             ttsPreviewFinalization = { threadTs: edit.threadTs };
           }
@@ -389,7 +316,25 @@ async function dispatchSlackMessageWithSetup(
           if (!finalized) {
             throw new Error("Slack preview moved below a newer conversation message");
           }
+        },
+        createPreviewReceipt: (preview, edit) =>
+          createMessageReceiptFromOutboundResults({
+            results: [
+              { channel: "slack", channelId: preview.channelId, messageId: preview.messageId },
+            ],
+            threadId: edit.threadTs,
+            kind: "text",
+          }),
+        onPreviewFinalized: (preview) => {
+          const finalThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
+          delivery.observedReplyDelivery = true;
+          replyPlan.markSent();
           if (!ttsSupplement) {
+            delivery.markPreviewPayloadDelivered({
+              kind: info.kind,
+              payload,
+              threadTs: finalThreadTs,
+            });
             emitSlackMessageSentHooks({
               ...messageSentHookContext,
               to: messageSentHookTarget,
@@ -399,58 +344,39 @@ async function dispatchSlackMessageWithSetup(
               messageId: preview.messageId,
             });
           }
-          draftPreviewCommitted.value = true;
-          delivery.observedFinalReplyDelivery = true;
-        },
-        onPreviewFinalized: (_preview) => {
-          // The preview edit promotes the draft message into the final answer.
-          // Later same-turn payloads must not let fallback cleanup clear it.
-          draftPreviewCommitted.value = true;
-          delivery.observedFinalReplyDelivery = true;
-          const finalThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
-          delivery.observedReplyDelivery = true;
-          replyPlan.markSent();
-          // Supplemental TTS media is the terminal delivery for the logical
-          // payload. Marking the preview first would suppress that media send.
-          if (!ttsSupplement) {
-            delivery.markPreviewPayloadDelivered({
-              kind: info.kind,
-              payload,
-              threadTs: finalThreadTs,
-            });
-          }
         },
         buildSupplementalPayload: () =>
           ttsSupplement ? buildTtsSupplementMediaPayload(payload) : undefined,
         deliverSupplemental: async (supplementalPayload) => {
           const previewThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
-          const supplementalThreadTs = await delivery.deliverNormally({
+          const supplementalResult = await delivery.deliverNormally({
             payload: supplementalPayload,
             kind: info.kind,
             forcedThreadTs: previewThreadTs,
           });
-          delivery.markPreviewPayloadDelivered({
-            kind: info.kind,
-            payload,
-            threadTs: supplementalThreadTs,
-          });
+          if (supplementalResult.visibleReplySent) {
+            delivery.markPreviewPayloadDelivered({
+              kind: info.kind,
+              payload,
+              threadTs: supplementalResult.threadId,
+            });
+          }
+          return supplementalResult;
         },
         logPreviewEditFailure: (err) => {
           logVerbose(
             `slack: preview final edit failed; falling back to standard send (${formatSlackError(err)})`,
           );
         },
-      }),
-      deliverNormally: async () => {
-        await delivery.deliverNormally({
+      },
+      deliverNormally: async (normalPayload) => {
+        return await delivery.deliverNormally({
           payload:
-            shouldRestoreTtsSupplementTextForPreviewFallback ||
-            (ttsPreviewFinalization && !payload.text?.trim())
-              ? {
-                  ...payload,
-                  text: ttsSupplement?.spokenText,
-                }
-              : payload,
+            normalPayload === payload &&
+            (shouldRestoreTtsSupplementTextForPreviewFallback ||
+              (ttsPreviewFinalization && !payload.text?.trim()))
+              ? { ...normalPayload, text: ttsSupplement?.spokenText }
+              : normalPayload,
           kind: info.kind,
           ...(ttsPreviewFinalization?.threadTs
             ? { forcedThreadTs: ttsPreviewFinalization.threadTs }
@@ -458,11 +384,9 @@ async function dispatchSlackMessageWithSetup(
         });
       },
     });
-    if (info.kind === "final") {
-      progress.progressDraft.markFinalReplyDelivered();
-    }
+    return result.deliveryResult ?? { visibleReplySent: false };
   };
-  let agentRunFailed = false;
+  let agentRunOutcome: ReturnType<typeof readAgentRunTerminalOutcome>;
   let settledDispatchResult: Parameters<typeof hasVisibleInboundReplyDispatch>[0];
   try {
     const turnResult = await dispatchChannelInboundTurn({
@@ -474,35 +398,33 @@ async function dispatchSlackMessageWithSetup(
       dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
       dispatcherOptions: {
         ...replyPipeline,
-        // A channel transform marks intentional silence before core can synthesize an empty-reply error.
         transformReplyPayload: (payload) => {
           const transformed = replyPipeline.transformReplyPayload
             ? replyPipeline.transformReplyPayload(payload)
             : payload;
-          return transformed ? filterPassiveThreadFailure(transformed) : null;
+          return transformed ? failurePolicy.filter(transformed) : null;
         },
         humanDelay: resolveHumanDelayConfig(cfg, route.agentId),
       },
       delivery: {
         deliver: deliverSlackPayload,
         onError: (err, info) => {
-          // Core settles delivery errors without throwing; Slack closeout still owns the failure.
           dispatchError ??= err;
           runtime.error?.(danger(`slack ${info.kind} reply failed: ${formatSlackError(err)}`));
           replyPipeline.typingCallbacks?.onIdle?.();
         },
       },
-      record: prepared.turn.record as InboundReplyRecordOptions,
+      record: prepared.turn.record,
       botLoopProtection: resolveSlackBotLoopProtection(prepared),
       replyOptions: {
+        onVisibleWorkSessions: progress.onVisibleWorkSessions,
         groupThreadReplyFormatter: formatSlackGroupThreadReply,
-        // Followups can outlive this dispatch and retain their own source address.
-        queuedDeliveryCorrelations: [{ begin: beginSessionRun }],
+        queuedDeliveryCorrelations: [
+          createSlackQueuedFailureNoticePolicy(failurePolicyParams, beginSessionRun),
+        ],
         ...(turnAdoptionLifecycle ? { turnAdoptionLifecycle } : {}),
         skillFilter: prepared.channelConfig?.skills,
         sourceReplyDeliveryMode,
-        // Room events are observe-style turns; Slack status indicators imply an
-        // automatic visible reply and can auto-open assistant threads.
         suppressTyping: suppressRoomEventTyping ? true : undefined,
         hasRepliedRef,
         disableBlockStreaming,
@@ -515,11 +437,12 @@ async function dispatchSlackMessageWithSetup(
           progress.progressDraftActive && slackStreaming.mode === "progress" ? true : undefined,
         commentaryPayloadsEnabled: progress.commentaryProgressEnabled ? true : undefined,
         shouldDeliverCommentaryPayloads: progress.commentaryProgressEnabled
-          ? progress.shouldYieldDraftProgress
+          ? () => turnCommentaryVisible
           : undefined,
-        onVerboseProgressVisibility: progress.commentaryProgressEnabled
-          ? (isActive) => {
-              progress.setShouldYieldDraftProgress(isActive);
+        onVerboseProgressVisibilityAsync: progress.commentaryProgressEnabled
+          ? async (isActive) => {
+              shouldYieldDraftProgress = isActive;
+              turnCommentaryVisible = await isActive();
             }
           : undefined,
         allowProgressCallbacksWhenSourceDeliverySuppressed:
@@ -527,13 +450,10 @@ async function dispatchSlackMessageWithSetup(
             ? true
             : undefined,
         allowToolLifecycleWhenProgressHidden: statusReactionsEnabled ? true : undefined,
-        onPartialReply: useStreaming
-          ? undefined
-          : !previewStreamingEnabled
-            ? undefined
-            : async (payload) => {
-                return progress.updateDraftFromPartial(payload.text);
-              },
+        onPartialReply:
+          !useStreaming && previewStreamingEnabled
+            ? async (payload) => progress.updateDraftFromPartial(payload.text)
+            : undefined,
         onAssistantMessageStart: progress.onDraftBoundary
           ? async () => {
               await progress.onDraftBoundary?.();
@@ -541,9 +461,11 @@ async function dispatchSlackMessageWithSetup(
             }
           : undefined,
         onReasoningEnd: async () => {
+          await progress.reasoningCards.seal();
           await progress.onDraftBoundary?.();
           return false;
         },
+        onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
         onReasoningStream: async (payload) => {
@@ -557,6 +479,9 @@ async function dispatchSlackMessageWithSetup(
           if (statusReactionsEnabled) {
             await statusReactions.setTool(payload.name);
           }
+          if (payload.phase === "start") {
+            await progress.reasoningCards.noteToolCall();
+          }
           return await progress.progressDraft.pushToolEvent(payload);
         },
         onItemEvent: async (payload) => {
@@ -565,11 +490,17 @@ async function dispatchSlackMessageWithSetup(
               ? false
               : progress.progressDraft.pushItemEvent(payload);
           }
-          if (payload.kind === "preamble" && progress.shouldYieldDraftProgress()) {
+          if (payload.kind === "preamble" && (await shouldYieldDraftProgress())) {
+            return false;
+          }
+          if (prepared.turnAdoptionLifecycle?.abortSignal?.aborted) {
             return false;
           }
           progress.progressWorkCounter.noteItem(payload);
-          return progress.preambleOnlyProgress && payload.kind !== "preamble"
+          progress.noteItemActivity(payload);
+          return progress.preambleOnlyProgress &&
+            payload.kind !== "preamble" &&
+            payload.kind !== "model-wait"
             ? await progress.progressDraft.noteActivity()
             : await progress.progressDraft.pushItemEvent(payload);
         },
@@ -589,19 +520,9 @@ async function dispatchSlackMessageWithSetup(
     if (turnResult.dispatched) {
       const result = turnResult.dispatchResult;
       settledDispatchResult = result;
-      const agentRunOutcome = readAgentRunTerminalOutcome(result);
-      agentRunFailed = agentRunOutcome === "failed";
-      if (
-        agentRunOutcome === "completed" &&
-        !sawTerminalFailurePayload &&
-        prepared.ctxPayload.ChatType === "channel"
-      ) {
-        clearSlackThreadFailureNotice({
-          accountId: account.accountId,
-          channelId: message.channel,
-          ...(failureNoticeThreadTs ? { threadTs: failureNoticeThreadTs } : {}),
-          ...(failureNoticeTeamId ? { teamId: failureNoticeTeamId } : {}),
-        });
+      agentRunOutcome = readAgentRunTerminalOutcome(result);
+      if (agentRunOutcome === "completed") {
+        failurePolicy.complete();
       }
     }
   } catch (err) {
@@ -609,55 +530,57 @@ async function dispatchSlackMessageWithSetup(
   } finally {
     await progress.cancel();
     if (!progress.useDraftProgressCard) {
-      await draftStream?.discardPending();
+      await draftStream?.stop();
     }
   }
 
-  const completionChunks =
-    progress.useNativeProgressStreaming && !progress.nativeProgressCompletionSent
-      ? progress.buildNativeProgressCompletionChunks(
-          dispatchError || agentRunFailed ? "error" : progress.nativeProgressTerminalStatus,
-        )
-      : undefined;
-  if (completionChunks?.length) {
-    progress.nativeProgressCompletionSent = true;
+  await progress.drainNativeProgressBeforeClose();
+  const agentRunFailed = agentRunOutcome === "failed";
+  const completionChunks = progress.useNativeProgressStreaming
+    ? progress.terminalChunks(
+        dispatchError ? "failed" : agentRunOutcome,
+        settledDispatchResult?.observedReplyDelivery === true,
+      )
+    : undefined;
+  const closedSession = delivery.streamSession;
+  const closeout = await delivery.finishStream(completionChunks);
+  if (completionChunks?.length && closeout.landed) {
+    progress.markNativeProgressCompletionSent();
   }
-  await delivery.finishStream(completionChunks);
+  const nativeCardLeftRunning =
+    Boolean(completionChunks?.length) &&
+    Boolean(closedSession) &&
+    !closeout.landed &&
+    !closedSession?.stoppedBySlack;
 
   const anyReplyDelivered = hasVisibleInboundReplyDispatch(settledDispatchResult, {
-    observedReplyDelivery: delivery.observedReplyDelivery,
+    observedReplyDelivery: delivery.observedReplyDelivery || previewLifecycle.finalDelivered,
   });
 
-  if (
-    !progress.isProgressMode &&
-    anyReplyDelivered &&
-    !delivery.observedFinalReplyDelivery &&
-    !dispatchError &&
-    !agentRunFailed
-  ) {
-    await draftStream?.clear({ preserveHumanReplies: true });
+  if (anyReplyDelivered && !previewLifecycle.finalStarted && !dispatchError && !agentRunFailed) {
+    if (hasVisibleInboundReplyDispatch(settledDispatchResult)) {
+      await previewLifecycle.observeDelivery({ visibleReplySent: true });
+    }
+    if (progress.useDraftProgressCard) {
+      await progress.finalizeDraftProgressCard("success");
+    }
+  }
+  await previewLifecycle.cleanup({ failed: Boolean(dispatchError || agentRunFailed) });
+
+  if (anyReplyDelivered) {
+    failurePolicy.recordDelivered();
   }
 
   if (
-    progress.isProgressMode &&
-    !progress.useNativeProgressStreaming &&
-    !progress.useDraftProgressCard &&
-    !compactFinalDeliveryStarted &&
-    !dispatchError &&
-    !agentRunFailed &&
-    anyReplyDelivered
+    dispatchError ||
+    agentRunFailed ||
+    (nativeCardLeftRunning && progress.nativeProgressTerminalStatus === "error")
   ) {
-    // A message-tool reply can complete the turn without an automatic final.
-    // Keep its preview during the work, then remove it once delivery is settled.
-    await clearCompactProgress();
-  }
-
-  if (pendingFailureNotice && anyReplyDelivered) {
-    recordSlackThreadFailureNotice(pendingFailureNotice);
-  }
-
-  if (dispatchError || agentRunFailed) {
-    await progress.finalizeDraftProgressCard("error");
+    await progress.finalizeDraftProgressCard("error", {
+      postIfMissing: progress.useNativeProgressStreaming
+        ? nativeCardLeftRunning
+        : !anyReplyDelivered,
+    });
   }
   await progress.dropDetachedProgressCards();
 
@@ -669,15 +592,10 @@ async function dispatchSlackMessageWithSetup(
       await statusReactions.setDone();
       void statusReactions.restoreInitial();
     } else {
-      // Silent success should preserve queued state and clear any stall timers
-      // instead of transitioning to terminal/stall reactions after return.
       await statusReactions.restoreInitial();
     }
   }
 
-  // Record thread participation only when we actually delivered a reply and
-  // know the thread ts that was used (set by deliverNormally, streaming start,
-  // or draft stream). Falls back to statusThreadTs for edge cases.
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
   if (anyReplyDelivered && participationThreadTs) {
     recordSlackThreadParticipation(account.accountId, message.channel, participationThreadTs, {
@@ -690,21 +608,11 @@ async function dispatchSlackMessageWithSetup(
   }
   if (
     !anyReplyDelivered &&
-    !draftPreviewCommitted.value &&
+    !previewLifecycle.previewFinalized &&
     !(agentRunFailed && progress.useDraftProgressCard)
   ) {
-    await draftStream?.clear();
-    // A person may have interrupted an ordinary preview before the model
-    // decided to stay silent. That preview is no longer the active draft, but
-    // leaving it behind falsely suggests the agent is still working.
-    await draftStream?.dropDetachedMessages();
-    return;
-  }
-
-  if (shouldLogVerbose()) {
-    const finalCount = resolveInboundReplyDispatchCounts(settledDispatchResult).final;
-    logVerbose(
-      `slack: delivered ${finalCount} reply${finalCount === 1 ? "" : "ies"} to ${prepared.replyTarget}`,
-    );
+    if (progress.useDraftProgressCard) {
+      await draftStream?.clear();
+    }
   }
 }

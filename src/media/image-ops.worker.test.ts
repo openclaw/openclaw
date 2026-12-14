@@ -5,15 +5,8 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 const workers = vi.hoisted(() => [] as Worker[]);
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  return {
-    ...actual,
-    Worker: class extends actual.Worker {
-      constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-        super(...args);
-        workers.push(this);
-      }
-    },
-  };
+  const { observeWorkerConstructors } = await import("../../test/helpers/worker-observer.js");
+  return observeWorkerConstructors(actual, workers);
 });
 
 import { normalizeAnthropicInlineContentBlocks } from "./anthropic-inline-images.js";
@@ -30,7 +23,6 @@ const png = Buffer.from(
 
 describe("image worker", () => {
   it("normalizes unsupported inline images through the real image worker", async () => {
-    // One red pixel in an uncompressed 24-bit BMP.
     const data = "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA==";
     const normalized = await normalizeAnthropicInlineContentBlocks([
       { type: "image", data, mimeType: "image/bmp" },

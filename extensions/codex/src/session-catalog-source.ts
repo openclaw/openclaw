@@ -1,17 +1,16 @@
 import { defineCodexBuildState } from "./build-state.js";
 
 export type CodexCatalogSource = { readonly closed: boolean };
+
 const getSources = defineCodexBuildState("openclaw.codexCatalogSources", () => ({
   clients: new WeakMap<object, { closed: boolean }>(),
   values: new WeakMap<object, CodexCatalogSource>(),
 }));
-// Local rebuilds retain source records created by earlier copies of this published version.
 const getEphemeralObservers = defineCodexBuildState(
   "openclaw.codexCatalogEphemeralObservers",
   () => new WeakMap<CodexCatalogSource, (threadId: string) => void>(),
 );
 
-/** A passive lifetime fact; the token never retains its client or a lease. */
 export function codexCatalogSourceForClient(client: object): CodexCatalogSource {
   const { clients } = getSources();
   let source = clients.get(client);
@@ -33,7 +32,6 @@ export function closeCodexCatalogClientSource(client: object): void {
   }
 }
 
-/** The catalog observer is bound once per physical source and released on closure. */
 export function observeCodexCatalogEphemeralThreads(
   source: CodexCatalogSource,
   observer: (threadId: string) => void,
@@ -41,8 +39,8 @@ export function observeCodexCatalogEphemeralThreads(
   getEphemeralObservers().set(source, observer);
 }
 
-export function getCodexCatalogSource(value: unknown): CodexCatalogSource | undefined {
-  return value !== null && typeof value === "object" ? getSources().values.get(value) : undefined;
+export function getCodexCatalogSource(value: object): CodexCatalogSource | undefined {
+  return getSources().values.get(value);
 }
 
 export function setCodexCatalogSource<T extends object>(
@@ -55,12 +53,10 @@ export function setCodexCatalogSource<T extends object>(
   return value;
 }
 
-/** Source attribution survives projection without becoming serialized row data. */
 export function copyCodexCatalogSource<T extends object>(from: object, to: T): T {
   return setCodexCatalogSource(to, getCodexCatalogSource(from));
 }
 
-/** Stamp the final decoded objects, including any bounded catalog DTO replacement. */
 export function recordCodexCatalogResponseSource(
   method: string,
   result: unknown,

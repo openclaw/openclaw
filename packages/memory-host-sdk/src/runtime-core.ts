@@ -1,5 +1,3 @@
-// Focused runtime contract for memory plugin config/state/helpers.
-
 export type { AnyAgentTool } from "./host/openclaw-runtime-agent.js";
 export { resolveCronStyleNow } from "./host/openclaw-runtime-agent.js";
 export { DEFAULT_AGENT_COMPACTION_RESERVE_TOKENS_FLOOR } from "./host/openclaw-runtime-agent.js";
@@ -13,11 +11,7 @@ export {
 } from "./host/openclaw-runtime-agent.js";
 export { SILENT_REPLY_TOKEN } from "./host/openclaw-runtime-session.js";
 export { parseNonNegativeByteSize } from "./host/openclaw-runtime-config.js";
-export {
-  getRuntimeConfig,
-  /** @deprecated Use getRuntimeConfig(), or pass the already loaded config through the call path. */
-  loadConfig,
-} from "./host/openclaw-runtime-session.js";
+export { getRuntimeConfig } from "./host/openclaw-runtime-session.js";
 export { resolveStateDir } from "./host/openclaw-runtime-config.js";
 export { resolveSessionTranscriptsDirForAgent } from "./host/openclaw-runtime-config.js";
 export { emptyPluginConfigSchema } from "./host/openclaw-runtime-memory.js";

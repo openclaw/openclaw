@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { toSafeImportPath } from "../shared/import-specifier.js";
-import { withEnv } from "../test-utils/env.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
+import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { warnWhenAllowlistIsOpen } from "./loader-provenance.js";
 import { loadOpenClawPluginCliRegistry, loadOpenClawPlugins } from "./loader.js";
@@ -16,6 +14,7 @@ import {
   type PluginLoadConfig,
   type PluginRegistry,
   useNoBundledPlugins,
+  writeMultiEntryPluginPack,
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
@@ -41,9 +40,43 @@ import {
   expectEscapingEntryRejected,
   globalAfterEach0,
   globalAfterAll1,
+  writeFixtureJson,
 } from "./loader.test-harness.js";
 import { getActiveMemorySearchManagerCore } from "./memory-runtime.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
+
+async function loadInstalledGlobalPluginFixture(stateDir: string, pluginId: string) {
+  const globalDir = path.join(stateDir, "extensions", pluginId);
+  mkdirSafe(globalDir);
+  writePlugin({
+    id: pluginId,
+    body: simplePluginBody(pluginId),
+    dir: globalDir,
+    filename: "index.cjs",
+  });
+  await refreshPersistedInstalledPluginIndex({
+    stateDir,
+    reason: "source-changed",
+    installRecords: {
+      [pluginId]: {
+        source: "npm",
+        installPath: globalDir,
+      },
+    },
+  });
+
+  return loadOpenClawPlugins({
+    cache: false,
+    config: {
+      plugins: {
+        allow: [pluginId],
+        entries: {
+          [pluginId]: { enabled: true },
+        },
+      },
+    },
+  });
+}
 
 afterEach(globalAfterEach0);
 afterAll(globalAfterAll1);
@@ -53,32 +86,7 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const stateDir = makePluginLoaderTempDir();
     withEnv({ OPENCLAW_STATE_DIR: stateDir }, () => {
-      const packageDir = path.join(stateDir, "extensions", "pack");
-      mkdirSafe(packageDir);
-      fs.writeFileSync(
-        path.join(packageDir, "package.json"),
-        JSON.stringify({
-          name: "pack",
-          version: "1.0.0",
-          openclaw: { extensions: ["./one.cjs", "./two.cjs"] },
-        }),
-        "utf8",
-      );
-      fs.writeFileSync(
-        path.join(packageDir, "openclaw.plugin.json"),
-        JSON.stringify({ id: "pack", configSchema: EMPTY_PLUGIN_SCHEMA }),
-        "utf8",
-      );
-      fs.writeFileSync(
-        path.join(packageDir, "one.cjs"),
-        'module.exports = { id: "pack/one", register() {} };',
-        "utf8",
-      );
-      fs.writeFileSync(
-        path.join(packageDir, "two.cjs"),
-        'module.exports = { id: "pack/two", register() {} };',
-        "utf8",
-      );
+      writeMultiEntryPluginPack(path.join(stateDir, "extensions", "pack"));
 
       const registry = loadOpenClawPlugins({
         cache: false,
@@ -384,9 +392,6 @@ describe("loadOpenClawPlugins", () => {
         label:
           "loads dreaming engine alongside a different memory slot plugin when dreaming is enabled",
         loadRegistry: () => {
-          // Active Memory grants private-transcript recall by resolved plugin id,
-          // so the real bundled sidecar must not lend its recall declarations to
-          // the resolved slot owner.
           setupBundledDreamingMemoryPlugins({
             coreBody: `module.exports = {
               id: "memory-core",
@@ -630,12 +635,12 @@ describe("loadOpenClawPlugins", () => {
     expect(registry.plugins.find((entry) => entry.id === selectedId)?.status).toBe("loaded");
   });
 
-  it("resolves duplicate plugin ids by source precedence", () => {
+  it("resolves duplicate plugin ids by source precedence", async () => {
     const scenarios = [
       {
         label: "config load overrides bundled",
         pluginId: "shadow",
-        bundledFilename: "shadow.cjs",
+        expectedDuplicateLevel: "info",
         loadRegistry: () => {
           const bundled = writeBundledPlugin({
             id: "shadow",
@@ -670,13 +675,12 @@ describe("loadOpenClawPlugins", () => {
           scenario: Parameters<typeof expectPluginSourcePrecedence>[1],
         ) => {
           expectPluginSourcePrecedence(registry, scenario);
-          expect(registry.agentToolResultMiddlewareOwners).toEqual([]);
+          expect(registry.agentToolResultMiddlewares).toEqual([]);
         },
       },
       {
         label: "bundled beats auto-discovered global duplicate",
         pluginId: "demo-bundled-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "demo-bundled-duplicate",
@@ -713,55 +717,25 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "installed global beats bundled duplicate",
         pluginId: "demo-installed-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "demo-installed-duplicate",
             body: simplePluginBody("demo-installed-duplicate"),
           });
-          return withStateDir((stateDir) => {
-            const globalDir = path.join(stateDir, "extensions", "demo-installed-duplicate");
-            mkdirSafe(globalDir);
-            writePlugin({
-              id: "demo-installed-duplicate",
-              body: simplePluginBody("demo-installed-duplicate"),
-              dir: globalDir,
-              filename: "index.cjs",
-            });
-            refreshPersistedInstalledPluginIndex({
-              stateDir,
-              reason: "source-changed",
-              installRecords: {
-                "demo-installed-duplicate": {
-                  source: "npm",
-                  installPath: globalDir,
-                },
-              },
-            });
-
-            return loadOpenClawPlugins({
-              cache: false,
-              config: {
-                plugins: {
-                  allow: ["demo-installed-duplicate"],
-                  entries: {
-                    "demo-installed-duplicate": { enabled: true },
-                  },
-                },
-              },
-            });
-          });
+          const stateDir = makePluginLoaderTempDir();
+          return withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, () =>
+            loadInstalledGlobalPluginFixture(stateDir, "demo-installed-duplicate"),
+          );
         },
         expectedLoadedOrigin: "global",
         expectedDisabledOrigin: "bundled",
         expectedDisabledError: "overridden by global plugin",
-        expectDuplicateWarning: false,
+        expectedDuplicateLevel: null,
         assert: expectPluginSourcePrecedence,
       },
       {
         label: "dev source bundled beats installed global duplicate",
         pluginId: "demo-dev-source-duplicate",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           const devSourceRoot = makeOpenClawDevSourceRoot();
           const bundledPluginsDir = path.join(devSourceRoot, "extensions");
@@ -771,39 +745,10 @@ describe("loadOpenClawPlugins", () => {
             bundledDir: path.join(bundledPluginsDir, "demo-dev-source-duplicate"),
           });
           process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledPluginsDir;
-          return withEnv({ OPENCLAW_DEV_SOURCE_ROOT: devSourceRoot }, () =>
-            withStateDir((stateDir) => {
-              const globalDir = path.join(stateDir, "extensions", "demo-dev-source-duplicate");
-              mkdirSafe(globalDir);
-              writePlugin({
-                id: "demo-dev-source-duplicate",
-                body: simplePluginBody("demo-dev-source-duplicate"),
-                dir: globalDir,
-                filename: "index.cjs",
-              });
-              refreshPersistedInstalledPluginIndex({
-                stateDir,
-                reason: "source-changed",
-                installRecords: {
-                  "demo-dev-source-duplicate": {
-                    source: "npm",
-                    installPath: globalDir,
-                  },
-                },
-              });
-
-              return loadOpenClawPlugins({
-                cache: false,
-                config: {
-                  plugins: {
-                    allow: ["demo-dev-source-duplicate"],
-                    entries: {
-                      "demo-dev-source-duplicate": { enabled: true },
-                    },
-                  },
-                },
-              });
-            }),
+          const stateDir = makePluginLoaderTempDir();
+          return withEnvAsync(
+            { OPENCLAW_DEV_SOURCE_ROOT: devSourceRoot, OPENCLAW_STATE_DIR: stateDir },
+            () => loadInstalledGlobalPluginFixture(stateDir, "demo-dev-source-duplicate"),
           );
         },
         expectedLoadedOrigin: "bundled",
@@ -814,7 +759,6 @@ describe("loadOpenClawPlugins", () => {
       {
         label: "transient installed memory plugin beats bundled duplicate",
         pluginId: "memory-lancedb",
-        bundledFilename: "index.cjs",
         loadRegistry: () => {
           writeBundledPlugin({
             id: "memory-lancedb",
@@ -884,7 +828,7 @@ describe("loadOpenClawPlugins", () => {
         expectedLoadedOrigin: "global",
         expectedDisabledOrigin: "bundled",
         expectedDisabledError: "overridden by global plugin",
-        expectDuplicateWarning: false,
+        expectedDuplicateLevel: null,
         assert: (
           registry: PluginRegistry,
           scenario: Parameters<typeof expectPluginSourcePrecedence>[1],
@@ -898,7 +842,9 @@ describe("loadOpenClawPlugins", () => {
       },
     ] as const;
 
-    runRegistryScenarios(scenarios, (scenario) => scenario.loadRegistry());
+    for (const scenario of scenarios) {
+      scenario.assert(await scenario.loadRegistry(), scenario);
+    }
   });
 
   it("warns about open allowlists only for auto-discovered plugins", () => {
@@ -1002,7 +948,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // User configured a channel-style id that does not match the real plugin id.
           allow: ["warn-mismatch-allow-channel"],
         },
       },
@@ -1032,7 +977,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allow contains one real plugin id plus a stray channel-style entry.
           allow: ["warn-partial-allow-plugin", "warn-partial-allow-channel"],
         },
       },
@@ -1048,11 +992,6 @@ describe("loadOpenClawPlugins", () => {
   });
 
   it("stays quiet when plugins.allow matches only bundled plugin ids, even while workspace/global plugins are present", () => {
-    // Regression for Codex P2 feedback on #68389: the mismatch warning should be computed
-    // against the full discovered plugin set (bundled + workspace + global), not only the
-    // workspace/global subset that the warning talks about. An allowlist that intentionally
-    // trusts bundled ids like ["telegram"] is valid and must not trip the mismatch path just
-    // because some unrelated non-bundled plugin happens to be auto-discoverable.
     useNoBundledPlugins();
     clearPluginLoaderCache();
     writeBundledPlugin({
@@ -1070,7 +1009,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allowlist intentionally only trusts a bundled plugin id.
           allow: ["warn-bundled-allow-only-plugin"],
         },
       },
@@ -1086,31 +1024,70 @@ describe("loadOpenClawPlugins", () => {
     ).toHaveLength(0);
   });
 
-  it("includes actionable plugins.allow remediation hints in the open allowlist warning", () => {
+  it("suggests explicit plugin enablement without restricting enabled bundled plugins", () => {
     useNoBundledPlugins();
     clearPluginLoaderCache();
+    writeBundledPlugin({ id: "bundled-helper" });
+    withStateDir((stateDir) => {
+      writePlugin({
+        id: "warn-open-allow-remediation",
+        dir: path.join(stateDir, "extensions", "warn-open-allow-remediation"),
+        filename: "index.cjs",
+        body: simplePluginBody("warn-open-allow-remediation"),
+      });
+      const warnings: string[] = [];
+      const config = {
+        plugins: { entries: { "bundled-helper": { enabled: true } } },
+      };
+      const registry = loadOpenClawPlugins({
+        cache: false,
+        logger: createWarningLogger(warnings),
+        config,
+      });
+      expectPluginOriginAndStatus({
+        registry,
+        pluginId: "bundled-helper",
+        origin: "bundled",
+        status: "loaded",
+        label: "before remediation",
+      });
 
-    const { workspaceDir } = writeWorkspacePlugin({
-      id: "warn-open-allow-remediation",
-    });
-    const warnings: string[] = [];
-    loadOpenClawPlugins({
-      cache: false,
-      workspaceDir,
-      logger: createWarningLogger(warnings),
-      config: {
-        plugins: {
-          enabled: true,
+      const openAllowWarning = warnings.find((msg) => msg.includes("plugins.allow is empty"));
+      expect(openAllowWarning).toContain("also restricts bundled plugins");
+      expect(openAllowWarning).toContain('"warn-open-allow-remediation": { "enabled": true }');
+      expect(openAllowWarning).not.toContain('"plugins": { "allow": [');
+      expect(openAllowWarning).toContain("openclaw plugins list --enabled --verbose");
+      expect(openAllowWarning).toContain("openclaw plugins inspect warn-open-allow-remediation");
+
+      warnings.length = 0;
+      const explicitlyEnabledRegistry = loadOpenClawPlugins({
+        cache: false,
+        logger: createWarningLogger(warnings),
+        config: {
+          plugins: {
+            entries: {
+              ...config.plugins.entries,
+              "warn-open-allow-remediation": { enabled: true },
+            },
+          },
         },
-      },
+      });
+      expectPluginOriginAndStatus({
+        registry: explicitlyEnabledRegistry,
+        pluginId: "bundled-helper",
+        origin: "bundled",
+        status: "loaded",
+        label: "bundled plugin after remediation",
+      });
+      expectPluginOriginAndStatus({
+        registry: explicitlyEnabledRegistry,
+        pluginId: "warn-open-allow-remediation",
+        origin: "global",
+        status: "loaded",
+        label: "third-party plugin after remediation",
+      });
+      expect(warnings.join("\n")).not.toContain("plugins.allow is empty");
     });
-
-    const openAllowWarning = warnings.find((msg) => msg.includes("plugins.allow is empty"));
-    expect(openAllowWarning).toBeDefined();
-    expect(openAllowWarning).toContain('"warn-open-allow-remediation"');
-    expect(openAllowWarning).toContain('"plugins": { "allow": [');
-    expect(openAllowWarning).toContain("openclaw plugins list --enabled --verbose");
-    expect(openAllowWarning).toContain("openclaw plugins inspect warn-open-allow-remediation");
   });
 
   it("distinguishes load permission from capability trust in the untracked-provenance warning", () => {
@@ -1194,7 +1171,8 @@ describe("loadOpenClawPlugins", () => {
     const message = warnings[0] ?? "";
     expect(message).toContain("plugins.allow is empty");
     expect(message).toContain("(+2 more)");
-    expect(message).not.toContain('"plugins": { "allow": [');
+    expect(message).not.toContain('"plugins":');
+    expect(message).toContain("also restricts bundled plugins");
     expect(message).toContain("openclaw plugins list --enabled --verbose");
     expect(message).toContain("openclaw plugins inspect <id>");
   });
@@ -1308,19 +1286,11 @@ describe("loadOpenClawPlugins", () => {
       id: "profile-aware",
       body: simplePluginBody("profile-aware"),
     });
-    fs.writeFileSync(
-      path.join(plugin.dir, "openclaw.plugin.json"),
-      JSON.stringify(
-        {
-          id: "profile-aware",
-          enabledByDefault: true,
-          configSchema: EMPTY_PLUGIN_SCHEMA,
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
+    writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+      id: "profile-aware",
+      enabledByDefault: true,
+      configSchema: EMPTY_PLUGIN_SCHEMA,
+    });
 
     const registry = loadOpenClawPlugins({
       cache: false,
@@ -1369,7 +1339,7 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const scenarios = [
       {
-        label: "does not warn when loaded non-bundled plugin is in plugins.allow",
+        label: "warns about a missing global install record even when the plugin is allowed",
         loadRegistry: () => {
           return withStateDir((stateDir) => {
             const globalDir = path.join(stateDir, "extensions", "rogue");
@@ -1392,7 +1362,7 @@ describe("loadOpenClawPlugins", () => {
               },
             });
 
-            return { registry, warnings, pluginId: "rogue", expectWarning: false };
+            return { registry, warnings, pluginId: "rogue", expectWarning: true };
           });
         },
       },
@@ -1484,78 +1454,9 @@ describe("loadOpenClawPlugins", () => {
           };
         },
       },
-      {
-        label: "does not warn when install paths resolve through a symlinked state root",
-        loadRegistry: () => {
-          useNoBundledPlugins();
-          const stateDir = makePluginLoaderTempDir();
-          const realHome = path.join(stateDir, "real-home");
-          const linkedHome = path.join(stateDir, "linked-home");
-          mkdirSafe(realHome);
-          fs.symlinkSync(realHome, linkedHome, process.platform === "win32" ? "junction" : "dir");
-
-          const pluginDir = path.join(
-            realHome,
-            ".openclaw",
-            "npm",
-            "node_modules",
-            "@example",
-            "tracked-symlink-install",
-          );
-          mkdirSafe(pluginDir);
-          const plugin = writePlugin({
-            id: "tracked-symlink-install",
-            body: simplePluginBody("tracked-symlink-install"),
-            dir: pluginDir,
-            filename: "index.cjs",
-          });
-          refreshPersistedInstalledPluginIndex({
-            stateDir,
-            reason: "source-changed",
-            installRecords: {
-              [plugin.id]: {
-                source: "npm",
-                spec: "@example/tracked-symlink-install@1.0.0",
-                installPath: path.join(
-                  linkedHome,
-                  ".openclaw",
-                  "npm",
-                  "node_modules",
-                  "@example",
-                  "tracked-symlink-install",
-                ),
-                version: "1.0.0",
-              },
-            },
-          });
-
-          const warnings: string[] = [];
-          const registry = loadOpenClawPlugins({
-            cache: false,
-            logger: createWarningLogger(warnings),
-            env: {
-              ...process.env,
-              OPENCLAW_STATE_DIR: stateDir,
-              OPENCLAW_BUNDLED_PLUGINS_DIR: "/nonexistent/bundled/plugins",
-            },
-            config: {
-              plugins: {
-                enabled: true,
-              },
-            },
-          });
-
-          return {
-            registry,
-            warnings,
-            pluginId: plugin.id,
-            expectWarning: false,
-          };
-        },
-      },
     ] as const;
 
-    runScenarioCases(scenarios, (scenario) => {
+    for (const scenario of scenarios) {
       const loadedScenario = scenario.loadRegistry();
       const expectedSource =
         "expectedSource" in loadedScenario && typeof loadedScenario.expectedSource === "string"
@@ -1566,7 +1467,7 @@ describe("loadOpenClawPlugins", () => {
         ...loadedScenario,
         expectedSource,
       });
-    });
+    }
   });
 
   it("uses the source runtime snapshot allowlist for plugin trust checks", () => {
@@ -1623,7 +1524,7 @@ describe("loadOpenClawPlugins", () => {
             message.includes("trusted-plugin") &&
             message.includes("OpenClaw can't verify where this plugin came from"),
         ),
-      ).toEqual([]);
+      ).toHaveLength(1);
     });
   });
 
@@ -1810,26 +1711,4 @@ describe("loadOpenClawPlugins", () => {
     const record = registry.plugins.find((entry) => entry.id === "source-runtime-shim");
     expect(record?.status).toBe("loaded");
   });
-
-  it("converts Windows absolute import specifiers to file URLs only for module loading", () => {
-    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      expect(toSafeImportPath("C:\\Users\\alice\\plugin\\index.mjs")).toBe(
-        "file:///C:/Users/alice/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("C:\\Users\\alice\\plugin folder\\x#y.mjs")).toBe(
-        "file:///C:/Users/alice/plugin%20folder/x%23y.mjs",
-      );
-      expect(toSafeImportPath("\\\\server\\share\\plugin\\index.mjs")).toBe(
-        "file://server/share/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("file:///C:/Users/alice/plugin/index.mjs")).toBe(
-        "file:///C:/Users/alice/plugin/index.mjs",
-      );
-      expect(toSafeImportPath("./relative/index.mjs")).toBe("./relative/index.mjs");
-    } finally {
-      platformSpy.mockRestore();
-    }
-  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

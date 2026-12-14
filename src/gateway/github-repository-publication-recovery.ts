@@ -1,92 +1,195 @@
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { RepositoryGitHubPublicationRow } from "../state/github-publication-read.types.js";
+import { readGitHubPublicationInWorker } from "../state/github-publication-worker.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
-import { exactClaimForPlacement } from "./github-publication-coordinator-methods.js";
+import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
-  bindRepositoryGitHubPublicationCheckpoint,
-  deferRepositoryGitHubPublicationClaims,
-  failStaleRepositoryGitHubPublication,
-  listRepositoryGitHubPublications,
-  requireRepositoryGitHubPublication,
-  terminalRepositoryGitHubPublication,
-  type RepositoryGitHubPublicationRow,
-} from "./github-repository-publication-store.js";
+  listRepositoryGitHubPublicationsAsync,
+  deferRepositoryGitHubPublicationClaimsAsync,
+  bindRepositoryGitHubPublicationCheckpointAsync,
+  failStaleRepositoryGitHubPublicationAsync,
+  type GitHubPublicationTransitionAuthority,
+} from "./github-publication-store-async.js";
 import {
   captureCheckpoint,
+  type RepositoryDiskPublicationSource,
+  prepareReceiptOwner,
   resolveReceiptOwner,
-  type PreparedRepositoryPublicationSnapshot,
 } from "./github-repository-publication-workspace.js";
+import { matchesRepositoryGitHubPublicationClaim } from "./github-repository-publication.kernel.js";
 import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./worker-environments/placement-store.js";
-import { SessionWorkspaceReservationBusyError } from "./worker-environments/placement-workspace-reservation.js";
-
-export function matchesRepositoryGitHubPublicationClaim(
-  row: RepositoryGitHubPublicationRow,
-  claim: WorkerSessionTurnClaim,
-): boolean {
-  return (
-    row.environment_id !== null &&
-    row.owner_epoch !== null &&
-    row.session_id === claim.sessionId &&
-    row.claim_id === claim.claimId &&
-    row.run_id === claim.runId &&
-    row.placement_generation === claim.placementGeneration &&
-    row.environment_id === (claim.owner.environmentId ?? null) &&
-    row.owner_epoch === (claim.owner.ownerEpoch ?? null)
-  );
-}
+import { SessionWorkspaceReservationBusyError } from "./worker-environments/placement-workspace-reservation.kernel.js";
 
 export function createRepositoryGitHubPublicationRecovery(params: {
   placements: WorkerSessionPlacementStore;
-  isExecuting: (requestId: string) => boolean;
+  getCommittedRuntimeConfig: () => OpenClawConfig;
+  disk?: RepositoryDiskPublicationSource;
+  beginSharedRequest: (requestId: string) => Disposable | undefined;
+  assertCurrent: () => void;
   execute: (
     row: RepositoryGitHubPublicationRow,
-    assertCurrent: () => void,
-    prepared?: PreparedRepositoryPublicationSnapshot,
+    assertCustody: () => void,
+    captureOnly?: boolean,
   ) => Promise<SessionGitHubPublicationResult>;
 }) {
   const { placements } = params;
   return {
-    async resumeSessionRequests(): Promise<void> {
-      const failures: Error[] = [];
-      for (let row of listRepositoryGitHubPublications({ ownerProfileId: null, pending: true })) {
+    async prepareClaimWorkspace(claim: WorkerSessionTurnClaim): Promise<void> {
+      const assertCurrent = () => {
+        if (!placements.validateWorkspaceResultClaim(claim)) {
+          throw new Error("GitHub publication lost its workspace result claim.");
+        }
+      };
+      const pending = await listRepositoryGitHubPublicationsAsync({
+        sessionId: claim.sessionId,
+        ownerProfileId: null,
+        pending: true,
+      });
+      const selected = pending.filter(
+        (candidate) =>
+          !candidate.checkpoint_ref &&
+          (candidate.claim_id === null ||
+            matchesRepositoryGitHubPublicationClaim(candidate, claim)),
+      );
+      for (const row of selected) {
         try {
-          if (placements.get(row.session_id)?.turnClaim || params.isExecuting(row.request_id)) {
-            continue;
-          }
-          await placements.withRepositoryWorkspaceReservation(
-            { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
-            async (assertCurrent) => {
-              row = requireRepositoryGitHubPublication(row.request_id);
-              if (terminalRepositoryGitHubPublication(row)) {
-                return;
-              }
-              // The execution holds this same exclusion until its awaited effect
-              // observation is recorded. Only then may recovery retire its authority.
-              const owner = resolveReceiptOwner(row);
-              if (!owner) {
-                failStaleRepositoryGitHubPublication(row, () => Boolean(resolveReceiptOwner(row)));
-                return;
-              }
-              if (!row.checkpoint_ref && !owner.workspace.checkpointRef) {
-                return;
-              }
-              if (!row.checkpoint_ref) {
-                return await captureCheckpoint(row, assertCurrent, async (facts, prepared) => {
-                  row = bindRepositoryGitHubPublicationCheckpoint(row, facts, assertCurrent);
-                  await params.execute(row, assertCurrent, prepared);
-                });
-              }
-              await params.execute(row, assertCurrent);
+          await placements.prepareWorkspaceResultClaim(claim);
+          const { requester, release } = await admitGitHubPublicationRequester(
+            { sessionKey: row.session_key, agentId: row.agent_id },
+            {
+              stored: row.requester_authority_json,
+              getCommittedRuntimeConfig: params.getCommittedRuntimeConfig,
             },
           );
+          try {
+            const assertPreparation = () => {
+              params.assertCurrent();
+              assertCurrent();
+              requester.assertCurrent();
+            };
+            const authority: GitHubPublicationTransitionAuthority = {
+              assertAction() {
+                params.assertCurrent();
+                assertCurrent();
+                requester.signal.throwIfAborted();
+              },
+              assertCustody() {
+                params.assertCurrent();
+                assertCurrent();
+              },
+              prepareSource: () =>
+                requester.prepareSource({
+                  agentId: row.agent_id,
+                  sessionKey: row.session_key,
+                  sessionId: row.session_id,
+                  lifecycleRevision: row.session_lifecycle_revision,
+                  repositoryWorkspaceId: row.workspace_id,
+                  repositoryBranch: row.branch,
+                }),
+            };
+            await captureCheckpoint(
+              row,
+              assertPreparation,
+              async (facts, prepared) => {
+                await bindRepositoryGitHubPublicationCheckpointAsync(
+                  row,
+                  facts,
+                  prepared.authority,
+                );
+              },
+              authority,
+              params.disk && {
+                ...params.disk,
+                captureRequestIds: selected.map((entry) => entry.request_id),
+              },
+            );
+          } finally {
+            release();
+          }
         } catch (error) {
-          if (
-            error instanceof SessionWorkspaceReservationBusyError ||
-            (error instanceof OpenClawStateLeaseAcquisitionError && error.outcome.kind === "held")
-          ) {
+          if (!(error instanceof GitHubPublicationRequesterUnavailableError)) {
+            throw error;
+          }
+        }
+      }
+    },
+    async resumeSessionRequests(isStopping?: () => boolean): Promise<void> {
+      if (isStopping?.()) {
+        return;
+      }
+      const failures: Error[] = [];
+      const rows = await listRepositoryGitHubPublicationsAsync({
+        ownerProfileId: null,
+        pending: true,
+      });
+      if (isStopping?.()) {
+        return;
+      }
+      const currentPlacements = await placements.getManyAsync(rows.map((row) => row.session_id));
+      for (let row of rows) {
+        if (isStopping?.()) {
+          break;
+        }
+        try {
+          if (currentPlacements.get(row.session_id)?.turnClaim) {
+            continue;
+          }
+          using operation = params.beginSharedRequest(row.request_id);
+          if (!operation) {
+            continue;
+          }
+          const executeOwned = async (assertCurrent: () => void, captureOnly?: boolean) => {
+            const preparedOwner = await prepareReceiptOwner(row);
+            using _ = { [Symbol.dispose]: () => preparedOwner.release() };
+            assertCurrent();
+            if (!resolveReceiptOwner(row, preparedOwner)) {
+              await failStaleRepositoryGitHubPublicationAsync(row, params.assertCurrent);
+              return undefined;
+            }
+            return await params.execute(row, assertCurrent, captureOnly);
+          };
+          const execute = async () => {
+            try {
+              if (!row.checkpoint_ref) {
+                await placements.withRepositoryWorkspaceReservation(
+                  { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
+                  (assertCurrent) => executeOwned(assertCurrent, true),
+                );
+                const captured = await readRepositoryGitHubPublicationInWorker(row.request_id);
+                params.assertCurrent();
+                if (
+                  !captured ||
+                  !captured.checkpoint_ref ||
+                  captured.status === "failed" ||
+                  captured.status === "published"
+                ) {
+                  return undefined;
+                }
+                row = captured;
+              }
+              await placements.withRepositoryWorkspaceReservation(
+                { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
+                async (assertCurrent) => assertCurrent(),
+              );
+              return await placements.withWorkspaceExclusion(row.session_id, (assertCurrent) =>
+                executeOwned(assertCurrent),
+              );
+            } catch (error) {
+              if (isWorkspaceReservationBusy(error)) {
+                return null;
+              }
+              throw error;
+            }
+          };
+          await execute();
+        } catch (error) {
+          if (isWorkspaceReservationBusy(error)) {
             continue;
           }
           failures.push(
@@ -96,34 +199,39 @@ export function createRepositoryGitHubPublicationRecovery(params: {
           );
         }
       }
-      // One temporarily blocked session must not starve unrelated receipts; hard
-      // failures still reach the runtime's warning after every eligible owner runs.
       if (failures.length > 0) {
         throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
       }
     },
-    deferOrphanedRequests(): void {
-      const pending = placements.listPendingWorkspaceResults();
-      deferRepositoryGitHubPublicationClaims(
-        listRepositoryGitHubPublications({ ownerProfileId: null, pending: true })
-          .filter((row) => {
-            if (!row.claim_id) {
-              return false;
-            }
-            const placement = placements.get(row.session_id);
-            const claim = placement ? exactClaimForPlacement(placement) : undefined;
-            return (
-              !(claim && matchesRepositoryGitHubPublicationClaim(row, claim)) &&
-              !pending.some(
-                (result) =>
-                  result.sessionId === row.session_id &&
-                  result.claimId === row.claim_id &&
-                  result.runId === row.run_id,
-              )
-            );
-          })
-          .map((row) => row.request_id),
-      );
+    async deferOrphanedRequestsAsync(): Promise<void> {
+      const pending = await listRepositoryGitHubPublicationsAsync({
+        ownerProfileId: null,
+        pending: true,
+      });
+      if (pending.length === 0) {
+        return;
+      }
+      await deferRepositoryGitHubPublicationClaimsAsync({ kind: "orphaned" }, params.assertCurrent);
     },
   };
+}
+
+function isWorkspaceReservationBusy(error: unknown): boolean {
+  return (
+    error instanceof SessionWorkspaceReservationBusyError ||
+    (error instanceof OpenClawStateLeaseAcquisitionError && error.outcome.kind === "held")
+  );
+}
+
+async function readRepositoryGitHubPublicationInWorker(
+  requestId: string,
+): Promise<RepositoryGitHubPublicationRow | undefined> {
+  const result = await readGitHubPublicationInWorker({
+    type: "githubPublications.repositoryRead",
+    input: { requestId },
+  });
+  if (result?.type !== "githubPublications.repositoryRead") {
+    throw new Error("GitHub repository publication receipt is unavailable.");
+  }
+  return result.row;
 }

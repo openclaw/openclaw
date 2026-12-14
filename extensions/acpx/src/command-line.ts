@@ -1,9 +1,10 @@
 import type { AcpAgentRegistry } from "acpx/runtime";
+import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
+import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 
 export type AcpxAgentCommand = string | string[];
 
-/** Match ACPX's persisted argv identity; scalar records keep their original bytes. */
 export function renderAgentCommand(command: AcpxAgentCommand): string {
   return typeof command === "string"
     ? command
@@ -12,7 +13,6 @@ export function renderAgentCommand(command: AcpxAgentCommand): string {
         .join(" ");
 }
 
-/** Split a command string into argv-like parts using simple quote/backslash rules. */
 export function splitCommandParts(value: AcpxAgentCommand): string[] {
   if (Array.isArray(value)) {
     return value;
@@ -37,7 +37,6 @@ export function splitCommandParts(value: AcpxAgentCommand): string[] {
       continue;
     }
     if (windows && ch === '"' && quote !== "'") {
-      // Windows folds backslash runs only before a double quote (libuv quote_cmd_arg).
       const backslashes = current.match(/\\+$/)?.[0].length ?? 0;
       current =
         current.slice(0, current.length - backslashes) + "\\".repeat(Math.floor(backslashes / 2));
@@ -81,13 +80,6 @@ export function splitCommandParts(value: AcpxAgentCommand): string[] {
     parts.push(current);
   }
   return parts;
-}
-
-const OPENCLAW_BRIDGE_EXECUTABLE = "openclaw";
-const OPENCLAW_BRIDGE_SUBCOMMAND = "acp";
-export function normalizeAgentName(value: string | undefined): string | undefined {
-  const normalized = value?.trim().toLowerCase();
-  return normalized ? normalized : undefined;
 }
 
 function basename(value: string): string {
@@ -154,18 +146,17 @@ function isAcpCommand(
 }
 
 export function isOpenClawBridgeCommand(command: AcpxAgentCommand | undefined): boolean {
-  if (!command) {
+  const [executable = "", ...args] = command ? unwrapEnvCommand(splitCommandParts(command)) : [];
+  const runtime =
+    basename(executable) !== "openclaw" &&
+    (executable === process.execPath || /^(?:node|bun)(?:\.exe)?$/i.test(basename(executable)));
+  const scriptName = basename(runtime ? (args[0] ?? "") : executable);
+  if (!(runtime ? /^openclaw(?:\.[cm]?js)?$/i.test(scriptName) : scriptName === "openclaw")) {
     return false;
   }
-  const parts = unwrapEnvCommand(splitCommandParts(command));
-  if (basename(parts[0] ?? "") === OPENCLAW_BRIDGE_EXECUTABLE) {
-    return parts[1] === OPENCLAW_BRIDGE_SUBCOMMAND;
-  }
-  if (basename(parts[0] ?? "") !== "node") {
-    return false;
-  }
-  const scriptName = basename(parts[1] ?? "");
-  return /^openclaw(?:\.[cm]?js)?$/i.test(scriptName) && parts[2] === OPENCLAW_BRIDGE_SUBCOMMAND;
+  // The CLI strips root options such as `--profile` before dispatching `acp`.
+  const cliArgs = runtime ? args.slice(1) : args;
+  return getRootOptionAwareCommandPath([executable, scriptName, ...cliArgs], 1)[0] === "acp";
 }
 
 export function isCodexAcpCommand(command: AcpxAgentCommand | undefined): boolean {
@@ -186,7 +177,7 @@ export function resolveAgentCommand(params: {
   agentName: string | undefined;
   agentRegistry: AcpAgentRegistry;
 }): AcpxAgentCommand | undefined {
-  const normalizedAgentName = normalizeAgentName(params.agentName);
+  const normalizedAgentName = normalizeOptionalLowercaseString(params.agentName);
   if (!normalizedAgentName) {
     return undefined;
   }

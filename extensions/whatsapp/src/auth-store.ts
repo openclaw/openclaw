@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
-import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import {
+  assertNoSymlinkParents,
+  isPathStrictlyInside,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/routing";
 import {
   info,
@@ -10,13 +14,14 @@ import {
   defaultRuntime,
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveOAuthDir } from "./auth-store.runtime.js";
 import {
   assertWebCredsPathRegularFileOrMissing,
   hasWebCredsSync,
   isWhatsAppBaileysAuthFileName,
   readWebCredsJsonRaw,
-  readWebCredsJsonRawSync,
+  readWebCredsJsonRawSync as readCredsJsonRaw,
   resolveWebCredsBackupPath,
   resolveWebCredsPath,
   statWebCredsFileSync,
@@ -27,8 +32,8 @@ import {
   type CredsQueueWaitResult,
 } from "./creds-persistence.js";
 import { resolveComparableIdentity, type WhatsAppSelfIdentity } from "./identity.js";
-import { resolveUserPath, type WebChannel } from "./text-runtime.js";
-export { hasWebCredsSync, resolveWebCredsBackupPath, resolveWebCredsPath };
+import type { WebChannel } from "./targets-runtime.js";
+export { hasWebCredsSync, readCredsJsonRaw, resolveWebCredsBackupPath, resolveWebCredsPath };
 
 export const WHATSAPP_AUTH_UNSTABLE_CODE = "whatsapp-auth-unstable";
 
@@ -50,10 +55,6 @@ export function resolveDefaultWebAuthDir(): string {
 }
 
 export const WA_WEB_AUTH_DIR = resolveDefaultWebAuthDir();
-
-export function readCredsJsonRaw(filePath: string): string | null {
-  return readWebCredsJsonRawSync(filePath);
-}
 
 async function waitForWebAuthBarrier(
   authDir: string,
@@ -95,11 +96,7 @@ export async function restoreCredsFromBackupIfNeeded(
   try {
     const credsPath = resolveWebCredsPath(authDir);
     const backupPath = resolveWebCredsBackupPath(authDir);
-    try {
-      await assertWebCredsPathRegularFileOrMissing(credsPath);
-    } catch {
-      return false;
-    }
+    await assertWebCredsPathRegularFileOrMissing(credsPath);
     const raw = readCredsJsonRaw(credsPath);
     if (raw && isValidJson(raw)) {
       return false;
@@ -126,9 +123,7 @@ export async function restoreCredsFromBackupIfNeeded(
       "restored corrupted WhatsApp creds.json from backup",
     );
     return true;
-  } catch {
-    // ignore
-  }
+  } catch {}
   return false;
 }
 
@@ -136,38 +131,19 @@ export async function webAuthExists(authDir: string = resolveDefaultWebAuthDir()
   const resolvedAuthDir = resolveUserPath(authDir);
   const credsPath = resolveWebCredsPath(resolvedAuthDir);
   const raw = await readWebCredsJsonRaw(credsPath);
-  if (!raw) {
-    return false;
-  }
-  try {
-    JSON.parse(raw);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function resolveWebAuthState(params: {
-  linked: boolean;
-  barrierResult: CredsQueueWaitResult;
-}): WhatsAppWebAuthState {
-  if (params.barrierResult === "timed_out") {
-    return "unstable";
-  }
-  return params.linked ? "linked" : "not-linked";
+  return raw !== null && isValidJson(raw);
 }
 
 async function readWebAuthStateCore(
   authDir: string,
   context: string,
-): Promise<{ authDir: string; linked: boolean; state: WhatsAppWebAuthState }> {
+): Promise<{ authDir: string; state: WhatsAppWebAuthState }> {
   const resolvedAuthDir = resolveUserPath(authDir);
   const barrierResult = await waitForWebAuthBarrier(resolvedAuthDir, context);
   const linked = await webAuthExists(resolvedAuthDir);
   return {
     authDir: resolvedAuthDir,
-    linked,
-    state: resolveWebAuthState({ linked, barrierResult }),
+    state: barrierResult === "timed_out" ? "unstable" : linked ? "linked" : "not-linked",
   };
 }
 
@@ -275,26 +251,8 @@ async function shouldClearOnLogout(authDir: string, isLegacyAuthDir: boolean): P
     const backupStats = await fs.lstat(resolveWebCredsBackupPath(authDir)).catch(() => null);
     return backupStats?.isFile() === true;
   } catch (error) {
-    const codeValue =
-      error && typeof error === "object" && "code" in error
-        ? (error as { code?: unknown }).code
-        : undefined;
-    const code = typeof codeValue === "string" ? codeValue : "";
-    return code !== "ENOENT";
+    return extractErrorCode(error) !== "ENOENT";
   }
-}
-
-async function pathHasSymlinkComponent(baseDir: string, targetPath: string): Promise<boolean> {
-  const relativePath = path.relative(baseDir, targetPath);
-  let currentPath = baseDir;
-  for (const segment of relativePath.split(path.sep)) {
-    currentPath = path.join(currentPath, segment);
-    const stats = await fs.lstat(currentPath).catch(() => null);
-    if (!stats || stats.isSymbolicLink()) {
-      return true;
-    }
-  }
-  return false;
 }
 
 type WebAuthDirOwnership =
@@ -329,7 +287,13 @@ async function classifyWebAuthDirOwnership(authDir: string): Promise<WebAuthDirO
   if (!isPathStrictlyInside(baseRealPath, authDirRealPath)) {
     return { kind: "unsafe-owned" };
   }
-  if (await pathHasSymlinkComponent(whatsappAuthBase, resolvedAuthDir)) {
+  try {
+    await assertNoSymlinkParents({
+      rootDir: whatsappAuthBase,
+      targetPath: resolvedAuthDir,
+      allowMissing: false,
+    });
+  } catch {
     return { kind: "unsafe-owned" };
   }
   return { kind: "owned", authDir: resolvedAuthDir };
@@ -384,22 +348,22 @@ export async function logoutWeb(params: {
   return true;
 }
 
+function parseWebSelfIdentity(raw: string, authDir: string): WhatsAppSelfIdentity {
+  const parsed = JSON.parse(raw) as { me?: { id?: string; lid?: string } } | undefined;
+  return resolveComparableIdentity(
+    { jid: parsed?.me?.id ?? null, lid: parsed?.me?.lid ?? null },
+    authDir,
+  );
+}
+
 export function readWebSelfId(authDir: string = resolveDefaultWebAuthDir()) {
-  // Read the cached WhatsApp Web identity (jid + E.164) from disk if present.
   try {
     const credsPath = resolveWebCredsPath(resolveUserPath(authDir));
     const raw = readCredsJsonRaw(credsPath);
     if (!raw) {
       return emptyWebSelfId();
     }
-    const parsed = JSON.parse(raw) as { me?: { id?: string; lid?: string } } | undefined;
-    const identity = resolveComparableIdentity(
-      {
-        jid: parsed?.me?.id ?? null,
-        lid: parsed?.me?.lid ?? null,
-      },
-      authDir,
-    );
+    const identity = parseWebSelfIdentity(raw, authDir);
     return {
       e164: identity.e164 ?? null,
       jid: identity.jid ?? null,
@@ -418,17 +382,8 @@ export async function readWebSelfIdentity(
   const raw = await readWebCredsJsonRaw(resolveWebCredsPath(resolvedAuthDir));
   if (raw) {
     try {
-      const parsed = JSON.parse(raw) as { me?: { id?: string; lid?: string } } | undefined;
-      return resolveComparableIdentity(
-        {
-          jid: parsed?.me?.id ?? null,
-          lid: parsed?.me?.lid ?? null,
-        },
-        resolvedAuthDir,
-      );
-    } catch {
-      // Fall through to the live message identity below when cached creds are corrupt.
-    }
+      return parseWebSelfIdentity(raw, resolvedAuthDir);
+    } catch {}
   }
   return resolveComparableIdentity(
     {
@@ -454,10 +409,6 @@ export async function readWebSelfIdentityForDecision(
   };
 }
 
-/**
- * Return the age (in milliseconds) of the cached WhatsApp web auth state, or null when missing.
- * Helpful for heartbeats/observability to spot stale credentials.
- */
 export function getWebAuthAgeMs(authDir: string = resolveDefaultWebAuthDir()): number | null {
   const stats = statWebCredsFileSync(resolveWebCredsPath(resolveUserPath(authDir)));
   return stats ? Math.max(0, Date.now() - stats.mtimeMs) : null;
@@ -468,7 +419,6 @@ export function logWebSelfId(
   runtime: RuntimeEnv = defaultRuntime,
   includeChannelPrefix = false,
 ) {
-  // Human-friendly log of the currently linked personal web session.
   const { e164, jid, lid } = readWebSelfId(authDir);
   const parts = [jid ? `jid ${jid}` : null, lid ? `lid ${lid}` : null].filter(
     (value): value is string => Boolean(value),

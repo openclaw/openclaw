@@ -7,39 +7,56 @@ export type AcpDisconnectContext = {
   reason: string;
 };
 
+export type AcpSessionMessageSubscription = {
+  key: string;
+  subscriptionId: string;
+  legacyRelease?: (() => Promise<void>) | false;
+  ready?: Promise<void> | true;
+};
+
 export type AcpPendingPrompt = {
   sessionId: string;
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
   sendAccepted?: boolean;
+  confirmAcceptance?: () => Promise<void>;
+  messageSubscription: AcpSessionMessageSubscription;
+  subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
+  textLengthBeforeTool?: number | Promise<number | string | undefined>;
+  recoverToolResults?: Promise<void>;
+  sentPreambles?: Map<string, string>;
+  preambleNeedsSeparator?: boolean;
+  preamblePreview?: { itemId: string; text: string; sent: string };
   sentThought?: string;
+  streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
+  toolEventSeq?: Map<string, number>;
+  seenToolCallIds?: Set<string>;
 };
 
 export type AcpPendingApprovalRelay = {
   approvalId: string;
   runId: string;
   sessionId: string;
-  sessionKey: string;
   state: "active" | "completed";
-  /** User decision captured while the gateway was unreachable; replayed on reconnect. */
   pendingDecision?: GatewayExecApprovalDecision;
 };
 
 type AcpPendingToolCall = {
   kind: ToolKind;
   locations?: ToolCallLocation[];
-  rawInput?: Record<string, unknown>;
   title: string;
 };
 
 export type AcpAgentWaitResult = {
-  status?: "ok" | "error" | "timeout";
+  status?: "ok" | "error" | "timeout" | "pending";
+  endedAt?: number;
+  stopReason?: string;
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };

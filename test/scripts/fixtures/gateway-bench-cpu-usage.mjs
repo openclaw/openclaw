@@ -34,7 +34,17 @@ const worker = new Worker(
   { eval: true, execArgv: [] },
 );
 await once(worker, "message");
-process.on("message", async (message) => {
+let timer;
+process.on("message", (message) => {
+  if (message.run === "timer-start" || message.run === "timer-stop") {
+    if (message.run === "timer-start") {
+      timer = setInterval(() => {}, 60_000);
+    } else {
+      clearInterval(timer);
+    }
+    process.send({ timerChanged: true });
+    return;
+  }
   if (message.run === "main") {
     process.send({ completed: 1, checksum: fixedCpuWork() });
     return;
@@ -42,16 +52,16 @@ process.on("message", async (message) => {
   if (message.run !== "worker") {
     return;
   }
-  const completed = once(worker, "message");
-  const exited = once(worker, "exit");
-  worker.postMessage("run");
-  const [result] = await completed;
-  await exited;
-  process.send({
-    completed: 1,
-    workerRetired: true,
-    checksum: result.checksum,
-    workerCpuMicros: result.cpuMicros,
+  worker.once("message", (result) => {
+    worker.once("exit", () => {
+      process.send({
+        completed: 1,
+        workerRetired: true,
+        checksum: result.checksum,
+        workerCpuMicros: result.cpuMicros,
+      });
+    });
   });
+  worker.postMessage("run", []);
 });
 process.send({ ready: true });

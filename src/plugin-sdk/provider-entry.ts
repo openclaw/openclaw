@@ -1,16 +1,17 @@
-// Provider entry contracts define provider plugin hooks, model catalogs, and runtime adapters.
-import type { UnifiedModelCatalogEntry } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeStringEntries,
   uniqueStrings,
 } from "../../packages/normalization-core/src/string-normalization.js";
+import {
+  isPluginManifestOnboardingScope,
+  normalizeProviderAssistantVisibility,
+} from "../plugins/manifest-capability-normalizers.js";
 import type {
   PluginManifestProviderAuthChoice,
   PluginManifestSetupProvider,
 } from "../plugins/manifest-types.js";
 import { createProviderApiKeyAuthMethod } from "../plugins/provider-api-key-auth.js";
-import { projectProviderCatalogResultToUnifiedTextRows } from "../plugins/provider-catalog-unified-text.js";
 import {
   buildManifestModelProviderConfig,
   buildSingleProviderApiKeyCatalog,
@@ -22,14 +23,8 @@ import type {
   ProviderCatalogResult,
   ProviderAuthMethod,
   ProviderPluginCatalog,
-  UnifiedModelCatalogProviderContext,
   ProviderPluginWizardSetup,
 } from "../plugins/types.js";
-import {
-  copyArrayEntries,
-  isRecordWithoutThrowing,
-  readRecordValue,
-} from "../shared/safe-record.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "./lazy-runtime.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type {
@@ -39,7 +34,6 @@ import type {
 } from "./plugin-entry.js";
 import type { OpenAICompatibleModelDiscoveryOptions } from "./provider-catalog-live-runtime.js";
 
-// Registration needs static metadata; live discovery loads only when its catalog hook runs.
 const liveCatalogRuntime = createLazyRuntimeModule(
   () => import("./provider-catalog-live-runtime.js"),
 );
@@ -52,7 +46,6 @@ const runLiveProviderCatalog = createLazyRuntimeMethod(
   (runtime) => runtime.runLiveProviderCatalog,
 );
 
-// Auth descriptors are safe to construct before the lazy credential runtime is needed.
 export { createProviderApiKeyAuthMethod };
 
 type ApiKeyAuthMethodOptions = Parameters<typeof createProviderApiKeyAuthMethod>[0];
@@ -88,22 +81,11 @@ type SingleProviderPluginManifest = {
   };
 };
 
-/**
- * API-key auth options for single-provider plugins, with provider id filled in by the entry helper.
- */
 export type SingleProviderPluginApiKeyAuthOptions = Omit<
   ApiKeyAuthMethodOptions,
   "providerId" | "expectedProviders" | "wizard"
 > & {
-  /**
-   * Provider ids this auth method is allowed to satisfy; defaults to the single
-   * provider id declared by the plugin entry.
-   */
   expectedProviders?: string[];
-  /**
-   * Wizard metadata for setup flows, or `false` when the method should be
-   * registered without an onboarding choice.
-   */
   wizard?: false | ProviderPluginWizardSetup;
 };
 
@@ -114,26 +96,11 @@ type ManifestProviderAuthOptions = Omit<
   promptMessage?: string;
 };
 
-/**
- * Catalog configuration accepted by the single-provider entry helper.
- */
-export type SingleProviderPluginCatalogOptions =
+type SingleProviderPluginCatalogOptions =
   | {
-      /**
-       * Builds the live provider catalog through the shared API-key catalog path.
-       */
       buildProvider?: Parameters<typeof buildSingleProviderApiKeyCatalog>[0]["buildProvider"];
-      /**
-       * Builds a static catalog for cheap model discovery before credentials are resolved.
-       */
       buildStaticProvider?: Parameters<typeof buildSingleProviderApiKeyCatalog>[0]["buildProvider"];
-      /**
-       * Allows operator-configured base URLs to override the provider catalog base URL.
-       */
       allowExplicitBaseUrl?: boolean;
-      /**
-       * Discovers text/chat models from the provider's OpenAI-compatible model-list endpoint.
-       */
       liveModelDiscovery?: true | OpenAICompatibleModelDiscoveryOptions;
       discoveryMode?: "strict";
       run?: never;
@@ -141,17 +108,8 @@ export type SingleProviderPluginCatalogOptions =
       staticRun?: never;
     }
   | {
-      /**
-       * Runs a fully custom provider catalog implementation.
-       */
       run: ProviderPluginCatalog["run"];
-      /**
-       * Optional static variant for custom catalog implementations.
-       */
       staticRun?: ProviderPluginCatalog["run"];
-      /**
-       * Catalog ordering contract forwarded to the core provider registry.
-       */
       order?: ProviderPluginCatalog["order"];
       buildProvider?: never;
       buildStaticProvider?: never;
@@ -160,45 +118,15 @@ export type SingleProviderPluginCatalogOptions =
       discoveryMode?: never;
     };
 
-/**
- * Defines one provider plugin plus optional extra registration hooks.
- */
 type SingleProviderPluginDefinition = {
-  /**
-   * Provider id override when the runtime provider id differs from the plugin id.
-   */
   id?: string;
-  /**
-   * Human-readable provider label.
-   */
   label: string;
-  /**
-   * Documentation route used by provider setup and diagnostics.
-   */
   docsPath: string;
-  /**
-   * Alternate provider ids accepted by routing and configuration lookups.
-   */
   aliases?: string[];
-  /**
-   * Explicit environment variables advertised for credentials.
-   */
   envVars?: string[];
-  /**
-   * API-key auth methods converted through the shared provider auth helper.
-   */
   auth?: SingleProviderPluginApiKeyAuthOptions[];
-  /**
-   * Provider-owned behavior layered over manifest-derived API-key auth.
-   */
   manifestAuth?: ManifestProviderAuthOptions;
-  /**
-   * Non-API-key or provider-owned auth methods appended after generated methods.
-   */
   extraAuth?: ProviderAuthMethod[];
-  /**
-   * Live/static catalog implementation for this provider.
-   */
   catalog: SingleProviderPluginCatalogOptions;
 } & Omit<
   ProviderPlugin,
@@ -206,22 +134,9 @@ type SingleProviderPluginDefinition = {
 >;
 
 export type SingleProviderPluginOptions = {
-  /**
-   * Plugin id and default provider id when `provider.id` is omitted.
-   */
   id: string;
-  /**
-   * Display name registered for the plugin entry.
-   */
   name: string;
-  /**
-   * Short plugin description surfaced by plugin registries and setup flows.
-   */
   description: string;
-  /**
-   * Plugin-owned metadata used to derive API-key auth and model catalogs
-   * without repeating the manifest in the runtime entry.
-   */
   manifest?: SingleProviderPluginManifest;
   /**
    * @deprecated Declare exclusive plugin kind in `openclaw.plugin.json` via
@@ -229,20 +144,10 @@ export type SingleProviderPluginOptions = {
    * fallback for older plugins.
    */
   kind?: OpenClawPluginDefinition["kind"];
-  /**
-   * Optional plugin configuration schema or lazy schema factory.
-   */
   configSchema?: OpenClawPluginConfigSchema | (() => OpenClawPluginConfigSchema);
-  /**
-   * Primary provider registration. Extra provider fields are forwarded after
-   * the helper-owned id/auth/catalog fields are normalized.
-   */
   provider?:
     | SingleProviderPluginDefinition
     | ((api: OpenClawPluginApi) => SingleProviderPluginDefinition);
-  /**
-   * Optional hook for registering companion capabilities with the same plugin entry.
-   */
   register?: (api: OpenClawPluginApi) => void;
 };
 
@@ -264,16 +169,8 @@ function resolveManifestProviderAuth(params: {
     throw new Error(`Incomplete manifest API-key auth for provider "${params.providerId}"`);
   }
   const defaultModel = readManifestProviderDefaultModelRef(params.manifest, params.providerId);
-  const assistantVisibility =
-    choice.assistantVisibility === "visible" ||
-    choice.assistantVisibility === "manual-only" ||
-    choice.assistantVisibility === "detected-only"
-      ? choice.assistantVisibility
-      : undefined;
-  const onboardingScopes = choice.onboardingScopes?.filter(
-    (scope): scope is NonNullable<ProviderPluginWizardSetup["onboardingScopes"]>[number] =>
-      scope === "text-inference" || scope === "image-generation" || scope === "music-generation",
-  );
+  const assistantVisibility = normalizeProviderAssistantVisibility(choice.assistantVisibility);
+  const onboardingScopes = choice.onboardingScopes?.filter(isPluginManifestOnboardingScope);
   return [
     {
       methodId: choice.method,
@@ -347,44 +244,17 @@ function resolveWizardSetup(params: {
   };
 }
 
-function copyProviderAuthOptions(value: unknown): SingleProviderPluginApiKeyAuthOptions[] {
-  return copyArrayEntries(value).filter(
-    isRecordWithoutThrowing,
-  ) as SingleProviderPluginApiKeyAuthOptions[];
-}
-
-function copyProviderAuthMethods(value: unknown): ProviderAuthMethod[] {
-  return copyArrayEntries(value).filter(isRecordWithoutThrowing) as ProviderAuthMethod[];
-}
-
 function resolveEnvVars(params: {
-  envVars?: unknown;
+  envVars?: string[];
   auth?: SingleProviderPluginApiKeyAuthOptions[];
 }): string[] | undefined {
   const combined = normalizeStringEntries([
-    ...copyArrayEntries(params.envVars),
-    ...(params.auth ?? []).map((entry) => readRecordValue(entry, "envVar")).filter(Boolean),
+    ...(params.envVars ?? []),
+    ...(params.auth ?? []).map((entry) => entry.envVar),
   ]);
   return combined.length > 0 ? uniqueStrings(combined) : undefined;
 }
 
-async function runUnifiedTextCatalog(params: {
-  providerId: string;
-  catalog: ProviderPluginCatalog;
-  ctx: UnifiedModelCatalogProviderContext;
-  source: UnifiedModelCatalogEntry["source"];
-}): Promise<UnifiedModelCatalogEntry[]> {
-  const result = await params.catalog.run(params.ctx);
-  return projectProviderCatalogResultToUnifiedTextRows({
-    providerId: params.providerId,
-    result,
-    source: params.source,
-  });
-}
-
-/**
- * Builds a plugin entry for providers whose runtime exports exactly one primary model provider.
- */
 export function defineSingleProviderPluginEntry(options: SingleProviderPluginOptions) {
   return definePluginEntry({
     id: options.id,
@@ -393,7 +263,6 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
     ...(options.kind ? { kind: options.kind } : {}),
     ...(options.configSchema ? { configSchema: options.configSchema } : {}),
     register(api) {
-      // Factories keep caches and other provider state owned by each plugin registration.
       const provider =
         typeof options.provider === "function" ? options.provider(api) : options.provider;
       if (provider) {
@@ -405,43 +274,38 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
         ) {
           throw new Error(`Missing modelCatalog.providers.${providerId}`);
         }
-        const providerAuth = copyProviderAuthOptions(
+        const providerAuth =
           provider.auth ??
-            resolveManifestProviderAuth({
-              manifest: options.manifest,
-              providerId,
-              providerLabel: provider.label,
-              overrides: provider.manifestAuth,
-            }),
-        );
-        const acceptedProviderAuth: SingleProviderPluginApiKeyAuthOptions[] = [];
-        const auth = providerAuth.flatMap((entry) => {
-          try {
-            const { wizard: _wizard, ...authParams } = entry;
-            const wizard = resolveWizardSetup({
-              providerId,
-              providerLabel: provider.label,
-              auth: entry,
-            });
-            const method = createProviderApiKeyAuthMethod({
-              ...authParams,
-              providerId,
-              expectedProviders: entry.expectedProviders ?? [providerId],
-              ...(wizard ? { wizard } : {}),
-            });
-            acceptedProviderAuth.push(entry);
-            return [method];
-          } catch {
-            // Fuzzed or partially unreadable auth rows should not prevent the
-            // provider from registering its remaining healthy auth methods.
-            return [];
-          }
+          resolveManifestProviderAuth({
+            manifest: options.manifest,
+            providerId,
+            providerLabel: provider.label,
+            overrides: provider.manifestAuth,
+          });
+        const auth = providerAuth.map((entry) => {
+          const { wizard: _wizard, ...authParams } = entry;
+          const wizard = resolveWizardSetup({
+            providerId,
+            providerLabel: provider.label,
+            auth: entry,
+          });
+          return createProviderApiKeyAuthMethod({
+            ...authParams,
+            providerId,
+            expectedProviders: entry.expectedProviders ?? [providerId],
+            ...(wizard ? { wizard } : {}),
+          });
         });
         const envVars = resolveEnvVars({
           envVars: provider.envVars,
-          auth: acceptedProviderAuth,
+          auth: providerAuth,
         });
-        auth.push(...copyProviderAuthMethods(provider.extraAuth));
+        auth.push(...(provider.extraAuth ?? []));
+        const buildManifestProvider = () =>
+          buildManifestModelProviderConfig({
+            providerId,
+            catalog: options.manifest?.modelCatalog?.providers?.[providerId],
+          });
         let catalog: ProviderPluginCatalog;
         if ("run" in provider.catalog) {
           const catalogRun = provider.catalog.run;
@@ -455,13 +319,7 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
               normalizeProviderId,
             ),
           );
-          const buildProvider =
-            provider.catalog.buildProvider ??
-            (() =>
-              buildManifestModelProviderConfig({
-                providerId,
-                catalog: options.manifest?.modelCatalog?.providers?.[providerId],
-              }));
+          const buildProvider = provider.catalog.buildProvider ?? buildManifestProvider;
           catalog = {
             order: "simple",
             run: (ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> => {
@@ -501,13 +359,7 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
           "run" in provider.catalog
             ? undefined
             : (provider.catalog.buildStaticProvider ??
-              (provider.catalog.buildProvider
-                ? undefined
-                : () =>
-                    buildManifestModelProviderConfig({
-                      providerId,
-                      catalog: options.manifest?.modelCatalog?.providers?.[providerId],
-                    })));
+              (provider.catalog.buildProvider ? undefined : buildManifestProvider));
         const staticCatalog: ProviderPluginCatalog | undefined =
           "run" in provider.catalog
             ? provider.catalog.staticRun
@@ -533,8 +385,6 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
           auth,
           catalog,
           ...(staticCatalog ? { staticCatalog } : {}),
-          // Preserve additional provider capabilities while keeping helper-owned
-          // auth/catalog/id fields canonical.
           ...Object.fromEntries(
             Object.entries(provider).filter(
               ([key]) =>
@@ -552,28 +402,6 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
                 ].includes(key),
             ),
           ),
-        });
-        api.registerModelCatalogProvider({
-          provider: providerId,
-          kinds: ["text"],
-          ...(staticCatalog
-            ? {
-                staticCatalog: (ctx: UnifiedModelCatalogProviderContext) =>
-                  runUnifiedTextCatalog({
-                    providerId,
-                    catalog: staticCatalog,
-                    ctx,
-                    source: "static",
-                  }),
-              }
-            : {}),
-          liveCatalog: (ctx: UnifiedModelCatalogProviderContext) =>
-            runUnifiedTextCatalog({
-              providerId,
-              catalog,
-              ctx,
-              source: "live",
-            }),
         });
       }
       options.register?.(api);

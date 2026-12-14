@@ -47,10 +47,19 @@ export function deterministicChecks(input: string | Uint8Array): CheckResult {
       findings.push({ code, decision: "deny" });
     }
   }
-  if (hasHighEntropyToken(text)) {
+  if (hasHighEntropyToken(maskGitHubCommitIds(text))) {
     findings.push({ code: "high_entropy_token", decision: "deny" });
   }
   return { allowed: findings.length === 0, text, findings };
+}
+
+function maskGitHubCommitIds(text: string): string {
+  return text.replace(/(?<![a-z0-9+.-])[a-z0-9+.-]+:[^\s<>"`]+/gi, (url) =>
+    url.replace(
+      /^(https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?:commit|blob|tree)\/)[A-Fa-f0-9]{40}(?=[/?#]|[)\]}.,;']*$)/,
+      "$1<git-object-id>",
+    ),
+  );
 }
 
 function hasHighEntropyToken(text: string): boolean {

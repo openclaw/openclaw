@@ -1,4 +1,3 @@
-// Session key utilities normalize and classify persisted session keys.
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -7,6 +6,7 @@ import {
 import { parseAgentSessionKey } from "@openclaw/session-url-contract/session-key-normalization";
 
 export {
+  matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
   normalizeSessionPeerId,
   parseAgentSessionKey,
@@ -39,6 +39,22 @@ export type RawSessionConversationRef = {
   prefix: string;
 };
 
+export const DREAMING_NARRATIVE_RUN_PREFIX = "dreaming-narrative-";
+
+export function isDreamingNarrativeSessionStoreKey(sessionKey: string): boolean {
+  const trimmed = sessionKey.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const firstSeparator = trimmed.indexOf(":");
+  if (firstSeparator < 0) {
+    return trimmed.startsWith(DREAMING_NARRATIVE_RUN_PREFIX);
+  }
+  const secondSeparator = trimmed.indexOf(":", firstSeparator + 1);
+  const sessionSegment = secondSeparator < 0 ? trimmed : trimmed.slice(secondSeparator + 1);
+  return sessionSegment.startsWith(DREAMING_NARRATIVE_RUN_PREFIX);
+}
+
 export function isCronRunSessionKey(sessionKey: string | undefined | null): boolean {
   const parsed = parseAgentSessionKey(sessionKey);
   if (!parsed) {
@@ -47,13 +63,6 @@ export function isCronRunSessionKey(sessionKey: string | undefined | null): bool
   return /^cron:[^:]+:run:[^:]+(?::|$)/.test(parsed.rest);
 }
 
-/**
- * Splits the terminal per-run `:run:<id>` scope off an isolated cron session key
- * (`agent:<id>:cron:<job>:run:<runId>`), yielding the cache-stable base key.
- * The run scope is only ever appended to cron keys, so this is gated to that exact
- * shape: any other key (including channel ids that embed a `:run:` segment) is returned
- * unchanged with `runId` undefined, never truncating an unrelated session identity.
- */
 export function parseCronRunScopeSuffix(
   sessionKey: string | undefined | null,
 ): ParsedCronRunScopeSuffix {
@@ -81,16 +90,27 @@ export function isCronSessionKey(sessionKey: string | undefined | null): boolean
   return normalizeOptionalLowercaseString(parsed.rest)?.startsWith("cron:") === true;
 }
 
-export function isSubagentSessionKey(sessionKey: string | undefined | null): boolean {
+function hasSessionKeyPrefix(sessionKey: string | undefined | null, prefix: string): boolean {
   const raw = normalizeOptionalString(sessionKey);
   if (!raw) {
     return false;
   }
-  if (normalizeOptionalLowercaseString(raw)?.startsWith("subagent:")) {
-    return true;
-  }
-  const parsed = parseAgentSessionKey(raw);
-  return normalizeOptionalLowercaseString(parsed?.rest)?.startsWith("subagent:") === true;
+  return (
+    raw.toLowerCase().startsWith(prefix) ||
+    normalizeOptionalLowercaseString(parseAgentSessionKey(raw)?.rest)?.startsWith(prefix) === true
+  );
+}
+
+export function isSubagentSessionKey(sessionKey: string | undefined | null): boolean {
+  return hasSessionKeyPrefix(sessionKey, "subagent:");
+}
+
+export function isDashboardSessionKey(sessionKey: string | undefined | null): boolean {
+  return hasSessionKeyPrefix(sessionKey, "dashboard:");
+}
+
+export function isOneShotRunSessionKey(sessionKey: string | undefined | null): boolean {
+  return isCronRunSessionKey(sessionKey) || isSubagentSessionKey(sessionKey);
 }
 
 export function getSubagentDepth(sessionKey: string | undefined | null): number {
@@ -106,19 +126,9 @@ export function getSubagentDepth(sessionKey: string | undefined | null): number 
 }
 
 export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
-  const raw = normalizeOptionalString(sessionKey);
-  if (!raw) {
-    return false;
-  }
-  const normalized = normalizeLowercaseStringOrEmpty(raw);
-  if (normalized.startsWith("acp:")) {
-    return true;
-  }
-  const parsed = parseAgentSessionKey(raw);
-  return normalizeOptionalLowercaseString(parsed?.rest)?.startsWith("acp:") === true;
+  return hasSessionKeyPrefix(sessionKey, "acp:");
 }
 
-/** Stored ACP bindings and stale ACP keys both belong to ACP dispatch, never local fallback. */
 export function resolveSessionDispatchKind(
   sessionKey: string | undefined | null,
   entry?: { acp?: unknown },
@@ -135,10 +145,8 @@ export function parseThreadSessionSuffix(
   }
 
   const lowerRaw = normalizeLowercaseStringOrEmpty(raw);
-  const threadMarker = ":thread:";
-  const threadIndex = lowerRaw.lastIndexOf(threadMarker);
-  const markerIndex = threadIndex;
-  const marker = threadMarker;
+  const marker = ":thread:";
+  const markerIndex = lowerRaw.lastIndexOf(marker);
 
   const baseSessionKey = markerIndex === -1 ? raw : raw.slice(0, markerIndex);
   const threadIdRaw = markerIndex === -1 ? undefined : raw.slice(markerIndex + marker.length);
@@ -154,7 +162,6 @@ const SESSION_DELIVERY_PEER_KINDS = new Set<ParsedSessionDeliveryRoute["peerKind
   "group",
 ]);
 
-/** Parse only complete external delivery shapes; nested ownership stays opaque. */
 export function parseSessionDeliveryRoute(
   sessionKey: string | undefined | null,
 ): ParsedSessionDeliveryRoute | null {
@@ -206,8 +213,6 @@ export function parseRawSessionConversationRef(
   }
 
   const rawParts = raw.split(":");
-  // Only the outer ownership wrapper is authoritative for routing. Any inner
-  // agent-shaped identity is opaque plugin input and must not inherit policy.
   const hasAgentWrapper = normalizeOptionalLowercaseString(rawParts[0]) === "agent";
   if (hasAgentWrapper && (!normalizeOptionalString(rawParts[1]) || rawParts.length < 3)) {
     return null;
@@ -217,8 +222,6 @@ export function parseRawSessionConversationRef(
   if (normalizeOptionalLowercaseString(parts[0]) === "agent") {
     return null;
   }
-  // Empty opaque tail segments are valid (for example compressed IPv6), but
-  // structural owner/channel/kind/first-id segments must be present.
   if (parts.length < 3 || !normalizeOptionalString(parts[2])) {
     return null;
   }

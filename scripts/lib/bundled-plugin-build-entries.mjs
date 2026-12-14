@@ -1,13 +1,8 @@
-// Discovers bundled plugin source entries, package artifacts, and root excludes for builds.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { NON_PACKAGED_BUNDLED_PLUGIN_DIRS } from "../../src/shared/non-packaged-plugin-dirs.ts";
-import {
-  BUNDLED_PLUGIN_ROOT_DIR,
-  bundledDistPluginFile,
-  bundledPluginFile,
-} from "./bundled-plugin-paths.mjs";
+import { BUNDLED_PLUGIN_ROOT_DIR, bundledDistPluginFile } from "./bundled-plugin-paths.mjs";
 import {
   OPTIONAL_BUNDLED_BUILD_ENV,
   shouldBuildBundledCluster,
@@ -20,7 +15,6 @@ const TOP_LEVEL_PUBLIC_SURFACE_EXTENSIONS = new Set([".ts", ".js", ".mts", ".cts
 const BUNDLED_PLUGIN_BUILD_IDS_ENV = "OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS";
 /** @internal Shared repository-script contract. */
 export const DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV = "OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS";
-// Declaration caches must distinguish every selector that changes this entry graph.
 export const BUNDLED_PLUGIN_BUILD_ENV_NAMES = [
   BUNDLED_PLUGIN_BUILD_IDS_ENV,
   DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV,
@@ -29,7 +23,7 @@ export const BUNDLED_PLUGIN_BUILD_ENV_NAMES = [
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]*$/u;
 const TOP_LEVEL_PRIVATE_TEST_SURFACE_RE =
   /(?:^|[._-])(?:test|spec|test-support|test-helpers|test-fixtures|test-harness|mock-setup)(?:[._-]|$)/u;
-const toPosixPath = (value) => value.replaceAll("\\", "/");
+const toPosixPath = (value) => value.replaceAll(path.sep, "/");
 
 function parseBundledPluginBuildIdFilter(env = process.env) {
   const raw = env[BUNDLED_PLUGIN_BUILD_IDS_ENV];
@@ -115,6 +109,14 @@ function isExcludedTopLevelPublicSurfaceFile(fileName) {
   );
 }
 
+function isTopLevelPublicSurfaceFile(fileName) {
+  return (
+    !fileName.includes("/") &&
+    TOP_LEVEL_PUBLIC_SURFACE_EXTENSIONS.has(path.extname(fileName)) &&
+    !isExcludedTopLevelPublicSurfaceFile(fileName)
+  );
+}
+
 const CATALOG_ENTRY_FIELDS = ["providerCatalogEntry", "capabilityCatalogEntry"];
 
 function collectPluginCatalogSourceEntries(manifest) {
@@ -123,7 +125,6 @@ function collectPluginCatalogSourceEntries(manifest) {
   );
 }
 
-/** Keep catalog declarations aligned with the artifact owner that emits their modules. */
 export function mapPluginCatalogEntries(manifest, mapEntry) {
   const result = { ...manifest };
   for (const field of CATALOG_ENTRY_FIELDS) {
@@ -134,21 +135,11 @@ export function mapPluginCatalogEntries(manifest, mapEntry) {
   return result;
 }
 
-/** Collect plugin source entry files declared by package and manifest metadata. */
 export function collectPluginSourceEntries(packageJson, manifest = {}) {
-  let packageEntries = Array.isArray(packageJson?.openclaw?.extensions)
-    ? packageJson.openclaw.extensions.filter(
-        (entry) => typeof entry === "string" && entry.trim().length > 0,
-      )
-    : [];
-  const setupEntry =
-    typeof packageJson?.openclaw?.setupEntry === "string" &&
-    packageJson.openclaw.setupEntry.trim().length > 0
-      ? packageJson.openclaw.setupEntry
-      : undefined;
-  if (setupEntry) {
-    packageEntries = Array.from(new Set([...packageEntries, setupEntry]));
-  }
+  const packageEntries = [
+    ...(Array.isArray(packageJson?.openclaw?.extensions) ? packageJson.openclaw.extensions : []),
+    packageJson?.openclaw?.setupEntry,
+  ].filter((entry) => typeof entry === "string" && entry.trim().length > 0);
   return [
     ...new Set([
       ...(packageEntries.length > 0 ? packageEntries : ["./index.ts"]),
@@ -162,7 +153,6 @@ export function collectPluginSourceEntries(packageJson, manifest = {}) {
   ];
 }
 
-/** Select typed plugin contracts, not runtime loader sidecars or implementation helpers. */
 export function collectPluginDeclarationSourceEntries(packageJson, sourceEntries) {
   const entryName = (entry) =>
     entry.replace(/^\.\/(?:dist\/)?/u, "").replace(/(?:\.d)?\.[cm]?[jt]s$/u, "");
@@ -181,56 +171,31 @@ export function collectPluginDeclarationSourceEntries(packageJson, sourceEntries
   return sourceEntries.filter((entry) => publicNames.has(entryName(entry)));
 }
 
-/** Collect top-level public plugin surface files that should be built. */
 export function collectTopLevelPublicSurfaceEntries(pluginDir) {
   if (!fs.existsSync(pluginDir)) {
     return [];
   }
 
-  return fs
-    .readdirSync(pluginDir, { withFileTypes: true })
-    .flatMap((dirent) => {
-      if (!dirent.isFile()) {
-        return [];
-      }
-
-      const ext = path.extname(dirent.name);
-      if (!TOP_LEVEL_PUBLIC_SURFACE_EXTENSIONS.has(ext)) {
-        return [];
-      }
-
-      if (isExcludedTopLevelPublicSurfaceFile(dirent.name)) {
-        return [];
-      }
-
-      return [`./${dirent.name}`];
-    })
-    .toSorted((left, right) => left.localeCompare(right));
+  return collectTopLevelPublicSurfaceEntriesFromFiles(
+    fs
+      .readdirSync(pluginDir, { withFileTypes: true })
+      .filter((dirent) => dirent.isFile())
+      .map((dirent) => dirent.name),
+  );
 }
 
 function collectTopLevelPublicSurfaceEntriesFromFiles(relativeFiles) {
   return relativeFiles
-    .flatMap((relativeFile) => {
-      if (relativeFile.includes("/")) {
-        return [];
-      }
-
-      const ext = path.extname(relativeFile);
-      if (!TOP_LEVEL_PUBLIC_SURFACE_EXTENSIONS.has(ext)) {
-        return [];
-      }
-
-      if (isExcludedTopLevelPublicSurfaceFile(relativeFile)) {
-        return [];
-      }
-
-      return [`./${relativeFile}`];
-    })
+    .filter(isTopLevelPublicSurfaceFile)
+    .map((relativeFile) => `./${relativeFile}`)
     .toSorted((left, right) => left.localeCompare(right));
 }
 
 function collectTrackedBundledPluginFiles(cwd) {
-  const result = spawnSync("git", ["ls-files", "--", BUNDLED_PLUGIN_ROOT_DIR], {
+  if (!fs.existsSync(path.join(cwd, ".git"))) {
+    return null;
+  }
+  const result = spawnSync("git", ["ls-files", "-z", "--", BUNDLED_PLUGIN_ROOT_DIR], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
@@ -239,18 +204,28 @@ function collectTrackedBundledPluginFiles(cwd) {
     return null;
   }
   const filesByPlugin = new Map();
-  for (const rawLine of result.stdout.split("\n")) {
-    const line = toPosixPath(rawLine.trim());
-    if (!fs.existsSync(path.join(cwd, line))) {
+  const prefix = `${BUNDLED_PLUGIN_ROOT_DIR}/`;
+  for (const file of result.stdout.split("\0")) {
+    if (!file.startsWith(prefix)) {
       continue;
     }
-    const match = new RegExp(`^${BUNDLED_PLUGIN_ROOT_DIR}/([^/]+)/(.+)$`).exec(line);
-    if (!match) {
+    const separator = file.indexOf("/", prefix.length);
+    if (separator === -1) {
       continue;
     }
-    const [, dirName, relativeFile] = match;
+    const dirName = file.slice(prefix.length, separator);
+    const relativeFile = file.slice(separator + 1);
+    const relevant =
+      relativeFile === "package.json" ||
+      relativeFile === "openclaw.plugin.json" ||
+      isTopLevelPublicSurfaceFile(relativeFile);
+    if ((!relevant && filesByPlugin.has(dirName)) || !fs.existsSync(path.join(cwd, file))) {
+      continue;
+    }
     const files = filesByPlugin.get(dirName) ?? [];
-    files.push(relativeFile);
+    if (relevant) {
+      files.push(relativeFile);
+    }
     filesByPlugin.set(dirName, files);
   }
 
@@ -258,34 +233,29 @@ function collectTrackedBundledPluginFiles(cwd) {
 }
 
 function collectBundledPluginCandidates(cwd, extensionsRoot) {
-  const trackedFiles = collectTrackedBundledPluginFiles(cwd);
-  if (trackedFiles) {
-    return [...trackedFiles.entries()]
-      .map(([dirName, relativeFiles]) => ({
-        dirName,
-        pluginDir: path.join(extensionsRoot, dirName),
-        relativeFiles,
-        topLevelPublicSurfaceEntries: collectTopLevelPublicSurfaceEntriesFromFiles(relativeFiles),
-      }))
-      .toSorted((left, right) => left.dirName.localeCompare(right.dirName));
-  }
-
-  return fs
-    .readdirSync(extensionsRoot, { withFileTypes: true })
-    .filter((dirent) => dirent.isDirectory())
-    .map((dirent) => {
-      const pluginDir = path.join(extensionsRoot, dirent.name);
+  const candidates =
+    collectTrackedBundledPluginFiles(cwd) ??
+    new Map(
+      fs
+        .readdirSync(extensionsRoot, { withFileTypes: true })
+        .filter((dirent) => dirent.isDirectory())
+        .map((dirent) => [dirent.name, null]),
+    );
+  return [...candidates]
+    .map(([dirName, relativeFiles]) => {
+      const pluginDir = path.join(extensionsRoot, dirName);
       return {
-        dirName: dirent.name,
+        dirName,
         pluginDir,
-        relativeFiles: null,
-        topLevelPublicSurfaceEntries: collectTopLevelPublicSurfaceEntries(pluginDir),
+        relativeFiles,
+        topLevelPublicSurfaceEntries: relativeFiles
+          ? collectTopLevelPublicSurfaceEntriesFromFiles(relativeFiles)
+          : collectTopLevelPublicSurfaceEntries(pluginDir),
       };
     })
     .toSorted((left, right) => left.dirName.localeCompare(right.dirName));
 }
 
-/** Share raw source discovery within one config evaluation; policy reads stay independent. */
 export function createBundledPluginBuildInventory(cwd = process.cwd()) {
   let candidates;
   return {
@@ -295,7 +265,6 @@ export function createBundledPluginBuildInventory(cwd = process.cwd()) {
   };
 }
 
-/** Collect all bundled plugin build entries for the current checkout. */
 export function collectBundledPluginBuildEntries(params = {}) {
   const cwd = params.cwd ?? process.cwd();
   const env = params.env ?? process.env;
@@ -383,7 +352,6 @@ export function collectBundledPluginBuildEntries(params = {}) {
   return entries.filter((entry) => filteredBuildIds.has(entry.id));
 }
 
-/** One source-checkout output plan for compilation, metadata, and readiness checks. */
 export function collectSourceCheckoutPluginBuildEntries(params = {}) {
   const env = params.env ?? process.env;
   const dockerSelected = parseDockerSelectedPluginBuildIdFilter(env);
@@ -402,8 +370,6 @@ export function collectSourceCheckoutPluginBuildEntries(params = {}) {
         !dockerSelected &&
         !NON_PACKAGED_BUNDLED_PLUGIN_DIRS.has(entry.id) &&
         (excluded.has(entry.id) || !shouldBuildBundledDistEntry(entry.packageJson));
-      // Docker-selected plugins belong to the unified ESM graph, irrespective
-      // of their standalone format. Never infer ownership from files left on disk.
       const runtimeFormat = isolated ? resolvePluginRuntimeFormat(entry.packageJson) : "esm";
       return Object.assign(entry, {
         isolated,
@@ -412,8 +378,7 @@ export function collectSourceCheckoutPluginBuildEntries(params = {}) {
     });
 }
 
-/** Retain channel config migrations with core schemas, independently of plugin installation. */
-export function collectChannelConfigDoctorBuildEntries(params = {}) {
+export function collectRetainedDoctorBuildEntries(params = {}) {
   const cwd = params.cwd ?? process.cwd();
   const entries = {};
   const candidates =
@@ -425,37 +390,35 @@ export function collectChannelConfigDoctorBuildEntries(params = {}) {
       continue;
     }
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    if (manifest.doctorContract?.configRepair !== true || !manifest.channels?.length) {
+    const stateRetention = params.surface === "state-retention";
+    const ids = stateRetention
+      ? Array.isArray(manifest.doctorContract?.stateMigrations)
+        ? [manifest.id]
+        : []
+      : manifest.doctorContract?.configRepair === true
+        ? (manifest.channels ?? [])
+        : [];
+    if (!ids.length) {
       continue;
     }
-    const source = path.join(pluginDir, "config-doctor-api.ts");
+    const source = path.join(
+      pluginDir,
+      `${stateRetention ? "state-retention" : "config-doctor"}-api.ts`,
+    );
     if (!fs.existsSync(source)) {
+      if (stateRetention) {
+        continue;
+      }
       throw new Error(`Missing config-only doctor entrypoint: ${source}`);
     }
-    for (const channelId of manifest.channels) {
-      if (!PLUGIN_ID_RE.test(channelId) || entries[channelId]) {
-        throw new Error(`Invalid or duplicate config doctor channel: ${channelId}`);
+    for (const id of ids) {
+      if (!PLUGIN_ID_RE.test(id) || entries[id]) {
+        throw new Error(`Invalid or duplicate retained Doctor owner: ${id}`);
       }
-      entries[channelId] = toPosixPath(path.relative(cwd, source));
+      entries[id] = toPosixPath(path.relative(cwd, source));
     }
   }
   return entries;
-}
-
-/**
- * Return buildable bundled plugin entries with optional CLI filtering applied.
- * @internal Directly tested script implementation detail.
- */
-export function listBundledPluginBuildEntries(params = {}) {
-  return Object.fromEntries(
-    collectBundledPluginBuildEntries(params).flatMap(({ id, sourceEntries }) =>
-      sourceEntries.map((entry) => {
-        const normalizedEntry = entry.replace(/^\.\//, "");
-        const entryKey = bundledPluginFile(id, normalizedEntry.replace(/\.[^.]+$/u, ""));
-        return [entryKey, toPosixPath(path.join(BUNDLED_PLUGIN_ROOT_DIR, id, normalizedEntry))];
-      }),
-    ),
-  );
 }
 
 /**

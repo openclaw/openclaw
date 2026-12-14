@@ -3,9 +3,9 @@ set -euo pipefail
 
 readonly SUT_USER="openclaw-sut"
 readonly RUNNER_USER="openclaw-bench"
-readonly NODE_VERSION="24.19.0"
-readonly NODE_SHA256="14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647"
-readonly PNPM_VERSION="11.15.1"
+readonly NODE_VERSION="24.22.1"
+readonly NODE_SHA256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
+readonly PNPM_VERSION="12.15.0"
 readonly OCM_BINARY="/opt/openclaw-performance/ocm"
 readonly CRABBOX_COMMIT="8ba71f913bbe57285ae29af45ef0d8ec6712477d"
 readonly MAX_ARTIFACT_FILES=256
@@ -70,6 +70,7 @@ as_sut() {
     GIT_CONFIG_GLOBAL=/dev/null \
     GIT_CONFIG_SYSTEM=/dev/null \
     GIT_TERMINAL_PROMPT=0 \
+    pnpm_config_pm_on_fail=ignore \
     CI=1 \
     OPENCLAW_SKIP_CHANNELS=1 \
     OPENCLAW_SKIP_CRON=1 \
@@ -93,6 +94,7 @@ candidate_environment() {
     "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u "$SUT_USER")/bus" \
     "PATH=/home/${SUT_USER}/.local/node_modules/.bin:/opt/node-v${NODE_VERSION}/bin:/opt/openclaw-performance:/usr/bin:/bin" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 \
+    pnpm_config_pm_on_fail=ignore \
     CI=1 OPENCLAW_SKIP_CHANNELS=1 OPENCLAW_SKIP_CRON=1
 }
 
@@ -172,7 +174,7 @@ prepare_metadata_denial() {
     url='http://169.254.169.254/latest/meta-data/'
     [[ "$family" != 6 ]] || url='http://[fd00:ec2::254]/latest/meta-data/'
     probe_status=0
-    # Preserve trailing bytes: only an exact curl 000 with connection failure is evidence.
+
     http_code="$(
       status=0
       "$executor" "$curl_bin" -q "-${family}" --noproxy '*' --silent \
@@ -220,7 +222,7 @@ prepare_runner() {
   install -d -m 0700 -o "$RUNNER_USER" -g "$RUNNER_USER" \
     "/home/${RUNNER_USER}/.cache" "/home/${RUNNER_USER}/results"
   prepare_metadata_denial "$RUNNER_USER" as_runner
-  # The trusted runner can become only B. Neither benchmark identity can become root.
+
   printf 'Defaults:%s !use_pty\n%s ALL=(%s) NOPASSWD: /usr/bin/env\n' \
     "$RUNNER_USER" "$RUNNER_USER" "$SUT_USER" > /etc/sudoers.d/openclaw-performance
   chmod 0440 /etc/sudoers.d/openclaw-performance
@@ -325,7 +327,7 @@ run_sut() {
   if [[ "$admitted" == true ]]; then
     report="$(node "$helpers/lib/kova-report-selector.mjs" --report-dir "$report_dir")"
   else
-    # Custom Kova and its selection are diagnostics, never the trusted evaluator.
+
     local candidate reports=()
     for candidate in "$report_dir"/*.json; do
       [[ "$candidate" == *.summary.json ]] || reports+=("$candidate")
@@ -337,7 +339,7 @@ run_sut() {
     --output-dir "$bundle_dir" --json > "$bundle_dir/bundle.json" || bundle_status=$?
   ((bundle_status == 0)) || return "$bundle_status"
   if [[ "$admitted" == true ]]; then
-    # Only A can attest a completed matrix phase after setup and bundling succeeded.
+
     printf '%s\n' "$status" > "$results/.artifacts/kova/$lane-matrix-exit"
     return 0
   fi
@@ -455,7 +457,6 @@ source_cli_probes() (
   fi
   as_candidate tee "$gateway_config" >/dev/null <<EOF
 {
-  "agents": { "defaults": { "heartbeat": { "every": "0m" } } },
   "browser": { "enabled": false },
   ${catalog_refresh_config}
   "update": { "checkOnStart": false },
@@ -511,7 +512,7 @@ collect_diagnostics() {
   local source="$1" destination="$2" subtree="$3"
   local file relative size total=0 count=0
   [[ -d "$source/$subtree" && ! -L "$source/$subtree" ]] || die "diagnostic subtree is missing"
-  # B has been stopped. Copy only bounded regular bytes, never a candidate-selected destination.
+
   while IFS= read -r -d '' file; do
     [[ ! -L "$file" && ( -d "$file" || -f "$file" ) ]] || die "diagnostic links or special files are forbidden"
     [[ "$(as_sut /usr/bin/realpath "$file")" == "$file" ]] || die "diagnostic ancestor is redirected"
@@ -533,7 +534,7 @@ collect_diagnostics() {
       die "diagnostics cannot replace runner output"
     install -D -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0600 "$file" "$destination/$relative"
   done < <(as_sut /usr/bin/find "$source/$subtree" -print0)
-  # install -D creates root-owned ancestors; hand them only to A, after B is absent.
+
   chown -R "$RUNNER_USER:$RUNNER_USER" "$destination/.artifacts"
 }
 
@@ -668,7 +669,7 @@ remote_main() {
       die "expected dedicated raw workspace"
     local hydration="$HOME/.crabbox/actions/$CRABBOX_LEASE_ID.env"
     [[ ! -e "$hydration" && ! -L "$hydration" ]] || die "hydrated workspace is forbidden"
-    # The SSH collector must own each private ancestor before root writes the payload.
+
     local path status=0
     for path in .artifacts .artifacts/performance-crabbox ".artifacts/performance-crabbox/$lane"; do
       [[ ! -L "$control_workspace/$path" ]] || die "collector export path is a symlink"
@@ -679,7 +680,7 @@ remote_main() {
     sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -c \
       'install -D -o root -g root -m 0755 "$1" "$2"; workspace=$3; shift 3; cd "$workspace"; exec "$0" "$@"' \
       "$root_script" "$0" "$root_script" "$control_workspace" remote "$@" || status=$?
-    # Always terminate candidate output with the collector's own result, including null on failure.
+
     local receipt="$control_workspace/.artifacts/performance-crabbox/$lane/workload-result.json" result=null
     if [[ -f "$receipt" && ! -L "$receipt" &&
       "$(stat -c '%u:%g:%a' "$receipt")" == "0:0:644" &&
@@ -721,7 +722,7 @@ remote_main() {
 
   local source_cli_supported=false source_cli_entry
   if [[ "$lane" == source ]]; then
-    # Capture immutable entry availability before any candidate lifecycle code runs.
+
     source_cli_entry="$(as_sut /usr/bin/git -C "$root/openclaw" ls-tree --name-only "$openclaw_sha" -- openclaw.mjs)"
     case "$source_cli_entry" in
       openclaw.mjs) source_cli_supported=true ;;

@@ -42,27 +42,20 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun onboardingBackDestinationsMatchTheVisibleFlow() {
+  fun onboardingBackStateMatchesTheVisibleFlow() {
     assertEqualsCases(
-      null to onboardingBackDestination(OnboardingStep.Welcome),
-      OnboardingBackDestination(OnboardingStep.Welcome) to onboardingBackDestination(OnboardingStep.Gateway),
-      OnboardingBackDestination(OnboardingStep.Gateway) to onboardingBackDestination(OnboardingStep.SetupCode),
-      OnboardingBackDestination(OnboardingStep.SetupCode) to onboardingBackDestination(OnboardingStep.EnterSetupCode),
-      OnboardingBackDestination(OnboardingStep.Gateway) to onboardingBackDestination(OnboardingStep.Manual),
-      OnboardingBackDestination(OnboardingStep.Recovery) to onboardingBackDestination(OnboardingStep.NodeApproval),
-      OnboardingBackDestination(OnboardingStep.NodeApproval) to onboardingBackDestination(OnboardingStep.Permissions),
+      null to onboardingBackStateAfterBack(OnboardingStep.Welcome),
+      OnboardingBackState(OnboardingStep.Welcome) to onboardingBackStateAfterBack(OnboardingStep.Gateway),
+      OnboardingBackState(OnboardingStep.Gateway) to onboardingBackStateAfterBack(OnboardingStep.SetupCode),
+      OnboardingBackState(OnboardingStep.SetupCode) to onboardingBackStateAfterBack(OnboardingStep.EnterSetupCode),
+      OnboardingBackState(OnboardingStep.Gateway) to onboardingBackStateAfterBack(OnboardingStep.Manual),
+      OnboardingBackState(OnboardingStep.Recovery) to onboardingBackStateAfterBack(OnboardingStep.NodeApproval),
+      OnboardingBackState(OnboardingStep.NodeApproval) to onboardingBackStateAfterBack(OnboardingStep.Permissions),
     )
   }
 
   @Test
   fun directPermissionsBackReturnsToRecovery() {
-    assertEquals(
-      OnboardingBackDestination(OnboardingStep.Recovery),
-      onboardingBackDestination(
-        step = OnboardingStep.Permissions,
-        accessStage = OnboardingAccessStage.DirectPermissions,
-      ),
-    )
     assertEquals(
       OnboardingBackState(step = OnboardingStep.Recovery),
       onboardingBackStateAfterBack(
@@ -74,13 +67,6 @@ class OnboardingFlowLogicTest {
 
   @Test
   fun permissionReapprovalBackReturnsThroughPermissionsToRecovery() {
-    assertEquals(
-      OnboardingBackDestination(OnboardingStep.Permissions),
-      onboardingBackDestination(
-        step = OnboardingStep.NodeApproval,
-        accessStage = OnboardingAccessStage.PermissionReapproval,
-      ),
-    )
     assertEquals(
       OnboardingBackState(step = OnboardingStep.Permissions),
       onboardingBackStateAfterBack(
@@ -128,37 +114,26 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun onboardingBackStateClearsScannerOriginAfterBack() {
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.SetupCode, inlineQrScannerActive = true, setupCodeEntryOpenedFromScanner = false),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.EnterSetupCode,
-        setupCodeEntryOpenedFromScanner = true,
-      ),
-    )
-  }
-
-  @Test
   fun recoveryBackRestoresInlineScannerOnlyForScannerConnections() {
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.SetupCode, inlineQrScannerActive = true),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupScanner),
+      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = true),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupScanner),
     )
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupGallery),
+      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = false),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupGallery),
     )
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupEntry),
+      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = false),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupEntry),
     )
   }
 
   @Test
   fun recoveryBackReturnsToManualFormAfterManualConnection() {
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.Manual),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.Manual),
+      OnboardingBackState(OnboardingStep.Manual),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.Manual),
     )
   }
 
@@ -211,7 +186,7 @@ class OnboardingFlowLogicTest {
   @Test
   fun deviceCapabilityRowDistinguishesAndroidPermissionFromCapabilityOptIn() {
     assertEqualsCases(
-      "Not allowed" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = false).resolveNativeText(),
+      "Allow" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = false).resolveNativeText(),
       "Off" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = true).resolveNativeText(),
       "Enabled" to deviceCapabilityRowStatusText(capabilityEnabled = true, androidPermissionGranted = true).resolveNativeText(),
     )
@@ -721,6 +696,24 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun verifiedUserRecoveryRequiresAuthenticatedSetupWithoutTreatingNodeAsChatAccess() {
+    for (problem in listOf(
+      authProblem(code = "AUTH_VERIFIED_USER_REQUIRED", recommendedNextStep = null),
+      authProblem(code = "AUTH_UNAUTHORIZED", recommendedNextStep = "review_auth_configuration").copy(reason = "trusted_proxy_user_missing"),
+    )) {
+      val state = gatewayPairingUiState(false, "Connected (operator: sign-in required)", problem)
+      assertEquals(GatewayRecoveryUiState.Failed, state)
+      assertEquals(GatewayRecoveryPrimaryAction.UseAuthenticatedSetup, gatewayRecoveryPrimaryAction(state, problem))
+      val detail = recoveryGatewayAuthDetail(problem)
+      assertTrue(detail.contains("openclaw qr --url"))
+      assertTrue(detail.contains("WebSocket"))
+      assertTrue(detail.contains("browser-only SSO"))
+    }
+    assertFalse(authProblem(code = "AUTH_BOOTSTRAP_TOKEN_INVALID", recommendedNextStep = null).requiresVerifiedSignIn)
+    assertFalse(authProblem(code = "AUTH_UNAUTHORIZED", recommendedNextStep = null).requiresVerifiedSignIn)
+  }
+
+  @Test
   fun recoveryGatewayAuthDetailPreservesProtocolMismatchGuidance() {
     assertEquals(
       "This app is older than the Gateway. Update OpenClaw on this device, then retry. (app protocol v4, gateway protocol v5).",
@@ -766,7 +759,6 @@ class OnboardingFlowLogicTest {
       GatewayRecoveryPrimaryAction.Finish to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Connected),
       GatewayRecoveryPrimaryAction.Back to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Failed),
       GatewayRecoveryPrimaryAction.Retry to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.ApprovalRequired),
-      null to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.NodeCapabilityApprovalPending),
       null to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Pairing),
       null to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Finishing),
     )
@@ -791,7 +783,8 @@ class OnboardingFlowLogicTest {
       gatewayRecoveryDiagnosticText(
         statusText = "Gateway closed: token mismatch",
         gatewayName = "Home Gateway",
-        gatewayPaired = false,
+        operatorConnected = false,
+        nodeConnected = true,
         gatewayPairingCanContinue = false,
         gatewayConnectionProblem =
           GatewayConnectionProblem(
@@ -809,7 +802,8 @@ class OnboardingFlowLogicTest {
     assertTrue(diagnostic.contains("[OpenClaw Android gateway diagnostic]"))
     assertTrue(diagnostic.contains("[Gateway]: Home Gateway"))
     assertTrue(diagnostic.contains("[Status]: Gateway closed: token mismatch"))
-    assertTrue(diagnostic.contains("[Gateway paired]: false"))
+    assertTrue(diagnostic.contains("[Chat/operator connected]: false"))
+    assertTrue(diagnostic.contains("[Node connected]: true"))
     assertTrue(diagnostic.contains("[Ready to continue]: false"))
     assertTrue(diagnostic.contains("[Error code]: AUTH_TOKEN_MISMATCH"))
     assertTrue(diagnostic.contains("[Reason]: bad-token"))
@@ -825,7 +819,8 @@ class OnboardingFlowLogicTest {
       gatewayRecoveryDiagnosticText(
         statusText = status,
         gatewayName = "Gateway A",
-        gatewayPaired = false,
+        operatorConnected = false,
+        nodeConnected = true,
         gatewayPairingCanContinue = false,
         gatewayConnectionProblem = null,
         localizeLabel = { label -> "[$label]" },

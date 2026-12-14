@@ -1,4 +1,3 @@
-// Signal transport policy centralizes local endpoint collision handling.
 import type { SignalTransportConfig } from "./account-types.js";
 import { normalizeSignalTransportUrl } from "./transport-url.js";
 
@@ -27,6 +26,36 @@ function isSignalLocalEndpointHost(hostname: string): boolean {
 
 export function isValidSignalManagedNativePort(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= 1 && Number(value) <= 65_535;
+}
+
+export function reserveSignalTransportPorts(
+  transport: SignalTransportConfig | undefined,
+  reservedPorts: Set<number>,
+): boolean {
+  if (transport?.kind === "managed-native") {
+    if (transport.socketPath !== undefined) {
+      return false;
+    }
+    const httpPort = transport.httpPort;
+    if (httpPort !== undefined) {
+      reservedPorts.add(httpPort);
+    }
+    if (transport.url && !isSignalManagedNativeConnectionUrlForBind(transport)) {
+      const localConnectionPort = resolveLocalSignalTransportPort(transport.url);
+      if (localConnectionPort !== undefined) {
+        reservedPorts.add(localConnectionPort);
+      }
+    }
+    return httpPort === undefined;
+  }
+  if (transport?.kind === "external-native" || transport?.kind === "container") {
+    const localPort = resolveLocalSignalTransportPort(transport.url);
+    if (localPort !== undefined) {
+      reservedPorts.add(localPort);
+    }
+    return false;
+  }
+  return true;
 }
 
 export function allocateSignalManagedNativePort(params: {
@@ -74,8 +103,6 @@ export function isSignalManagedNativeConnectionUrlForBind(
     return false;
   }
   const connectionUrl = new URL(transport.url);
-  // signal-cli's daemon bind is plain HTTP. A local HTTPS URL is an independent proxy endpoint,
-  // even when its host and port happen to match the configured daemon bind.
   if (connectionUrl.protocol !== "http:") {
     return false;
   }
@@ -97,9 +124,6 @@ export function isSignalManagedNativeConnectionUrlForBind(
   if (bindHost === "::") {
     return connectionHost === "localhost" || connectionHost === "::1";
   }
-  // Only the ambiguous "localhost" name bridges address families. An exact
-  // cross-family pair (127.0.0.1 bind vs ::1 URL) is a different socket — e.g.
-  // an IPv6 proxy — and its URL must not be rewritten on bind-port changes.
   return (
     (bindHost === "localhost" && SIGNAL_LOOPBACK_HOST_ALIASES.has(connectionHost)) ||
     (connectionHost === "localhost" && SIGNAL_LOOPBACK_HOST_ALIASES.has(bindHost))

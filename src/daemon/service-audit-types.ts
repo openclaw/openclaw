@@ -18,6 +18,7 @@ export type ServiceDefinitionDrift = {
       expected: string | number | boolean;
     }
   | { kind: "unknown-edit"; reason: string }
+  | { kind: "preserved" }
 );
 
 export type ServiceConfigIssue = {
@@ -26,4 +27,5 @@ export type ServiceConfigIssue = {
   detail?: string;
   environmentKeys?: string[];
   level?: "recommended" | "aggressive";
+  repair?: "host";
 };

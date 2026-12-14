@@ -1,37 +1,39 @@
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
-import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import {
   createArtifactTransferService,
-  type ArtifactTransferOptions,
+  type ArtifactTransferCapability,
 } from "./artifact-transfer-service.js";
-import { workerBootstrapOperationTimeoutMs } from "./bootstrap.js";
+import { workerBootstrapOperationTimeoutMs } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 
 type WorkerBundleArtifact = Extract<WorkerInstallationArtifact, { install: "bundle" }>;
 
-export function createNodeWorkerBundleTransferService(options: ArtifactTransferOptions = {}) {
-  const transfer = createArtifactTransferService(options);
+export function createNodeWorkerBundleTransferService() {
+  const transfer = createArtifactTransferService();
   return {
     ...transfer,
     prepare(params: {
-      node: NodeWorkerSupervisorNodeProof;
       gatewayNamespace: string;
       artifact: WorkerBundleArtifact;
       bundlePrewarm?: 1;
+      prefetch?: 1;
       isAuthorized: () => boolean;
       signal?: AbortSignal;
+      onProgress?: ArtifactTransferCapability["onProgress"];
+      onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; input: NodeWorkerBundleInstallInput } {
-      // The caller closes over this exact node proof; copied node IDs are not authority.
       const { token } = transfer.prepare({
         ...params,
         artifactKey: params.artifact.bundleHash,
         ttlMs: workerBootstrapOperationTimeoutMs(params.artifact),
+        maxServes: 256,
       });
       return {
         token,
         input: {
           gatewayNamespace: params.gatewayNamespace,
           ...(params.bundlePrewarm ? { bundlePrewarm: params.bundlePrewarm } : {}),
+          ...(params.prefetch ? { prefetch: params.prefetch } : {}),
           build: {
             bundleHash: params.artifact.bundleHash,
             openclawVersion: params.artifact.openclawVersion,
@@ -44,9 +46,6 @@ export function createNodeWorkerBundleTransferService(options: ArtifactTransferO
           },
         },
       };
-    },
-    authorize(params: { token: string; bundleHash: string }) {
-      return transfer.authorize({ token: params.token, artifactKey: params.bundleHash });
     },
   };
 }

@@ -1,17 +1,17 @@
-// Serves a workspace directory's own project icon so the Control UI can render
-// real project identity instead of a generic folder glyph.
 import { close } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  getAgentWorkspaceAccess,
+  isWorkspaceAccessUnavailableError,
+} from "../agents/workspace-access.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import type { AuthRateLimiter } from "./auth-rate-limit.js";
-import type { ResolvedGatewayAuth } from "./auth.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { parseControlUiResourcePath } from "./control-ui-contract.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
-import { sendMethodNotAllowed } from "./http-common.js";
+import { sendMethodNotAllowed, sendSessionReadForbidden } from "./http-common.js";
 import {
   HTTP_IMAGE_MAX_BYTES,
   HTTP_SVG_MAX_BYTES,
@@ -19,13 +19,17 @@ import {
   sendHttpImageResponse,
   type HttpImageRepresentation,
 } from "./http-image-response.js";
-import { authorizeControlUiSessionOwnerReadRequestOrReply } from "./http-utils.js";
+import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
+import {
+  authorizeControlUiReadRequestOrReply,
+  authorizeControlUiSessionOwnerReadRequestOrReply,
+} from "./http-utils.js";
+import { projectRequesterForProfile, resolveRequesterProject } from "./project-access.js";
+import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
+import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
 
-/**
- * Conventional project icon locations in deterministic product precedence.
- * Resolution stops at the first valid hit, so this fixed list is the whole
- * filesystem cost of opening a workspace and never becomes a recursive scan.
- */
 const WORKSPACE_ICON_RELATIVE_PATHS = [
   "favicon.svg",
   "favicon.ico",
@@ -58,54 +62,39 @@ const WORKSPACE_ICON_RELATIVE_PATHS = [
   "assets/logo.png",
 ] as const;
 
-/** Icons are small by construction; anything larger is not a favicon. */
 export const WORKSPACE_ICON_MAX_BYTES = HTTP_IMAGE_MAX_BYTES;
-/** Vector icons are markup the renderer must parse, so they get a tighter cap. */
 export const SVG_ICON_MAX_BYTES = HTTP_SVG_MAX_BYTES;
 const WORKSPACE_ICON_CACHE_MAX_ENTRIES = 32;
-const SESSION_WORKSPACE_ICON_CACHE_MAX_ENTRIES = 128;
 const closeFileDescriptor = promisify(close);
 type WorkspaceIcon = HttpImageRepresentation;
 
-/** `null` records a resolved absence so a workspace without an icon never re-scans. */
 type WorkspaceIconResolution = WorkspaceIcon | null;
 
-let workspaceIconCache = new Map<string, Promise<WorkspaceIconResolution>>();
-let sessionWorkspaceIconCache = new Map<string, Promise<WorkspaceIconResolution>>();
-
-export function clearWorkspaceIconCacheForTest(): void {
-  workspaceIconCache = new Map();
-  sessionWorkspaceIconCache = new Map();
-}
-
-async function readWorkspaceIconCandidate(
-  workspaceRoot: string,
-  relativePath: string,
-): Promise<WorkspaceIcon | undefined> {
-  const opened = await openRootFile({
-    absolutePath: path.join(workspaceRoot, relativePath),
-    rootPath: workspaceRoot,
-    boundaryLabel: "workspace root",
-    symlinks: "follow-parents-within-root",
-    maxBytes: WORKSPACE_ICON_MAX_BYTES,
-  });
-  if (!opened.ok) {
-    return undefined;
-  }
-  let body: Buffer;
-  try {
-    body = await readFileDescriptorBounded(opened.fd, WORKSPACE_ICON_MAX_BYTES);
-  } catch {
-    return undefined;
-  } finally {
-    await closeFileDescriptor(opened.fd);
-  }
-  return await resolveHttpImageRepresentation(relativePath, body);
-}
+const workspaceIconCache = new LruCache<Promise<WorkspaceIconResolution>>(
+  WORKSPACE_ICON_CACHE_MAX_ENTRIES,
+);
 
 async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconResolution> {
   for (const relativePath of WORKSPACE_ICON_RELATIVE_PATHS) {
-    const icon = await readWorkspaceIconCandidate(workspaceRoot, relativePath);
+    const opened = await openRootFile({
+      absolutePath: path.join(workspaceRoot, relativePath),
+      rootPath: workspaceRoot,
+      boundaryLabel: "workspace root",
+      symlinks: "follow-parents-within-root",
+      maxBytes: WORKSPACE_ICON_MAX_BYTES,
+    });
+    if (!opened.ok) {
+      continue;
+    }
+    let body: Buffer;
+    try {
+      body = await readFileDescriptorBounded(opened.fd, WORKSPACE_ICON_MAX_BYTES);
+    } catch {
+      continue;
+    } finally {
+      await closeFileDescriptor(opened.fd);
+    }
+    const icon = await resolveHttpImageRepresentation(relativePath, body);
     if (icon) {
       return icon;
     }
@@ -113,77 +102,44 @@ async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconRe
   return null;
 }
 
-/**
- * Resolves a workspace icon once per Gateway process. Project icons are
- * process-stable metadata like plugin manifests: a changed icon is picked up on
- * the next Gateway start, never by re-scanning the workspace on a hot path.
- */
 export function resolveWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconResolution> {
   const cacheKey = path.resolve(workspaceRoot);
   const cached = workspaceIconCache.get(cacheKey);
   if (cached) {
-    workspaceIconCache.delete(cacheKey);
-    workspaceIconCache.set(cacheKey, cached);
     return cached;
   }
   const pending = scanWorkspaceIcon(cacheKey);
   workspaceIconCache.set(cacheKey, pending);
-  pruneMapToMaxSize(workspaceIconCache, WORKSPACE_ICON_CACHE_MAX_ENTRIES);
   return pending;
 }
 
-const getSessionsFilesModule = createLazyRuntimeModule(
-  () => import("./server-methods/sessions-files.js"),
-);
-
-/**
- * Prepares the immutable icon snapshot while opening a chat. The HTTP asset
- * request only reads this map: no session-store or filesystem work is allowed
- * on that hot path, and icon changes become visible after Gateway restart.
- */
-export async function prepareSessionWorkspaceIcon(params: {
-  sessionKey: string;
-  agentId?: string;
-}): Promise<void> {
-  const preparation = (async (): Promise<WorkspaceIconResolution> => {
-    const workspaceRoot = (await getSessionsFilesModule()).resolveLocalSessionWorkspaceRoot(params);
-    return workspaceRoot ? await resolveWorkspaceIcon(workspaceRoot) : null;
-  })();
-  sessionWorkspaceIconCache.delete(params.sessionKey);
-  // A failed optional preparation still becomes a stable fallback snapshot;
-  // the returned promise rejects separately so chat.startup can record it.
-  sessionWorkspaceIconCache.set(
-    params.sessionKey,
-    preparation.catch(() => null),
-  );
-  pruneMapToMaxSize(sessionWorkspaceIconCache, SESSION_WORKSPACE_ICON_CACHE_MAX_ENTRIES);
-  await preparation;
-}
-
-function readPreparedSessionWorkspaceIcon(
-  sessionKey: string,
-): Promise<WorkspaceIconResolution> | undefined {
-  const prepared = sessionWorkspaceIconCache.get(sessionKey);
-  if (prepared) {
-    sessionWorkspaceIconCache.delete(sessionKey);
-    sessionWorkspaceIconCache.set(sessionKey, prepared);
+function localWorkspaceRoot(root: string | undefined): string | undefined {
+  if (!root) {
+    return undefined;
   }
-  return prepared;
+  try {
+    return getAgentWorkspaceAccess(root) ? undefined : root;
+  } catch (error) {
+    if (!isWorkspaceAccessUnavailableError(error)) {
+      throw error;
+    }
+    return undefined;
+  }
 }
 
-/**
- * Serves the icon snapshot prepared when the chat opened. The request names a
- * session, never a path, and performs no filesystem or session-store work.
- */
+function respondWorkspaceIconUnavailable(res: ServerResponse) {
+  res.statusCode = 503;
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("retry-after", "1");
+  res.end("workspace icon snapshot is not ready");
+}
+
 export async function handleWorkspaceIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: {
-    auth: ResolvedGatewayAuth;
+  opts: GatewayHttpRequestAuthOptions & {
     basePath?: string;
-    trustedProxies?: string[];
-    allowRealIpFallback?: boolean;
-    rateLimiter?: AuthRateLimiter;
+    sessionRowProjectionOwner?: object;
   },
 ): Promise<boolean> {
   const pathname = req.url ? new URL(req.url, "http://localhost").pathname : undefined;
@@ -197,12 +153,9 @@ export async function handleWorkspaceIconHttpRequest(
     return true;
   }
   const requestAuth = await authorizeControlUiSessionOwnerReadRequestOrReply({
+    ...opts,
     req,
     res,
-    auth: opts.auth,
-    trustedProxies: opts.trustedProxies,
-    allowRealIpFallback: opts.allowRealIpFallback,
-    rateLimiter: opts.rateLimiter,
   });
   if (!requestAuth) {
     return true;
@@ -213,23 +166,100 @@ export async function handleWorkspaceIconHttpRequest(
     respondNotFound(res);
     return true;
   }
-  const prepared = readPreparedSessionWorkspaceIcon(parsed.value);
-  if (!prepared) {
-    // The header can paint before chat.startup finishes. Keep this state
-    // retryable so it cannot be cached as the workspace's resolved fallback.
-    res.statusCode = 503;
-    res.setHeader("cache-control", "no-store");
-    res.setHeader("retry-after", "1");
-    res.end("workspace icon snapshot is not ready");
+  const projection = getSessionRowProjection(opts);
+  if (!projection) {
+    respondWorkspaceIconUnavailable(res);
     return true;
   }
-  const icon = await prepared;
+  const sessionKey = parsed.value;
+  const queries = (cfg: OpenClawConfig) => {
+    const { agentId, canonicalKey } = resolveSessionStoreIdentity({ cfg, sessionKey });
+    return [{ agentId, key: canonicalKey }] as const;
+  };
+  const select = (read: SessionRowReadView) => {
+    const query = queries(read.state.cfg)[0];
+    const row = read.describe(query);
+    const entry = row?.storedEntry ?? row?.entry;
+    const root =
+      row && entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
+        ? resolveSessionWorkspaceRoots(read.state.cfg, row.agentId, entry).root
+        : undefined;
+    const localRoot = localWorkspaceRoot(root);
+    const visible = entry ? requestAuth.canReadSession(query.key, entry) : true;
+    return {
+      generation: row?.generation,
+      sessionId: entry?.sessionId,
+      root: visible ? localRoot : undefined,
+      visible,
+    };
+  };
+  const selected = await withReadySessionRows(projection, queries, select);
+  const icon = selected.root ? await resolveWorkspaceIcon(selected.root) : null;
+  await withReadySessionRows(projection, queries, (read) => {
+    const current = select(read);
+    if (
+      current.generation !== selected.generation ||
+      current.sessionId !== selected.sessionId ||
+      current.root !== selected.root ||
+      current.visible !== selected.visible
+    ) {
+      respondWorkspaceIconUnavailable(res);
+    } else if (!selected.visible) {
+      sendSessionReadForbidden(res);
+    } else if (!icon) {
+      res.setHeader("cache-control", selected.root ? "private, max-age=60" : "no-store");
+      res.setHeader("vary", "Authorization, Cookie");
+      respondNotFound(res);
+    } else {
+      sendHttpImageResponse({ req, res, image: icon, filename: "workspace-icon" });
+    }
+  });
+  return true;
+}
+
+export async function handleProjectIconHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: GatewayHttpRequestAuthOptions & { config: OpenClawConfig; basePath?: string },
+): Promise<boolean> {
+  const pathname = req.url ? new URL(req.url, "http://localhost").pathname : undefined;
+  const parsed = parseControlUiResourcePath("projectIcon", pathname, opts.basePath);
+  if (!parsed.matched) {
+    return false;
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    sendMethodNotAllowed(res, "GET, HEAD");
+    return true;
+  }
+  const auth = await authorizeControlUiReadRequestOrReply({
+    ...opts,
+    req,
+    res,
+    cfg: opts.cfg ?? opts.config,
+    requiredOperatorMethod: "projects.list",
+  });
+  if (!auth) {
+    return true;
+  }
+  const project = parsed.value
+    ? await resolveRequesterProject(
+        opts.config,
+        parsed.value,
+        projectRequesterForProfile(
+          opts.config,
+          auth.operatorScopes,
+          auth.authenticatedUserProfile?.profileId,
+        ),
+      )
+    : undefined;
+  const root = localWorkspaceRoot(project?.repoRoot);
+  const icon = root ? await resolveWorkspaceIcon(root) : null;
   if (!icon) {
-    res.setHeader("cache-control", "no-store");
+    res.setHeader("cache-control", root ? "private, max-age=60" : "no-store");
+    res.setHeader("vary", "Authorization, Cookie");
     respondNotFound(res);
     return true;
   }
-
-  sendHttpImageResponse({ req, res, image: icon, filename: "workspace-icon" });
+  sendHttpImageResponse({ req, res, image: icon, filename: "project-icon" });
   return true;
 }

@@ -1,36 +1,55 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { sortUniqueStrings, uniqueValues } from "@openclaw/normalization-core/string-normalization";
+import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { Type } from "typebox";
 import type { ChatType } from "../../channels/chat-type.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
+import { getChannelPlugin, getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import {
-  getChannelPlugin,
-  getLoadedChannelPlugin,
-  listChannelPlugins,
-} from "../../channels/plugins/index.js";
-import {
-  channelSupportsMessageCapability,
-  channelSupportsMessageCapabilityForChannel,
-  createMessageActionDiscoveryContext,
   type ChannelMessageActionDiscoveryInput,
-  listCrossChannelSchemaSupportedMessageActions,
+  createMessageActionDiscoveryContext,
+  resolveConfiguredOutboundMessageToolDiscoveryAdapter,
+  listCrossChannelSchemaSupportedMessageActionsSteps,
   listMessageActionDiscoveryChannels,
+  type MessageActionDiscoverySteps,
   type PreparedMessageToolCatalog,
-  resolveChannelMessageToolSchemaProperties,
-  resolveMessageActionDiscoveryForPlugin,
+  resolveChannelMessageToolSchemaPropertiesSteps,
+  resolveCurrentMessageActionDiscoverySteps,
+  runMessageActionDiscovery,
+  runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
+import { listRouteBindings } from "../../config/bindings.js";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "../../config/sessions/client-capabilities.js";
 import { readExactSessionDeliveryContext } from "../../config/sessions/delivery-info.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { SessionRowProjectionBinding } from "../../gateway/session-row-projection-binding.js";
 import { stripTargetProviderPrefix } from "../../infra/outbound/channel-target-prefix.js";
+import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
 import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
 import { resolveAllowedMessageActions } from "../../infra/outbound/outbound-policy.js";
-import { normalizeAccountId, parseSessionDeliveryRoute } from "../../routing/session-key.js";
-import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
-import { listAllChannelSupportedActions, listChannelSupportedActions } from "../channel-tools.js";
-import { appendMessageToolReadHint } from "./message-tool-description.js";
-import { buildMessageToolSchemaFromActions } from "./message-tool-schema-scoping.js";
-import { MESSAGE_TOOL_SCHEMA_BUILDERS } from "./message-tool-schema.js";
+import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { normalizeRouteBindingChannelId } from "../../routing/binding-scope.js";
+import {
+  normalizeAccountId,
+  normalizeAgentId,
+  parseAgentSessionKey,
+  parseSessionDeliveryRoute,
+} from "../../routing/session-key.js";
+import {
+  INTERNAL_MESSAGE_CHANNEL,
+  isDeliverableMessageChannel,
+  normalizeMessageChannel,
+} from "../../utils/message-channel.js";
+import { listChannelSupportedActionsSteps } from "../channel-tools.js";
+import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import { buildMessageToolSchemaFromActions } from "./message-tool-schema.js";
 export type MessageToolDiscoveryParams = {
   cfg: OpenClawConfig;
   currentChatType?: ChatType;
@@ -38,14 +57,19 @@ export type MessageToolDiscoveryParams = {
   currentChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string | number;
+  supportsPromptReactions?: boolean;
   currentAccountId?: string;
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
   requesterSenderId?: string;
   senderIsOwner?: boolean;
-  /** Host-redeemed scheduled account; never changes the current delivery context. */
-  scheduledAccountScope?: { channels?: readonly string[]; accountId: string };
+  isScheduledRun?: boolean;
+  scheduledAccountScope?: {
+    channels?: readonly string[];
+    accountId: string;
+    discoverDiscordRead?: boolean;
+  };
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
@@ -63,6 +87,49 @@ type MessageToolCurrentContextOptions = {
   currentChatType?: ChatType;
   currentMessagingTarget?: string;
 };
+type MessageToolSessionOptions = MessageToolCurrentContextOptions & {
+  config?: OpenClawConfig;
+  agentId?: string;
+};
+
+function readMessageToolSessionBinding(options?: MessageToolSessionOptions) {
+  const sessionKey = options?.agentSessionKey;
+  const agentId = options?.agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+  const config = options?.config ?? getRuntimeConfigSnapshot();
+  if (!sessionKey || !agentId || !config) {
+    return undefined;
+  }
+  const scope = {
+    agentId,
+    storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+    sessionKey,
+    projection: "list" as const,
+  };
+  const owner = getInProcessGatewayRequestContext()?.sessionRowProjectionOwner;
+  const current =
+    owner instanceof SessionRowProjectionBinding
+      ? owner.readCommittedEntry({ ...scope, key: sessionKey })
+      : undefined;
+  return { scope, current };
+}
+
+export function readMessageToolSessionEntry(options?: MessageToolSessionOptions) {
+  const binding = readMessageToolSessionBinding(options);
+  return binding?.current
+    ? binding.current.entry
+    : binding
+      ? loadExactSessionEntryReadOnly(binding.scope)?.entry
+      : undefined;
+}
+
+export async function prepareMessageToolSessionBinding(options?: MessageToolSessionOptions) {
+  const binding = readMessageToolSessionBinding(options);
+  return binding?.current
+    ? binding.current.entry
+    : binding
+      ? await readSessionEntryReadOnlyInWorker(binding.scope)
+      : undefined;
+}
 type InferredSessionDelivery = {
   accountId?: string;
   channel: string;
@@ -82,10 +149,7 @@ function resolveSessionDeliveryChatType(peerKind: string): ChatType | undefined 
   if (peerKind === "direct" || peerKind === "dm") {
     return "direct";
   }
-  if (peerKind === "group" || peerKind === "channel") {
-    return peerKind;
-  }
-  return undefined;
+  return peerKind === "group" || peerKind === "channel" ? peerKind : undefined;
 }
 
 type MessageToolDeliveryRequest = {
@@ -96,13 +160,13 @@ type MessageToolDeliveryRequest = {
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
-function recoverSessionCanonicalPeerId(params: {
+async function recoverSessionCanonicalPeerId(params: {
   channel: string;
   peerId: string;
   sessionKey?: string;
   sessionId?: string;
   request?: MessageToolDeliveryRequest;
-}): string {
+}): Promise<string> {
   const { request } = params;
   if (
     !request ||
@@ -122,7 +186,7 @@ function recoverSessionCanonicalPeerId(params: {
   if (plugin?.messaging?.targetIdComparison !== "case-sensitive") {
     return params.peerId;
   }
-  const delivery = readExactSessionDeliveryContext({
+  const delivery = await readExactSessionDeliveryContext({
     cfg: request.config,
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
@@ -150,8 +214,7 @@ function recoverSessionCanonicalPeerId(params: {
 
 function inferDeliveryFromSessionKey(
   sessionKey: string | undefined,
-  request?: MessageToolDeliveryRequest,
-  sessionId?: string,
+  canonicalPeerId?: string,
 ): InferredSessionDelivery | null {
   const route = parseSessionDeliveryRoute(sessionKey);
   if (!route) {
@@ -162,13 +225,7 @@ function inferDeliveryFromSessionKey(
     return null;
   }
   const accountId = route.accountId ? resolveAgentAccountId(route.accountId) : undefined;
-  const peerId = recoverSessionCanonicalPeerId({
-    request,
-    channel,
-    peerId: route.peerId,
-    sessionKey,
-    sessionId,
-  });
+  const peerId = canonicalPeerId ?? route.peerId;
   return {
     accountId,
     channel,
@@ -178,22 +235,125 @@ function inferDeliveryFromSessionKey(
   };
 }
 
-export function resolveEffectiveCurrentChannelContext(
+export function supportsMessageToolPromptReactions(
   options?: MessageToolCurrentContextOptions,
+  entry?: SessionEntry,
+) {
+  return options?.agentSessionKey
+    ? entry?.clientCapabilities?.includes(WEBCHAT_PROMPT_REACTIONS_CAPABILITY) === true
+    : normalizeMessageChannel(options?.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL;
+}
+
+export function resolveMessageToolDefinitionContext(
+  options?: MessageToolCurrentContextOptions,
+  entry?: SessionEntry,
+) {
+  if (!options?.agentSessionKey) {
+    return resolveEffectiveCurrentChannelContext(options);
+  }
+  const delivery = inferDeliveryFromSessionKey(options.agentSessionKey);
+  const stored = entry?.delivery?.kind === "external" ? entry.delivery : undefined;
+  return {
+    currentChannelProvider:
+      stored?.context.channel ??
+      delivery?.channel ??
+      (entry?.delivery?.kind === "internal" ? INTERNAL_MESSAGE_CHANNEL : undefined),
+    currentChannelId: stored?.context.to ?? delivery?.to,
+    currentChatType: stored?.origin.chatType ?? delivery?.chatType,
+    currentThreadTs: stored?.context.threadId?.toString() ?? delivery?.threadId,
+    accountId: stored?.context.accountId ?? delivery?.accountId,
+  };
+}
+
+export function resolveMessageToolScheduledAccountScope(
+  suppliedPolicy?: ScheduledToolPolicyContext,
+  entry?: SessionEntry,
+) {
+  const continuation = entry?.cronRunContinuation;
+  const policy =
+    continuation?.scheduledToolPolicy?.mode === "account"
+      ? {
+          ...continuation.scheduledToolPolicy,
+          ownerOrigin: continuation.scheduledToolCallerOrigin,
+        }
+      : suppliedPolicy;
+  if (policy?.mode !== "account") {
+    return undefined;
+  }
+  const origin = policy.ownerOrigin;
+  const dashboard = isDashboardDiscordRead(
+    policy,
+    parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
+  );
+  const scope = {
+    accountId: policy.ownerAccountId,
+    ...(dashboard ? { discoverDiscordRead: true } : {}),
+  };
+  return origin?.kind === "local"
+    ? scope
+    : origin?.kind === "external"
+      ? { ...scope, channels: [origin.channel] }
+      : dashboard
+        ? { ...scope, channels: [] }
+        : undefined;
+}
+
+export function resolveEffectiveCurrentChannelContext(options?: MessageToolCurrentContextOptions) {
+  return projectCurrentChannelContext(
+    options,
+    inferDeliveryFromSessionKey(options?.agentSessionKey),
+  );
+}
+
+export function hasMessageToolSourceConversation(
+  options?: MessageToolCurrentContextOptions,
+): boolean {
+  const context = resolveEffectiveCurrentChannelContext(options);
+  const channel = normalizeMessageChannel(context.currentChannelProvider);
+  return Boolean(
+    channel &&
+    isDeliverableMessageChannel(channel) &&
+    resolveImplicitMessageActionTarget(context, "send"),
+  );
+}
+
+export async function resolveEffectiveCurrentChannelContextForRequest(
+  options: MessageToolCurrentContextOptions | undefined,
   request?: MessageToolDeliveryRequest,
-): {
-  accountId?: string;
-  currentChannelId?: string;
-  currentChatType?: ChatType;
-  currentMessagingTarget?: string;
-  currentChannelProvider?: string;
-  currentThreadTs?: string;
-} {
+) {
+  if (!request) {
+    return resolveEffectiveCurrentChannelContext(options);
+  }
+  const route = parseSessionDeliveryRoute(options?.agentSessionKey);
+  const channel = route && normalizeMessageChannel(route.channel);
+  const peerId =
+    route &&
+    channel &&
+    normalizeMessageChannel(options?.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL
+      ? await recoverSessionCanonicalPeerId({
+          request,
+          channel,
+          peerId: route.peerId,
+          sessionKey: options?.agentSessionKey,
+          sessionId: options?.sessionId,
+        })
+      : undefined;
+  return projectCurrentChannelContext(
+    options,
+    inferDeliveryFromSessionKey(options?.agentSessionKey, peerId),
+  );
+}
+
+function projectCurrentChannelContext(
+  options: MessageToolCurrentContextOptions | undefined,
+  inferred: InferredSessionDelivery | null,
+) {
   const currentChannelProvider = options?.currentChannelProvider;
   const currentChannelId = options?.currentChannelId;
   const sessionDelivery =
-    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL
-      ? inferDeliveryFromSessionKey(options?.agentSessionKey, request, options?.sessionId)
+    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL &&
+    currentChannelId !== options?.agentSessionKey
+      ? inferred
       : null;
 
   if (!sessionDelivery?.to) {
@@ -252,105 +412,154 @@ function buildMessageActionDiscoveryInput(
   };
 }
 
-function resolveMessageToolSchemaActions(params: MessageToolDiscoveryParams): string[] {
+function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams) {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
-  if (currentChannel) {
-    const scopedActions = listChannelSupportedActions(
-      buildMessageActionDiscoveryInput(params, currentChannel),
-    );
-    const allActions = new Set<string>(["send", ...scopedActions]);
-    // Include actions from other configured channels so isolated/cron agents
-    // can invoke cross-channel actions without validation errors.
-    const channels = params.preparedMessageToolCatalog?.channels ?? listChannelPlugins();
-    for (const plugin of channels) {
-      if (plugin.id === currentChannel) {
-        continue;
-      }
-      for (const action of listCrossChannelSchemaSupportedMessageActions(
-        buildMessageActionDiscoveryInput(params, plugin.id),
-      )) {
-        allActions.add(action);
+  const boundChannels = new Set<string>();
+  if (currentChannel && currentChannel !== INTERNAL_MESSAGE_CHANNEL) {
+    boundChannels.add(currentChannel);
+  }
+  if (params.agentId) {
+    for (const binding of listRouteBindings(params.cfg)) {
+      const channel = normalizeRouteBindingChannelId(binding.match.channel);
+      if (channel && normalizeAgentId(binding.agentId) === normalizeAgentId(params.agentId)) {
+        boundChannels.add(channel);
       }
     }
-    return Array.from(allActions);
   }
-  return listAllMessageToolActions(params);
+  return listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)
+    .filter(
+      (plugin) => params.isScheduledRun || boundChannels.size === 0 || boundChannels.has(plugin.id),
+    )
+    .toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
-export function resolveMessageToolActionSchemaActions(
+function* resolveMessageToolSchemaActionsSteps(
   params: MessageToolDiscoveryParams,
-): string[] {
-  const discoveredActions = resolveMessageToolSchemaActions(params);
+): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
+  const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
+  const actions = new Set<string>();
+  let available =
+    currentChannel === INTERNAL_MESSAGE_CHANNEL || params.supportsPromptReactions === true;
+  if (currentChannel) {
+    for (const action of yield* listChannelSupportedActionsSteps(
+      buildMessageActionDiscoveryInput(params, currentChannel),
+    )) {
+      available = true;
+      actions.add(action);
+    }
+  }
+  for (const plugin of resolveMessageToolDiscoveryChannels(params)) {
+    if (plugin.id === currentChannel) {
+      continue;
+    }
+    const input = buildMessageActionDiscoveryInput(params, plugin.id);
+    const discovered = currentChannel
+      ? yield* listCrossChannelSchemaSupportedMessageActionsSteps(input)
+      : yield* listChannelSupportedActionsSteps(input);
+    for (const action of discovered) {
+      available = true;
+      actions.add(action);
+    }
+  }
+  if (
+    !actions.has("read") &&
+    params.scheduledAccountScope?.discoverDiscordRead &&
+    listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog).some(
+      (plugin) => plugin.id === "discord",
+    )
+  ) {
+    const supported = yield* listChannelSupportedActionsSteps({
+      ...buildMessageActionDiscoveryInput(params, "discord"),
+      accountId: undefined,
+    });
+    if (supported.includes("read")) {
+      actions.add("read");
+      available = true;
+    }
+  }
+  if (!available) {
+    for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
+      const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
+        channel.id,
+        params.preparedMessageToolCatalog,
+      );
+      if (!outbound) {
+        continue;
+      }
+      const configured = yield {
+        pluginId: channel.id,
+        actions: outbound,
+        context: createMessageActionDiscoveryContext(
+          buildMessageActionDiscoveryInput(params, channel.id),
+        ),
+        includeActions: true,
+      };
+      if (configured.actions.includes("send")) {
+        available = true;
+        break;
+      }
+    }
+  }
+  actions.add("send");
+  if (!currentChannel) {
+    actions.add("broadcast");
+  }
+  return { actions: Array.from(actions), available };
+}
+
+function* resolveMessageToolActionSchemaActionsSteps(
+  params: MessageToolDiscoveryParams,
+): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
+  const discovered = yield* resolveMessageToolSchemaActionsSteps(params);
+  const discoveredActions = discovered.actions;
+  if (params.supportsPromptReactions && !discoveredActions.includes("react")) {
+    discoveredActions.push("react");
+  }
   const allowedActions = resolveAllowedMessageActions({
     cfg: params.cfg,
     agentId: params.agentId,
   });
   if (!allowedActions) {
-    return sortUniqueStrings(discoveredActions);
+    return { actions: sortUniqueStrings(discoveredActions), available: discovered.available };
   }
   const allow = new Set(allowedActions);
   const filtered = discoveredActions.filter((action) => allow.has(action));
-  return sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions);
+  return {
+    actions: sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions),
+    available: discovered.available,
+  };
 }
 
-function listAllMessageToolActions(params: MessageToolDiscoveryParams): ChannelMessageActionName[] {
-  const pluginActions = params.scheduledAccountScope?.channels
-    ? listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog).flatMap(
-        (plugin) =>
-          resolveMessageActionDiscoveryForPlugin({
-            pluginId: plugin.id,
-            actions: plugin.actions,
-            context: createMessageActionDiscoveryContext(
-              buildMessageActionDiscoveryInput(params, plugin.id),
-            ),
-            includeActions: true,
-          }).actions,
-      )
-    : listAllChannelSupportedActions(buildMessageActionDiscoveryInput(params));
-  return uniqueValues<ChannelMessageActionName>(["send", "broadcast", ...pluginActions]);
-}
-
-function resolveIncludeCapability(
+function* resolveIncludeCapabilitySteps(
   params: MessageToolDiscoveryParams,
   capability: ChannelMessageCapability,
-): boolean {
+): MessageActionDiscoverySteps<boolean> {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
   if (currentChannel) {
-    return channelSupportsMessageCapabilityForChannel(
+    const discovered = yield* resolveCurrentMessageActionDiscoverySteps(
       buildMessageActionDiscoveryInput(params, currentChannel),
-      capability,
+      { includeCapabilities: true },
     );
+    if (discovered?.capabilities.includes(capability)) {
+      return true;
+    }
   }
-  if (params.scheduledAccountScope) {
-    const capabilities = listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog).map(
-      (plugin) => {
-        const accountId = resolveDiscoveryAccountId(params, plugin.id, undefined);
-        return resolveMessageActionDiscoveryForPlugin({
-          pluginId: plugin.id,
-          actions: plugin.actions,
-          context: {
-            cfg: params.cfg,
-            ...(accountId !== undefined ? { accountId } : {}),
-          },
-          includeCapabilities: true,
-        }).capabilities;
-      },
-    );
-    return capabilities.some((values) => values.includes(capability));
+  for (const plugin of resolveMessageToolDiscoveryChannels(params)) {
+    if (plugin.id === currentChannel) {
+      continue;
+    }
+    const accountId = resolveDiscoveryAccountId(params, plugin.id, undefined);
+    const discovered = yield {
+      pluginId: plugin.id,
+      actions: plugin.actions,
+      context: { cfg: params.cfg, ...(accountId !== undefined ? { accountId } : {}) },
+      includeCapabilities: true,
+    };
+    if (discovered.capabilities.includes(capability)) {
+      return true;
+    }
   }
-  return channelSupportsMessageCapability(
-    params.cfg,
-    capability,
-    params.preparedMessageToolCatalog,
-  );
-}
-
-function resolveIncludePresentation(params: MessageToolDiscoveryParams): boolean {
-  return resolveIncludeCapability(params, "presentation");
-}
-
-function resolveIncludeDeliveryPin(params: MessageToolDiscoveryParams): boolean {
-  return resolveIncludeCapability(params, "delivery-pin");
+  return false;
 }
 
 function resolveIncludeBestEffort(params: MessageToolDiscoveryParams): boolean {
@@ -360,9 +569,6 @@ function resolveIncludeBestEffort(params: MessageToolDiscoveryParams): boolean {
   }
   const prepared = params.preparedMessageToolCatalog?.getChannel(currentChannel);
   if (params.preparedMessageToolCatalog) {
-    // The prepared catalog is the exact runtime-registry generation for this
-    // turn. A missing channel is an authoritative absence, not permission to
-    // rediscover bundled plugins on the request path.
     return prepared?.reconcilesUnknownSend ?? false;
   }
   const adapter =
@@ -375,11 +581,17 @@ function resolveIncludeBestEffort(params: MessageToolDiscoveryParams): boolean {
   );
 }
 
-export function buildMessageToolSchema(params: MessageToolDiscoveryParams, actions: string[]) {
-  const includePresentation = resolveIncludePresentation(params);
-  const includeDeliveryPin = resolveIncludeDeliveryPin(params);
+function* buildMessageToolSchemaSteps(
+  params: MessageToolDiscoveryParams,
+  actions: string[],
+): MessageActionDiscoverySteps<ReturnType<typeof buildMessageToolSchemaFromActions>> {
+  const includePresentation = yield* resolveIncludeCapabilitySteps(params, "presentation");
+  const includeDeliveryPin = yield* resolveIncludeCapabilitySteps(params, "delivery-pin");
   const includeBestEffort = resolveIncludeBestEffort(params);
-  const extraProperties = resolveChannelMessageToolSchemaProperties({
+  const schemaActions = actions.length > 0 ? actions : ["send"];
+  const extraProperties = yield* resolveChannelMessageToolSchemaPropertiesSteps({
+    channels: resolveMessageToolDiscoveryChannels(params),
+    advertisedActions: schemaActions,
     ...buildMessageActionDiscoveryInput(
       params,
       normalizeMessageChannel(params.currentChannelProvider) ?? undefined,
@@ -389,37 +601,60 @@ export function buildMessageToolSchema(params: MessageToolDiscoveryParams, actio
           resolveDiscoveryAccountId(params, channel, contextualAccountId)
       : undefined,
   });
-  return buildMessageToolSchemaFromActions(
-    actions.length > 0 ? actions : ["send"],
-    {
-      includeClawHub:
-        normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
-      includePresentation,
-      includeDeliveryPin,
-      includeBestEffort,
-      scopeToActions: normalizeMessageChannel(params.currentChannelProvider) !== undefined,
-      extraProperties,
-    },
-    MESSAGE_TOOL_SCHEMA_BUILDERS,
-  );
+  return buildMessageToolSchemaFromActions(schemaActions, {
+    includeClawHub:
+      normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
+    includePresentation,
+    includeDeliveryPin,
+    includeBestEffort,
+    extraProperties:
+      params.supportsPromptReactions && actions.includes("react")
+        ? {
+            ...extraProperties,
+            emoji: Type.Optional(
+              Type.String({
+                description:
+                  "One Unicode emoji for the current WebChat prompt; explicit external channels validate their own emoji.",
+              }),
+            ),
+          }
+        : extraProperties,
+  });
+}
+
+export function resolveMessageToolDiscovery(params: MessageToolDiscoveryParams) {
+  return runMessageActionDiscovery(resolveMessageToolDiscoverySteps(params));
+}
+
+export function resolveMessageToolDiscoveryAsync(params: MessageToolDiscoveryParams) {
+  return runMessageActionDiscoveryAsync(resolveMessageToolDiscoverySteps(params));
+}
+
+function* resolveMessageToolDiscoverySteps(
+  params: MessageToolDiscoveryParams,
+): MessageActionDiscoverySteps<{
+  actions: string[];
+  available: boolean;
+  schema: ReturnType<typeof buildMessageToolSchemaFromActions>;
+}> {
+  const { actions, available } = yield* resolveMessageToolActionSchemaActionsSteps(params);
+  const schema = yield* buildMessageToolSchemaSteps(params, actions);
+  return { actions, schema, available };
 }
 
 export function resolveAgentAccountId(value?: string): string | undefined {
   const trimmed = normalizeOptionalString(value);
-  if (!trimmed) {
-    return undefined;
-  }
-  return normalizeAccountId(trimmed);
+  return trimmed ? normalizeAccountId(trimmed) : undefined;
 }
 
 export function buildMessageToolDescription(actions: string[] | undefined): string {
   const baseDescription = "Send/manage channel messages.";
   if (actions && actions.length > 0) {
-    const sortedActions = sortUniqueStrings(actions) as Array<ChannelMessageActionName | "send">;
-    return appendMessageToolReadHint(
-      `${baseDescription} Supports actions: ${sortedActions.join(", ")}.`,
-      sortedActions,
-    );
+    const sortedActions = sortUniqueStrings(actions);
+    const description = `${baseDescription} Supports actions: ${sortedActions.join(", ")}.`;
+    return sortedActions.includes("read")
+      ? `${description} Missing thread context: action="read" + threadId.`
+      : description;
   }
   return `${baseDescription} Action families (availability depends on the channel): sending/editing/unsend, reactions, polls, pins, threads, file upload/download, moderation (timeout/kick/ban), roles, channel + category management, profile/presence.`;
 }

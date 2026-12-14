@@ -11,7 +11,7 @@ defineDiscordVoiceTests(
     joinVoiceChannelMock,
     entersStateMock,
     createAudioPlayerMock,
-    resolveRealtimeBootstrapContextInstructionsMock,
+    resolveRealtimeVoiceAgentContextInstructionsMock,
     createRealtimeVoiceBridgeSessionMock,
     realtimeSessionMock,
     createManager,
@@ -149,7 +149,6 @@ defineDiscordVoiceTests(
             expect(joinVoiceChannelMock).not.toHaveBeenCalled();
             expect(manager.status()).toEqual([]);
           }
-          // A completed leave only cancels earlier intent, not a new request.
           expect(await startTranscripts(manager, sink, "fresh-notes")).toMatchObject({ ok: true });
           expectConnectedStatus(manager, "1001");
           await receiveRecordedSpeech(manager, "fresh capture note");
@@ -338,7 +337,6 @@ defineDiscordVoiceTests(
           emitDecryptFailure(manager);
           emitDecryptFailure(manager);
           emitDecryptFailure(manager);
-          // Recovery has left its old transport and is now queued behind the newer join.
           await vi.waitFor(() => expect(joins).toHaveBeenCalledTimes(2));
           expect(joinVoiceChannelMock).toHaveBeenCalledTimes(2);
           if (outcome === "revoked capture") {
@@ -371,7 +369,6 @@ defineDiscordVoiceTests(
             expect(onUtterance).toHaveBeenCalledTimes(channelId === "1001" ? 1 : 0);
             if (outcome === "ready") {
               if (channelId !== "1001") {
-                // Only an ordinary manual join may move residency to the dormant capture.
                 expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({
                   ok: true,
                 });
@@ -676,9 +673,16 @@ defineDiscordVoiceTests(
         const realtimeReady = createDeferred<undefined>();
         const pending =
           phase === "bootstrap"
-            ? resolveRealtimeBootstrapContextInstructionsMock
+            ? resolveRealtimeVoiceAgentContextInstructionsMock
             : realtimeSessionMock.connect;
-        pending.mockImplementationOnce(() => realtimeReady.promise);
+        if (phase === "bootstrap") {
+          resolveRealtimeVoiceAgentContextInstructionsMock.mockImplementationOnce(async () => {
+            await realtimeReady.promise;
+            return "Agent context: shared voice agent context.";
+          });
+        } else {
+          realtimeSessionMock.connect.mockImplementationOnce(() => realtimeReady.promise);
+        }
 
         const upgrade = manager.join({ guildId: "g1", channelId: "1001" });
 
@@ -706,9 +710,10 @@ defineDiscordVoiceTests(
 
       await startTranscripts(manager, onUtterance, "notes-1");
       const bootstrapReady = createDeferred<undefined>();
-      resolveRealtimeBootstrapContextInstructionsMock.mockImplementationOnce(
-        () => bootstrapReady.promise,
-      );
+      resolveRealtimeVoiceAgentContextInstructionsMock.mockImplementationOnce(async () => {
+        await bootstrapReady.promise;
+        return "Agent context: shared voice agent context.";
+      });
 
       const upgrade = manager.join({ guildId: "g1", channelId: "1001" });
       await Promise.resolve();

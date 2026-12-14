@@ -1,4 +1,3 @@
-// QA Lab Slack live domain contracts and wire schemas.
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { z } from "zod";
@@ -14,21 +13,7 @@ export type SlackQaFetchFunction = NonNullable<
 >;
 type WebClient = SlackQaWebClient;
 
-export type SlackQaRuntimeEnv = {
-  channelId: string;
-  driverBotToken: string;
-  sutBotToken: string;
-  sutAppToken: string;
-};
-
-export type SlackChannelStatus = {
-  connected?: boolean;
-  lastConnectedAt?: number;
-  lastDisconnect?: unknown;
-  lastError?: string | null;
-  restartPending?: boolean;
-  running?: boolean;
-};
+export type SlackQaRuntimeEnv = z.infer<typeof slackQaCredentialPayloadSchema>;
 
 export type SlackChannelReadinessMode = "connected" | "started";
 
@@ -90,7 +75,6 @@ export const SLACK_QA_NATIVE_TABLE = {
   ],
   row_header_column_index: 0,
 } as const;
-// These scenarios force the Codex harness, whose default provider set is intentionally narrow.
 const SLACK_QA_CODEX_PROVIDER_IDS = new Set(["codex", "openai"]);
 
 export type SlackQaApprovalDecision = "allow-always" | "allow-once" | "deny";
@@ -124,9 +108,7 @@ export type SlackQaMessageScenarioRun = {
   expectReply: boolean;
   input: string;
   matchText: string;
-  /** Observation window for negative scenarios; must stay below the enclosing flow deadline. */
   noReplyObservationMs?: number;
-  preserveGatewayDebug?: boolean;
   settleObservedMs?: number;
   verify?: (message: SlackMessage, context: { requestThreadTs: string; sentTs: string }) => void;
   verifyObserved?: (params: {
@@ -215,11 +197,16 @@ export type SlackQaScenarioContext = {
   channelId: string;
   driverClient: WebClient;
   gateway: QaGatewayChild;
-  postSlackMessage: (params: { text: string; threadTs?: string }) => Promise<{ ts: string }>;
   sentTs: string;
   sutIdentity: SlackAuthIdentity;
   sutReadClient: WebClient;
-  waitForReady: () => Promise<void>;
+};
+
+export type SlackQaApprovalContext = Pick<
+  SlackQaScenarioContext,
+  "sutIdentity" | "sutReadClient"
+> & {
+  gateway: Pick<QaGatewayChild, "call">;
 };
 
 export type SlackQaScenarioImplementation = {
@@ -240,47 +227,13 @@ export type SlackAuthIdentity = {
 };
 
 export type SlackObservedMessage = {
-  botId?: string;
   channelId: string;
-  matchedScenario?: boolean;
-  scenarioId?: string;
-  scenarioTitle?: string;
   text: string;
-  actionValues?: string[];
   blockText?: string[];
-  threadTs?: string;
   ts: string;
-  userId?: string;
-};
-
-export type SlackApprovalArtifact = {
-  approvalId: string;
-  approvalKind: ChannelApprovalKind;
-  appServerMethod?: SlackQaCodexApprovalMethod;
-  channelId?: string;
-  codexModelKey?: string;
-  decision: SlackQaApprovalDecision;
-  finalCodexTurnStatus?: string;
-  operationVerified?: boolean;
-  pendingActionValues?: string[];
-  pendingCheckpointPath?: string;
-  pendingMessageTs?: string;
-  pendingScreenshotPath?: string;
-  pendingText?: string;
-  resolvedActionValues?: string[];
-  resolvedCheckpointPath?: string;
-  resolvedMessageTs?: string;
-  resolvedScreenshotPath?: string;
-  resolvedText?: string;
-  threadTs?: string;
 };
 
 export type SlackApprovalCheckpointState = "pending" | "resolved";
-
-export type SlackApprovalCheckpointAck = {
-  capturedAt?: string;
-  screenshotPath?: string;
-};
 
 export type SlackApprovalCheckpointMessage = {
   actionLabels: string[];
@@ -293,13 +246,6 @@ export const SLACK_QA_APPROVAL_CHECKPOINT_DIR_ENV = "OPENCLAW_QA_SLACK_APPROVAL_
 export const SLACK_QA_APPROVAL_CHECKPOINT_TIMEOUT_MS_ENV =
   "OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_TIMEOUT_MS";
 export const SLACK_QA_WEB_API_TIMEOUT_MS = 45_000;
-export const SLACK_QA_ENV_KEYS = [
-  "OPENCLAW_QA_SLACK_CHANNEL_ID",
-  "OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN",
-  "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
-  "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
-] as const;
-
 export const slackQaCredentialPayloadSchema = z.object({
   channelId: z.string().trim().min(1),
   driverBotToken: z.string().trim().min(1),
@@ -323,6 +269,24 @@ export const slackPostMessageSchema = z.object({
 const slackHistoryMessageSchema = z.object({
   bot_id: z.string().optional(),
   blocks: z.array(z.unknown()).optional(),
+  files: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().optional(),
+        mimetype: z.string().optional(),
+      }),
+    )
+    .optional(),
+  reactions: z
+    .array(
+      z.object({
+        name: z.string(),
+        users: z.array(z.string()).optional(),
+        count: z.number().optional(),
+      }),
+    )
+    .optional(),
   text: z.string().optional(),
   thread_ts: z.string().optional(),
   ts: z.string().min(1),
@@ -334,6 +298,7 @@ export type SlackMessage = Omit<z.infer<typeof slackHistoryMessageSchema>, "ts">
 export const slackHistorySchema = z.object({
   ok: z.boolean().optional(),
   messages: z.array(slackHistoryMessageSchema).optional(),
+  response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
 });
 
 export const slackRepliesSchema = z.object({

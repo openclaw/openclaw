@@ -1,6 +1,3 @@
-// Gateway client bootstrap resolver.
-// Collects URL, auth, and handshake settings before constructing a GatewayClient.
-import { gatewayOriginScope } from "../../packages/gateway-client/src/gateway-origin-scope.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -9,7 +6,9 @@ import {
 } from "./auth-surface-resolution.js";
 import {
   buildGatewayConnectionDetailsWithResolvers,
+  resolveGatewayDeviceAuthRoute,
   type GatewayConnectionDetails,
+  type GatewaySshRoute,
 } from "./connection-details.js";
 import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "./credentials-secret-inputs.js";
@@ -19,20 +18,8 @@ import {
   type ExplicitGatewayAuth,
   type GatewayCredentialMode,
 } from "./credentials.js";
+import { gatewayEdgeAuthValueForTarget } from "./edge-auth.js";
 import { resolveGatewayConnectionTlsFingerprint } from "./tls-fingerprint.js";
-
-/**
- * Maps connection-detail source labels to the override kinds that affect auth fallback.
- */
-function resolveGatewayUrlOverrideSource(urlSource: string): "cli" | "env" | undefined {
-  if (urlSource === "cli --url") {
-    return "cli";
-  }
-  if (urlSource === "env OPENCLAW_GATEWAY_URL") {
-    return "env";
-  }
-  return undefined;
-}
 
 export class GatewayExplicitAuthRequiredError extends Error {
   constructor(message: string) {
@@ -92,66 +79,6 @@ type ConfiguredGatewayTargetIdentity = {
   tlsSource?: "local loopback" | "config gateway.remote.url";
 };
 
-function appendControlUiBasePath(url: string, basePath: string): string {
-  return `${url}${normalizeControlUiBasePath(basePath)}`;
-}
-
-function resolveExactConfiguredGatewayTarget(params: {
-  buildConnectionDetails: (options: {
-    config: OpenClawConfig;
-    ignoreEnvUrlOverride?: boolean;
-    localPortOverride?: number;
-  }) => GatewayConnectionDetails;
-  config: OpenClawConfig;
-  explicitUrl: string;
-  localPortOverride?: number;
-}): ConfiguredGatewayTargetIdentity | undefined {
-  const candidates: Array<{
-    target: string;
-    identity: ConfiguredGatewayTargetIdentity;
-  }> = [];
-  if (params.config.gateway?.mode === "remote") {
-    const remoteUrl = trimToUndefined(params.config.gateway.remote?.url);
-    if (remoteUrl) {
-      candidates.push({
-        target: remoteUrl,
-        identity: { authSurface: "remote", tlsSource: "config gateway.remote.url" },
-      });
-    }
-  } else {
-    const localGateway = { ...params.config.gateway, mode: "local" as const };
-    delete localGateway.remote;
-    const localUrl = params.buildConnectionDetails({
-      config: { ...params.config, gateway: localGateway },
-      ignoreEnvUrlOverride: true,
-      ...(params.localPortOverride !== undefined
-        ? { localPortOverride: params.localPortOverride }
-        : {}),
-    }).url;
-    const basePath = params.config.gateway?.controlUi?.basePath ?? "";
-    candidates.push({
-      target: appendControlUiBasePath(localUrl, basePath),
-      identity: { authSurface: "local", tlsSource: "local loopback" },
-    });
-    const publicOrigin = resolveGatewayPublicOrigin(params.config);
-    if (publicOrigin) {
-      candidates.push({
-        target: appendControlUiBasePath(
-          publicOrigin.replace(/^https:/u, "wss:").replace(/^http:/u, "ws:"),
-          basePath,
-        ),
-        // A public reverse proxy may terminate a different certificate than the
-        // direct local listener, so local auth ownership does not imply a TLS pin.
-        identity: { authSurface: "local" },
-      });
-    }
-  }
-  // Direct-local is listed before publicOrigin so an identical URL retains
-  // the local listener's TLS identity instead of becoming ambiguous.
-  return candidates.find(({ target }) => target === params.explicitUrl)?.identity;
-}
-
-/** Resolve the only URL overrides allowed to displace configured Gateway targets. */
 export function resolveGatewayUrlOverride(params: {
   gatewayUrl?: string;
   env?: NodeJS.ProcessEnv;
@@ -169,18 +96,13 @@ export function resolveGatewayUrlOverride(params: {
   return envUrl ? { url: envUrl, source: "env" } : {};
 }
 
-/**
- * Resolves the URL, auth material, and handshake tuning needed to start a GatewayClient.
- */
 export async function resolveGatewayClientBootstrap(params: {
   config: OpenClawConfig;
   gatewayUrl?: string;
   explicitAuth?: ExplicitGatewayAuth;
   env?: NodeJS.ProcessEnv;
   authPolicy?: GatewayClientBootstrapAuthPolicy;
-  /** Permit current-profile auth only after bootstrap proves an exact configured target match. */
   allowConfiguredAuthForExactTarget?: boolean;
-  /** Ignore ambient shared-auth fallback while still resolving configured SecretRefs. */
   suppressEnvAuthFallback?: boolean;
   modeOverride?: GatewayCredentialMode;
   ignoreEnvUrlOverride?: boolean;
@@ -206,6 +128,7 @@ export async function resolveGatewayClientBootstrap(params: {
   connectionDetails: GatewayConnectionDetails;
   urlOverrideSource?: "cli" | "env";
   deviceAuthScope?: string;
+  sshTunnel?: GatewaySshRoute;
   authFailureReason?: string;
   preauthHandshakeTimeoutMs?: number;
   tlsFingerprint?: string;
@@ -235,19 +158,45 @@ export async function resolveGatewayClientBootstrap(params: {
       : {}),
     ...(params.serviceTargetUrl ? { serviceTargetUrl: params.serviceTargetUrl } : {}),
   });
-  const detectedUrlOverrideSource = resolveGatewayUrlOverrideSource(connection.urlSource);
+  const detectedUrlOverrideSource =
+    connection.urlSource === "cli --url"
+      ? "cli"
+      : connection.urlSource === "env OPENCLAW_GATEWAY_URL"
+        ? "env"
+        : undefined;
   const urlOverrideSource = urlOverride.source ?? detectedUrlOverrideSource;
-  const configuredTarget =
-    params.allowConfiguredAuthForExactTarget && urlOverrideSource === "cli"
-      ? resolveExactConfiguredGatewayTarget({
-          buildConnectionDetails,
-          config: params.config,
-          explicitUrl: connection.url,
-          ...(params.localPortOverride !== undefined
-            ? { localPortOverride: params.localPortOverride }
-            : {}),
-        })
-      : undefined;
+  let configuredTarget: ConfiguredGatewayTargetIdentity | undefined;
+  if (params.allowConfiguredAuthForExactTarget && urlOverrideSource === "cli") {
+    if (params.config.gateway?.mode === "remote") {
+      const remoteUrl = trimToUndefined(params.config.gateway.remote?.url);
+      if (remoteUrl && remoteUrl === connection.url) {
+        configuredTarget = { authSurface: "remote", tlsSource: "config gateway.remote.url" };
+      }
+    } else {
+      const localGateway = { ...params.config.gateway, mode: "local" as const };
+      delete localGateway.remote;
+      const localUrl = buildConnectionDetails({
+        config: { ...params.config, gateway: localGateway },
+        ignoreEnvUrlOverride: true,
+        ...(params.localPortOverride !== undefined
+          ? { localPortOverride: params.localPortOverride }
+          : {}),
+      }).url;
+      const basePath = normalizeControlUiBasePath(params.config.gateway?.controlUi?.basePath ?? "");
+      if (`${localUrl}${basePath}` === connection.url) {
+        configuredTarget = { authSurface: "local", tlsSource: "local loopback" };
+      } else {
+        const publicOrigin = resolveGatewayPublicOrigin(params.config);
+        if (
+          publicOrigin &&
+          `${publicOrigin.replace(/^https:/u, "wss:").replace(/^http:/u, "ws:")}${basePath}` ===
+            connection.url
+        ) {
+          configuredTarget = { authSurface: "local" };
+        }
+      }
+    }
+  }
   const tlsUrlSource = configuredTarget?.tlsSource ?? connection.urlSource;
   const tlsFingerprint = await resolveGatewayConnectionTlsFingerprint({
     config: params.config,
@@ -255,8 +204,6 @@ export async function resolveGatewayClientBootstrap(params: {
     urlSource: tlsUrlSource,
     explicitTlsFingerprint: params.explicitTlsFingerprint,
   });
-  // Only direct CLI/env URL overrides should constrain token/password fallback. Config-derived
-  // remote URLs are canonical config, not a caller override.
   const surface =
     configuredTarget?.authSurface ??
     params.modeOverride ??
@@ -299,11 +246,19 @@ export async function resolveGatewayClientBootstrap(params: {
       modeOverride: surface,
     });
   }
-  const deviceAuthScope =
-    urlOverrideSource || params.config.gateway?.mode === "remote"
-      ? gatewayOriginScope(connection.url)
-      : undefined;
-  if (params.overrideAuthErrorHint && !configuredTarget) {
+  const { deviceAuthScope, sshTunnel } = resolveGatewayDeviceAuthRoute({
+    config: params.config,
+    url: connection.url,
+    remote: Boolean(urlOverrideSource || connection.urlSource === "config gateway.remote.url"),
+    configuredRemote:
+      (!urlOverrideSource && connection.urlSource === "config gateway.remote.url") ||
+      configuredTarget?.authSurface === "remote",
+    tlsFingerprint,
+  });
+  const edgeAuthTarget =
+    gatewayEdgeAuthValueForTarget({ config: params.config, targetUrl: connection.url }) !==
+    undefined;
+  if (params.overrideAuthErrorHint && !configuredTarget && !edgeAuthTarget) {
     await ensureExplicitGatewayAuth({
       urlOverride: urlOverrideSource ? connection.url : undefined,
       urlOverrideSource,
@@ -311,7 +266,7 @@ export async function resolveGatewayClientBootstrap(params: {
       resolvedAuth: auth,
       deviceAuthScope,
       allowStoredOriginAuth: params.allowStoredOriginAuth,
-      errorHint: params.overrideAuthErrorHint ?? "Fix: pass --token or --password with --url.",
+      errorHint: params.overrideAuthErrorHint,
       configPath: params.configPath,
     });
   }
@@ -321,6 +276,7 @@ export async function resolveGatewayClientBootstrap(params: {
     connectionDetails: connection,
     ...(urlOverrideSource ? { urlOverrideSource } : {}),
     ...(deviceAuthScope ? { deviceAuthScope } : {}),
+    ...(sshTunnel ? { sshTunnel } : {}),
     ...(auth.failureReason ? { authFailureReason: auth.failureReason } : {}),
     ...(tlsFingerprint ? { tlsFingerprint } : {}),
     auth: {

@@ -1,20 +1,8 @@
 import type { ChildProcess } from "node:child_process";
-import fs from "node:fs/promises";
 import { vi } from "vitest";
-import { waitForChildClose } from "../../test/helpers/process-wait.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 
-export async function pathExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Start the stable parent process shared by the native service boundary fixtures. */
 export function createManagedServiceBoundaryParent(
   spawn: typeof import("node:child_process").spawn,
 ) {
@@ -38,7 +26,6 @@ export function createManagedServiceBoundaryParent(
   };
 }
 
-/** Reap only descendants of the fixture's still-live child handles, including detached workers. */
 export function createManagedServiceBoundaryCleanup(
   children: () => Array<ChildProcess | undefined>,
 ): () => Promise<void> {
@@ -75,7 +62,12 @@ export function createManagedServiceBoundaryCleanup(
         }
       }
     }
-    const closed = active.map((child) => waitForChildClose(child));
+    const closed = active.map(
+      (child) =>
+        new Promise<void>((resolve) => {
+          child.once("close", () => resolve());
+        }),
+    );
     for (const { pid, identity } of descendants.toReversed()) {
       if (identity !== null && getFileLockProcessStartTime(pid) === identity) {
         try {

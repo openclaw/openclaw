@@ -1,8 +1,4 @@
-import {
-  firstDefined,
-  isSenderIdAllowed,
-  mergeDmAllowFromSources,
-} from "openclaw/plugin-sdk/allow-from";
+import { mergeDmAllowFromSources } from "openclaw/plugin-sdk/allow-from";
 import type {
   DmPolicy,
   TelegramDirectConfig,
@@ -19,7 +15,6 @@ export type NormalizedAllowFrom = {
   invalidEntries: string[];
 };
 
-// Telegram owns this process-local warning bound; authorization output stays unchanged.
 const warnedInvalidEntries = createDedupeCache({ ttlMs: 0, maxSize: 256 });
 const log = createSubsystemLogger("telegram/bot-access");
 
@@ -80,14 +75,3 @@ export function resolveTelegramEffectiveDmPolicy(params: {
   }
   return params.dmPolicy ?? "pairing";
 }
-
-export const isSenderAllowed = (params: {
-  allow: NormalizedAllowFrom;
-  senderId?: string;
-  senderUsername?: string;
-}) => {
-  const { allow, senderId } = params;
-  return isSenderIdAllowed(allow, senderId, true);
-};
-
-export { firstDefined };

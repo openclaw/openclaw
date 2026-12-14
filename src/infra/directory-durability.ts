@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import {
   publishFileExclusive,
   syncDirectory,
@@ -7,8 +8,7 @@ import {
   type PublishFileExclusiveFailurePhase,
   type PublishFileExclusiveResult,
 } from "@openclaw/fs-safe/durability";
-import { sameFileIdentity } from "./fs-safe-advanced.js";
-import { FsSafeError } from "./fs-safe.js";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 
 export {
   ensureDurableDirectory,
@@ -22,7 +22,7 @@ export {
   syncDirectorySync,
   type DirectorySyncOutcome,
   type DirectoryReceipt,
-  type DurableDirectoryReceipt,
+  type ExactDirectoryReceipt,
   type PinnedDirectory,
 } from "@openclaw/fs-safe/durability";
 
@@ -38,7 +38,6 @@ function isUnsupportedDirectorySyncError(error: unknown): boolean {
   );
 }
 
-/** Require a real directory sync at product commit boundaries. */
 export function requireDirectorySync(outcome: DirectoryDurabilityOutcome, label: string): void {
   if (outcome.status !== "unsupported" || process.platform === "win32") {
     return;
@@ -84,15 +83,13 @@ function postPublicationFailure(params: {
           dev: params.published.identity.dev,
           ino: params.published.identity.ino,
         },
-        // After publication succeeds, pathname cleanup cannot atomically prove
-        // it still owns the target. Callers use this receipt with their pinned guards.
+        exactTargetIdentity: params.published.exactIdentity,
         cleanup: "preserved",
       } satisfies PublishFileExclusiveFailureDetails,
     },
   );
 }
 
-/** Publish one file without replacement under OpenClaw's durability policy. */
 export async function publishFileNoClobber(
   sourcePath: string,
   targetPath: string,
@@ -102,7 +99,7 @@ export async function publishFileNoClobber(
     durability: "fail-closed" | "degrade";
   },
 ) {
-  const sourceIdentity = await fs.lstat(sourcePath);
+  const sourceIdentity = await fs.lstat(sourcePath, { bigint: true });
   const published = await publishFileExclusive({
     sourcePath,
     targetPath,
@@ -124,7 +121,7 @@ export async function publishFileNoClobber(
 
   if (options.moveSource) {
     try {
-      const currentSource = await fs.lstat(sourcePath);
+      const currentSource = await fs.lstat(sourcePath, { bigint: true });
       if (!currentSource.isFile() || !sameFileIdentity(currentSource, sourceIdentity)) {
         throw new Error(`File publication source changed before removal: ${sourcePath}`);
       }
@@ -141,7 +138,6 @@ export async function publishFileNoClobber(
   return { ...published, durability: degraded ? "degraded" : "durable" };
 }
 
-/** Compatibility adapter for former best-effort call sites. */
 export async function syncDirectoryIfSupported(
   directoryPath: string,
 ): Promise<DirectorySyncOutcome> {

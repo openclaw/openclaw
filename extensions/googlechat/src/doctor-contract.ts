@@ -1,4 +1,3 @@
-// Googlechat plugin module implements doctor contract behavior.
 import type {
   ChannelDoctorConfigMutation,
   ChannelDoctorLegacyConfigRule,
@@ -12,10 +11,6 @@ import {
   normalizeChannelConfigEntries,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 
-// Google Chat's nested streaming schema is delivery-only ({chunkMode, block});
-// it has no preview mode (legacy streamMode is removed outright above), so
-// only the delivery flat aliases migrate. The plugin doctor below then
-// materializes Google Chat's root < accounts.default < named precedence.
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "googlechat",
   streaming: { defaultMode: "partial", deliveryOnly: true },
@@ -113,20 +108,16 @@ export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] = [
   ...streamingAliasMigration.legacyConfigRules,
 ];
 
-function normalizeRetiredGoogleChatKeys(cfg: OpenClawConfig): ChannelDoctorConfigMutation {
-  return normalizeChannelConfigEntries({
-    cfg,
-    channelId: "googlechat",
-    normalizeEntry: normalizeGoogleChatEntry,
-  });
-}
-
 export function normalizeCompatibilityConfig({
   cfg,
 }: {
   cfg: OpenClawConfig;
 }): ChannelDoctorConfigMutation {
-  const retired = normalizeRetiredGoogleChatKeys(cfg);
+  const retired = normalizeChannelConfigEntries({
+    cfg,
+    channelId: "googlechat",
+    normalizeEntry: normalizeGoogleChatEntry,
+  });
   return streamingAliasMigration.normalizeChannelConfig({
     cfg: retired.config,
     changes: retired.changes,

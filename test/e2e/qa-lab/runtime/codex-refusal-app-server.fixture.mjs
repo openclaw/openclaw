@@ -9,6 +9,8 @@ import {
 const requestLog = process.env.OPENCLAW_QA_CODEX_REFUSAL_APP_SERVER_LOG;
 const appServerVersion = process.env.OPENCLAW_QA_CODEX_APP_SERVER_VERSION;
 const failureKind = process.env.OPENCLAW_QA_CODEX_FAILURE_KIND;
+// Optional provider steer makes a misalignment pause continuable.
+const misalignmentSteer = process.env.OPENCLAW_QA_CODEX_MISALIGNMENT_STEER;
 const failures = {
   bio: {
     message: "This content was flagged for possible biological risk. Synthetic detail.",
@@ -47,6 +49,22 @@ runFakeCodexAppServer({
         }),
       ),
     "account/login/start": ({ params, sendResult }) => sendResult({ type: params?.type }),
+    "model/list": ({ sendResult }) =>
+      sendResult({
+        data: ["gpt-5.6-terra", "gpt-5.6-luna"].map((model) => ({
+          id: model,
+          model,
+          displayName: model,
+          description: "Synthetic refusal proof model",
+          hidden: false,
+          isDefault: model === "gpt-5.6-terra",
+          defaultReasoningEffort: "low",
+          supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }],
+          multiAgentVersion: "v2",
+          inputModalities: ["text"],
+        })),
+        nextCursor: null,
+      }),
     "account/rateLimits/read": ({ sendResult }) =>
       sendResult({
         rateLimits: {
@@ -82,6 +100,18 @@ runFakeCodexAppServer({
       sendResult(response);
     },
     "thread/resume": ({ params, sendResult }) => {
+      // A binding replaced outside this process names a thread this process never started.
+      if (!threads.has(params.threadId)) {
+        threads.set(
+          params.threadId,
+          createFakeThreadStartResponse({
+            params,
+            threadId: params.threadId,
+            sessionId: randomUUID(),
+            version: appServerVersion,
+          }),
+        );
+      }
       sendResult(threads.get(params.threadId));
     },
     "thread/read": ({ params, sendResult }) => {
@@ -115,11 +145,20 @@ runFakeCodexAppServer({
         notify("thread/status/changed", { threadId, status: thread.status });
         notify("turn/started", { threadId, turn });
         const completedAt = Math.floor(Date.now() / 1000);
-        if (attemptNumber === 1) {
+        // A restart restarts this process; a continuable pause matches its seed text instead.
+        const refused = misalignmentSteer
+          ? params.input?.some((item) => item.text?.includes("synthetic provider pause"))
+          : attemptNumber === 1;
+        if (refused) {
           const error = {
             ...failures[failureKind],
             additionalDetails: null,
-            misalignment: null,
+            misalignment: misalignmentSteer
+              ? {
+                  detailedExplanation: "Synthetic review findings.",
+                  steer: { message: misalignmentSteer },
+                }
+              : null,
           };
           Object.assign(turn, { status: "failed", error, completedAt, durationMs: 0 });
           thread.status = { type: "systemError" };

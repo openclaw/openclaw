@@ -1,32 +1,31 @@
-// Resolves the OpenClaw package root from runtime and package metadata.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { openClawRootFs, openClawRootFsSync } from "./openclaw-root.fs.runtime.js";
-
-const CORE_PACKAGE_NAMES = new Set(["openclaw"]);
+import { resolvePackageReleaseSlotForRootSync } from "./package-release-slot-path.js";
+import { runtimeProcessExternalPackageEntrypoints } from "./runtime-process-manifest.js";
 
 type PackageRootOptions = { cwd?: string; argv1?: string; moduleUrl?: string };
 
 const PNPM_VERSIONED_OPENCLAW_ENTRY_PATTERN =
   /^(.*?)([\\/])node_modules\2\.pnpm\2openclaw@[^\\/]+\2node_modules\2openclaw\2.+$/;
 
-/** Keeps replacement and respawn on pnpm's stable package link. */
 export function rewritePnpmVersionedOpenClawEntryPath(entryPath: string): string {
   return entryPath.replace(
     PNPM_VERSIONED_OPENCLAW_ENTRY_PATTERN,
-    "$1$2node_modules$2openclaw$2openclaw.mjs",
+    `$1$2node_modules$2openclaw$2${runtimeProcessExternalPackageEntrypoints.cliLauncher}`,
   );
 }
 
-/** Capture an installation path while its link still belongs to the running package. */
 export function resolveOpenClawInstallationRootSync(
   runningRoot: string,
   argv1: string | undefined,
 ): string {
   const launcherRoot = argv1 ? findPackageRootSync(path.dirname(path.resolve(argv1))) : null;
   const pnpmRoot = path.dirname(
-    rewritePnpmVersionedOpenClawEntryPath(path.join(runningRoot, "openclaw.mjs")),
+    rewritePnpmVersionedOpenClawEntryPath(
+      path.join(runningRoot, runtimeProcessExternalPackageEntrypoints.cliLauncher),
+    ),
   );
   for (const candidate of [launcherRoot, pnpmRoot]) {
     if (!candidate || candidate === runningRoot) {
@@ -38,11 +37,9 @@ export function resolveOpenClawInstallationRootSync(
       ) {
         return candidate;
       }
-    } catch {
-      // A missing or unrelated stable link cannot identify this installation.
-    }
+    } catch {}
   }
-  return runningRoot;
+  return resolvePackageReleaseSlotForRootSync(runningRoot) ?? runningRoot;
 }
 
 function parsePackageName(raw: string): string | null {
@@ -50,17 +47,22 @@ function parsePackageName(raw: string): string | null {
   return typeof parsed.name === "string" ? parsed.name : null;
 }
 
-async function readPackageName(dir: string): Promise<string | null> {
+async function readPackageName(dir: string, signal?: AbortSignal): Promise<string | null> {
+  signal?.throwIfAborted();
   const packageNameCache = getPluginCache().sdk.packageNames;
   const packageJsonPath = path.join(path.resolve(dir), "package.json");
   if (packageNameCache.has(packageJsonPath)) {
     return packageNameCache.get(packageJsonPath) ?? null;
   }
   try {
-    const name = parsePackageName(await openClawRootFs.readFile(packageJsonPath, "utf-8"));
+    const name = parsePackageName(
+      await openClawRootFs.readFile(packageJsonPath, { encoding: "utf-8", signal }),
+    );
+    signal?.throwIfAborted();
     packageNameCache.set(packageJsonPath, name);
     return name;
   } catch {
+    signal?.throwIfAborted();
     packageNameCache.set(packageJsonPath, null);
     return null;
   }
@@ -82,35 +84,20 @@ function readPackageNameSync(dir: string): string | null {
   }
 }
 
-async function findPackageRoot(startDir: string, maxDepth = 12): Promise<string | null> {
-  for (const current of iterAncestorDirs(startDir, maxDepth)) {
-    const name = await readPackageName(current);
-    if (name && CORE_PACKAGE_NAMES.has(name)) {
-      return current;
-    }
-  }
-  return null;
-}
-
-function findPackageRootSync(startDir: string, maxDepth = 12): string | null {
-  for (const current of iterAncestorDirs(startDir, maxDepth)) {
+function findPackageRootSync(startDir: string): string | null {
+  for (const current of iterAncestorDirs(startDir)) {
     const name = readPackageNameSync(current);
-    if (name && CORE_PACKAGE_NAMES.has(name)) {
+    if (name === "openclaw") {
       return current;
     }
   }
   return null;
 }
 
-function* iterAncestorDirs(startDir: string, maxDepth: number): Generator<string> {
+function* iterAncestorDirs(startDir: string): Generator<string> {
   let current = path.resolve(startDir);
-  for (let i = 0; i < maxDepth; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     yield current;
-    // Never walk above a node_modules boundary: a package.json up there belongs
-    // to the workspace that installed the tooling (for example an enclosing
-    // checkout hosting a nested git worktree), not to the package owning the
-    // running code. Crossing it made nested worktrees resolve the ancestor
-    // checkout and load its stale bundled plugin manifests.
     if (path.basename(current) === "node_modules") {
       break;
     }
@@ -129,20 +116,15 @@ function candidateDirsFromArgv1(argv1: string): string[] {
   if (cached) {
     return [...cached];
   }
-  const normalized = path.resolve(argv1);
+  const normalized = cacheKey;
   const candidates: string[] = [];
 
-  // Resolve symlinks for version managers (nvm, fnm, n, Homebrew/Linuxbrew)
-  // that create symlinks in bin/ pointing to the real package location. Prefer
-  // the target so a launcher nested under another OpenClaw checkout keeps its own package root.
   try {
     const resolved = openClawRootFsSync.realpathSync(normalized);
     if (resolved !== normalized) {
       candidates.push(path.dirname(resolved));
     }
-  } catch {
-    // realpathSync throws if path doesn't exist; keep original candidates
-  }
+  } catch {}
   candidates.push(path.dirname(normalized));
 
   const parts = normalized.split(path.sep);
@@ -157,37 +139,43 @@ function candidateDirsFromArgv1(argv1: string): string[] {
   return [...deduped];
 }
 
-export async function resolveOpenClawPackageRoot(opts: PackageRootOptions): Promise<string | null> {
+function preparePackageRootSearch(opts: PackageRootOptions, preserveInventory: boolean) {
   const candidates = buildCandidates(opts);
-  const cacheKey = createPackageRootCacheKey(candidates);
+  const cacheKey = candidates.join("\0");
   const searches = getPluginCache().sdk.packageSearches;
   const cached = searches.get(cacheKey);
-  if (cached?.all) {
-    return cached.all[0] ?? null;
-  }
-  if (cached?.first !== undefined) {
-    return cached.first;
-  }
-  for (const candidate of candidates) {
-    const found = await findPackageRoot(candidate);
-    if (found) {
-      searches.set(cacheKey, { ...searches.get(cacheKey), first: found });
-      return found;
-    }
-  }
-
-  searches.set(cacheKey, { ...searches.get(cacheKey), first: null });
-  return null;
+  return {
+    candidates,
+    first: cached?.all ? (cached.all[0] ?? null) : cached?.first,
+    complete(first: string | null) {
+      searches.set(cacheKey, preserveInventory ? { ...searches.get(cacheKey), first } : { first });
+      return first;
+    },
+  };
 }
 
-// Every distinct OpenClaw package root among the runtime hints, in candidate order (symlinked
-// launcher via realpath first, then cwd). Callers that need a specific file under the root must
-// pick the first root that actually contains it: an installed package root can resolve first but
-// omit files the npm allowlist drops (e.g. scripts/), so stopping at root[0] would skip a valid
-// source-checkout cwd that still has them.
+export async function resolveOpenClawPackageRoot(
+  opts: PackageRootOptions & { signal?: AbortSignal; checkDeadline?: () => void },
+): Promise<string | null> {
+  opts.signal?.throwIfAborted();
+  const search = preparePackageRootSearch(opts, true);
+  if (search.first !== undefined) {
+    return search.first;
+  }
+  for (const candidate of search.candidates) {
+    for (const current of iterAncestorDirs(candidate)) {
+      opts.checkDeadline?.();
+      if ((await readPackageName(current, opts.signal)) === "openclaw") {
+        return search.complete(current);
+      }
+    }
+  }
+  return search.complete(null);
+}
+
 export function resolveOpenClawPackageRootsSync(opts: PackageRootOptions): string[] {
   const candidates = buildCandidates(opts);
-  const cacheKey = createPackageRootCacheKey(candidates);
+  const cacheKey = candidates.join("\0");
   const searches = getPluginCache().sdk.packageSearches;
   const cached = searches.get(cacheKey)?.all;
   if (cached) {
@@ -207,27 +195,17 @@ export function resolveOpenClawPackageRootsSync(opts: PackageRootOptions): strin
 }
 
 export function resolveOpenClawPackageRootSync(opts: PackageRootOptions): string | null {
-  const candidates = buildCandidates(opts);
-  const cacheKey = createPackageRootCacheKey(candidates);
-  const searches = getPluginCache().sdk.packageSearches;
-  const cached = searches.get(cacheKey);
-  if (cached?.all) {
-    return cached.all[0] ?? null;
+  const search = preparePackageRootSearch(opts, false);
+  if (search.first !== undefined) {
+    return search.first;
   }
-  if (cached?.first !== undefined) {
-    return cached.first;
-  }
-  for (const candidate of candidates) {
+  for (const candidate of search.candidates) {
     const found = findPackageRootSync(candidate);
     if (found) {
-      // Cache only the selected root; Doctor may still request the complete inventory.
-      searches.set(cacheKey, { first: found });
-      return found;
+      return search.complete(found);
     }
   }
-
-  searches.set(cacheKey, { first: null });
-  return null;
+  return search.complete(null);
 }
 
 function buildCandidates(opts: PackageRootOptions): string[] {
@@ -236,9 +214,7 @@ function buildCandidates(opts: PackageRootOptions): string[] {
   if (opts.moduleUrl) {
     try {
       candidates.push(path.dirname(fileURLToPath(opts.moduleUrl)));
-    } catch {
-      // Ignore invalid file:// URLs and keep other package-root hints.
-    }
+    } catch {}
   }
   if (opts.argv1) {
     candidates.push(...candidateDirsFromArgv1(opts.argv1));
@@ -251,19 +227,5 @@ function buildCandidates(opts: PackageRootOptions): string[] {
 }
 
 function dedupeCandidates(candidates: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const deduped: string[] = [];
-  for (const candidate of candidates) {
-    const resolved = path.resolve(candidate);
-    if (seen.has(resolved)) {
-      continue;
-    }
-    seen.add(resolved);
-    deduped.push(resolved);
-  }
-  return deduped;
-}
-
-function createPackageRootCacheKey(candidates: readonly string[]): string {
-  return candidates.join("\0");
+  return [...new Set(candidates.map((candidate) => path.resolve(candidate)))];
 }

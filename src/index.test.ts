@@ -1,4 +1,3 @@
-// Tests public package entrypoint exports and load behavior.
 import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { applyTemplate, runLegacyCliEntry } from "./index.js";
@@ -16,7 +15,7 @@ describe("legacy root entry", () => {
     expect(packageJson.exports?.["."]).toBe("./dist/index.js");
   });
 
-  it("does not run CLI bootstrap when imported as a library dependency", async () => {
+  it("renders library templates and forwards explicit legacy CLI calls", async () => {
     const runCli = vi.fn(async () => undefined);
 
     expect(applyTemplate("Hello {{MessageSid}}", { MessageSid: "operator" })).toBe(

@@ -1,25 +1,34 @@
 import type { Message } from "grammy/types";
+import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  type ChannelCommandSource,
   implicitMentionKindWhen,
   matchesMentionWithExplicit,
   resolveInboundMentionDecision,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import type {
   OpenClawConfig,
   TelegramGroupConfig,
   TelegramTopicConfig,
 } from "openclaw/plugin-sdk/config-contracts";
-import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { danger, warn } from "openclaw/plugin-sdk/runtime-env";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
+import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
+import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTelegramAccountConfig } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
-import { firstDefined, type NormalizedAllowFrom } from "./bot-access.js";
+import type { NormalizedAllowFrom } from "./bot-access.js";
+import { hasInboundMedia } from "./bot-handlers.media.js";
 import {
-  hasInboundMedia,
-  isDurablyRetryableInboundMediaError,
-  isRecoverableMediaGroupError,
-} from "./bot-handlers.media.js";
+  latestPromptContextAmbientWatermark,
+  latestPromptContextMinTimestampMs,
+  promptContextBoundaryOptions,
+} from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
@@ -27,28 +36,37 @@ import type {
   TelegramAmbientTranscriptWatermark,
   TelegramChannelIngressResolver,
 } from "./bot-message-context.types.js";
-import type { TelegramSpooledReplayDeferredParticipant } from "./bot-processing-outcome.js";
-import { MEDIA_GROUP_TIMEOUT_MS, type MediaGroupEntry } from "./bot-updates.js";
+import {
+  createTelegramSpooledReplayDeferredParticipant,
+  resolveTelegramSpooledReplayHeartbeatIntervalMs,
+  type TelegramSpooledReplayDeferredParticipant,
+} from "./bot-processing-outcome.js";
+import {
+  MEDIA_GROUP_MAX_HOLD_MS,
+  MEDIA_GROUP_TIMEOUT_MS,
+  type MediaGroupEntry,
+} from "./bot-updates.js";
+import type { TelegramMediaKind } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
   buildTelegramThreadParams,
   getTelegramTextParts,
+  joinTelegramTextParts,
   hasBotMention,
   resolveTelegramPrimaryMedia,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
 import type { TelegramContext } from "./bot/types.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { resolveTelegramGroupIngestEnabled } from "./group-config-helpers.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
-import type { TelegramMessageDispatchReplayClaim } from "./message-dispatch-dedupe.js";
 
 type MediaAuthorization = {
   authorizationCfg: OpenClawConfig;
   chatId: number;
   isGroup: boolean;
-  isForum: boolean;
   threadSpec: TelegramThreadSpec;
   senderId: string;
   effectiveGroupAllow: NormalizedAllowFrom;
@@ -63,22 +81,34 @@ type TelegramMediaGroupInput = MediaAuthorization & {
   storeAllowFrom: string[];
   promptContextMinTimestampMs?: number;
   promptContextAmbientWatermark?: TelegramAmbientTranscriptWatermark;
-  dispatchDedupeClaims: TelegramMessageDispatchReplayClaim[];
+  dispatchDedupeClaims: ChannelReplayClaimHandle[];
   channelIngressResolvers: readonly TelegramChannelIngressResolver[];
 };
 
 type BufferedMediaGroupEntry = MediaGroupEntry &
   Omit<TelegramMediaGroupInput, "ctx" | "msg"> & {
     spooledReplayParticipants: TelegramSpooledReplayDeferredParticipant[];
+    collectionClosed: ReturnType<typeof createDeferred<void>>;
+    heartbeatTimer?: ReturnType<typeof setInterval>;
+    holdDeadlineMs: number;
   };
 
 type TelegramGroupMediaDisposition = "process" | "skip" | "silent-ingest";
 
-interface TelegramInboundMedia {
-  handleMediaGroup: (input: TelegramMediaGroupInput) => boolean;
-  resolveUnaddressedGroupMediaDisposition: (
-    authorization: MediaAuthorization & { ctx: TelegramContext; msg: Message },
-  ) => Promise<TelegramGroupMediaDisposition>;
+const ALBUM_MEDIA_NOUNS: Record<TelegramMediaKind, string> = {
+  image: "images",
+  video: "videos",
+  audio: "audio",
+  document: "files",
+  sticker: "stickers",
+};
+
+function resolveAlbumMediaNoun(kinds: ReadonlySet<TelegramMediaKind>): string {
+  if (kinds.size !== 1) {
+    return "attachments";
+  }
+  const [kind] = kinds;
+  return kind ? ALBUM_MEDIA_NOUNS[kind] : "attachments";
 }
 
 export function createTelegramInboundMedia({
@@ -88,22 +118,22 @@ export function createTelegramInboundMedia({
   params: Pick<
     RegisterTelegramHandlerParams,
     | "accountId"
+    | "ownerAgentId"
     | "bot"
     | "opts"
     | "runtime"
-    | "mediaMaxBytes"
     | "logger"
     | "resolveGroupActivation"
     | "resolveGroupRequireMention"
   >;
   message: TelegramMessagePipeline;
-}): TelegramInboundMedia {
+}) {
   const {
     accountId,
+    ownerAgentId,
     bot,
     opts,
     runtime,
-    mediaMaxBytes,
     logger,
     resolveGroupActivation,
     resolveGroupRequireMention,
@@ -111,15 +141,9 @@ export function createTelegramInboundMedia({
   const {
     resolveMediaRuntime,
     recordMessageResolvedMedia,
-    promptContextBoundaryOptions,
-    latestPromptContextMinTimestampMs,
-    latestPromptContextAmbientWatermark,
     mergeDispatchDedupeClaims,
     releaseDispatchDedupeClaims,
-    buildFailedProcessingResult,
     settleSpooledReplayParticipants,
-    createSpooledReplayParticipantForBufferedWork,
-    spooledReplayOptions,
     resolveTelegramSessionState,
     processMessageWithReplyChain,
   } = message;
@@ -129,7 +153,12 @@ export function createTelegramInboundMedia({
       ? Math.max(10, Math.floor(opts.testTimings.mediaGroupFlushMs))
       : MEDIA_GROUP_TIMEOUT_MS;
   const buffer = new Map<string, BufferedMediaGroupEntry>();
-  const queue = new KeyedAsyncQueue();
+  const queue = new Map<string, Promise<void>>();
+  const heads = new Map<string, BufferedMediaGroupEntry>();
+  const conversationKeyFor = (input: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec">) =>
+    `media:${input.chatId}:${input.threadSpec.scope}:${input.threadSpec.id ?? "main"}`;
+  const pendingMediaGroups = (input: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec">) =>
+    queue.get(conversationKeyFor(input));
 
   const resolveUnaddressedGroupMediaDisposition = async (
     authorization: MediaAuthorization & { ctx: TelegramContext; msg: Message },
@@ -144,31 +173,59 @@ export function createTelegramInboundMedia({
     const mayNeedDownload =
       !textParts.text.trim() &&
       Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"));
-    // Media-less messages have nothing to skip-download. They must reach the
-    // canonical mention gate (bot-message-context.body), which records group
-    // history, fires ingest hooks, and settles an explicit skipped result;
-    // consuming them here tombstones the ingress row without any trace.
     if (!isGroup || !hasInboundMedia(msg) || mayNeedDownload) {
       return "process";
     }
-    const sessionState = resolveTelegramSessionState({
+    const sessionState = await resolveTelegramSessionState({
       chatId,
       isGroup,
       threadSpec,
       senderId,
       runtimeCfg: authorization.authorizationCfg,
     });
-    const activationOverride = resolveGroupActivation({
+    const activationOverride = await resolveGroupActivation({
       sessionKey: sessionState.sessionKey,
       agentId: sessionState.agentId,
       cfg: authorization.authorizationCfg,
     });
-    const requireMention = firstDefined(
+    const configuredRequireMention = firstDefined(
       authorization.topicConfig?.requireMention,
       activationOverride,
       authorization.groupConfig?.requireMention,
       resolveGroupRequireMention(chatId, authorization.authorizationCfg),
     );
+    const requireMentionInBotThreads = firstDefined(
+      authorization.topicConfig?.requireMentionInBotThreads,
+      authorization.groupConfig?.requireMentionInBotThreads,
+    );
+    let creatorUserId: number | undefined;
+    if (
+      threadSpec.scope === "forum" &&
+      threadSpec.id !== undefined &&
+      requireMentionInBotThreads !== undefined
+    ) {
+      const topicScope = resolveStorePath(authorization.authorizationCfg.session?.store, {
+        agentId: ownerAgentId,
+      });
+      ({ creatorUserId } = await resolveTelegramForumTopicMetadata({
+        msg,
+        threadId: threadSpec.id,
+        scope: topicScope,
+      }));
+    }
+    const replyToBotMessage = ctx.me?.id != null && msg.reply_to_message?.from?.id === ctx.me.id;
+    const { requireMention: threadRequireMention, implicitMentionKinds } =
+      resolveBotThreadMentionPolicy({
+        isBotOwnedThread: ctx.me?.id !== undefined && creatorUserId === ctx.me.id,
+        requireMentionInBotThreads,
+        requireMention: Boolean(configuredRequireMention),
+        implicitMentionKinds: implicitMentionKindWhen(
+          "reply_to_bot",
+          replyToBotMessage && !isTelegramForumServiceMessage(msg.reply_to_message),
+        ),
+      });
+    const requireMention =
+      sessionState.bindingMode.kind === "plugin-owned-runtime" ? false : threadRequireMention;
     const botUsername = ctx.me?.username?.trim().toLowerCase();
     const hasControlCommandInMessage = hasControlCommand(
       textParts.text,
@@ -194,8 +251,6 @@ export function createTelegramInboundMedia({
       modeWhenAccessGroupsOff: "allow",
       includeDmAllowForGroupCommands: false,
     });
-    // Command authorization protects both singleton and album downloads;
-    // requiring a mention must never determine whether unauthorized media is fetched.
     if (commandGate.shouldBlockControlCommand) {
       logger.info(
         { chatId, reason: "unauthorized-control-command" },
@@ -212,8 +267,8 @@ export function createTelegramInboundMedia({
       {
         provider: "telegram",
         conversationId: buildTelegramGroupPeerId(chatId, threadSpec),
-        providerPolicy:
-          authorization.authorizationCfg.channels?.telegram?.accounts?.[accountId]?.mentionPatterns,
+        providerPolicy: resolveTelegramAccountConfig(authorization.authorizationCfg, accountId)
+          ?.mentionPatterns,
       },
     );
     const hasAnyMention = textParts.entities.some((entity) => entity.type === "mention");
@@ -227,11 +282,6 @@ export function createTelegramInboundMedia({
         canResolveExplicit: Boolean(botUsername),
       },
     });
-    const replyToBotMessage = ctx.me?.id != null && msg.reply_to_message?.from?.id === ctx.me.id;
-    const implicitMentionKinds = implicitMentionKindWhen(
-      "reply_to_bot",
-      replyToBotMessage && !isTelegramForumServiceMessage(msg.reply_to_message),
-    );
     const decision = resolveInboundMentionDecision({
       facts: {
         canDetectMention: Boolean(botUsername) || mentionRegexes.length > 0,
@@ -264,6 +314,23 @@ export function createTelegramInboundMedia({
     return "process";
   };
 
+  const sendMediaWarning = (
+    warning: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec" | "msg">,
+    text: string,
+  ) =>
+    withTelegramApiErrorLogging({
+      operation: "sendMessage",
+      runtime,
+      fn: () =>
+        bot.api.sendMessage(warning.chatId, text, {
+          ...buildTelegramThreadParams(warning.threadSpec),
+          reply_parameters: {
+            message_id: warning.msg.message_id,
+            allow_sending_without_reply: true,
+          },
+        }),
+    }).catch(() => {});
+
   const processMediaGroup = async (entry: BufferedMediaGroupEntry) => {
     try {
       const finalIngressMessageId = entry.messages.at(-1)?.msg.message_id;
@@ -276,34 +343,28 @@ export function createTelegramInboundMedia({
         return;
       }
       const captionParts = entry.messages
-        .map(({ msg }) => getTelegramTextParts(msg))
-        .filter(({ text }) => text.trim());
+        .map(({ msg }) => msg)
+        .filter((msg) => getTelegramTextParts(msg).text.trim());
+      let preparedCommandSource: ChannelCommandSource | undefined;
       if (captionParts.length > 1) {
         const botUsername = primary.ctx.me?.username;
-        const commandCaptionIndex = captionParts.findIndex(({ text }) =>
-          hasControlCommand(text, entry.authorizationCfg, {
+        const commandCaptionIndex = captionParts.findIndex((msg) =>
+          hasControlCommand(getTelegramTextParts(msg).text, entry.authorizationCfg, {
             botUsername,
           }),
         );
         if (commandCaptionIndex > 0) {
-          // Command detection is prefix-based in both ingress and canonical message processing.
           const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
           if (commandCaption) {
             captionParts.unshift(commandCaption);
           }
         }
-        let caption = "";
-        const captionEntities: NonNullable<Message["caption_entities"]> = [];
-        for (const { text, entities } of captionParts) {
-          if (caption) {
-            caption += "\n";
-          }
-          const offset = caption.length;
-          caption += text;
-          for (const entity of entities) {
-            captionEntities.push({ ...entity, offset: entity.offset + offset });
-          }
-        }
+        const {
+          text: caption,
+          entities: captionEntities,
+          commandSource,
+        } = joinTelegramTextParts(captionParts, "\n");
+        preparedCommandSource = commandSource;
         const combinedMessage = {
           ...primary.msg,
           text: undefined,
@@ -311,7 +372,6 @@ export function createTelegramInboundMedia({
           caption,
           caption_entities: captionEntities.length ? captionEntities : undefined,
         } as Message;
-        // Keep grammY context methods/getters while exposing the complete album to every owner.
         const combinedContext = Object.create(primary.ctx) as TelegramContext;
         Object.defineProperty(combinedContext, "message", {
           value: combinedMessage,
@@ -333,23 +393,26 @@ export function createTelegramInboundMedia({
       const mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
-      let materializedCount = 0;
       let skippedCount = 0;
+      const albumMediaKinds = new Set<TelegramMediaKind>();
       for (const { ctx, msg } of entry.messages) {
         const sourceMessageId = String(msg.message_id);
         const nativeKind = resolveTelegramPrimaryMedia(msg)?.kind ?? "document";
+        albumMediaKinds.add(nativeKind);
         let media;
         try {
-          media = await resolveMedia({ ctx, maxBytes: mediaMaxBytes, ...mediaRuntime });
+          media = await resolveMedia({
+            ctx,
+            maxBytes: mediaRuntime.resolveLimit().maxBytes,
+            ...mediaRuntime,
+          });
         } catch (error) {
-          if (mediaRuntime.abortSignal?.aborted || isDurablyRetryableInboundMediaError(error)) {
+          if (mediaRuntime.abortSignal?.aborted) {
             throw error;
           }
-          if (!isRecoverableMediaGroupError(error)) {
-            throw error;
-          }
-          // A failed attachment must not hide the rest of the album.
-          runtime.log?.(warn(`media group: skipping photo that failed to fetch: ${String(error)}`));
+          runtime.log?.(
+            warn(`media group: skipping ${nativeKind} that failed to fetch: ${String(error)}`),
+          );
         }
         if (media) {
           await recordMessageResolvedMedia({ msg, media, botUserId: ctx.me?.id });
@@ -358,10 +421,10 @@ export function createTelegramInboundMedia({
             contentType: media.contentType,
             ...(media.fileName ? { fileName: media.fileName } : {}),
             kind: media.kind,
+            fileUniqueId: media.fileUniqueId,
             stickerMetadata: media.stickerMetadata,
             sourceMessageId,
           });
-          materializedCount++;
           selection.set(sourceMessageId, "include");
         } else {
           allMedia.push({
@@ -375,22 +438,10 @@ export function createTelegramInboundMedia({
       }
       if (skippedCount > 0 && mediaDisposition !== "silent-ingest") {
         const verb = skippedCount === 1 ? "was" : "were";
-        await withTelegramApiErrorLogging({
-          operation: "sendMessage",
-          runtime,
-          fn: () =>
-            bot.api.sendMessage(
-              primary.msg.chat.id,
-              `⚠️ Received ${materializedCount} of ${entry.messages.length} images — ${skippedCount} could not be fetched and ${verb} skipped.`,
-              {
-                ...buildTelegramThreadParams(entry.threadSpec),
-                reply_parameters: {
-                  message_id: primary.msg.message_id,
-                  allow_sending_without_reply: true,
-                },
-              },
-            ),
-        }).catch(() => {});
+        await sendMediaWarning(
+          { ...entry, ...primary, chatId: primary.msg.chat.id },
+          `⚠️ Received ${allMedia.length - skippedCount} of ${entry.messages.length} ${resolveAlbumMediaNoun(albumMediaKinds)} — ${skippedCount} could not be fetched and ${verb} skipped.`,
+        );
       }
       const result = await processMessageWithReplyChain({
         ctx: primary.ctx,
@@ -400,6 +451,7 @@ export function createTelegramInboundMedia({
         storeAllowFrom: entry.storeAllowFrom,
         options: {
           threadSpec: entry.threadSpec,
+          preparedCommandSource,
           ...(finalIngressMessageId != null
             ? { messageIdOverride: String(finalIngressMessageId) }
             : {}),
@@ -407,7 +459,7 @@ export function createTelegramInboundMedia({
             entry.promptContextMinTimestampMs,
             entry.promptContextAmbientWatermark,
           ),
-          ...spooledReplayOptions(entry.spooledReplayParticipants),
+          ...(entry.spooledReplayParticipants.length > 0 ? { spooledReplay: true } : {}),
           channelIngressResolvers: entry.channelIngressResolvers,
         },
         dispatchDedupeClaims: entry.dispatchDedupeClaims,
@@ -416,31 +468,136 @@ export function createTelegramInboundMedia({
       settleSpooledReplayParticipants(entry.spooledReplayParticipants, result);
     } catch (error) {
       releaseDispatchDedupeClaims(entry.dispatchDedupeClaims, error);
-      settleSpooledReplayParticipants(
-        entry.spooledReplayParticipants,
-        buildFailedProcessingResult(error),
-      );
+      settleSpooledReplayParticipants(entry.spooledReplayParticipants, {
+        kind: "failed-retryable",
+        error,
+      });
       runtime.error?.(danger(`media group handler failed: ${String(error)}`));
     }
   };
-  const queueEntry = (key: string, entry: BufferedMediaGroupEntry) =>
-    void queue.enqueue(key, async () => {
-      await processMediaGroup(entry).catch(() => undefined);
+  const renewWaitingEntry = (key: string, entry: BufferedMediaGroupEntry) => {
+    if (heads.get(key) === entry) {
+      return;
+    }
+    const participants = entry.spooledReplayParticipants;
+    const heartbeat = () => {
+      if (
+        heads.get(key)?.spooledReplayParticipants.some((participant) => !participant.isSettled())
+      ) {
+        for (const participant of participants) {
+          participant.heartbeat();
+        }
+      }
+    };
+    heartbeat();
+    const intervalMs = resolveTelegramSpooledReplayHeartbeatIntervalMs(participants);
+    if (
+      entry.heartbeatTimer === undefined &&
+      intervalMs !== undefined &&
+      participants.some((participant) => !participant.isSettled())
+    ) {
+      entry.heartbeatTimer = setInterval(heartbeat, intervalMs);
+      entry.heartbeatTimer.unref();
+    }
+  };
+  const queueEntry = (key: string, entry: BufferedMediaGroupEntry) => {
+    const participants = entry.spooledReplayParticipants;
+    const claimsSettled = entry.collectionClosed.promise.then(() =>
+      Promise.all(participants.map((participant) => participant.task)),
+    );
+    const stopHeartbeat = () => clearInterval(entry.heartbeatTimer);
+    renewWaitingEntry(key, entry);
+    void claimsSettled.then(stopHeartbeat);
+    void enqueueKeyedTask({
+      tails: queue,
+      key,
+      task: async () => {
+        stopHeartbeat();
+        heads.set(key, entry);
+        try {
+          await entry.collectionClosed.promise;
+          const processing = processMediaGroup(entry).catch(() => undefined);
+          await (participants.length > 0 ? Promise.race([processing, claimsSettled]) : processing);
+        } finally {
+          heads.delete(key);
+        }
+      },
     });
+  };
+
+  const settleMediaGroup = (key: string, entry: BufferedMediaGroupEntry): void | Promise<void> => {
+    if (buffer.get(key) !== entry) {
+      return;
+    }
+    const flush = () => {
+      buffer.delete(key);
+      entry.collectionClosed.resolve();
+    };
+    const participant = entry.spooledReplayParticipants.at(-1);
+    if (performance.now() >= entry.holdDeadlineMs || !participant) {
+      flush();
+      return;
+    }
+    const messageCount = entry.messages.length;
+    entry.timer = setTimeout(
+      () => {
+        if (buffer.get(key) === entry && entry.messages.length === messageCount) {
+          flush();
+        }
+      },
+      Math.max(0, entry.holdDeadlineMs - performance.now()),
+    );
+    const settle = (hold: boolean) => {
+      if (buffer.get(key) !== entry || entry.messages.length !== messageCount) {
+        return;
+      }
+      clearTimeout(entry.timer);
+      if (hold && performance.now() < entry.holdDeadlineMs) {
+        entry.timer = setTimeout(
+          () => {
+            void settleMediaGroup(key, entry);
+          },
+          Math.min(timeoutMs, Math.max(0, entry.holdDeadlineMs - performance.now())),
+        );
+      } else {
+        flush();
+      }
+    };
+    return participant.readLaneBacklogUpdates().then(
+      (updates) =>
+        settle(
+          updates.some((update) => {
+            const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
+            return (
+              isRecord(msg) &&
+              msg.media_group_id === entry.messages[0]?.msg.media_group_id &&
+              isRecord(msg.chat) &&
+              msg.chat.id === entry.chatId
+            );
+          }),
+        ),
+      (error: unknown) => {
+        logVerbose(`telegram: media group backlog read failed: ${String(error)}`);
+        settle(false);
+      },
+    );
+  };
 
   const handleMediaGroup = (input: TelegramMediaGroupInput): boolean => {
     const mediaGroupId = input.msg.media_group_id;
     if (!mediaGroupId) {
       return false;
     }
-    const key = `media:${input.chatId}:${input.threadSpec.scope}:${input.threadSpec.id ?? "main"}:${mediaGroupId}`;
+    const conversationKey = conversationKeyFor(input);
+    const key = `${conversationKey}:${mediaGroupId}`;
     const existing = buffer.get(key);
-    const participant = createSpooledReplayParticipantForBufferedWork(
+    const participant = createTelegramSpooledReplayDeferredParticipant(
       `media-group:${key}:${input.msg.message_id}`,
     );
     if (existing) {
       if (participant) {
         existing.spooledReplayParticipants.push(participant);
+        renewWaitingEntry(conversationKey, existing);
       }
       clearTimeout(existing.timer);
       existing.messages.push({ msg: input.msg, ctx: input.ctx });
@@ -456,14 +613,12 @@ export function createTelegramInboundMedia({
         existing.dispatchDedupeClaims,
         input.dispatchDedupeClaims,
       );
-      // An album can span separately authorized updates; preserve each exact resolver once.
       existing.channelIngressResolvers = [
         ...existing.channelIngressResolvers,
         ...input.channelIngressResolvers,
       ];
       existing.timer = setTimeout(() => {
-        buffer.delete(key);
-        queueEntry(key, existing);
+        void settleMediaGroup(key, existing);
       }, timeoutMs);
       return true;
     }
@@ -471,18 +626,25 @@ export function createTelegramInboundMedia({
       ...input,
       messages: [{ msg: input.msg, ctx: input.ctx }],
       spooledReplayParticipants: participant ? [participant] : [],
+      collectionClosed: createDeferred<void>(),
+      holdDeadlineMs: performance.now() + MEDIA_GROUP_MAX_HOLD_MS,
       ...promptContextBoundaryOptions(
         input.promptContextMinTimestampMs,
         input.promptContextAmbientWatermark,
       ),
       timer: setTimeout(() => {
-        buffer.delete(key);
-        queueEntry(key, entry);
+        void settleMediaGroup(key, entry);
       }, timeoutMs),
     };
     buffer.set(key, entry);
+    queueEntry(conversationKey, entry);
     return true;
   };
 
-  return { handleMediaGroup, resolveUnaddressedGroupMediaDisposition };
+  return {
+    handleMediaGroup,
+    pendingMediaGroups,
+    resolveUnaddressedGroupMediaDisposition,
+    sendMediaWarning,
+  };
 }

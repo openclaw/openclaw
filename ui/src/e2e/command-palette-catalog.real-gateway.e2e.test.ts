@@ -2,16 +2,25 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import type { Page, Response } from "playwright";
 import { expect, it } from "vitest";
+import type { GatewayClient } from "../../../src/gateway/client.ts";
+import { acquireGatewayTestClient } from "../../../test/helpers/gateway-client.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
-import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
+import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  waitForControlUiGatewayReady,
+  waitForControlUiInitialRoster,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { pickerValue } from "../test-helpers/select-picker-e2e.ts";
+import { createCatalogAcquisitionDiagnostics } from "./catalog-acquisition.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const requireRecord = createRequireRecord("record", "expected-object-value");
@@ -21,9 +30,11 @@ const models = (id: string) => [
   { id, name: id },
 ];
 let instance: OpenClawTestInstance;
+let readback: GatewayClient;
 let providerMode: "ready" | "failed" | "empty" = "ready";
 let providerModel = "refresh-fixture:latest";
 const providerTraffic: Array<{ path: string; status: number }> = [];
+const acquisitionDiagnostics = createCatalogAcquisitionDiagnostics();
 const suite = createControlUiE2eSuite({
   name: "Control UI catalog publication with a real Gateway",
   startServerBeforeBrowser: true,
@@ -31,6 +42,9 @@ const suite = createControlUiE2eSuite({
     const provider = http.createServer((req, res) => {
       const status = providerMode === "failed" ? 503 : 200;
       providerTraffic.push({ path: req.url ?? "", status });
+      if (req.url === "/api/tags") {
+        acquisitionDiagnostics.acquired(status);
+      }
       const body =
         status === 503
           ? { error: "private upstream error body" }
@@ -69,10 +83,10 @@ const suite = createControlUiE2eSuite({
               model: "fixture/anchor",
               modelPolicy: { allow: ["fixture/*", "ollama/*"] },
             },
-            list: [
-              { id: "main", identity: { name: "Main fixture" } },
-              { id: "reviewer", identity: { name: "Reviewer fixture" } },
-            ],
+            entries: {
+              main: { identity: { name: "Main fixture" } },
+              reviewer: { identity: { name: "Reviewer fixture" } },
+            },
           },
           models: {
             catalogRefresh: { enabled: false },
@@ -91,9 +105,33 @@ const suite = createControlUiE2eSuite({
       });
       try {
         await instance.startGateway();
+        readback = await acquireGatewayTestClient(
+          {
+            url: instance.url,
+            token: instance.gatewayToken,
+            env: instance.env,
+            clientName: "cli",
+            mode: "cli",
+            scopes: ["operator.read"],
+            deviceIdentity: null,
+            deviceAuthScope: instance.url,
+            sharedStateMode: "read-only",
+            requestTimeoutMs: 30_000,
+          },
+          {
+            timeoutMs: 10_000,
+            timeoutMessage: "Catalog readback client did not connect",
+            closeMessage: "Catalog readback client closed during connect",
+          },
+        );
         return {
           baseUrl: `http://127.0.0.1:${instance.port}/`,
-          close: () => runQaGatewayFixture(() => instance.cleanup(), closeProvider),
+          close: () =>
+            runQaGatewayFixture(
+              () => readback.stopAndWait(),
+              () => instance.cleanup(),
+              closeProvider,
+            ),
         };
       } catch (error) {
         await instance.cleanup();
@@ -112,22 +150,27 @@ suite.define(() => {
     const frames: unknown[] = [];
     const requests: Array<{ id: string; params: Record<string, unknown> }> = [];
     const replies = new Map<string, Record<string, unknown>>();
+    let catalogPublicationPending = false;
     const stages: unknown[] = [];
-    const assets: Array<Promise<{ path: string; sha256: string }>> = [];
+    const assets: Array<{ path: string; sha256: string }> = [];
     const acquisitions = () => providerTraffic.filter((entry) => entry.path === "/api/tags").length;
-    const publish = async () => {
-      const result = await instance.cli([
-        "gateway",
-        "call",
-        "models.list",
-        "--json",
-        "--timeout",
-        "30000",
-        "--params",
-        JSON.stringify({ agentId: "main", view: "configured", refresh: true }),
-      ]);
-      expect(result.code, result.stderr).toBe(0);
-      return requireRecord(JSON.parse(result.stdout));
+    const publish = async (agentId = "main") => {
+      acquisitionDiagnostics.trigger("publication");
+      acquisitionDiagnostics.request("readback", "readback", "models.list", true);
+      try {
+        const result = requireRecord(
+          await readback.request("models.list", {
+            agentId,
+            view: "configured",
+            refresh: true,
+          }),
+        );
+        acquisitionDiagnostics.reply("readback", true, result);
+        return result;
+      } catch (error) {
+        acquisitionDiagnostics.reply("readback", false);
+        throw error;
+      }
     };
     const handoff = await instance.cli(["dashboard", "--json"]);
     expect(handoff.code, handoff.stderr).toBe(0);
@@ -137,27 +180,32 @@ suite.define(() => {
     }
     const url = new URL("/settings/model-providers", browserUrl);
     url.hash = new URL(browserUrl).hash;
+    const collectAsset = async (response: Response) => {
+      const asset = new URL(response.url());
+      if (asset.origin === url.origin && /\/assets\/.*\.(?:js|css)$/u.test(asset.pathname)) {
+        const body = await response.body();
+        assets.push({
+          path: asset.pathname,
+          sha256: createHash("sha256").update(body).digest("hex"),
+        });
+      }
+    };
     try {
-      // Settle startup acquisition before measuring page-owned requests.
-      expect((await publish()).providerOutcomes).toContainEqual({
-        provider: "ollama",
-        status: "ready",
-      });
+      for (const agentId of ["main", "reviewer"]) {
+        expect((await publish(agentId)).providerOutcomes).toContainEqual({
+          provider: "ollama",
+          status: "ready",
+        });
+      }
       await suite.withPage(
         { serviceWorkers: "block", locale: "en-US", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
-          page.on("response", (response) => {
-            const asset = new URL(response.url());
-            if (asset.origin === url.origin && /\/assets\/.*\.(?:js|css)$/u.test(asset.pathname)) {
-              assets.push(
-                response.body().then((body) => ({
-                  path: asset.pathname,
-                  sha256: createHash("sha256").update(body).digest("hex"),
-                })),
-              );
-            }
-          });
+          acquisitionDiagnostics.observe(page);
+          page.on("response", collectAsset);
           page.on("websocket", (socket) => {
+            requests.length = 0;
+            replies.clear();
+            catalogPublicationPending = false;
             socket.on("framesent", ({ payload }) => {
               const frame = requireRecord(JSON.parse(payload.toString()));
               if (
@@ -165,12 +213,23 @@ suite.define(() => {
                 frame.method === "models.list" &&
                 typeof frame.id === "string"
               ) {
+                catalogPublicationPending = false;
                 requests.push({ id: frame.id, params: requireRecord(frame.params) });
                 frames.push({ direction: "sent", frame });
               }
             });
             socket.on("framereceived", ({ payload }) => {
               const frame = requireRecord(JSON.parse(payload.toString()));
+              if (
+                frame.type === "event" &&
+                typeof frame.event === "string" &&
+                modelCatalogEventInvalidation(
+                  { event: frame.event, payload: frame.payload },
+                  { agentId: "main" },
+                )
+              ) {
+                catalogPublicationPending = true;
+              }
               if (
                 frame.type === "res" &&
                 typeof frame.id === "string" &&
@@ -182,6 +241,7 @@ suite.define(() => {
             });
           });
           const initialAcquisitions = acquisitions();
+          acquisitionDiagnostics.trigger("prefetch");
           await page.goto(url.href);
           await waitForControlUiGatewayReady(page);
           const settings = page.locator("openclaw-model-providers-page");
@@ -206,7 +266,6 @@ suite.define(() => {
           stages.push({ stage: "initial", acquisitions: acquisitions() });
 
           const catalogRefresh = async (action: () => Promise<void>) => {
-            // Publication can add passive reads; this action owns the explicit acquisition.
             const refreshRequests = () => requests.filter(({ params }) => params.refresh === true);
             const before = refreshRequests().length;
             await action();
@@ -222,6 +281,7 @@ suite.define(() => {
             return requireRecord(replies.get(request.id)?.payload);
           };
           const catalogIdle = async () =>
+            !catalogPublicationPending &&
             (await refreshButton.isEnabled()) &&
             (await catalogProgress.count()) === 0 &&
             requests.every(({ id }) => replies.has(id));
@@ -241,6 +301,7 @@ suite.define(() => {
           };
           const open = async () => {
             await waitForCatalogIdle();
+            acquisitionDiagnostics.trigger("picker-open");
             const requestsBeforeOpen = requests.length;
             const acquisitionsBeforeOpen = acquisitions();
             if ((await trigger.getAttribute("aria-expanded")) === "true") {
@@ -248,10 +309,14 @@ suite.define(() => {
             }
             await trigger.click();
             await primary.getByRole("listbox").waitFor({ state: "visible" });
-            expect(requests).toHaveLength(requestsBeforeOpen);
+            for (const { params } of requests.slice(requestsBeforeOpen)) {
+              expect(params).toEqual({ view: "configured", agentId: "main" });
+            }
             expect(acquisitions()).toBe(acquisitionsBeforeOpen);
           };
+          const requestsBeforeFirstOpen = requests.length;
           await open();
+          expect(requests).toHaveLength(requestsBeforeFirstOpen);
           await primary
             .locator('[role="option"][data-value="ollama/refresh-fixture:latest"]')
             .waitFor({ state: "visible" });
@@ -299,6 +364,7 @@ suite.define(() => {
           await capture("settings-published-reopen.png");
 
           await trigger.click();
+          acquisitionDiagnostics.trigger("refresh");
           await catalogRefresh(() =>
             settings.getByRole("button", { name: "Refresh", exact: true }).click(),
           );
@@ -308,17 +374,24 @@ suite.define(() => {
           expect(await pickerValue(primary)).toBe("fixture/anchor");
           stages.push({ stage: "core-replacement-open", acquisitions: acquisitions() });
 
-          // A new page starts its own request lifetime and keeps the published rows on failure.
+          acquisitionDiagnostics.trigger("reconnect");
+          await page.removeAllListeners("response", { behavior: "wait" });
+          page.on("response", collectAsset);
           await page.reload();
           await waitForControlUiGatewayReady(page);
           await trigger.waitFor({ state: "visible" });
           await expect.poll(() => pickerValue(primary)).toBe("fixture/anchor");
           providerMode = "failed";
+          acquisitionDiagnostics.trigger("refresh");
           const failed = await catalogRefresh(() =>
             settings.getByRole("button", { name: "Refresh", exact: true }).click(),
           );
+          const providerStatus = settings.locator(
+            '[data-provider-id="ollama"] .model-providers__head',
+          );
+          await expect.poll(() => providerStatus.textContent()).toContain("Models unavailable");
           const retry = settings
-            .locator(".model-providers__catalog-progress")
+            .locator('.model-providers__catalog-progress[role="alert"]')
             .getByRole("button", { name: "Retry", exact: true });
           await retry.waitFor({ state: "visible" });
           expect(await settings.textContent()).not.toContain("Open Models to try again.");
@@ -334,13 +407,15 @@ suite.define(() => {
           });
           expect(await pickerValue(primary)).toBe("fixture/anchor");
           stages.push({ stage: "failed-refresh", acquisitions: acquisitions() });
-          await retry.scrollIntoViewIfNeeded();
+          await providerStatus.scrollIntoViewIfNeeded();
           await capture("settings-refresh-failed.png");
 
           providerMode = "ready";
           providerModel = "recovered-fixture:latest";
+          acquisitionDiagnostics.trigger("retry");
           await catalogRefresh(() => retry.click());
           await retry.waitFor({ state: "hidden" });
+          await expect.poll(() => providerStatus.textContent()).not.toContain("Models unavailable");
           await open();
           await primary
             .locator('[role="option"][data-value="ollama/recovered-fixture:latest"]')
@@ -350,7 +425,16 @@ suite.define(() => {
           stages.push({ stage: "retry", acquisitions: acquisitions() });
           await capture("settings-retry.png");
         },
+        async ({ page }) => {
+          await page.removeAllListeners("response", { behavior: "wait" });
+        },
       );
+    } catch (error) {
+      console.error(
+        "catalog-acquisition-failure",
+        JSON.stringify(acquisitionDiagnostics.snapshot()),
+      );
+      throw error;
     } finally {
       providerMode = "ready";
       providerModel = "refresh-fixture:latest";
@@ -361,7 +445,7 @@ suite.define(() => {
             frames,
             stages,
             providerTraffic,
-            assets: await Promise.all(assets),
+            assets,
           },
           null,
           2,
@@ -370,21 +454,16 @@ suite.define(() => {
     }
   }, 120_000);
 
-  it("shows actual acquisition failures in Automations and model search without losing compatible rows", async () => {
+  it("keeps automation editors and model search quiet and usable after acquisition failures", async () => {
     const outcomes: unknown[] = [];
     const refresh = async () => {
-      const result = await instance.cli([
-        "gateway",
-        "call",
-        "models.list",
-        "--json",
-        "--timeout",
-        "30000",
-        "--params",
-        JSON.stringify({ agentId: "main", view: "configured", refresh: true }),
-      ]);
-      expect(result.code, result.stderr).toBe(0);
-      const payload = requireRecord(JSON.parse(result.stdout));
+      const payload = requireRecord(
+        await readback.request("models.list", {
+          agentId: "main",
+          view: "configured",
+          refresh: true,
+        }),
+      );
       outcomes.push(payload);
       return payload;
     };
@@ -394,7 +473,6 @@ suite.define(() => {
     if (typeof browserUrl !== "string") {
       throw new Error("Dashboard did not return a browser handoff");
     }
-    const warning = "Some models could not be refreshed. Open Models to try again.";
     try {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         await page.goto(browserUrl);
@@ -411,6 +489,7 @@ suite.define(() => {
 
         providerMode = "failed";
         const failed = await refresh();
+        expect(failed.refreshFailed).toBe(true);
         expect(failed.providerOutcomes).toContainEqual({
           provider: "ollama",
           status: "unavailable",
@@ -419,19 +498,40 @@ suite.define(() => {
           expect.objectContaining({ provider: "ollama", id: "refresh-fixture:latest" }),
         );
         expect(JSON.stringify(failed)).not.toContain("private upstream error body");
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "visible" });
+        const create = automations.locator('[data-test-id="cron-new-task"]');
+        const editorError = automations.locator('.callout[role="alert"]');
+        const openEditorAndSelectRetainedModel = async () => {
+          await create.click();
+          const select = automations.locator("[data-chat-model-select]");
+          await select.click();
+          await automations.locator("[data-chat-model-search]").fill("refresh-fixture");
+          const retainedModel = "ollama/refresh-fixture:latest";
+          await automations.locator(`[data-chat-model-option="${retainedModel}"]`).click();
+          await expect
+            .poll(() => select.getAttribute("data-chat-select-value"))
+            .toBe(retainedModel);
+          expect(await editorError.count()).toBe(0);
+        };
+        await openEditorAndSelectRetainedModel();
+        await automations
+          .locator(".cron-editor-actions")
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await automations.locator(".cron-overview-empty").waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        await openEditorAndSelectRetainedModel();
         await page.keyboard.press("ControlOrMeta+K");
-        await page.locator(".cmd-palette__input").fill("refresh-fixture");
-        const model = page.getByRole("option", {
+        const palette = page.locator(".cmd-palette");
+        await palette.locator(".cmd-palette__input").fill("refresh-fixture");
+        const model = palette.getByRole("option", {
           name: "refresh-fixture:latest ollama",
           exact: true,
         });
         await model.waitFor({ state: "visible" });
         expect(await model.count()).toBe(1);
-        await page
-          .locator(".cmd-palette")
-          .getByText(warning, { exact: true })
-          .waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        const searchError = palette.locator(".cmd-palette__source-error");
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-failed.png") });
         }
@@ -442,11 +542,9 @@ suite.define(() => {
           status: "ready",
         });
         await model.waitFor({ state: "hidden" });
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "hidden" });
-        await page
-          .locator(".cmd-palette")
-          .getByText(warning, { exact: true })
-          .waitFor({ state: "hidden" });
+        await palette.locator(".cmd-palette__no-results").waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-empty.png") });
         }
@@ -455,8 +553,8 @@ suite.define(() => {
           JSON.stringify({
             providerTraffic,
             outcomes,
-            automationsWarning: true,
-            paletteWarning: true,
+            automationEditorWarning: false,
+            paletteWarning: false,
             retainedModelCount: 1,
             successfulEmptyClearedModelAndWarnings: true,
           }),
@@ -478,23 +576,56 @@ suite.define(() => {
     if (typeof browserUrl !== "string") {
       throw new Error("Dashboard did not return a browser handoff");
     }
-    const frames: unknown[] = [];
-    const commands: unknown[] = [];
+    const frames: Array<{
+      direction: "sent" | "received";
+      frame: Record<string, unknown>;
+      transportFailure?: boolean;
+    }> = [];
+    const commands: Array<Record<string, unknown>> = [];
     const catalogRequests = new Set<string>();
     const catalogParams: unknown[] = [];
     let rejectCatalogReplies = false;
-    const publish = async (id: string) => {
-      const args = [
-        "config",
-        "set",
-        "models.providers.fixture.models",
-        JSON.stringify(models(id)),
-        "--strict-json",
-        "--replace",
-      ];
-      const result = await instance.cli(args);
-      commands.push({ args, ...result });
-      expect(result.code, result.stderr).toBe(0);
+    let rejectedCatalogReplies = 0;
+    const redact = (text: string) =>
+      text
+        .replaceAll(instance.gatewayToken, "[synthetic token]")
+        .replaceAll(instance.hookToken, "[synthetic token]")
+        .replaceAll(instance.homeDir, "[fixture-home]");
+    const publish = async (page: Page, id: string) => {
+      const applicationHandle = await getControlUiContextHandle(page);
+      try {
+        const publication = await applicationHandle.evaluateHandle((application) => {
+          const observed = { committed: false };
+          const stop = application.gateway.subscribeEvents((event) => {
+            if (event.event === "config.changed") {
+              observed.committed = true;
+            }
+          });
+          return { observed, stop };
+        });
+        const args = [
+          "config",
+          "set",
+          "models.providers.fixture.models",
+          JSON.stringify(models(id)),
+          "--strict-json",
+          "--replace",
+        ];
+        try {
+          const startedAt = Date.now();
+          const result = await instance.cli(args);
+          commands.push({ args, elapsedMs: Date.now() - startedAt, ...result });
+          expect(result.code, result.stderr).toBe(0);
+          await expect
+            .poll(() => publication.evaluate(({ observed }) => observed.committed))
+            .toBe(true);
+        } finally {
+          await publication.evaluate(({ stop }) => stop());
+          await publication.dispose();
+        }
+      } finally {
+        await applicationHandle.dispose();
+      }
     };
     try {
       await suite.withPage(
@@ -528,6 +659,7 @@ suite.define(() => {
                 });
               }
               if (catalogReply && rejectCatalogReplies) {
+                rejectedCatalogReplies += 1;
                 socket.send(
                   JSON.stringify({
                     type: "res",
@@ -543,6 +675,7 @@ suite.define(() => {
           });
           await page.goto(browserUrl);
           await waitForControlUiGatewayReady(page);
+          await waitForControlUiInitialRoster(page);
           await page.keyboard.press("ControlOrMeta+K");
           const input = page.locator(".cmd-palette__input");
           await input.fill("palette-");
@@ -558,7 +691,7 @@ suite.define(() => {
           if (captureEnabled) {
             await page.screenshot({ path: path.join(suite.artifactDir, "initial.png") });
           }
-          await publish("palette-published");
+          await publish(page, "palette-published");
           await expect.poll(() => published.count()).toBe(1);
           expect(await retiring.count()).toBe(0);
           if (captureEnabled) {
@@ -566,23 +699,34 @@ suite.define(() => {
           }
 
           rejectCatalogReplies = true;
-          await publish("palette-held");
-          const status = page
-            .locator(".cmd-palette [role=status]")
-            .filter({ hasText: "Model search unavailable" });
+          providerModel = "read-failure-fixture:latest";
+          const refreshParams = { agentId: "main", view: "configured", refresh: true };
+          const refreshed = requireRecord(await readback.request("models.list", refreshParams));
+          commands.push({ method: "models.list", params: refreshParams, result: refreshed });
+          expect(refreshed.providerOutcomes).toContainEqual({
+            provider: "ollama",
+            status: "ready",
+          });
+          expect(refreshed.models).toContainEqual(
+            expect.objectContaining({ provider: "ollama", id: "read-failure-fixture:latest" }),
+          );
+          await expect.poll(() => rejectedCatalogReplies).toBeGreaterThan(0);
+          const status = page.locator(".cmd-palette [role=status]").filter({
+            hasText: "OpenClaw couldn’t load the model list. Edit your search to try again.",
+          });
           await status.waitFor({ state: "visible" });
           expect(await published.count()).toBe(1);
           if (captureEnabled) {
             await page.screenshot({ path: path.join(suite.artifactDir, "read-failure.png") });
           }
           rejectCatalogReplies = false;
+          await publish(page, "palette-held");
           await input.fill("palette-held");
           const recovered = page.getByRole("option", { name: "palette-held fixture", exact: true });
           await recovered.waitFor({ state: "visible" });
           await status.waitFor({ state: "hidden" });
           await input.press("Enter");
           await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
-          // History changes before the new view commits; capture must not supply that wait.
           const settings = page.locator("openclaw-model-providers-page");
           await settings.waitFor({ state: "visible" });
           if (captureEnabled) {
@@ -593,15 +737,12 @@ suite.define(() => {
           rejectCatalogReplies = true;
           const sidebar = page.locator("openclaw-app-sidebar");
           await sidebar.getByRole("button", { name: /Switch agent/ }).click();
-          await sidebar
-            .getByRole("menuitemradio", { name: "Reviewer fixture", exact: true })
-            .click();
+          await sidebar.getByRole("menuitem", { name: "Reviewer fixture", exact: true }).click();
           await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/reviewer");
           const requestsBeforeOpen = catalogParams.length;
           await page.keyboard.press("ControlOrMeta+K");
           await input.fill("palette");
           await status.waitFor({ state: "visible" });
-          // The selected Chat can issue its session-scoped read on this connection too.
           expect(catalogParams.slice(requestsBeforeOpen)).toContainEqual({
             view: "configured",
             agentId: "reviewer",
@@ -618,11 +759,38 @@ suite.define(() => {
           await status.waitFor({ state: "hidden" });
         },
       );
+    } catch (error) {
+      const gatewayLog = redact(instance.logs());
+      const catalogFrames = frames.filter(
+        ({ direction, frame }) => direction === "received" || frame.method === "models.list",
+      );
+      console.log(
+        "catalog-publication-failure",
+        redact(
+          JSON.stringify({
+            rejectCatalogReplies,
+            commands: commands.map(({ args, code, signal, elapsedMs }) => ({
+              args,
+              code,
+              signal,
+              elapsedMs,
+            })),
+            gatewayLogLength: gatewayLog.length,
+            gatewayLogTail: gatewayLog.slice(-48_000),
+            frameCount: catalogFrames.length,
+            frames: catalogFrames.slice(-100).map(({ direction, frame, transportFailure }) => ({
+              direction,
+              id: typeof frame.id === "string" ? frame.id.slice(0, 128) : undefined,
+              method: typeof frame.method === "string" ? frame.method.slice(0, 128) : undefined,
+              event: typeof frame.event === "string" ? frame.event.slice(0, 128) : undefined,
+              ok: typeof frame.ok === "boolean" ? frame.ok : undefined,
+              transportFailure,
+            })),
+          }),
+        ),
+      );
+      throw error;
     } finally {
-      const redact = (text: string) =>
-        text
-          .replaceAll(instance.gatewayToken, "[synthetic token]")
-          .replaceAll(instance.hookToken, "[synthetic token]");
       await fs.writeFile(
         path.join(suite.artifactDir, "publication.json"),
         redact(JSON.stringify({ frames, commands }, null, 2)),

@@ -1,0 +1,7 @@
+export const RECORD_MAX_BYTES = 5_000_000;
+export const AUXILIARY_MAX_BYTES = 65_536;
+export const BODY_INPUT_MAX_CHARS = 48_000;
+export const TEXT_PAGE_MAX_CHARS = 65_536;
+export const TEXT_PAGE_DEFAULT_CHARS = 12_000;
+export const RECORD_RESPONSE_MAX_BYTES = 24 * 1024;
+export const SEARCH_HIGHLIGHT_MAX_BYTES = 65_536;

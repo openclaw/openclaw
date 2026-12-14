@@ -26,7 +26,6 @@ function appleMessageDateLowerBoundMs(sentAfterMs: number | undefined): number |
   if (typeof sentAfterMs !== "number" || !Number.isFinite(sentAfterMs)) {
     return null;
   }
-  // Messages dates use nanoseconds since 2001; retain five seconds of bridge write skew.
   return Math.max(0, Math.floor((sentAfterMs - 978_307_200_000 - 5_000) * 1_000_000));
 }
 
@@ -56,6 +55,21 @@ export function openExistingSqliteWorkerBackend(
           query.selectFrom("message").select("guid").where("ROWID", "=", command.input.messageId),
         );
         return typeof row?.guid === "string" ? row.guid : null;
+      }
+      if (command.type === "messageChats") {
+        return executeSqliteQuerySync(
+          db,
+          query
+            .selectFrom("message as m")
+            .leftJoin("chat_message_join as cmj", "cmj.message_id", "m.ROWID")
+            .leftJoin("chat as c", "c.ROWID", "cmj.chat_id")
+            .select([
+              "c.ROWID as chatId",
+              "c.guid as chatGuid",
+              "c.chat_identifier as chatIdentifier",
+            ])
+            .where("m.guid", "=", command.input.messageGuid),
+        ).rows;
       }
       const { target, text, sentAfterMs } = command.input;
       let selection = query

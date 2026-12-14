@@ -1,4 +1,3 @@
-// Resolves provider config ownership between core and plugins.
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -8,23 +7,38 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginManifestProviderEndpoint } from "./manifest-types.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
+  prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
-/** Limits implicit catalogs to endpoints declared by their provider owner. */
+export function hasConfiguredModelProvider(params: {
+  provider: string;
+  config?: OpenClawConfig;
+}): boolean {
+  return (
+    findNormalizedProviderValue(params.config?.models?.providers, params.provider) !== undefined
+  );
+}
+
+export function resolveConfiguredProviderCatalogBaseUrl(
+  config: OpenClawConfig | undefined,
+  provider: string,
+): string | undefined {
+  const baseUrl = findNormalizedProviderValue(config?.models?.providers, provider)?.baseUrl;
+  return typeof baseUrl === "string" && baseUrl.trim() === "" ? undefined : baseUrl;
+}
+
 export function isProviderCatalogSourceAllowed(params: {
   provider: string;
   config?: OpenClawConfig;
+  sourceBaseUrl?: unknown;
   plugin?: Pick<PluginManifestRecord, "modelCatalog"> & {
     providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   };
 }): boolean {
-  const configuredBaseUrl = findNormalizedProviderValue(
-    params.config?.models?.providers,
-    params.provider,
-  )?.baseUrl;
-  if (!configuredBaseUrl || !params.plugin) {
+  const configuredBaseUrl = resolveConfiguredProviderCatalogBaseUrl(params.config, params.provider);
+  if (!params.plugin) {
     return true;
   }
   const catalog = params.plugin.modelCatalog;
@@ -33,14 +47,34 @@ export function isProviderCatalogSourceAllowed(params: {
     catalog?.providers,
     alias?.provider ?? params.provider,
   );
+  const expectedBaseUrl = configuredBaseUrl ?? alias?.baseUrl ?? provider?.baseUrl;
+  if (
+    params.sourceBaseUrl !== undefined &&
+    expectedBaseUrl &&
+    catalog?.configuredEndpointDiscovery?.includes(
+      normalizeProviderId(alias?.provider ?? params.provider),
+    ) &&
+    findNormalizedProviderValue(catalog?.discovery, alias?.provider ?? params.provider) ===
+      "runtime"
+  ) {
+    const configuredUrl = normalizePluginProviderBaseUrl(expectedBaseUrl);
+    const sourceUrl =
+      typeof params.sourceBaseUrl === "string"
+        ? normalizePluginProviderBaseUrl(params.sourceBaseUrl)
+        : undefined;
+    return Boolean(
+      configuredUrl && sourceUrl && new URL(configuredUrl).origin === new URL(sourceUrl).origin,
+    );
+  }
+  if (!configuredBaseUrl) {
+    return true;
+  }
   const baseUrls = [
     alias?.baseUrl,
     provider?.baseUrl,
     ...(provider?.models ?? []).map((model) => model.baseUrl),
   ].filter((baseUrl): baseUrl is string => Boolean(baseUrl));
-  const endpoints = params.plugin.providerEndpoints ?? [];
-  // Adapters without native declarations keep their existing discovery contract.
-  // Authored rows do not pass through this implicit-source decision.
+  const endpoints = prepareProviderEndpoints(params.plugin.providerEndpoints);
   if (baseUrls.length === 0 && endpoints.length === 0) {
     return true;
   }
@@ -57,11 +91,11 @@ export function isProviderCatalogSourceAllowed(params: {
   );
 }
 
-/** Core built-in model API ids that do not imply plugin ownership of a provider config. */
 export const CORE_BUILT_IN_MODEL_APIS = new Set([
   "anthropic-messages",
   "azure-openai-responses",
   "google-generative-ai",
+  "google-interactions",
   "google-vertex",
   "mistral-conversations",
   "openai-chatgpt-responses",
@@ -69,7 +103,6 @@ export const CORE_BUILT_IN_MODEL_APIS = new Set([
   "openai-responses",
 ]);
 
-/** Returns the plugin API id that owns a provider config when it is not core built-in. */
 export function resolveProviderConfigApiOwnerHint(params: {
   provider: string;
   config?: OpenClawConfig;
@@ -83,10 +116,7 @@ export function resolveProviderConfigApiOwnerHint(params: {
     return undefined;
   }
   const providerConfig =
-    providers[params.provider] ??
-    Object.entries(providers).find(
-      ([candidateId]) => normalizeProviderId(candidateId) === normalizedProvider,
-    )?.[1];
+    providers[params.provider] ?? findNormalizedProviderValue(providers, normalizedProvider);
   const api =
     typeof providerConfig?.api === "string" ? normalizeProviderId(providerConfig.api) : "";
   if (!api || api === normalizedProvider || CORE_BUILT_IN_MODEL_APIS.has(api)) {
@@ -95,32 +125,18 @@ export function resolveProviderConfigApiOwnerHint(params: {
   return api;
 }
 
-function providerConfigDeclaresModel(
-  providerConfig: { models?: readonly { id?: string }[] } | undefined,
-  model: string,
-): boolean {
-  const trimmedModel = model.trim();
-  return Boolean(
-    trimmedModel &&
-    providerConfig?.models?.some((candidate) => candidate.id?.trim() === trimmedModel),
-  );
-}
-
-/** Resolves provider/model refs used to scope model catalog discovery. */
 export function resolveModelCatalogScope(params: {
   cfg?: OpenClawConfig;
   provider: string;
   model: string;
-}): { providerRefs: string[]; modelRefs: string[] } {
+}): string[] {
   const provider = params.provider.trim();
   const model = params.model.trim();
   const providerConfig = findNormalizedProviderValue(params.cfg?.models?.providers, provider);
-  const modelRefs = providerConfigDeclaresModel(providerConfig, model)
-    ? [provider && model ? `${provider}/${model}` : model]
-    : [provider && model ? `${provider}/${model}` : model, model];
-  // Scope ordering feeds deterministic discovery and prompt/cache inputs.
-  return {
-    providerRefs: normalizeUniqueSingleOrTrimmedStringList([provider, providerConfig?.api]),
-    modelRefs: normalizeUniqueSingleOrTrimmedStringList(modelRefs),
-  };
+  const qualifiedModel = provider && model ? `${provider}/${model}` : model;
+  const modelRefs =
+    model && providerConfig?.models?.some((candidate) => candidate.id?.trim() === model)
+      ? [qualifiedModel]
+      : [qualifiedModel, model];
+  return normalizeUniqueSingleOrTrimmedStringList(modelRefs);
 }

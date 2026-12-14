@@ -3,7 +3,6 @@ import {
   renderMessagePresentationFallbackText,
   type MessagePresentation,
 } from "openclaw/plugin-sdk/interactive-runtime";
-// Slack plugin module implements reply blocks behavior.
 import {
   resolveAskUserQuestionOptionIndices,
   resolveSendableOutboundReplyParts,
@@ -19,40 +18,29 @@ import {
   type SlackAuthoredTextPlacement,
 } from "./authored-text.js";
 import {
+  appendSlackNativeDataFallbackText,
   buildSlackBlocksFallbackText,
   buildSlackCompleteBlocksFallbackText,
+  buildSlackNativeDataAccessibilityText,
+  hasSlackNativeDataBlock,
   renderSlackBlockFallbackText,
 } from "./blocks-fallback.js";
 import { parseSlackBlocksInput, SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import {
   buildSlackInteractiveBlocks,
-  buildSlackPresentationBlocks,
-  canRenderSlackPresentation,
+  buildSlackPresentationBlocksIfComplete,
   resolveSlackBlockOffsets,
   type SlackBlock,
   type SlackBlockRenderOptions,
 } from "./blocks-render.js";
-import { markdownToSlackMrkdwnChunks } from "./format.js";
-import {
-  appendSlackNativeDataFallbackText,
-  buildSlackNativeDataAccessibilityText,
-  hasSlackNativeDataBlock,
-} from "./native-data-blocks.js";
+import { markdownToSlackMrkdwnChunks, type SlackMarkdownOptions } from "./format.js";
+import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
-import {
-  SLACK_APPROVAL_BUTTON_ACTION_ID,
-  SLACK_APPROVAL_SELECT_ACTION_ID,
-  SLACK_CALLBACK_BUTTON_ACTION_ID,
-  SLACK_CALLBACK_SELECT_ACTION_ID,
-  SLACK_QUESTION_BUTTON_ACTION_ID,
-  SLACK_REPLY_BUTTON_ACTION_ID,
-  SLACK_REPLY_LINK_ACTION_ID,
-  SLACK_REPLY_SELECT_ACTION_ID,
-} from "./reply-action-ids.js";
+import { SLACK_BUTTON_ACTION_IDS, SLACK_SELECT_ACTION_IDS } from "./reply-action-ids.js";
 
 export type SlackReplyBlockSegment =
   | { kind: "blocks"; blocks: SlackBlock[] }
-  | { kind: "text"; text: string; mrkdwn: false };
+  | { kind: "text"; text: string };
 
 export type SlackReplyBlockResolution = {
   authoredTextPlacement: SlackAuthoredTextPlacement;
@@ -70,8 +58,6 @@ export function normalizeSlackReplyPayload(payload: ReplyPayload): ReplyPayload 
       ? { ...payload, channelData: { ...payload.channelData, slack: slackData } }
       : payload;
   }
-  // Core withholds alternative text during native rendering. Capture it after
-  // policy rewrites so the same Slack compiler can preserve authored literals.
   return {
     ...payload,
     channelData: {
@@ -79,31 +65,6 @@ export function normalizeSlackReplyPayload(payload: ReplyPayload): ReplyPayload 
       slack: { ...slackData, authoredPresentationText: payload.text },
     },
   };
-}
-
-export function parseSlackReplyBlockSegments(value: unknown): SlackReplyBlockSegment[] | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!Array.isArray(value)) {
-    throw new Error("Slack rendered presentation segments must be an array");
-  }
-  return value.map((raw): SlackReplyBlockSegment => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Slack rendered presentation segment must be an object");
-    }
-    const segment = raw as { blocks?: unknown; kind?: unknown; mrkdwn?: unknown; text?: unknown };
-    if (segment.kind === "text" && typeof segment.text === "string" && segment.mrkdwn === false) {
-      return { kind: "text", text: segment.text, mrkdwn: false };
-    }
-    if (segment.kind === "blocks") {
-      const blocks = parseSlackBlocksInput(segment.blocks) as SlackBlock[] | undefined;
-      if (blocks?.length) {
-        return { kind: "blocks", blocks };
-      }
-    }
-    throw new Error("Slack rendered presentation segment is invalid");
-  });
 }
 
 export type SlackReplyDeliveryMessage = {
@@ -114,7 +75,6 @@ export type SlackReplyDeliveryMessage = {
   textIsSlackPlainText?: true;
 };
 
-/** Project each segment only when the caller is ready to deliver it. */
 export function* iterateSlackReplyDeliveryMessages(params: {
   authoredTextPlacement: SlackAuthoredTextPlacement;
   segments: readonly SlackReplyBlockSegment[];
@@ -176,8 +136,9 @@ type SlackReplyRenderPlan =
 export function resolveSlackReplyRenderPlan(
   payload: ReplyPayload,
   text = payload.text,
+  options: SlackMarkdownOptions = {},
 ): SlackReplyRenderPlan {
-  return prepareSlackReply(payload).resolvePreview(text);
+  return prepareSlackReply(payload, options).resolvePreview(text);
 }
 
 export type PreparedSlackReply = {
@@ -186,32 +147,42 @@ export type PreparedSlackReply = {
   resolvePreview: (text?: string) => SlackReplyRenderPlan;
 };
 
-/** One attempt owns its authored compilation; media captions retain a separate delivery policy. */
-export function prepareSlackReply(payload: ReplyPayload): PreparedSlackReply {
+export function prepareSlackReply(
+  payload: ReplyPayload,
+  options: SlackMarkdownOptions = {},
+): PreparedSlackReply {
   const text = payload.text;
-  const source = { ...payload, text };
   let authoredChunks: readonly string[] | undefined;
   let structuredContent: boolean | undefined;
   let materialized: SlackReplyBlockResolution | undefined;
   let unmaterialized: SlackReplyBlockResolution | undefined;
   let preview: SlackReplyRenderPlan | undefined;
   const resolveAuthoredTextChunks = () =>
-    (authoredChunks ??= markdownToSlackMrkdwnChunks(text?.trim() ?? "", SLACK_SECTION_TEXT_MAX));
-  const hasStructuredContent = () => (structuredContent ??= hasSlackReplyStructuredContent(source));
+    (authoredChunks ??= markdownToSlackMrkdwnChunks(
+      text?.trim() ?? "",
+      SLACK_SECTION_TEXT_MAX,
+      options,
+    ));
+  const hasStructuredContent = () =>
+    (structuredContent ??= hasSlackReplyStructuredContent(payload));
   const resolve = (materializeAuthoredText: boolean) =>
     materializeAuthoredText
-      ? (materialized ??= resolveSlackReplyBlockResolution(source, {
+      ? (materialized ??= resolveSlackReplyBlockResolution(payload, {
+          ...options,
           materializeAuthoredText: true,
           resolveAuthoredTextChunks,
         }))
-      : (unmaterialized ??= resolveSlackReplyBlockResolution(source));
+      : (unmaterialized ??= resolveSlackReplyBlockResolution(payload, {
+          ...options,
+          resolveAuthoredTextChunks,
+        }));
   return {
     payload,
     resolveDelivery: () =>
-      resolve(!resolveSendableOutboundReplyParts(source).hasMedia && hasStructuredContent()),
+      resolve(!resolveSendableOutboundReplyParts(payload).hasMedia && hasStructuredContent()),
     resolvePreview: (override = text) => {
       if (override !== text) {
-        return prepareSlackReply({ ...source, text: override }).resolvePreview();
+        return prepareSlackReply({ ...payload, text: override }, options).resolvePreview();
       }
       return (preview ??= projectSlackReplyRenderPlan(
         text,
@@ -242,7 +213,6 @@ function projectSlackReplyRenderPlan(
             sourceText ? resolveAuthoredTextChunks() : [],
           )
         : message?.blocks;
-    // Previews use mrkdwn; escape literal block labels at that boundary.
     let renderedText = message?.blocks
       ? buildSlackCompleteBlocksFallbackText(message.blocks, { includeSelectOptions: true })
       : (message?.text ?? text ?? "");
@@ -280,11 +250,7 @@ function projectSlackReplyRenderPlan(
 }
 
 function readSlackChannelBlocks(payload: ReplyPayload): SlackBlock[] {
-  const slackData = payload.channelData?.slack;
-  if (!slackData || typeof slackData !== "object" || Array.isArray(slackData)) {
-    return [];
-  }
-  return (parseSlackBlocksInput((slackData as { blocks?: unknown }).blocks) as SlackBlock[]) ?? [];
+  return parseSlackBlocksInput(asOptionalRecord(payload.channelData?.slack)?.blocks) ?? [];
 }
 
 export function hasSlackReplyStructuredContent(payload: ReplyPayload): boolean {
@@ -295,13 +261,95 @@ export function hasSlackReplyStructuredContent(payload: ReplyPayload): boolean {
   );
 }
 
-function renderSlackAuthoredTextFragments(blocks: readonly SlackBlock[]): string[] {
-  return blocks.flatMap((block) => {
-    if ((block as { type?: unknown }).type === "actions") {
+function literalSlackComparisonText(text: string): string | null {
+  return /[*_~`]/u.test(text) ? null : escapeSlackMrkdwn(text);
+}
+
+function renderSlackRichTextComparisonFragments(value: unknown): (string | null)[] {
+  if (!Array.isArray(value)) {
+    return [null];
+  }
+  return value.map((raw): string | null => {
+    const section = asOptionalRecord(raw);
+    if (
+      (section?.type !== "rich_text_section" && section?.type !== "rich_text_preformatted") ||
+      !Array.isArray(section.elements)
+    ) {
+      return null;
+    }
+    let text = "";
+    let style: string | undefined;
+    for (const rawElement of section.elements) {
+      const element = asOptionalRecord(rawElement);
+      if (element?.type !== "text" || typeof element.text !== "string") {
+        return null;
+      }
+      const styles = Object.entries(asOptionalRecord(element.style) ?? {}).filter(
+        ([, enabled]) => enabled !== false,
+      );
+      const nextStyle = styles[0]?.[0] ?? "";
+      if (
+        styles.length > 1 ||
+        styles.some(
+          ([key, enabled]) =>
+            enabled !== true || !["bold", "italic", "strike", "code"].includes(key),
+        ) ||
+        (style !== undefined && nextStyle !== style)
+      ) {
+        return null;
+      }
+      style = nextStyle;
+      text += element.text;
+    }
+    if (section.type === "rich_text_preformatted") {
+      return style || text.includes("```")
+        ? null
+        : "```\n" + escapeSlackMrkdwn(text) + (text.endsWith("\n") ? "" : "\n") + "```";
+    }
+    if (style === "code") {
+      return /[`\r\n]/u.test(text) ? null : "`" + escapeSlackMrkdwn(text) + "`";
+    }
+    const literal = literalSlackComparisonText(text);
+    if (!style || literal === null) {
+      return literal;
+    }
+    if (text.trim() !== text) {
+      return null;
+    }
+    const marker = style === "bold" ? "*" : style === "italic" ? "_" : "~";
+    return marker + literal + marker;
+  });
+}
+
+function renderSlackAuthoredTextFragments(blocks: readonly SlackBlock[]): (string | null)[] {
+  const readTextObject = (value: unknown): string | null | undefined => {
+    const record = asOptionalRecord(value);
+    const text = normalizeOptionalString(record?.text);
+    return text === undefined
+      ? undefined
+      : record?.type === "mrkdwn"
+        ? text
+        : literalSlackComparisonText(text);
+  };
+  return blocks.flatMap((block): (string | null)[] => {
+    const record = asOptionalRecord(block);
+    if (block.type === "actions" || block.type === "divider") {
       return [];
     }
-    const text = renderSlackBlockFallbackText(block, { nativeDataFormat: "plain" });
-    return text ? [text] : [];
+    if (block.type === "section" || block.type === "context" || block.type === "header") {
+      const objects =
+        block.type === "context"
+          ? Array.isArray(record?.elements)
+            ? record.elements
+            : []
+          : [record?.text, ...(Array.isArray(record?.fields) ? record.fields : [])];
+      return objects.map(readTextObject).filter((text) => text !== undefined);
+    }
+    if (block.type === "rich_text") {
+      return renderSlackRichTextComparisonFragments(record?.elements);
+    }
+    const text = renderSlackBlockFallbackText(block);
+    return text ? [/[*_~`]/u.test(text) ? null : text] : [];
   });
 }
 
@@ -356,7 +404,7 @@ function appendTextSegment(segments: SlackReplyBlockSegment[], text: string): vo
     last.text = `${last.text}\n\n${trimmed}`;
     return;
   }
-  segments.push({ kind: "text", text: trimmed, mrkdwn: false });
+  segments.push({ kind: "text", text: trimmed });
 }
 
 function appendBlockSegment(
@@ -383,24 +431,11 @@ function resolvePresentationRenderOptions(
   const allOffsets = resolveSlackBlockOffsets(readAllNativeBlocks(segments), "controls");
   const messageOffsets =
     mode === "current" ? resolveSlackBlockOffsets(readLastBlockSegment(segments)) : {};
-  // Control ids span the logical reply, while chart/table limits reset for
-  // each Slack message. Sharing one offset would needlessly discard native data.
   return {
     ...messageOffsets,
     buttonIndexOffset: allOffsets.buttonIndexOffset,
     selectIndexOffset: allOffsets.selectIndexOffset,
   };
-}
-
-function renderNativePresentation(
-  presentation: MessagePresentation,
-  options: SlackBlockRenderOptions,
-): SlackBlock[] | undefined {
-  if (!canRenderSlackPresentation(presentation, options)) {
-    return undefined;
-  }
-  const blocks = buildSlackPresentationBlocks(presentation, options);
-  return blocks.length > 0 ? blocks : undefined;
 }
 
 function appendPresentationPart(
@@ -409,44 +444,26 @@ function appendPresentationPart(
   questionOptionIndices?: AskUserQuestionOptionIndices,
 ): void {
   const currentBlocks = readLastBlockSegment(segments);
-  const currentRendered = renderNativePresentation(presentation, {
-    ...resolvePresentationRenderOptions(segments, "current"),
-    questionOptionIndices,
-  });
-  if (currentRendered && currentBlocks.length + currentRendered.length <= SLACK_MAX_BLOCKS) {
-    appendBlockSegment(segments, currentRendered);
-    return;
+  for (const mode of ["current", "new-message"] as const) {
+    const rendered = buildSlackPresentationBlocksIfComplete(presentation, {
+      ...resolvePresentationRenderOptions(segments, mode),
+      questionOptionIndices,
+    });
+    const startNew = mode === "new-message";
+    if (
+      rendered?.length &&
+      (startNew || currentBlocks.length + rendered.length <= SLACK_MAX_BLOCKS)
+    ) {
+      appendBlockSegment(segments, rendered, startNew);
+      return;
+    }
   }
 
-  const freshRendered = renderNativePresentation(presentation, {
-    ...resolvePresentationRenderOptions(segments, "new-message"),
-    questionOptionIndices,
-  });
-  if (freshRendered) {
-    appendBlockSegment(segments, freshRendered, true);
-    return;
-  }
-
-  appendTextSegment(
-    segments,
-    // The caller sends fallback segments with mrkdwn disabled, so preserve
-    // authored tokens and command bytes instead of emitting visible entities.
-    renderMessagePresentationFallbackText({ presentation }),
-  );
+  appendTextSegment(segments, renderMessagePresentationFallbackText({ presentation }));
 }
 
-const SLACK_BUTTON_CONTROL_ACTION_IDS = [
-  SLACK_APPROVAL_BUTTON_ACTION_ID,
-  SLACK_CALLBACK_BUTTON_ACTION_ID,
-  SLACK_QUESTION_BUTTON_ACTION_ID,
-  SLACK_REPLY_BUTTON_ACTION_ID,
-  SLACK_REPLY_LINK_ACTION_ID,
-] as const;
-const SLACK_SELECT_CONTROL_ACTION_IDS = [
-  SLACK_APPROVAL_SELECT_ACTION_ID,
-  SLACK_CALLBACK_SELECT_ACTION_ID,
-  SLACK_REPLY_SELECT_ACTION_ID,
-] as const;
+const SLACK_BUTTON_CONTROL_ACTION_IDS = Object.values(SLACK_BUTTON_ACTION_IDS);
+const SLACK_SELECT_CONTROL_ACTION_IDS = Object.values(SLACK_SELECT_ACTION_IDS);
 
 function readGeneratedSlackControlRowKey(block: SlackBlock): string | undefined {
   const record = block as { block_id?: unknown; elements?: unknown; type?: unknown };
@@ -503,51 +520,15 @@ function subtractMirroredSlackControlRows(params: {
   });
 }
 
-/**
- * Resolve reply content into transport-order segments. Each blocks segment is
- * one Slack message; text segments carry complete fallback content between it.
- */
-export function resolveSlackReplyBlockResolution(
+function compileSlackReplyBlockSegments(
   payload: ReplyPayload,
-  options: {
-    materializeAuthoredText?: boolean;
-    resolveAuthoredTextChunks?: () => readonly string[];
-  } = {},
-): SlackReplyBlockResolution {
+  channelBlocks: SlackBlock[],
+  presentation: ReturnType<typeof normalizeMessagePresentation>,
+): SlackReplyBlockSegment[] {
   const segments: SlackReplyBlockSegment[] = [];
-  const presentation = normalizeMessagePresentation(payload.presentation);
   const textIsFallback = presentation && payload.presentationTextMode === "fallback";
-  const authoredText = textIsFallback ? undefined : payload.text;
-  const channelBlocks = readSlackChannelBlocks(payload);
-  let compiledChannelBlocks = channelBlocks;
-  let authoredTextKnownInBlocks = false;
-  if (options.materializeAuthoredText) {
-    const rawTextFragments = renderSlackAuthoredTextFragments(channelBlocks);
-    const initialPlacement = resolveSlackAuthoredTextPlacement({
-      text: authoredText,
-      interactive: payload.interactive,
-      renderedTextFragments: rawTextFragments,
-    });
-    authoredTextKnownInBlocks = initialPlacement === "blocks";
-    const text = normalizeOptionalString(authoredText);
-    if (text && initialPlacement === "outside-blocks") {
-      const textBlocks = buildSlackAuthoredTextBlocks(
-        options.resolveAuthoredTextChunks?.() ??
-          markdownToSlackMrkdwnChunks(text, SLACK_SECTION_TEXT_MAX),
-      );
-      const compiledText = renderSlackAuthoredTextFragments(textBlocks).join(" ");
-      const compiledPlacement = resolveSlackAuthoredTextPlacement({
-        text: compiledText,
-        renderedTextFragments: rawTextFragments,
-      });
-      if (compiledPlacement !== "blocks") {
-        compiledChannelBlocks = [...channelBlocks, ...textBlocks];
-      }
-      authoredTextKnownInBlocks = true;
-    }
-  }
-  if (compiledChannelBlocks.length > 0) {
-    appendBlockSegment(segments, compiledChannelBlocks);
+  if (channelBlocks.length > 0) {
+    appendBlockSegment(segments, channelBlocks);
   }
 
   const questionOptionIndices = resolveAskUserQuestionOptionIndices(payload);
@@ -555,7 +536,11 @@ export function resolveSlackReplyBlockResolution(
   if (presentation?.title) {
     appendPresentationPart(
       segments,
-      { title: presentation.title, blocks: [] },
+      {
+        title: presentation.title,
+        ...(presentation.titleUrl ? { titleUrl: presentation.titleUrl } : {}),
+        blocks: [],
+      },
       questionOptionIndices,
     );
   }
@@ -570,11 +555,10 @@ export function resolveSlackReplyBlockResolution(
         questionOptionIndices,
       })
     : [];
-  // Companions are independent of the presentation's alternative text.
-  // Preserve the authored continuation when no native presentation survives.
   if (
     textIsFallback &&
     payload.text?.trim() &&
+    !presentation?.titleUrl &&
     renderedPresentationBlocks.every(
       (block) =>
         ["header", "section", "context", "divider", "rich_text"].includes(block.type) &&
@@ -582,11 +566,9 @@ export function resolveSlackReplyBlockResolution(
     )
   ) {
     segments.length = 0;
-    appendBlockSegment(segments, compiledChannelBlocks);
+    appendBlockSegment(segments, channelBlocks);
     appendTextSegment(segments, payload.text);
   }
-  // Compare final Slack rows, not source payloads: fallbacks and transport
-  // limits can prevent an apparent source mirror from rendering at all.
   appendBlockSegment(
     segments,
     subtractMirroredSlackControlRows({
@@ -594,25 +576,67 @@ export function resolveSlackReplyBlockResolution(
       presentationBlocks: renderedPresentationBlocks,
     }),
   );
-  const renderedTextFragments = segments.flatMap((segment) => {
-    if (segment.kind === "text") {
-      return [segment.text];
-    }
-    return renderSlackAuthoredTextFragments(segment.blocks);
-  });
-  const authoredTextPlacement = resolveSlackAuthoredTextPlacement({
-    text: authoredText,
-    interactive: payload.interactive,
-    renderedTextFragments,
-  });
-  return {
-    authoredTextPlacement: authoredTextKnownInBlocks ? "blocks" : authoredTextPlacement,
-    segments,
-  };
+  return segments;
 }
 
-/** Return the single-message native shape when no ordered text fallback is required. */
+export function resolveSlackReplyBlockResolution(
+  payload: ReplyPayload,
+  options: SlackMarkdownOptions & {
+    materializeAuthoredText?: boolean;
+    resolveAuthoredTextChunks?: () => readonly string[];
+  } = {},
+): SlackReplyBlockResolution {
+  const presentation = normalizeMessagePresentation(payload.presentation);
+  const authoredText =
+    presentation && payload.presentationTextMode === "fallback"
+      ? undefined
+      : normalizeOptionalString(payload.text);
+  const channelBlocks = readSlackChannelBlocks(payload);
+  let segments = compileSlackReplyBlockSegments(payload, channelBlocks, presentation);
+  const chunks =
+    authoredText && (segments.length > 0 || options.materializeAuthoredText)
+      ? (options.resolveAuthoredTextChunks?.() ??
+        markdownToSlackMrkdwnChunks(authoredText, SLACK_SECTION_TEXT_MAX, options))
+      : [];
+  let authoredTextPlacement = resolveSlackAuthoredTextPlacement({
+    text: authoredText,
+    authoredChunks: chunks,
+    renderedTextFragments: segments.flatMap((segment) =>
+      segment.kind === "text"
+        ? [literalSlackComparisonText(segment.text)]
+        : renderSlackAuthoredTextFragments(segment.blocks),
+    ),
+  });
+  if (authoredTextPlacement === "outside-blocks" && !/[*_~`<[\]\\#>|]/u.test(authoredText ?? "")) {
+    authoredTextPlacement = resolveSlackAuthoredTextPlacement({
+      text: authoredText,
+      renderedTextFragments: segments.flatMap((segment) =>
+        segment.kind === "text"
+          ? [segment.text]
+          : segment.blocks.map((block) =>
+              hasSlackNativeDataBlock([block])
+                ? (renderSlackBlockFallbackText(block, { nativeDataFormat: "plain" }) ?? null)
+                : null,
+            ),
+      ),
+    });
+  }
+  if (options.materializeAuthoredText && authoredTextPlacement === "outside-blocks") {
+    segments = compileSlackReplyBlockSegments(
+      payload,
+      [...channelBlocks, ...buildSlackAuthoredTextBlocks(chunks)],
+      presentation,
+    );
+    authoredTextPlacement = "blocks";
+  }
+  return { authoredTextPlacement, segments };
+}
+
 export function resolveSlackReplyBlocks(payload: ReplyPayload): SlackBlock[] | undefined {
-  const { segments } = resolveSlackReplyBlockResolution(payload);
+  const segments = compileSlackReplyBlockSegments(
+    payload,
+    readSlackChannelBlocks(payload),
+    normalizeMessagePresentation(payload.presentation),
+  );
   return segments.length === 1 && segments[0]?.kind === "blocks" ? segments[0].blocks : undefined;
 }

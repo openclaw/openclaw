@@ -1,4 +1,3 @@
-// Account core contracts re-export config and account types used by plugin account flows.
 export type { OpenClawConfig } from "../config/config.js";
 
 export { createAccountActionGate } from "../channels/plugins/account-action-gate.js";
@@ -21,7 +20,6 @@ export {
 export { normalizeE164, pathExists, resolveUserPath } from "../utils.js";
 export { listConfiguredAccountIds } from "./account-configured-ids.js";
 
-/** Resolve an account by id, then fall back to the default account when the primary lacks credentials. */
 export function resolveAccountWithDefaultFallback<TAccount>(params: {
   accountId?: string | null;
   normalizeAccountId: (accountId?: string | null) => string;

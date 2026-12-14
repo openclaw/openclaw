@@ -1,74 +1,107 @@
+import { beforeEach, describe, expect, it } from "vitest";
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
-import {
-  createRealtimeTalkConversationState,
-  updateRealtimeTalkConversation,
-} from "./conversation.ts";
+import { createRealtimeTalkConversationState } from "./conversation-state.ts";
+import { updateRealtimeTalkConversation } from "./conversation.ts";
 
 describe("realtime Talk conversation", () => {
-  it("inserts spacing between adjacent transcript fragments", () => {
-    let state = createRealtimeTalkConversationState();
-
-    state = updateRealtimeTalkConversation(state, {
-      role: "user",
-      text: "Turn off",
-      final: false,
-      nowMs: 1,
+  let state = createRealtimeTalkConversationState();
+  beforeEach(() => {
+    state = createRealtimeTalkConversationState();
+  });
+  function update(
+    role: "user" | "assistant",
+    text: string,
+    final: boolean,
+    options: Omit<
+      Parameters<typeof updateRealtimeTalkConversation>[1],
+      "role" | "text" | "final"
+    > = {},
+  ) {
+    state = updateRealtimeTalkConversation(state, { role, text, final, ...options });
+  }
+  it("carries the durable relay identity when a preview becomes final", () => {
+    update("user", "Hello", false, { textMode: "snapshot" });
+    update("user", "Hello there", true, { transcriptId: "voice:call:1" });
+    expect(state.entries).toHaveLength(1);
+    expect(state.entries[0]).toMatchObject({
+      text: "Hello there",
+      transcriptId: "voice:call:1",
+      isStreaming: false,
     });
-    state = updateRealtimeTalkConversation(state, {
-      role: "user",
-      text: "the lights",
-      final: false,
-      nowMs: 2,
-    });
-
-    expect(state.entries).toMatchObject([
-      { role: "user", text: "Turn off the lights", isStreaming: true },
+  });
+  it("keeps each caption at the history position where it started", () => {
+    update("user", "Hello", false, { afterMessageId: "m-1" });
+    update("assistant", "Hi", false, { itemId: "a", afterMessageId: "m-1" });
+    update("user", "Hello there", true, { afterMessageId: "m-2" });
+    update("assistant", "Hi again", true, { itemId: "a", afterMessageId: "m-2" });
+    update("user", "Next", true, { afterMessageId: "m-2" });
+    expect(state.entries.map(({ text, afterMessageId }) => [text, afterMessageId])).toEqual([
+      ["Hello there", "m-1"],
+      ["Hi again", "m-1"],
+      ["Next", "m-2"],
     ]);
   });
 
-  it("inserts spacing after punctuation-ended user transcript fragments", () => {
-    let state = createRealtimeTalkConversationState();
-
-    state = updateRealtimeTalkConversation(state, {
-      role: "user",
-      text: "Ready.",
-      final: false,
-      nowMs: 1,
-    });
-    state = updateRealtimeTalkConversation(state, {
-      role: "user",
-      text: "What next?",
-      final: false,
-      nowMs: 2,
-    });
-
-    expect(state.entries).toMatchObject([
-      { role: "user", text: "Ready. What next?", isStreaming: true },
+  it("keeps delayed speech beside the caption the provider orders after it", () => {
+    update("assistant", "Answer", true, { itemId: "a", order: 2, afterMessageId: "m-1" });
+    update("user", "Question", true, { itemId: "q", order: 1, afterMessageId: "m-2" });
+    expect(state.entries.map(({ text, afterMessageId }) => [text, afterMessageId])).toEqual([
+      ["Question", "m-1"],
+      ["Answer", "m-1"],
     ]);
   });
 
-  it("concatenates streamed assistant deltas verbatim without injecting spaces", () => {
-    let state = createRealtimeTalkConversationState();
+  it("keeps a corrected snapshot before the answer without adding another user entry", () => {
+    update("user", "How", false, { textMode: "snapshot" });
+    update("assistant", "Earth is", false);
+    update("user", "What size is Earth?", false, { textMode: "snapshot" });
+    update("user", "What size is Earth?", true, { textMode: "snapshot" });
+    expect(state.entries).toMatchObject([
+      { role: "user", text: "What size is Earth?", isStreaming: false },
+      { role: "assistant", text: "Earth is" },
+    ]);
+  });
 
-    const deltas = ["I", "'m", " Chat", "G", "PT", ",", " a", " con", "vers", "ational", " AI"];
-    for (const [index, delta] of deltas.entries()) {
-      state = updateRealtimeTalkConversation(state, {
-        role: "assistant",
-        text: delta,
-        final: false,
-        nowMs: index + 1,
-      });
+  it.each([
+    ["Turn off", "the lights", "Turn off the lights"],
+    ["Ready.", "What next?", "Ready. What next?"],
+  ])("joins user fragments %s and %s", (first, next, text) => {
+    update("user", first, false, { nowMs: 1 });
+    update("user", next, false, { nowMs: 2 });
+
+    expect(state.entries).toMatchObject([{ role: "user", text, isStreaming: true }]);
+  });
+
+  it("reconstructs the same user caption across overlapping word windows", () => {
+    const words = "Visit İstanbul and İzmit before taking the İzmir train.".split(" ");
+    const spaces = [" ", "  ", "\u00a0", "\u2009", "\u3000"];
+    let seed = 192484;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+
+    for (let sample = 0; sample < 32; sample++) {
+      state = createRealtimeTalkConversationState();
+      const tokens = words.map((word, i) => (i ? spaces[next(spaces.length)] + word : word));
+      let end = 2;
+      update("user", tokens.slice(0, end).join(""), false);
+      while (end < tokens.length) {
+        const start = end - 1 - next(Math.min(3, end - 1));
+        const overlap = tokens.slice(start, end).join("").trimStart();
+        const nextEnd = Math.min(tokens.length, end + 1 + next(3));
+        const fragment =
+          (next(2) ? overlap : overlap.toLowerCase()) + tokens.slice(end, nextEnd).join("");
+        update("user", fragment, false);
+        expect(state.entries, JSON.stringify({ sample, fragment })).toMatchObject([
+          { role: "user", text: tokens.slice(0, nextEnd).join(""), isStreaming: true },
+        ]);
+        end = nextEnd;
+      }
     }
-
-    expect(state.entries).toMatchObject([
-      { role: "assistant", text: "I'm ChatGPT, a conversational AI", isStreaming: true },
-    ]);
   });
 
   it("keeps per-character assistant deltas verbatim across punctuation boundaries", () => {
-    let state = createRealtimeTalkConversationState();
-
     for (const [index, char] of "Version 1.2 is on docs.openclaw.ai today.".split("").entries()) {
       state = updateRealtimeTalkConversation(state, {
         role: "assistant",
@@ -83,44 +116,9 @@ describe("realtime Talk conversation", () => {
     ]);
   });
 
-  it("replaces streamed assistant text with the authoritative final transcript", () => {
-    let state = createRealtimeTalkConversationState();
-
-    for (const delta of ["I'm Chat", "GPT."]) {
-      state = updateRealtimeTalkConversation(state, {
-        role: "assistant",
-        text: delta,
-        final: false,
-        nowMs: 1,
-      });
-    }
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: "I'm ChatGPT, nice to meet you.",
-      final: true,
-      nowMs: 2,
-    });
-
-    expect(state.entries).toMatchObject([
-      { role: "assistant", text: "I'm ChatGPT, nice to meet you.", isStreaming: false },
-    ]);
-  });
-
   it("appends a final assistant fragment that only carries the transcript tail", () => {
-    let state = createRealtimeTalkConversationState();
-
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: "Sure, the lights are ",
-      final: false,
-      nowMs: 1,
-    });
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: "off now.",
-      final: true,
-      nowMs: 2,
-    });
+    update("assistant", "Sure, the lights are ", false, { nowMs: 1 });
+    update("assistant", "off now.", true, { nowMs: 2 });
 
     expect(state.entries).toMatchObject([
       { role: "assistant", text: "Sure, the lights are off now.", isStreaming: false },
@@ -128,27 +126,11 @@ describe("realtime Talk conversation", () => {
   });
 
   it("bounds streamed assistant delta growth while retaining useful context", () => {
-    let state = createRealtimeTalkConversationState();
     const opening = "Opening context stays visible. ";
 
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: `${opening}${"a".repeat(7_900)}`,
-      final: false,
-      nowMs: 1,
-    });
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: "b".repeat(500),
-      final: false,
-      nowMs: 2,
-    });
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: `${"c".repeat(500)}NEWEST`,
-      final: false,
-      nowMs: 3,
-    });
+    update("assistant", `${opening}${"a".repeat(7_900)}`, false, { nowMs: 1 });
+    update("assistant", "b".repeat(500), false, { nowMs: 2 });
+    update("assistant", `${"c".repeat(500)}NEWEST`, false, { nowMs: 3 });
 
     expect(state.entries[0]?.text.length).toBeLessThanOrEqual(8_000);
     expect(state.entries[0]?.text.startsWith(opening)).toBe(true);
@@ -158,23 +140,12 @@ describe("realtime Talk conversation", () => {
   });
 
   it("replaces a bounded assistant stream with the authoritative final transcript", () => {
-    let state = createRealtimeTalkConversationState();
     const opening = "Original opening context. ";
 
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: `${opening}${"draft ".repeat(1_600)}`,
-      final: false,
-      nowMs: 1,
-    });
+    update("assistant", `${opening}${"draft ".repeat(1_600)}`, false, { nowMs: 1 });
     expect(state.entries[0]?.text).toContain("\n…\n");
 
-    state = updateRealtimeTalkConversation(state, {
-      role: "assistant",
-      text: `${opening}corrected ${"final ".repeat(1_600)}DONE`,
-      final: true,
-      nowMs: 2,
-    });
+    update("assistant", `${opening}corrected ${"final ".repeat(1_600)}DONE`, true, { nowMs: 2 });
 
     expect(state.entries[0]?.text.length).toBeLessThanOrEqual(8_000);
     expect(state.entries[0]?.text.startsWith(`${opening}corrected `)).toBe(true);
@@ -184,7 +155,6 @@ describe("realtime Talk conversation", () => {
   });
 
   it("does not expose dangling surrogates at a bounded transcript edge", () => {
-    let state = createRealtimeTalkConversationState();
     const transcript = `${"a".repeat(8_000)}🚀${"b".repeat(7_740)}`;
 
     state = updateRealtimeTalkConversation(state, {
@@ -202,8 +172,6 @@ describe("realtime Talk conversation", () => {
   });
 
   it("does not trust a natural truncation marker outside the bounded prefix", () => {
-    let state = createRealtimeTalkConversationState();
-
     state = updateRealtimeTalkConversation(state, {
       role: "assistant",
       text: `${"a".repeat(7_998)}\n…\n${"b".repeat(500)}NEWEST`,
@@ -219,7 +187,6 @@ describe("realtime Talk conversation", () => {
   it.each([255, 256])(
     "does not retain a lone high surrogate before a natural marker at offset %i",
     (markerOffset) => {
-      let state = createRealtimeTalkConversationState();
       const retainedText = "a".repeat(markerOffset - 1);
 
       state = updateRealtimeTalkConversation(state, {
@@ -242,8 +209,6 @@ describe("realtime Talk conversation", () => {
   it.each(["user", "assistant"] as const)(
     "bounds oversized final %s entries while retaining the newest text",
     (role) => {
-      let state = createRealtimeTalkConversationState();
-
       state = updateRealtimeTalkConversation(state, {
         role,
         text: `Useful opening. ${"x".repeat(9_000)}NEWEST`,
@@ -259,9 +224,7 @@ describe("realtime Talk conversation", () => {
   );
 
   it("keeps alternating realtime turns as separate bubbles", () => {
-    let state = createRealtimeTalkConversationState();
-
-    for (const update of [
+    for (const turn of [
       { role: "user" as const, text: "Hey, what time is it?", final: true },
       {
         role: "assistant" as const,
@@ -277,7 +240,7 @@ describe("realtime Talk conversation", () => {
       { role: "user" as const, text: "Turn on the basement lights", final: true },
       { role: "assistant" as const, text: "Got it, let me check on that.", final: true },
     ]) {
-      state = updateRealtimeTalkConversation(state, update);
+      state = updateRealtimeTalkConversation(state, turn);
     }
 
     expect(state.entries).toMatchObject([

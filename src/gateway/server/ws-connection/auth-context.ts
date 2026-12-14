@@ -1,7 +1,8 @@
-// WebSocket auth context resolves handshake credentials before device pairing and capability checks run.
 import type { IncomingMessage } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
+import type { verifyDeviceBootstrapToken } from "../../../infra/device-bootstrap.js";
+import { isPersonDeviceAuthToken } from "../../../infra/device-pairing-token-utils.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN,
   AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
@@ -11,11 +12,14 @@ import {
 import {
   authorizeHttpGatewayConnect,
   authorizeWsControlUiGatewayConnect,
+  resolveConnectSecret,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
+import type { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
+import { GATEWAY_DELEGATION_DENIED } from "../../trusted-proxy-delegation.js";
 
 type DeviceTokenCandidateSource = "explicit-device-token" | "shared-token-fallback";
 
@@ -25,22 +29,14 @@ type ConnectAuthState = {
   authMethod: GatewayAuthResult["method"];
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
+  sharedSecretMatchesDeviceToken: boolean;
+  personalCredentialSupplied: boolean;
+  personalCredentialConflict: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
+  verifyTailscaleIdentity?: () => Promise<GatewayAuthResult | undefined>;
 };
-
-type SharedGatewayAuthDeviceTokenIssuer = {
-  kind: "shared-gateway-auth";
-  generation: string;
-};
-
-type VerifyDeviceTokenResult = {
-  ok: boolean;
-  reason?: string;
-  issuer?: SharedGatewayAuthDeviceTokenIssuer;
-};
-type VerifyBootstrapTokenResult = { ok: boolean; reason?: string };
 
 type ConnectAuthDecision = {
   authResult: GatewayAuthResult;
@@ -59,63 +55,9 @@ type ResolveConnectAuthDecisionParams = {
   requireBootstrapToken?: boolean;
   rateLimiter?: AuthRateLimiter;
   clientIp?: string;
-  verifyBootstrapToken: (params: {
-    deviceId: string;
-    publicKey: string;
-    token: string;
-    role: string;
-    scopes: string[];
-  }) => Promise<VerifyBootstrapTokenResult>;
-  verifyDeviceToken: (params: {
-    deviceId: string;
-    token: string;
-    role: string;
-    scopes: string[];
-  }) => Promise<VerifyDeviceTokenResult>;
+  verifyBootstrapToken: typeof verifyDeviceBootstrapToken;
+  verifyDeviceToken: typeof verifyGatewayDeviceToken;
 };
-
-function mapDeviceTokenAuthFailureReason(params: {
-  tokenCheckReason?: string;
-  candidateSource?: DeviceTokenCandidateSource;
-  fallbackReason?: string;
-}): string {
-  if (
-    params.tokenCheckReason === "scope-mismatch" ||
-    params.tokenCheckReason === "scope_mismatch"
-  ) {
-    return "scope_mismatch";
-  }
-  if (params.candidateSource === "explicit-device-token") {
-    return "device_token_mismatch";
-  }
-  return params.fallbackReason ?? "device_token_mismatch";
-}
-
-function resolveSharedConnectAuth(
-  connectAuth: ConnectParams["auth"] | null,
-): { token?: string; password?: string } | undefined {
-  const token = normalizeOptionalString(connectAuth?.token);
-  const password = normalizeOptionalString(connectAuth?.password);
-  if (!token && !password) {
-    return undefined;
-  }
-  return { token, password };
-}
-
-function resolveDeviceTokenCandidate(connectAuth: ConnectParams["auth"] | null): {
-  token?: string;
-  source?: DeviceTokenCandidateSource;
-} {
-  const explicitDeviceToken = normalizeOptionalString(connectAuth?.deviceToken);
-  if (explicitDeviceToken) {
-    return { token: explicitDeviceToken, source: "explicit-device-token" };
-  }
-  const fallbackToken = normalizeOptionalString(connectAuth?.token);
-  if (!fallbackToken) {
-    return {};
-  }
-  return { token: fallbackToken, source: "shared-token-fallback" };
-}
 
 export async function resolveConnectAuthState(params: {
   resolvedAuth: ResolvedGatewayAuth;
@@ -127,14 +69,26 @@ export async function resolveConnectAuthState(params: {
   rateLimiter?: AuthRateLimiter;
   clientIp?: string;
 }): Promise<ConnectAuthState> {
-  const sharedConnectAuth = resolveSharedConnectAuth(params.connectAuth);
-  const sharedAuthProvided = Boolean(sharedConnectAuth);
+  const token = normalizeOptionalString(params.connectAuth?.token);
+  const password = normalizeOptionalString(params.connectAuth?.password);
+  const sharedConnectAuth = token || password ? { token, password } : undefined;
   const bootstrapTokenCandidate = params.hasDeviceIdentity
     ? normalizeOptionalString(params.connectAuth?.bootstrapToken)
     : undefined;
-  const { token: deviceCredential, source: deviceCredentialSource } = params.hasDeviceIdentity
-    ? resolveDeviceTokenCandidate(params.connectAuth)
-    : {};
+  const explicitDeviceToken = normalizeOptionalString(params.connectAuth?.deviceToken);
+  const personalCredential = isPersonDeviceAuthToken(explicitDeviceToken)
+    ? explicitDeviceToken
+    : isPersonDeviceAuthToken(token)
+      ? token
+      : undefined;
+  const personalCredentialSupplied =
+    personalCredential !== undefined || isPersonDeviceAuthToken(password);
+  const personalCredentialConflict =
+    (isPersonDeviceAuthToken(token) && token !== personalCredential) ||
+    (isPersonDeviceAuthToken(password) && password !== personalCredential);
+  const deviceCredential = params.hasDeviceIdentity
+    ? (personalCredential ?? explicitDeviceToken ?? token)
+    : undefined;
   const deferRateLimitFailure = Boolean(deviceCredential);
 
   const authResult: GatewayAuthResult = await authorizeWsControlUiGatewayConnect({
@@ -143,7 +97,7 @@ export async function resolveConnectAuthState(params: {
     req: params.req,
     trustedProxies: params.trustedProxies,
     allowRealIpFallback: params.allowRealIpFallback,
-    rateLimiter: sharedAuthProvided ? params.rateLimiter : undefined,
+    rateLimiter: sharedConnectAuth ? params.rateLimiter : undefined,
     clientIp: params.clientIp,
     rateLimitScope: AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
     deferRateLimitFailure,
@@ -157,13 +111,8 @@ export async function resolveConnectAuthState(params: {
       req: params.req,
       trustedProxies: params.trustedProxies,
       allowRealIpFallback: params.allowRealIpFallback,
-      // Shared-auth probe only; rate-limit side effects are handled in the
-      // primary auth flow (or deferred for device-token candidates).
       rateLimitScope: AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
     }));
-  // Trusted-proxy auth is semantically shared: the proxy vouches for identity,
-  // no per-device credential needed. Include it so operator connections
-  // can skip device identity via roleCanSkipDeviceIdentity().
   const sharedAuthOk =
     (sharedAuthResult?.ok === true &&
       (sharedAuthResult.method === "token" || sharedAuthResult.method === "password")) ||
@@ -172,6 +121,25 @@ export async function resolveConnectAuthState(params: {
     deferRateLimitFailure &&
     (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch");
 
+  const verifyTailscaleIdentity =
+    (sharedConnectAuth || isPersonDeviceAuthToken(deviceCredential)) &&
+    deviceCredential &&
+    params.resolvedAuth.allowTailscale
+      ? async () => {
+          const result = await authorizeWsControlUiGatewayConnect({
+            auth: params.resolvedAuth,
+            req: params.req,
+            trustedProxies: params.trustedProxies,
+            allowRealIpFallback: params.allowRealIpFallback,
+          });
+          return (result.ok && result.method === "tailscale") ||
+            (isPersonDeviceAuthToken(deviceCredential) &&
+              result.reason === "tailscale_identity_invalid")
+            ? result
+            : undefined;
+        }
+      : undefined;
+
   return {
     authResult,
     authOk: authResult.ok,
@@ -179,9 +147,21 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    personalCredentialSupplied,
+    personalCredentialConflict,
+    sharedSecretMatchesDeviceToken: Boolean(
+      deviceCredential &&
+      (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
+      resolveConnectSecret(params.resolvedAuth.mode, sharedConnectAuth) === deviceCredential,
+    ),
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
-    deviceTokenCandidateSource: deviceCredentialSource,
+    deviceTokenCandidateSource: deviceCredential
+      ? deviceCredential === explicitDeviceToken
+        ? "explicit-device-token"
+        : "shared-token-fallback"
+      : undefined,
+    verifyTailscaleIdentity,
   };
 }
 
@@ -211,11 +191,16 @@ async function resolveConnectAuthDecisionCore(
   let authResult = params.state.authResult;
   let authOk = params.state.authOk;
   let authMethod = params.state.authMethod;
+  const sharedSecretAuthenticated = authOk && (authMethod === "token" || authMethod === "password");
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
+  let genuineDeviceToken = false;
 
   async function finish(): Promise<ConnectAuthDecision> {
-    if (params.state.pendingSharedAuthFailure && !authOk) {
+    if (
+      params.state.pendingSharedAuthFailure &&
+      !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
+    ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,
         AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
@@ -232,9 +217,11 @@ async function resolveConnectAuthDecisionCore(
     };
   }
 
-  // Invalid ingress or a redacted configured credential cannot be repaired by
-  // trying another device/bootstrap credential during this handshake.
   if (
+    authResult.openclawId ||
+    authResult.delegation ||
+    authResult.reason === GATEWAY_DELEGATION_DENIED ||
+    authResult.reason === "openclaw_id_not_admitted" ||
     authResult.reason === PROXY_ATTRIBUTION_REQUIRED_REASON ||
     authResult.reason === "token_redacted_config" ||
     authResult.reason === "password_redacted_config"
@@ -243,11 +230,21 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const bootstrapTokenCandidate = params.state.bootstrapTokenCandidate;
+  if (params.state.personalCredentialConflict && !sharedSecretAuthenticated) {
+    authOk = false;
+    authResult = { ok: false, reason: "device_token_mismatch" };
+    return await finish();
+  }
+  if (
+    params.state.personalCredentialSupplied &&
+    (!params.hasDeviceIdentity || !params.deviceId || !params.publicKey) &&
+    !sharedSecretAuthenticated
+  ) {
+    authOk = false;
+    authResult = { ok: false, reason: "device_identity_required" };
+    return await finish();
+  }
   if (params.hasDeviceIdentity && params.deviceId && params.publicKey && bootstrapTokenCandidate) {
-    // Per-IP gate on the bootstrap-token verify path.
-    // verifyDeviceBootstrapToken is mutex-serialized and runs fs read + fs
-    // write per attempt, so unrate-limited attackers can queue the bootstrap
-    // pairing flow behind their requests and block legitimate onboarding.
     let bootstrapRateLimited = false;
     if (params.rateLimiter) {
       const bootstrapRateCheck = params.rateLimiter.check(
@@ -276,11 +273,6 @@ async function resolveConnectAuthDecisionCore(
         scopes: params.scopes,
       });
       if (tokenCheck.ok) {
-        // Prefer an explicit valid bootstrap token even when another auth path
-        // (for example tailscale serve header auth) already succeeded. QR pairing
-        // relies on the server classifying the handshake as bootstrap-token so the
-        // initial node pairing can be silently auto-approved and the bootstrap
-        // token can be revoked after approval.
         authOk = true;
         authMethod = "bootstrap-token";
         params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN);
@@ -295,51 +287,83 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const deviceTokenCandidate = params.state.deviceTokenCandidate;
-  if (!params.hasDeviceIdentity || !params.deviceId || authOk || !deviceTokenCandidate) {
+  const personalCredential = isPersonDeviceAuthToken(deviceTokenCandidate);
+  const personalCredentialRequired = personalCredential && !sharedSecretAuthenticated;
+  const personalAmbientCredential =
+    personalCredential &&
+    authResult.ok &&
+    (authResult.method === "trusted-proxy" || authResult.method === "tailscale");
+  if (
+    !params.hasDeviceIdentity ||
+    !params.deviceId ||
+    (authOk && !personalCredentialRequired) ||
+    !deviceTokenCandidate
+  ) {
     return await finish();
   }
+  authOk = false;
 
-  let deviceTokenRateLimited = false;
-  if (params.rateLimiter) {
-    const deviceRateCheck = params.rateLimiter.check(
-      params.clientIp,
-      AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
-    );
-    if (!deviceRateCheck.allowed) {
-      deviceTokenRateLimited = true;
-      authResult = {
-        ok: false,
-        reason: "rate_limited",
-        rateLimited: true,
-        retryAfterMs: deviceRateCheck.retryAfterMs,
-      };
-    }
+  const deviceRateCheck = params.rateLimiter?.check(
+    params.clientIp,
+    AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
+  );
+  if (deviceRateCheck && !deviceRateCheck.allowed) {
+    authResult = {
+      ok: false,
+      reason: "rate_limited",
+      rateLimited: true,
+      retryAfterMs: deviceRateCheck.retryAfterMs,
+    };
+    return await finish();
   }
-  if (!deviceTokenRateLimited) {
-    const tokenCheck = await params.verifyDeviceToken({
-      deviceId: params.deviceId,
-      token: deviceTokenCandidate,
-      role: params.role,
-      scopes: params.scopes,
-    });
-    if (tokenCheck.ok) {
-      authOk = true;
-      authMethod = "device-token";
-      if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
-        deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
-      }
-      params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
-    } else {
-      authResult = {
-        ok: false,
-        reason: mapDeviceTokenAuthFailureReason({
-          tokenCheckReason: tokenCheck.reason,
-          candidateSource: params.state.deviceTokenCandidateSource,
-          fallbackReason: authResult.reason,
-        }),
-      };
-      params.rateLimiter?.recordFailure(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+  const deferredTailscaleIdentity =
+    personalCredential && !personalAmbientCredential
+      ? await params.state.verifyTailscaleIdentity?.()
+      : undefined;
+  const tokenCheck = await params.verifyDeviceToken({
+    deviceId: params.deviceId,
+    token: deviceTokenCandidate,
+    role: params.role,
+    scopes: params.scopes,
+    expectedVerifiedIdentity: personalAmbientCredential
+      ? (authResult.user ?? "")
+      : deferredTailscaleIdentity
+        ? (deferredTailscaleIdentity.user ?? "")
+        : undefined,
+  });
+  if (tokenCheck.ok) {
+    genuineDeviceToken = true;
+    authOk = true;
+    authMethod = "device-token";
+    authResult = tokenCheck.person
+      ? {
+          ok: true,
+          method: "device-token",
+          user: tokenCheck.person.authPolicy.verifiedIdentity,
+          deviceTokenPerson: tokenCheck.person,
+        }
+      : ((await params.state.verifyTailscaleIdentity?.()) ?? authResult);
+    if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
+      deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
+    params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+  } else if (
+    tokenCheck.reason === "issuer-generation-stale" ||
+    tokenCheck.reason === "legacy-browser-token"
+  ) {
+    genuineDeviceToken = true;
+    authResult = { ok: false, reason: tokenCheck.reason };
+  } else {
+    authResult = {
+      ok: false,
+      reason:
+        tokenCheck.reason === "scope-mismatch" || tokenCheck.reason === "scope_mismatch"
+          ? "scope_mismatch"
+          : params.state.deviceTokenCandidateSource === "explicit-device-token"
+            ? "device_token_mismatch"
+            : (authResult.reason ?? "device_token_mismatch"),
+    };
+    params.rateLimiter?.recordFailure(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
   }
 
   return await finish();

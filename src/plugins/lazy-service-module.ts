@@ -1,4 +1,3 @@
-// Lazily resolves optional service modules without eager runtime imports.
 import { isTruthyEnvValue } from "../infra/env.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 
@@ -19,14 +18,6 @@ function resolveExport<T>(mod: LazyServiceModule, names: string[]): T | null {
   return null;
 }
 
-async function defaultLoadOverrideModule(
-  specifier: string,
-  importModule: (specifier: string) => Promise<LazyServiceModule> = async (source: string) =>
-    await import(source),
-): Promise<LazyServiceModule> {
-  return importModule(toSafeImportPath(specifier));
-}
-
 export async function startLazyPluginServiceModule(params: {
   skipEnvVar?: string;
   overrideEnvVar?: string;
@@ -43,7 +34,8 @@ export async function startLazyPluginServiceModule(params: {
 
   const overrideEnvVar = params.overrideEnvVar?.trim();
   const override = overrideEnvVar ? process.env[overrideEnvVar]?.trim() : undefined;
-  const loadOverrideModule = params.loadOverrideModule ?? defaultLoadOverrideModule;
+  const loadOverrideModule =
+    params.loadOverrideModule ?? ((specifier: string) => import(toSafeImportPath(specifier)));
   const validatedOverride =
     override && params.validateOverrideSpecifier
       ? params.validateOverrideSpecifier(override)

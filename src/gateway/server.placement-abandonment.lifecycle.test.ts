@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { expect, test, vi, type TestContext } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
@@ -51,8 +53,14 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
     }
     return state;
   });
-  const child = { stdout: { resume() {} }, stderr: { resume() {} } };
-  const spawn = vi.fn(() => child);
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: { resume() {} },
+  });
+  const spawn = vi.fn(() => {
+    child.stdout.end("mock-openai listening on 1\n");
+    return child;
+  });
   const stopChild = vi.fn(async () => {});
   const disconnect = vi.fn(async () => {});
   const close = vi.fn(async () => {
@@ -66,7 +74,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
     "vitest",
     "node:child_process",
     "../../scripts/lib/gateway-bench-child.js",
-    "../../scripts/lib/gateway-bench-probes.js",
     "../../scripts/lib/managed-child-process.mts",
     "../test-utils/openclaw-test-state.js",
     "./test-helpers.e2e.js",
@@ -93,16 +100,12 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         timeout = options.timeout;
         run = callback;
       };
-      // Load the real registered fixture body, supporting its pre-fix each registration too.
       vi.doMock("vitest", () => ({ ...vitest, it: { each: collect, for: collect } }));
       vi.doMock("node:child_process", async () => ({
         ...(await vi.importActual<typeof import("node:child_process")>("node:child_process")),
         spawn,
       }));
       vi.doMock("../../scripts/lib/gateway-bench-child.js", () => ({ stopChild }));
-      vi.doMock("../../scripts/lib/gateway-bench-probes.js", () => ({
-        getFreePort: async () => 1,
-      }));
       vi.doMock("../../scripts/lib/managed-child-process.mts", async () => ({
         ...(await vi.importActual<typeof import("../../scripts/lib/managed-child-process.mts")>(
           "../../scripts/lib/managed-child-process.mts",
@@ -142,15 +145,15 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         },
       }));
       vi.doMock("../state/openclaw-state-db.js", () => ({
+        closeOpenClawStateDatabaseAsync: async () => {},
         closeOpenClawStateDatabaseForTest: closeDatabase,
         openOpenClawStateDatabase: vi.fn(),
       }));
-      // Cancellation must fence seeding/RPC work after late startup returns.
       for (const [id, names] of [
         ["../agents/worktrees/registry.js", ["insertRegistryWorktree"]],
         ["../config/sessions/archive-compression.js", ["readSessionArchiveContentSync"]],
         ["../config/sessions/session-accessor.js", ["upsertSessionEntryCore"]],
-        ["./session-utils.js", ["loadGatewaySessionEntryReadOnly"]],
+        ["./session-utils.js", ["loadGatewaySessionEntryReadOnlyAsync"]],
         ["./worker-environments/placement-store.js", ["createWorkerSessionPlacementStore"]],
         ["./worker-environments/placement-test-fixtures.js", ["seedAttachedPlacementEnvironment"]],
         ["./worker-environments/store.js", ["createWorkerEnvironmentStore"]],
@@ -192,10 +195,22 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
         },
         (error: unknown) => {
           bodyFinished = true;
+          if (error !== cancellation) {
+            throw error;
+          }
           return error;
         },
       );
-      await Promise.race([startupEntered.promise, body]);
+      const firstPhase = await Promise.race([
+        startupEntered.promise.then(() => "startup" as const),
+        cleanupEntered.promise.then(() => "cleanup" as const),
+        body.then(() => "settled" as const),
+      ]);
+      if (firstPhase !== "startup") {
+        releaseCleanup.resolve();
+        await body;
+        throw new Error("Placement fixture settled before Gateway startup");
+      }
       expect(spawn).toHaveBeenCalledTimes(1);
       cancel.abort(cancellation);
       expect(finishers).toHaveLength(1);
@@ -225,8 +240,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
       releaseClose.resolve();
       await Promise.race([cleanupEntered.promise, body]);
       expect(state.cleanup).toHaveBeenCalledTimes(1);
-      // The original body promise includes teardown; moving teardown only into
-      // the finish hook would allow this callback to satisfy the 90-second timer.
       expect(bodyFinished).toBe(false);
       expect(hookFinished).toBe(false);
       await expect(run!({ persisted: true, failed: true }, fixtureContext)).rejects.toThrow(
@@ -245,7 +258,6 @@ test("abandonment fixture joins canceled startup and teardown before admitting a
       expect(tunnel.createNodeWorkerTunnelManager).toBe(createTunnel);
     },
     async () => {
-      // Before-fix failures still release the controlled owners before resetting mocks.
       releaseStartup.resolve();
       releaseClose.resolve();
       releaseCleanup.resolve();

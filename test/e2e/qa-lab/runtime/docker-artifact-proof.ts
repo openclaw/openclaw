@@ -1,4 +1,3 @@
-// Runs package-backed Docker artifact lanes and writes bounded QA evidence.
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -93,7 +92,7 @@ function assertIdentity(identity: ArtifactIdentity, lane: DockerArtifactProofLan
   }
 }
 
-export function formatDockerArtifactIdentityDetails(identity: ArtifactIdentity) {
+function formatDockerArtifactIdentityDetails(identity: ArtifactIdentity) {
   const containers = identity.containers
     .map((container) => `${container.role}=${container.id.slice(0, 12)}`)
     .join(", ");

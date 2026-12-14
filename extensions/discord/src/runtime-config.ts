@@ -1,5 +1,4 @@
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-// Discord helper module supports runtime config behavior.
 import {
   getRuntimeConfigSourceSnapshot,
   getRuntimeConfigSnapshot,
@@ -27,7 +26,6 @@ function withSourceActivities(
   };
 }
 
-/** Restores plugin-owned sensitive Activity config onto the resolved runtime shape. */
 export function selectDiscordActivitiesRuntimeConfig(inputConfig: OpenClawConfig): OpenClawConfig {
   const runtimeConfig = selectDiscordRuntimeConfig(inputConfig);
   const sourceDiscord = getRuntimeConfigSourceSnapshot()?.channels?.discord;

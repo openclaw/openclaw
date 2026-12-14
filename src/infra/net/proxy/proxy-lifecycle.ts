@@ -1,19 +1,17 @@
 import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { isHttpUrl, isWebSocketUrl } from "@openclaw/net-policy/url-protocol";
-// Managed proxy lifecycle installs Proxyline, injects process proxy env, and
-// restores inherited/direct routing when owner handles stop.
-import {
-  installGlobalProxy,
-  type ProxylineBypassPolicy,
-  type ProxylineHandle,
-  type ProxylineUndiciOptions,
+import type {
+  ProxylineBypassPolicy,
+  ProxylineHandle,
+  ProxylineUndiciOptions,
 } from "@openclaw/proxyline";
 import type { ProxyConfig } from "../../../config/zod-schema.proxy.js";
 import { logInfo, logWarn } from "../../../logger.js";
+import { applyProcessEnvKeys } from "../../process-env.js";
+import { loadProxyline } from "../proxyline-runtime.js";
 import { forceResetGlobalDispatcher } from "../undici-global-dispatcher.js";
 import {
   getActiveManagedProxyLoopbackMode,
-  getActiveManagedProxyUrl,
   registerActiveManagedProxyUrl,
   stopActiveManagedProxyRegistration,
   type ActiveManagedProxyRegistration,
@@ -26,19 +24,15 @@ import {
 
 type ProxyLoopbackMode = NonNullable<NonNullable<ProxyConfig>["loopbackMode"]>;
 
-/** Process-wide managed proxy handle returned to CLI/gateway startup owners. */
 export type ProxyHandle = {
-  /** The operator-managed proxy URL injected into process.env. */
   proxyUrl: string;
-  /** Restore process-wide proxy state. */
   stop: () => Promise<void>;
-  /** Synchronously restore process-wide proxy state during hard process exit. */
   kill: (signal?: NodeJS.Signals) => void;
 };
 
 const PROXY_ENV_KEYS = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] as const;
 const NO_PROXY_ENV_KEYS = ["no_proxy", "NO_PROXY"] as const;
-const LOOPBACK_NO_PROXY = "127.0.0.1,localhost,localhost.,::1,[::1],127.0.0.0/8";
+const LOOPBACK_NO_PROXY = "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8";
 const managedLoopbackBypassPolicy: ProxylineBypassPolicy = ({ url }) =>
   getActiveManagedProxyLoopbackMode() === "gateway-only" && isLoopbackProxyUrl(url);
 const PROXY_ACTIVE_KEYS = [
@@ -50,18 +44,10 @@ const ALL_PROXY_ENV_KEYS = [...PROXY_ENV_KEYS, ...NO_PROXY_ENV_KEYS, ...PROXY_AC
 type ProxyEnvKey = (typeof ALL_PROXY_ENV_KEYS)[number];
 type ProxyEnvSnapshot = Record<ProxyEnvKey, string | undefined>;
 
-let baseProxyEnvSnapshot: ProxyEnvSnapshot | null = null;
 let proxylineHandle: ProxylineHandle | null = null;
 const MANAGED_PROXY_UNDICI_OPTIONS = Object.freeze({
   allowH2: false,
 }) satisfies ProxylineUndiciOptions;
-
-/** Resets process-wide proxy lifecycle state between tests that share a worker. */
-export function resetProxyLifecycleForTests(): void {
-  baseProxyEnvSnapshot = null;
-  proxylineHandle?.stop();
-  proxylineHandle = null;
-}
 
 function captureProxyEnv(): ProxyEnvSnapshot {
   return {
@@ -75,16 +61,6 @@ function captureProxyEnv(): ProxyEnvSnapshot {
     OPENCLAW_PROXY_LOOPBACK_MODE: process.env["OPENCLAW_PROXY_LOOPBACK_MODE"],
     OPENCLAW_PROXY_CA_FILE: process.env["OPENCLAW_PROXY_CA_FILE"],
   };
-}
-
-function injectProxyEnv(
-  proxyUrl: string,
-  loopbackMode: ProxyLoopbackMode,
-  proxyCaFile: string | undefined,
-): ProxyEnvSnapshot {
-  const snapshot = captureProxyEnv();
-  applyProxyEnv(proxyUrl, loopbackMode, proxyCaFile);
-  return snapshot;
 }
 
 function applyProxyEnv(
@@ -107,17 +83,6 @@ function applyProxyEnv(
   }
 }
 
-function restoreProxyEnv(snapshot: ProxyEnvSnapshot): void {
-  for (const key of ALL_PROXY_ENV_KEYS) {
-    const value = snapshot[key];
-    if (value === undefined) {
-      delete process.env[key];
-    } else {
-      process.env[key] = value;
-    }
-  }
-}
-
 function restoreInactiveProxyRuntime(snapshot: ProxyEnvSnapshot): void {
   try {
     proxylineHandle?.stop();
@@ -125,30 +90,32 @@ function restoreInactiveProxyRuntime(snapshot: ProxyEnvSnapshot): void {
     logWarn(`proxy: failed to stop Proxyline: ${String(err)}`);
   }
   proxylineHandle = null;
-  restoreProxyEnv(snapshot);
+  applyProcessEnvKeys(ALL_PROXY_ENV_KEYS, snapshot);
   forceResetGlobalDispatcher();
-  // If this process itself is a child of an active managed proxy, restoring the
-  // local lifecycle should keep inherited proxy routing active.
   ensureInheritedManagedProxyRoutingActive();
 }
 
-function restoreAfterFailedProxyActivation(restoreSnapshot: ProxyEnvSnapshot): void {
-  restoreInactiveProxyRuntime(restoreSnapshot);
-  baseProxyEnvSnapshot = null;
-}
-
-function stopActiveProxyRegistration(registration: ActiveManagedProxyRegistration): void {
+function stopActiveProxyRegistration(
+  registration: ActiveManagedProxyRegistration,
+  snapshot: ProxyEnvSnapshot,
+): void {
   if (registration.stopped) {
     return;
   }
   stopActiveManagedProxyRegistration(registration);
-  if (getActiveManagedProxyUrl()) {
-    return;
-  }
+  restoreInactiveProxyRuntime(snapshot);
+}
 
-  const restoreSnapshot = baseProxyEnvSnapshot ?? captureProxyEnv();
-  baseProxyEnvSnapshot = null;
-  restoreInactiveProxyRuntime(restoreSnapshot);
+function createProxyHandle(
+  proxyUrl: string,
+  registration: ActiveManagedProxyRegistration,
+  snapshot: ProxyEnvSnapshot,
+): ProxyHandle {
+  return {
+    proxyUrl,
+    stop: async () => stopActiveProxyRegistration(registration, snapshot),
+    kill: () => stopActiveProxyRegistration(registration, snapshot),
+  };
 }
 
 function resolveProxyUrl(config: ProxyConfig | undefined): string {
@@ -169,15 +136,9 @@ function resolveProxyUrl(config: ProxyConfig | undefined): string {
 }
 
 function redactProxyUrlForLog(value: string): string {
-  try {
-    const url = new URL(value);
-    return url.origin;
-  } catch {
-    return "<invalid proxy URL>";
-  }
+  return URL.parse(value)?.origin ?? "<invalid proxy URL>";
 }
 
-/** Reinstalls Proxyline routing in child processes that inherited active proxy env. */
 export function ensureInheritedManagedProxyRoutingActive(): void {
   if (process.env["OPENCLAW_PROXY_ACTIVE"] !== "1") {
     return;
@@ -192,7 +153,7 @@ export function ensureInheritedManagedProxyRoutingActive(): void {
   });
   const proxyTls = loadManagedProxyTlsOptionsSync(proxyCaFile);
   applyProxyEnv(proxyUrl, getActiveManagedProxyLoopbackMode() ?? "gateway-only", proxyCaFile);
-  proxylineHandle = installGlobalProxy({
+  proxylineHandle = loadProxyline().installGlobalProxy({
     mode: "managed",
     proxyUrl,
     ...(proxyTls ? { proxyTls } : {}),
@@ -203,7 +164,6 @@ export function ensureInheritedManagedProxyRoutingActive(): void {
   forceResetGlobalDispatcher({ preserveProxylineManaged: true });
 }
 
-/** Starts process-wide managed proxy routing and returns the owner stop handle. */
 export async function startProxy(config: ProxyConfig | undefined): Promise<ProxyHandle | null> {
   if (
     config?.enabled === false ||
@@ -216,32 +176,15 @@ export async function startProxy(config: ProxyConfig | undefined): Promise<Proxy
   const loopbackMode = config?.loopbackMode ?? "gateway-only";
   const proxyCaFile = resolveManagedProxyCaFileForUrl({ proxyUrl, config });
   const proxyTls = await loadManagedProxyTlsOptions(proxyCaFile);
-  const activeProxyUrl = getActiveManagedProxyUrl();
-  if (activeProxyUrl) {
-    // Nested starts share the existing process-wide proxy when URL, loopback
-    // mode, and TLS options match; each caller still receives its own handle.
-    const registration = registerActiveManagedProxyUrl(new URL(proxyUrl), {
-      loopbackMode,
-      proxyTls,
-    });
-    const handle: ProxyHandle = {
-      proxyUrl,
-      stop: async () => {
-        stopActiveProxyRegistration(registration);
-      },
-      kill: () => {
-        stopActiveProxyRegistration(registration);
-      },
-    };
-    return handle;
-  }
-  baseProxyEnvSnapshot ??= captureProxyEnv();
-  const lifecycleBaseEnvSnapshot = baseProxyEnvSnapshot;
-  let registration: ActiveManagedProxyRegistration | null = null;
+  const registration = registerActiveManagedProxyUrl(new URL(proxyUrl), {
+    loopbackMode,
+    proxyTls,
+  });
+  const lifecycleBaseEnvSnapshot = captureProxyEnv();
 
   try {
-    injectProxyEnv(proxyUrl, loopbackMode, proxyCaFile);
-    proxylineHandle = installGlobalProxy({
+    applyProxyEnv(proxyUrl, loopbackMode, proxyCaFile);
+    proxylineHandle = loadProxyline().installGlobalProxy({
       mode: "managed",
       proxyUrl,
       ...(proxyTls ? { proxyTls } : {}),
@@ -250,15 +193,9 @@ export async function startProxy(config: ProxyConfig | undefined): Promise<Proxy
       undici: MANAGED_PROXY_UNDICI_OPTIONS,
     });
     forceResetGlobalDispatcher({ preserveProxylineManaged: true });
-    registration = registerActiveManagedProxyUrl(new URL(proxyUrl), {
-      loopbackMode,
-      proxyTls,
-    });
   } catch (err) {
-    if (registration) {
-      stopActiveManagedProxyRegistration(registration);
-    }
-    restoreAfterFailedProxyActivation(lifecycleBaseEnvSnapshot);
+    stopActiveManagedProxyRegistration(registration);
+    restoreInactiveProxyRuntime(lifecycleBaseEnvSnapshot);
     throw new Error(`proxy: failed to activate external proxy routing: ${String(err)}`, {
       cause: err,
     });
@@ -268,24 +205,9 @@ export async function startProxy(config: ProxyConfig | undefined): Promise<Proxy
     `proxy: routing process HTTP traffic through external proxy ${redactProxyUrlForLog(proxyUrl)}`,
   );
 
-  const handle: ProxyHandle = {
-    proxyUrl,
-    stop: async () => {
-      if (registration) {
-        stopActiveProxyRegistration(registration);
-      }
-    },
-    kill: () => {
-      if (registration) {
-        stopActiveProxyRegistration(registration);
-      }
-    },
-  };
-
-  return handle;
+  return createProxyHandle(proxyUrl, registration, lifecycleBaseEnvSnapshot);
 }
 
-/** Stops a managed proxy handle if one was started. */
 export async function stopProxy(handle: ProxyHandle | null): Promise<void> {
   if (!handle) {
     return;
@@ -294,16 +216,15 @@ export async function stopProxy(handle: ProxyHandle | null): Promise<void> {
 }
 
 function isLoopbackProxyUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    const hostname = url.hostname.toLowerCase().replace(/\.+$/, "");
-    return (
-      (isHttpUrl(url) || isWebSocketUrl(url)) &&
-      (hostname === "localhost" || isLoopbackIpAddress(hostname))
-    );
-  } catch {
+  const url = URL.parse(value);
+  if (!url) {
     return false;
   }
+  const hostname = url.hostname.toLowerCase().replace(/\.+$/, "");
+  return (
+    (isHttpUrl(url) || isWebSocketUrl(url)) &&
+    (hostname === "localhost" || isLoopbackIpAddress(hostname))
+  );
 }
 
 function assertManagedProxyAllowsLoopback(url: string, surface: string): void {
@@ -315,8 +236,6 @@ function assertManagedProxyAllowsLoopback(url: string, surface: string): void {
   }
 }
 
-// Keep the existing Gateway client and plugin SDK callback contracts for explicit
-// block policy. Default loopback routing no longer needs per-request registration.
 export function registerManagedProxyGatewayLoopbackBypass(url: string): (() => void) | undefined {
   assertManagedProxyAllowsLoopback(url, "Gateway loopback control-plane");
   return undefined;

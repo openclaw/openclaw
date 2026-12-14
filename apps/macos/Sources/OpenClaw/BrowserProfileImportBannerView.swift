@@ -71,13 +71,8 @@ struct BrowserProfileImportBannerContent: Equatable {
     }
 
     static func browserList(for profiles: [BrowserSystemProfile]) -> String {
-        var names: [String] = []
-        for profile in profiles {
-            let name = profile.browserDisplayName
-            if !names.contains(name) {
-                names.append(name)
-            }
-        }
+        var seen = Set<String>()
+        let names = profiles.map(\.browserDisplayName).filter { seen.insert($0).inserted }
         switch names.count {
         case 0:
             return String(localized: "your browser")
@@ -179,7 +174,6 @@ struct BrowserProfileImportBannerView: View {
         .buttonStyle(.plain)
         .disabled(content.badge == .progress)
         .opacity(content.badge == .progress ? 0.4 : 1)
-        .help("Dismiss")
         .accessibilityLabel("Dismiss")
     }
 }
@@ -191,7 +185,10 @@ extension BrowserProfileImportBannerView {
     @MainActor
     static func makeDashboardPane(webView: NSView) -> NSView {
         let container = NSView()
-        webView.translatesAutoresizingMaskIntoConstraints = false
+        // WebKit resizes the inspected view directly when its inspector docks.
+        // Keep the dashboard frame flexible so layout preserves the docked split.
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.width, .height]
         container.addSubview(webView)
         let banner = NSHostingView(rootView: BrowserProfileImportBannerView(model: .shared))
         banner.translatesAutoresizingMaskIntoConstraints = false
@@ -200,10 +197,6 @@ extension BrowserProfileImportBannerView {
         let bannerWidth = banner.widthAnchor.constraint(equalToConstant: 560)
         bannerWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             // Float just below the 50px titlebar clearance the native chrome
             // CSS reserves so the card never collides with window controls.
             banner.topAnchor.constraint(equalTo: container.topAnchor, constant: 58),
@@ -233,21 +226,17 @@ private struct BannerBadgeIcon: View {
             .padding(.trailing, 2)
     }
 
-    @ViewBuilder
     private var badgeSymbol: some View {
-        switch self.badge {
+        let (symbol, size, color): (String, CGFloat, Color) = switch self.badge {
         case .globe, .progress:
-            Image(systemName: "globe")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+            ("globe", 11, .accentColor)
         case .success:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.green)
+            ("checkmark.circle.fill", 13, .green)
         case .failure:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.orange)
+            ("exclamationmark.triangle.fill", 11, .orange)
         }
+        return Image(systemName: symbol)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(color)
     }
 }

@@ -1,9 +1,13 @@
+import { isUtf8 } from "node:buffer";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { detectMime } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { runWithConcurrency as runWithConcurrencyImpl } from "./concurrency.js";
+import { Minimatch, type MinimatchOptions } from "minimatch";
+import { runWithConcurrency } from "./concurrency.js";
 import { MEMORY_HOST_ROOT_FILENAME, normalizeConfiguredMemoryExtraPaths } from "./config-utils.js";
 import { estimateStructuredEmbeddingInputBytes } from "./embedding-input-limits.js";
 import type { EmbeddingInput } from "./embedding-inputs.js";
@@ -14,9 +18,7 @@ import {
   readRegularFile,
   statRegularFile,
   walkDirectory,
-  type WalkDirectoryEntry,
 } from "./fs-utils.js";
-import { hashText } from "./hash.js";
 import type { MemoryChunk } from "./markdown-chunks.js";
 import {
   buildMemoryMultimodalLabel,
@@ -24,7 +26,6 @@ import {
   type MemoryMultimodalModality,
   type MemoryMultimodalSettings,
 } from "./multimodal.js";
-import { detectMime } from "./openclaw-runtime-io.js";
 import {
   resolveCanonicalRootMemoryFile,
   shouldSkipRootMemoryAuxiliaryPath,
@@ -32,15 +33,14 @@ import {
 import { retryTransientMemoryRead } from "./read-retry.js";
 import type { MemoryExtraPath } from "./types.js";
 
-export { hashText } from "./hash.js";
-export { parseEmbedding, cosineSimilarity } from "./embedding-vector.js";
+export const hashText: (value: string) => string = sha256Hex;
+export { encodeMemoryEmbedding, decodeMemoryEmbedding } from "./embedding-vector.js";
 export {
   chunkMarkdown,
   splitCuratedMarkdownEntries,
   remapChunkLines,
   MEMORY_CHUNKING_VERSION,
   type MemoryChunk,
-  type CuratedMarkdownEntry,
 } from "./markdown-chunks.js";
 
 export type MemoryFileEntry = {
@@ -74,8 +74,6 @@ function ensureMemoryHostDir(dir: string): string {
 
 export { ensureMemoryHostDir as ensureDir };
 
-// File discovery skips non-regular entries. Keep the same rule when a listed
-// file changes before its index entry is built, or one path can abort the sync.
 async function statEnumerableMemoryFile(absPath: string): Promise<fsSync.Stats | null> {
   try {
     const stat = await fs.lstat(absPath);
@@ -88,11 +86,6 @@ async function statEnumerableMemoryFile(absPath: string): Promise<fsSync.Stats |
   }
 }
 
-function normalizeRelPath(value: string): string {
-  const trimmed = value.trim().replace(/^[./]+/, "");
-  return trimmed.replace(/\\/g, "/");
-}
-
 function expandHomePath(value: string): string {
   if (value === "~") {
     return homedir();
@@ -103,7 +96,24 @@ function expandHomePath(value: string): string {
   return value;
 }
 
-export type NormalizedExtraMemoryPath = { path: string; pattern?: string };
+type NormalizedExtraMemoryPath = { path: string; pattern?: string; evergreen?: true };
+
+const memoryGlobOptions: MinimatchOptions = {
+  dot: false,
+  nonegate: true,
+  nocomment: true,
+  windowsPathsNoEscape: true,
+  optimizationLevel: 2,
+  platform: "linux",
+  nocase: process.platform === "win32" || process.platform === "darwin",
+  nocaseMagicOnly: true,
+};
+
+const extraMemoryPathMatchers = new WeakMap<
+  NormalizedExtraMemoryPath,
+  { file: Minimatch; directories?: Minimatch[] }
+>();
+const excludePathMatchers = new WeakMap<readonly string[], Minimatch[]>();
 
 export function normalizeExtraMemoryPathEntries(
   workspaceDir: string,
@@ -116,6 +126,9 @@ export function normalizeExtraMemoryPathEntries(
     };
     if (typeof entry !== "string") {
       normalized.pattern = entry.pattern?.replaceAll("\\", "/");
+      if (entry.evergreen === true) {
+        normalized.evergreen = true;
+      }
     }
     return normalized;
   });
@@ -133,35 +146,87 @@ export function normalizeExtraMemoryPaths(
 export function matchesExtraMemoryPathEntry(
   entry: NormalizedExtraMemoryPath,
   candidatePath: string,
+  options?: { directory?: boolean },
 ): boolean {
   if (!entry.pattern) {
     return true;
   }
   const relativePath = path.relative(entry.path, candidatePath);
   try {
-    return (
-      !relativePath ||
-      (isPathInside(entry.path, candidatePath) &&
-        path.posix.matchesGlob(relativePath.replaceAll(path.sep, "/"), entry.pattern))
-    );
+    if (!relativePath) {
+      return true;
+    }
+    if (!isPathInside(entry.path, candidatePath)) {
+      return false;
+    }
+    const normalizedRelativePath = relativePath.replaceAll(path.sep, "/");
+    let matchers = extraMemoryPathMatchers.get(entry);
+    if (!matchers || matchers.file.pattern !== entry.pattern) {
+      const segments = entry.pattern.split("/");
+      const conservative =
+        /[{[(]/.test(entry.pattern) ||
+        segments.some((segment) => segment === "." || segment === "..");
+      const parentCount = segments.at(-1) === "**" ? segments.length : segments.length - 1;
+      matchers = {
+        file: new Minimatch(entry.pattern, memoryGlobOptions),
+        directories: conservative
+          ? undefined
+          : Array.from(
+              { length: parentCount },
+              (_, index) =>
+                new Minimatch(segments.slice(0, index + 1).join("/"), memoryGlobOptions),
+            ),
+      };
+      extraMemoryPathMatchers.set(entry, matchers);
+    }
+    return options?.directory
+      ? !matchers.directories ||
+          matchers.directories.some((matcher) => matcher.match(normalizedRelativePath))
+      : matchers.file.match(normalizedRelativePath);
   } catch {
     return false;
   }
 }
 
-export function isMemoryPath(relPath: string): boolean {
-  const normalized = normalizeRelPath(relPath);
-  if (!normalized) {
+export function shouldSkipMemorySearchPath(params: {
+  workspaceDir: string;
+  absPath: string;
+  excludePaths?: readonly string[];
+}): boolean {
+  const relative = path.relative(params.workspaceDir, params.absPath);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return false;
   }
-  if (
-    normalized === MEMORY_HOST_ROOT_FILENAME ||
-    normalized === "USER.md" ||
-    normalized.toLowerCase() === "dreams.md"
-  ) {
+  const normalized = relative.replaceAll(path.sep, "/");
+  if (normalized === "memory/dreaming" || normalized.startsWith("memory/dreaming/")) {
     return true;
   }
-  return normalized.startsWith("memory/");
+  if (!params.excludePaths?.length) {
+    return false;
+  }
+  let matchers = excludePathMatchers.get(params.excludePaths);
+  if (!matchers) {
+    matchers = params.excludePaths.map((pattern) => new Minimatch(pattern, memoryGlobOptions));
+    excludePathMatchers.set(params.excludePaths, matchers);
+  }
+  return matchers.some(
+    (matcher) =>
+      (matcher.pattern.endsWith("/**") && normalized === matcher.pattern.slice(0, -3)) ||
+      matcher.match(normalized),
+  );
+}
+
+export function isMemoryPath(relPath: string): boolean {
+  const normalized = relPath
+    .trim()
+    .replace(/^[./]+/, "")
+    .replace(/\\/g, "/");
+  return (
+    normalized === MEMORY_HOST_ROOT_FILENAME ||
+    normalized === "USER.md" ||
+    normalized.toLowerCase() === "dreams.md" ||
+    normalized.startsWith("memory/")
+  );
 }
 
 function isAllowedMemoryFilePath(filePath: string, multimodal?: MemoryMultimodalSettings): boolean {
@@ -171,16 +236,6 @@ function isAllowedMemoryFilePath(filePath: string, multimodal?: MemoryMultimodal
   return (
     classifyMemoryMultimodalPath(filePath, multimodal ?? DISABLED_MULTIMODAL_SETTINGS) !== null
   );
-}
-
-function shouldDescendMemoryEntry(
-  entry: WalkDirectoryEntry,
-  shouldSkipPath?: (absPath: string) => boolean,
-): boolean {
-  if (shouldSkipPath?.(entry.path)) {
-    return false;
-  }
-  return entry.kind === "directory" && entry.name !== ".openclaw-repair";
 }
 
 class MemorySourceScanError extends Error {
@@ -221,24 +276,38 @@ async function collectMemoryFilesFromDir(
   files: string[],
   multimodal?: MemoryMultimodalSettings,
   shouldSkipPath?: (absPath: string) => boolean,
-  extraPathEntry?: NormalizedExtraMemoryPath,
+  extraPathEntries?: NormalizedExtraMemoryPath[],
 ): Promise<void> {
   const scan = await scanMemorySource(dir, () =>
     walkDirectory(dir, {
       symlinks: "skip",
-      descend: (entry) => shouldDescendMemoryEntry(entry, shouldSkipPath),
+      descend: (entry) =>
+        !shouldSkipPath?.(entry.path) &&
+        entry.kind === "directory" &&
+        entry.name !== ".openclaw-repair" &&
+        (!extraPathEntries ||
+          extraPathEntries.some((extraPathEntry) =>
+            matchesExtraMemoryPathEntry(extraPathEntry, entry.path, { directory: true }),
+          )),
       include: (entry) =>
         !shouldSkipPath?.(entry.path) &&
         entry.kind === "file" &&
         isAllowedMemoryFilePath(entry.path, multimodal) &&
-        (!extraPathEntry || matchesExtraMemoryPathEntry(extraPathEntry, entry.path)),
+        (!extraPathEntries ||
+          extraPathEntries.some((extraPathEntry) =>
+            matchesExtraMemoryPathEntry(extraPathEntry, entry.path),
+          )),
     }),
   );
   const operationalFailure = scan.failedDirs.find((failure) => !isFileMissingError(failure.error));
   if (operationalFailure) {
     throw new MemorySourceScanError(operationalFailure.path, operationalFailure.error);
   }
-  files.push(...scan.entries.map((entry) => entry.path).toSorted());
+  // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private path array.
+  const paths = scan.entries.map((entry) => entry.path).sort();
+  for (const file of paths) {
+    files.push(file);
+  }
 }
 
 export async function listMemoryFiles(
@@ -246,16 +315,18 @@ export async function listMemoryFiles(
   extraPaths?: MemoryExtraPath[],
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
+  excludePaths?: readonly string[] | false,
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
 
   const shouldSkipWorkspaceMemoryPath = (absPath: string): boolean =>
-    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath });
+    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
+    (excludePaths !== false && shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths }));
 
   const addMarkdownFile = async (absPath: string) => {
     const stat = await scanMemorySource(absPath, () => statEnumerableMemoryFile(absPath));
-    if (!stat || !absPath.endsWith(".md")) {
+    if (!stat || !absPath.endsWith(".md") || shouldSkipWorkspaceMemoryPath(absPath)) {
       return;
     }
     result.push(absPath);
@@ -271,7 +342,6 @@ export async function listMemoryFiles(
   try {
     const dirStat = await scanMemorySource(memoryDir, () => fs.lstat(memoryDir));
     if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
-      // Default memory roots stay Markdown-only; multimodal discovery is an extraPaths opt-in.
       await collectMemoryFilesFromDir(memoryDir, result, undefined, shouldSkipWorkspaceMemoryPath);
     }
   } catch (error) {
@@ -280,53 +350,56 @@ export async function listMemoryFiles(
     }
   }
 
-  const normalizedExtraPaths = normalizeExtraMemoryPathEntries(workspaceDir, extraPaths);
-  if (normalizedExtraPaths.length > 0) {
-    for (const entry of normalizedExtraPaths) {
-      const inputPath = entry.path;
-      if (shouldSkipWorkspaceMemoryPath(inputPath)) {
+  const extraPathsByRoot = new Map<string, NormalizedExtraMemoryPath[]>();
+  for (const entry of normalizeExtraMemoryPathEntries(workspaceDir, extraPaths)) {
+    const entries = extraPathsByRoot.get(entry.path) ?? [];
+    entries.push(entry);
+    extraPathsByRoot.set(entry.path, entries);
+  }
+  for (const [inputPath, entries] of extraPathsByRoot) {
+    if (shouldSkipWorkspaceMemoryPath(inputPath)) {
+      continue;
+    }
+    try {
+      const stat = await scanMemorySource(inputPath, () => fs.lstat(inputPath));
+      if (stat.isSymbolicLink()) {
+        onSkippedSymlinkRoot?.(inputPath);
         continue;
       }
-      try {
-        const stat = await scanMemorySource(inputPath, () => fs.lstat(inputPath));
-        if (stat.isSymbolicLink()) {
-          onSkippedSymlinkRoot?.(inputPath);
-          continue;
-        }
-        if (stat.isDirectory()) {
-          await collectMemoryFilesFromDir(
-            inputPath,
-            result,
-            multimodal,
-            shouldSkipWorkspaceMemoryPath,
-            entry,
-          );
-          continue;
-        }
-        if (
-          stat.isFile() &&
-          (isExplicitExtraMarkdownFilePath(inputPath) ||
-            isAllowedMemoryFilePath(inputPath, multimodal))
-        ) {
-          result.push(inputPath);
-        }
-      } catch (error) {
-        if (!isFileMissingError(error)) {
-          throw error;
-        }
+      if (stat.isDirectory()) {
+        await collectMemoryFilesFromDir(
+          inputPath,
+          result,
+          multimodal,
+          shouldSkipWorkspaceMemoryPath,
+          entries,
+        );
+        continue;
+      }
+      if (
+        stat.isFile() &&
+        (isExplicitExtraMarkdownFilePath(inputPath) ||
+          isAllowedMemoryFilePath(inputPath, multimodal))
+      ) {
+        result.push(inputPath);
+      }
+    } catch (error) {
+      if (!isFileMissingError(error)) {
+        throw error;
       }
     }
   }
   if (result.length <= 1) {
     return result;
   }
+  const canonicalPaths = await runWithConcurrency(
+    result.map((entry) => () => fs.realpath(entry).catch(() => entry)),
+    4,
+  );
   const seen = new Set<string>();
   const deduped: string[] = [];
-  for (const entry of result) {
-    let key = entry;
-    try {
-      key = await fs.realpath(entry);
-    } catch {}
+  for (const [index, entry] of result.entries()) {
+    const key = canonicalPaths[index]!;
     if (seen.has(key)) {
       continue;
     }
@@ -336,47 +409,57 @@ export async function listMemoryFiles(
   return deduped;
 }
 
+async function readIndexingFile(params: Parameters<typeof readRegularFile>[0], label: string) {
+  try {
+    return await retryTransientMemoryRead(() => readRegularFile(params), label);
+  } catch (error) {
+    if (isFileMissingError(error)) {
+      return null;
+    }
+    if (error instanceof FsSafeError && error.code === "path-mismatch") {
+      const missing = await fs.lstat(params.filePath).then(() => false, isFileMissingError);
+      if (missing) {
+        return null;
+      }
+    }
+    throw error;
+  }
+}
+
 export async function buildFileEntry(
   absPath: string,
   workspaceDir: string,
   multimodal?: MemoryMultimodalSettings,
 ): Promise<MemoryFileEntry | null> {
-  const stat = await statEnumerableMemoryFile(absPath);
-  if (!stat) {
+  const admission = await statEnumerableMemoryFile(absPath);
+  if (!admission) {
     return null;
   }
   const normalizedPath = path.relative(workspaceDir, absPath).replace(/\\/g, "/");
   const multimodalSettings = multimodal ?? DISABLED_MULTIMODAL_SETTINGS;
   const modality = classifyMemoryMultimodalPath(absPath, multimodalSettings);
+  if (modality && admission.size > multimodalSettings.maxFileBytes) {
+    return null;
+  }
+  const read = await readIndexingFile(
+    {
+      filePath: absPath,
+      maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
+    },
+    modality ? `read multimodal memory file ${absPath}` : `read memory index file ${absPath}`,
+  );
+  if (!read) {
+    return null;
+  }
+  const { buffer, stat } = read;
   if (modality) {
-    if (stat.size > multimodalSettings.maxFileBytes) {
-      return null;
-    }
-    let buffer: Buffer;
-    try {
-      buffer = (
-        await retryTransientMemoryRead(
-          () =>
-            readRegularFile({
-              filePath: absPath,
-              maxBytes: multimodalSettings.maxFileBytes,
-            }),
-          `read multimodal memory file ${absPath}`,
-        )
-      ).buffer;
-    } catch (err) {
-      if (isFileMissingError(err)) {
-        return null;
-      }
-      throw err;
-    }
     const mimeType = await detectMime({ buffer: buffer.subarray(0, 512), filePath: absPath });
     if (!mimeType || !mimeType.startsWith(`${modality}/`)) {
       return null;
     }
     const contentText = buildMemoryMultimodalLabel(modality, normalizedPath);
     const dataHash = sha256Hex(buffer);
-    const chunkHash = hashText(
+    const chunkHash = sha256Hex(
       JSON.stringify({
         path: normalizedPath,
         contentText,
@@ -397,37 +480,22 @@ export async function buildFileEntry(
       mimeType,
     };
   }
-  let content: string;
-  try {
-    content = (
-      await retryTransientMemoryRead(
-        () => readRegularFile({ filePath: absPath }),
-        `read memory index file ${absPath}`,
-      )
-    ).buffer.toString("utf-8");
-  } catch (err) {
-    if (isFileMissingError(err)) {
-      return null;
-    }
-    throw err;
-  }
-  const hash = hashText(content);
   return {
     path: normalizedPath,
     absPath,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    hash,
+    hash: sha256Hex(isUtf8(buffer) ? buffer : buffer.toString("utf-8")),
     kind: "markdown",
   };
 }
 
-async function loadMultimodalEmbeddingInput(
+export async function buildMultimodalChunkForIndexing(
   entry: Pick<
     MemoryFileEntry,
-    "absPath" | "contentText" | "mimeType" | "kind" | "size" | "dataHash"
+    "absPath" | "contentText" | "mimeType" | "kind" | "hash" | "size" | "dataHash"
   >,
-): Promise<EmbeddingInput | null> {
+): Promise<MultimodalMemoryChunk | null> {
   if (entry.kind !== "multimodal" || !entry.contentText || !entry.mimeType) {
     return null;
   }
@@ -435,29 +503,22 @@ async function loadMultimodalEmbeddingInput(
   if (regularFile.missing) {
     return null;
   }
-  const stat = regularFile.stat;
-  if (stat.size !== entry.size) {
+  if (regularFile.stat.size !== entry.size) {
     return null;
   }
-  let buffer: Buffer;
-  try {
-    buffer = (
-      await retryTransientMemoryRead(
-        () => readRegularFile({ filePath: entry.absPath, maxBytes: entry.size }),
-        `read multimodal indexing file ${entry.absPath}`,
-      )
-    ).buffer;
-  } catch (err) {
-    if (isFileMissingError(err)) {
-      return null;
-    }
-    throw err;
+  const read = await readIndexingFile(
+    { filePath: entry.absPath, maxBytes: entry.size },
+    `read multimodal indexing file ${entry.absPath}`,
+  );
+  if (!read) {
+    return null;
   }
+  const { buffer } = read;
   const dataHash = sha256Hex(buffer);
   if (entry.dataHash && entry.dataHash !== dataHash) {
     return null;
   }
-  return {
+  const embeddingInput: EmbeddingInput = {
     text: entry.contentText,
     parts: [
       { type: "text", text: entry.contentText },
@@ -468,18 +529,6 @@ async function loadMultimodalEmbeddingInput(
       },
     ],
   };
-}
-
-export async function buildMultimodalChunkForIndexing(
-  entry: Pick<
-    MemoryFileEntry,
-    "absPath" | "contentText" | "mimeType" | "kind" | "hash" | "size" | "dataHash"
-  >,
-): Promise<MultimodalMemoryChunk | null> {
-  const embeddingInput = await loadMultimodalEmbeddingInput(entry);
-  if (!embeddingInput) {
-    return null;
-  }
   return {
     chunk: {
       startLine: 1,
@@ -497,14 +546,6 @@ export {
   INVALID_PROJECT_ANNOTATION_KEY,
   normalizeProjectAnnotationKey,
   stripMemoryAnnotationCarriers,
-  type CuratedProjectAnnotations,
 } from "./curated-annotations.js";
 
-export function runMemoryHostTasksWithConcurrency<T>(
-  tasks: Array<() => Promise<T>>,
-  limit: number,
-): Promise<T[]> {
-  return runWithConcurrencyImpl(tasks, limit);
-}
-
-export { runMemoryHostTasksWithConcurrency as runWithConcurrency };
+export { runWithConcurrency };

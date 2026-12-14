@@ -5,11 +5,11 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 
 type LiveTerminalIdentity = {
   runId: string;
-  afterBoundaryRunId?: string;
   disposition?: "aborted" | "error" | "timeout";
 };
 
 const liveTerminalIdentities = new WeakMap<object, LiveTerminalIdentity>();
+let liveTerminalRevision = 0;
 const authoritativeTerminals = new WeakMap<object, AuthoritativeTerminal>();
 
 type AuthoritativeTerminal = {
@@ -19,47 +19,48 @@ type AuthoritativeTerminal = {
   sessionKey: string;
 };
 
-/** Associates a live terminal projection with its run without altering transcript bytes. */
 export function rememberLiveTerminalRun(
   message: unknown,
   runId: string | null | undefined,
-  afterBoundaryRunId?: string,
   disposition?: LiveTerminalIdentity["disposition"],
 ): unknown {
   if (runId && message && typeof message === "object") {
     liveTerminalIdentities.set(message, {
       runId,
-      ...(afterBoundaryRunId ? { afterBoundaryRunId } : {}),
       ...(disposition ? { disposition } : {}),
     });
+    liveTerminalRevision += 1;
   }
   return message;
 }
 
+export function readLiveTerminalRevision(): number {
+  return liveTerminalRevision;
+}
+
 export function isLiveTerminalForRun(message: unknown, runId: string): boolean {
-  return Boolean(
-    message && typeof message === "object" && liveTerminalIdentities.get(message)?.runId === runId,
-  );
+  return readLiveTerminalRunId(message) === runId;
+}
+
+function readLiveTerminalIdentity(message: unknown): LiveTerminalIdentity | undefined {
+  return message && typeof message === "object" ? liveTerminalIdentities.get(message) : undefined;
 }
 
 export function readLiveTerminalRunId(message: unknown): string | null {
-  return message && typeof message === "object"
-    ? (liveTerminalIdentities.get(message)?.runId ?? null)
-    : null;
+  return readLiveTerminalIdentity(message)?.runId ?? null;
 }
 
-export function readLiveTerminalAfterBoundaryRunId(message: unknown): string | null {
-  return message && typeof message === "object"
-    ? (liveTerminalIdentities.get(message)?.afterBoundaryRunId ?? null)
-    : null;
+export function copyLiveTerminalIdentity(source: unknown, target: object): void {
+  const identity = readLiveTerminalIdentity(source);
+  if (identity) {
+    liveTerminalIdentities.set(target, identity);
+  }
 }
 
 export function readLiveTerminalDisposition(
   message: unknown,
 ): LiveTerminalIdentity["disposition"] | null {
-  return message && typeof message === "object"
-    ? (liveTerminalIdentities.get(message)?.disposition ?? null)
-    : null;
+  return readLiveTerminalIdentity(message)?.disposition ?? null;
 }
 
 export function rememberAuthoritativeTerminal(options: {
@@ -102,17 +103,16 @@ export function reconcileAuthoritativeTerminalHistory<T>(options: {
   visibleMessages: T[];
 }): T[] {
   const terminal = authoritativeTerminals.get(options.host);
-  const historyContainsTerminal = Boolean(
-    terminal &&
-    areUiSessionKeysEquivalent(terminal.sessionKey, options.sessionKey) &&
-    options.visibleMessages.some((message) => {
+  if (
+    !terminal ||
+    !areUiSessionKeysEquivalent(terminal.sessionKey, options.sessionKey) ||
+    !options.visibleMessages.some((message) => {
       const identity = readSessionMessageIdentity(message);
       return (
         identity?.role === "assistant" && !identity.isImported && identity.id === terminal.messageId
       );
-    }),
-  );
-  if (!terminal || !historyContainsTerminal) {
+    })
+  ) {
     return options.previousMessages;
   }
   authoritativeTerminals.set(options.host, { ...terminal, historyApplied: true });
@@ -138,7 +138,6 @@ export function normalizeFinalAssistantMessage(message: unknown): Record<string,
   }
   const assistant =
     typeof candidate.role === "string" ? candidate : { ...candidate, role: "assistant" };
-  // Canonicalize text-only finals before reducing so replay identity includes the reply.
   return !Object.hasOwn(assistant, "content") && typeof assistant.text === "string"
     ? { ...assistant, content: [{ type: "text", text: assistant.text }] }
     : assistant;

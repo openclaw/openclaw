@@ -1,27 +1,32 @@
-// Gateway Protocol schema module defines protocol validation shapes.
+import {
+  asDateTimestampMs,
+  MAX_DATE_TIMESTAMP_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import { CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
+import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
+import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
+  CHAT_MESSAGE_MAX_CHARS,
 } from "./chat-history-constants.js";
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
+import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Cursor-based request for the gateway log tail endpoint. */
 export const LogsTailParamsSchema = closedObject({
   cursor: Type.Optional(Type.Integer({ minimum: 0 })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 5000 })),
   maxBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
 });
 
-/** Gateway log tail payload returned to dashboard clients. */
 export const LogsTailResultSchema = closedObject({
   file: NonEmptyString,
   cursor: Type.Integer({ minimum: 0 }),
@@ -32,11 +37,20 @@ export const LogsTailResultSchema = closedObject({
   skippedBytes: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
-/** Session-scoped history request used by WebChat and native WebSocket clients. */
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  resumeToolEventsForRun: Type.Optional(
+    Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  ),
   cursor: Type.Optional(Type.String()),
+  knownState: Type.Optional(
+    closedObject({
+      pendingInputs: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+      sessionInfo: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+      commands: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+    }),
+  ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
   maxBytes: Type.Optional(Type.Integer({ minimum: 1024 })),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -51,9 +65,9 @@ export const ChatHistoryParamsSchema = closedObject({
   messageId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: 500_000 })),
+  toolResultMaxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: 500_000 })),
 });
 
-/** Resolve a short chat link and fetch its first page under the same discovery policy. */
 export const ChatStartupParamsSchema = Type.Union([
   ChatHistoryParamsSchema,
   closedObject({
@@ -62,10 +76,22 @@ export const ChatStartupParamsSchema = Type.Union([
     agentId: NonEmptyString,
     limit: ChatHistoryParamsSchema.properties.limit,
     maxBytes: ChatHistoryParamsSchema.properties.maxBytes,
+    toolResultMaxChars: ChatHistoryParamsSchema.properties.toolResultMaxChars,
   }),
 ]);
 
-/** Accepted input awaiting a turn, separate from canonical model history. */
+const ChatQueuedSteerResultSchema = closedObject({
+  status: Type.Literal("queued"),
+  reason: Type.Enum([
+    "no_active_run",
+    "target_ended",
+    "delivery_unavailable",
+    "unavailable",
+    "incompatible",
+    "busy",
+  ]),
+});
+
 export const ChatPendingInputsPageSchema = closedObject({
   items: Type.Array(
     closedObject({
@@ -74,20 +100,47 @@ export const ChatPendingInputsPageSchema = closedObject({
       message: Type.Unknown(),
       acceptedAt: Type.Number(),
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
+      queued: Type.Optional(Type.Literal(true)),
+      steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
+      /** Queued behind a turn whose forced cleanup is exhausted; it runs only if that turn clears. */
+      stuck: Type.Optional(Type.Literal(true)),
+      endCause: Type.Optional(
+        Type.String({
+          enum: [
+            "user-stop",
+            "delete",
+            "reset",
+            "revoked",
+            "restart-unrecoverable",
+            "overflow",
+            "policy-refused",
+            "failed",
+          ],
+        }),
+      ),
+      steerNow: Type.Optional(
+        closedObject({
+          status: Type.Enum(["available", "blocked"]),
+          tools: Type.Array(NonEmptyString),
+        }),
+      ),
     }),
     { maxItems: 20 },
   ),
   total: Type.Integer({ minimum: 0 }),
+  hasQueuedInput: Type.Optional(Type.Boolean()),
+  queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export type ChatPendingInputsPage = Static<typeof ChatPendingInputsPageSchema>;
 
-/** Exact accepted-input custody, independent of display pagination and message identity. */
 export const ChatInputReceiptsSchema = Type.Array(
   Type.Union([
     closedObject({
       runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
       state: Type.Literal("pending"),
+      queued: Type.Optional(Type.Literal(true)),
+      cancelled: Type.Optional(Type.Literal(true)),
     }),
     closedObject({
       runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
@@ -99,7 +152,6 @@ export const ChatInputReceiptsSchema = Type.Array(
 );
 export type ChatInputReceipts = Static<typeof ChatInputReceiptsSchema>;
 
-/** Consumed-only compatibility projection for existing v4 clients. */
 export const ChatInputConsumptionsSchema = Type.Array(
   closedObject({
     runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
@@ -109,23 +161,29 @@ export const ChatInputConsumptionsSchema = Type.Array(
 );
 export type ChatInputConsumptions = Static<typeof ChatInputConsumptionsSchema>;
 
+export const AgentActivityDelegationSchema = closedObject({
+  runId: Type.String({ minLength: 1, maxLength: 256 }),
+  childSessionKey: Type.String({ minLength: 1, maxLength: 1024 }),
+  label: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  groupId: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  runtimeMs: Type.Optional(Type.Number({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+  status: stringLiteralUnion(["accepted", "done", "failed", "killed", "timeout"]),
+});
+export type AgentActivityDelegation = Static<typeof AgentActivityDelegationSchema>;
 export const AgentActivityItemSchema = closedObject({
+  delegation: Type.Optional(Type.Array(AgentActivityDelegationSchema, { maxItems: 32 })),
   itemId: NonEmptyString,
-  phase: Type.Union([Type.Literal("start"), Type.Literal("update"), Type.Literal("end")]),
+  phase: stringLiteralUnion(["start", "update", "end"]),
   kind: Type.String(),
   title: Type.String(),
   status: Type.Optional(
-    Type.Union([
-      Type.Literal("running"),
-      Type.Literal("completed"),
-      Type.Literal("failed"),
-      Type.Literal("blocked"),
-    ]),
+    stringLiteralUnion(["running", "completed", "failed", "blocked", "skipped"]),
   ),
   name: Type.Optional(Type.String()),
   meta: Type.Optional(Type.String()),
   commandBearing: Type.Optional(Type.Boolean()),
   toolCallId: Type.Optional(Type.String()),
+  unpairedCall: Type.Optional(Type.Boolean()),
   startedAt: Type.Optional(Type.Number()),
   endedAt: Type.Optional(Type.Number()),
   error: Type.Optional(Type.String()),
@@ -143,17 +201,14 @@ export const ChatHistoryActivitySchema = closedObject({
 });
 export type ChatHistoryActivity = Static<typeof ChatHistoryActivitySchema>;
 
-/**
- * Bounded forward catch-up response. Clients replay `messages` as `session.message`
- * payloads. There is no continuation loop: more than 200 raw events or the byte
- * budget returns `reset`, and the client fetches a fresh tail page.
- */
 export const ChatHistoryDeltaResultSchema = closedObject({
   kind: Type.Literal("delta"),
   messages: Type.Array(Type.Unknown()),
   activity: Type.Optional(Type.Array(ChatHistoryActivitySchema)),
   deltaCursor: Type.String(),
-  sessionInfo: Type.Unknown(),
+  sessionInfo: Type.Optional(Type.Unknown()),
+  sessionInfoSnapshotAt: Type.Optional(Type.Number()),
+  stateRevision: Type.Optional(ChatHistoryParamsSchema.properties.knownState),
   agentsList: Type.Optional(Type.Unknown()),
   inFlightRun: Type.Optional(Type.Unknown()),
   metadata: Type.Optional(Type.Unknown()),
@@ -162,21 +217,30 @@ export const ChatHistoryDeltaResultSchema = closedObject({
   inputConsumptions: Type.Optional(ChatInputConsumptionsSchema),
 });
 
-/** Normal cursor discontinuity; clients recover with a fresh tail request. */
 export const ChatHistoryResetResultSchema = closedObject({
   kind: Type.Literal("reset"),
 });
 
-/** Closed cursor outcome union. */
 export const ChatHistoryCursorResultSchema = Type.Union([
   ChatHistoryDeltaResultSchema,
   ChatHistoryResetResultSchema,
 ]);
 
-/** Lightweight metadata; session scope preserves the persisted auth-profile selection. */
 export const ChatMetadataParamsSchema = Object.assign(
   closedObject({
     agentId: Type.Optional(NonEmptyString),
+    includeModels: Type.Optional(
+      Type.Boolean({
+        description:
+          "Include model and account selection metadata (default true). Set false when reading models.list separately.",
+      }),
+    ),
+    ifRevision: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description: "For includeModels:false, omit unchanged commands.",
+      }),
+    ),
     authProfileId: Type.Optional(
       Type.String({
         minLength: 1,
@@ -196,7 +260,67 @@ export const ChatMetadataParamsSchema = Object.assign(
   { not: { required: ["sessionKey", "authProfileId"] } },
 );
 
-/** Batched purpose-title request for tool calls rendered in the Control UI. */
+export const ChatPredictParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  runId: NonEmptyString,
+});
+
+export const ChatPredictResultSchema = closedObject({
+  text: Type.Union([Type.String({ maxLength: 500 }), Type.Null()]),
+});
+
+export const ChatPendingInputsOwnParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  inputId: Type.Optional(NonEmptyString),
+  agentId: Type.Optional(NonEmptyString),
+  before: Type.Optional(Type.Integer({ minimum: 1 })),
+  inputIds: Type.Optional(
+    Type.Array(NonEmptyString, { minItems: 1, maxItems: 100, uniqueItems: true }),
+  ),
+});
+
+export const ChatPendingInputsDismissParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+  sessionId: NonEmptyString,
+  inputIds: Type.Array(NonEmptyString, { minItems: 1, maxItems: 100, uniqueItems: true }),
+});
+
+export const ChatPendingInputsDismissResultSchema = closedObject({
+  dismissedIds: Type.Array(NonEmptyString, { maxItems: 100 }),
+  runIds: Type.Array(Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }), {
+    maxItems: 100,
+  }),
+  missingIds: Type.Array(NonEmptyString, { maxItems: 100 }),
+});
+
+export type ChatPredictParams = Static<typeof ChatPredictParamsSchema>;
+
+export const ChatSteerNowParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+  sessionId: NonEmptyString,
+  runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  retryQueued: Type.Optional(Type.Literal(true)),
+});
+
+export const ChatSteerNowResultSchema = closedObject({
+  status: Type.Enum(["interrupted", "idle", "blocked", "settled", "unavailable"]),
+  tools: Type.Array(NonEmptyString),
+});
+
+export const ChatSteerResultSchema = Type.Union([
+  closedObject({ status: Type.Enum(["accepted", "settled"]) }),
+  ChatQueuedSteerResultSchema,
+]);
+
+export type ChatSteerResult = Static<typeof ChatSteerResultSchema>;
+export type ChatSteerNowParams = Static<typeof ChatSteerNowParamsSchema>;
+export type ChatSteerNowResult = Static<typeof ChatSteerNowResultSchema>;
+export type ChatPendingInputsDismissParams = Static<typeof ChatPendingInputsDismissParamsSchema>;
+export type ChatPendingInputsDismissResult = Static<typeof ChatPendingInputsDismissResultSchema>;
+export type ChatPredictResult = Static<typeof ChatPredictResultSchema>;
+
 export const ChatToolTitlesParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -210,45 +334,34 @@ export const ChatToolTitlesParamsSchema = closedObject({
   ),
 });
 
-/**
- * Titles keyed by the caller-provided item id; missing ids mean no title.
- * `disabled: true` tells clients the gateway has tool titles switched off so
- * they stop requesting for the rest of the session.
- */
 export const ChatToolTitlesResultSchema = closedObject({
   titles: Type.Record(Type.String(), Type.String()),
   disabled: Type.Optional(Type.Boolean()),
 });
-/** Typed result shape for tool-title consumers. */
 export type ChatToolTitlesResult = Static<typeof ChatToolTitlesResultSchema>;
 
-/** Fetches one stored chat message without forcing history callers to request huge payloads. */
 export const ChatMessageGetParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  sessionId: Type.Optional(NonEmptyString),
   messageId: NonEmptyString,
-  maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: 2_000_000 })),
+  maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_MESSAGE_MAX_CHARS })),
 });
 
-/** Result envelope for single-message lookup, including the stable miss/visibility reason. */
 export const ChatMessageGetResultSchema = closedObject({
   ok: Type.Boolean(),
   message: Type.Optional(Type.Unknown()),
-  unavailableReason: Type.Optional(
-    Type.Union([Type.Literal("not_found"), Type.Literal("oversized"), Type.Literal("not_visible")]),
-  ),
+  unavailableReason: Type.Optional(stringLiteralUnion(["not_found", "oversized", "not_visible"])),
 });
-/** Typed result shape for callers that branch on message availability. */
 export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
-/** Permissive attachment envelope shared by chat and session entrypoints. */
 export const ChatAttachmentSchema = Type.Object(
   {
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
-    origin: Type.Optional(Type.Union([Type.Literal("paste"), Type.Literal("file")])),
-    // Runtime normalization also accepts ArrayBuffer views from native/browser callers.
+    origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+    videoUploadId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),
     durationMs: Type.Optional(Type.Number()),
@@ -258,10 +371,8 @@ export const ChatAttachmentSchema = Type.Object(
   { additionalProperties: true },
 );
 
-/** Attachment list shared by chat.send and session creation's initial turn. */
 export const ChatAttachmentsSchema = Type.Array(ChatAttachmentSchema);
 
-/** Opaque, out-of-band plugin bindings carried separately from model input. */
 const RunToolBindingsSchema = Type.Record(
   Type.String({ minLength: 1, maxLength: 128 }),
   Type.Unknown(),
@@ -275,6 +386,9 @@ export const ChatSendIntentSchema = closedObject({
   kind: Type.Literal("session-goal-start"),
   version: Type.Literal(1),
   issuedAtMs: Type.Integer({ minimum: 0 }),
+  expectedCompletedGoal: Type.Optional(
+    Type.Pick(SessionGoalSchema, ["id", "updatedAt"], { maxProperties: 2 }),
+  ),
 });
 export type ChatSendIntent = Static<typeof ChatSendIntentSchema>;
 
@@ -287,30 +401,53 @@ const ChatWorkContextSchema = closedObject({
   workspace: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.workspace })),
   file: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.file })),
   selection: Type.Optional(Type.String({ maxLength: CHAT_WORK_CONTEXT_LIMITS.selection })),
+  detail: Type.Optional(
+    Type.Record(
+      Type.String({ pattern: "^[\\s\\S]*$" }),
+      Type.String({ maxLength: CHAT_WORK_CONTEXT_DETAIL_LIMITS.value }),
+      {
+        maxProperties: CHAT_WORK_CONTEXT_DETAIL_LIMITS.fields,
+        propertyNames: Type.String({
+          minLength: 1,
+          maxLength: CHAT_WORK_CONTEXT_DETAIL_LIMITS.key,
+        }),
+      },
+    ),
+  ),
 });
 
-/** User-to-agent send request; idempotency key lets clients safely retry transport failures. */
 export const ChatSendParamsSchema = closedObject({
   sessionKey: ChatSendSessionKeyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
+  expectedSessionId: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
+  appContext: Type.Optional(
+    Type.Array(
+      closedObject({
+        title: Type.String({ minLength: 1, maxLength: CHAT_APP_CONTEXT_LIMITS.title }),
+        uri: Type.Optional(Type.String({ maxLength: CHAT_APP_CONTEXT_LIMITS.uri })),
+        icon: Type.Optional(Type.String({ maxLength: CHAT_APP_CONTEXT_LIMITS.icon })),
+        description: Type.Optional(Type.String({ maxLength: CHAT_APP_CONTEXT_LIMITS.description })),
+      }),
+      { minItems: 1, maxItems: CHAT_APP_CONTEXT_LIMITS.items },
+    ),
+  ),
   workContext: Type.Optional(ChatWorkContextSchema),
   intent: Type.Optional(ChatSendIntentSchema),
+  useTalkSettings: Type.Optional(Type.Literal(true)),
   thinking: Type.Optional(Type.String()),
-  fastMode: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("auto")])),
-  // One-turn override for auto fast-mode cutoff seconds.
+  fastMode: Type.Optional(
+    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
+  ),
   fastAutoOnSeconds: Type.Optional(Type.Integer({ minimum: 1 })),
-  // One-turn override for active-run queue admission.
   queueMode: Type.Optional(Type.String({ enum: [...QUEUE_MODES] })),
   deliver: Type.Optional(Type.Boolean()),
   originatingChannel: Type.Optional(Type.String()),
   originatingTo: Type.Optional(Type.String()),
   originatingAccountId: Type.Optional(Type.String()),
   originatingThreadId: Type.Optional(Type.String()),
-  // Transcript id of the message this send replies to; the Gateway hydrates
-  // channel-agnostic reply context metadata from session history.
   replyToId: Type.Optional(NonEmptyString),
   attachments: Type.Optional(ChatAttachmentsSchema),
   toolBindings: Type.Optional(RunToolBindingsSchema),
@@ -318,9 +455,7 @@ export const ChatSendParamsSchema = closedObject({
   systemInputProvenance: Type.Optional(InputProvenanceSchema),
   systemProvenanceReceipt: Type.Optional(Type.String()),
   suppressCommandInterpretation: Type.Optional(Type.Boolean()),
-  // Transcript-branch CAS for non-steer interactive sends: the client's displayed
-  // branch leaf (null = authoritative empty transcript). Steer sends ignore it;
-  // the Gateway steers the session's direct run or starts a turn when idle.
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   expectedLeafEntryId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedSessionRoutingContract: Type.Optional(NonEmptyString),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
@@ -328,15 +463,16 @@ export const ChatSendParamsSchema = closedObject({
   idempotencyKey: NonEmptyString,
 });
 
-/** Cancels the active or named run for a chat session. */
 export const ChatAbortParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  sessionId: Type.Optional(NonEmptyString),
   runId: Type.Optional(NonEmptyString),
   preserveSideRuns: Type.Optional(Type.Boolean()),
+  discardPendingInput: Type.Optional(Type.Boolean()),
+  userInitiated: Type.Optional(Type.Boolean()),
 });
 
-/** Inserts an operator-visible synthetic message into an existing chat transcript. */
 export const ChatInjectParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -344,7 +480,6 @@ export const ChatInjectParamsSchema = closedObject({
   label: Type.Optional(Type.String({ maxLength: 100 })),
 });
 
-/** Shared event fields preserve stream ordering and route events to the right session. */
 const ChatEventBaseSchema = {
   runId: NonEmptyString,
   sessionKey: NonEmptyString,
@@ -353,42 +488,50 @@ const ChatEventBaseSchema = {
   seq: Type.Integer({ minimum: 0 }),
 };
 
-/** Stable error categories exposed over the chat stream. */
-const ChatEventErrorKindSchema = Type.Union([
-  Type.Literal("refusal"),
-  Type.Literal("timeout"),
-  Type.Literal("rate_limit"),
-  Type.Literal("context_length"),
-  Type.Literal("unknown"),
+const ChatEventErrorKindSchema = stringLiteralUnion([
+  "refusal",
+  "timeout",
+  "rate_limit",
+  "context_length",
+  "state_contention",
+  "unknown",
 ]);
 
-/** Coarse startup stages shown while a run has not produced visible activity yet. */
-export const ChatRunStartupPhaseSchema = Type.Union([
-  Type.Literal("preparing_workspace"),
-  Type.Literal("naming_worktree"),
-  Type.Literal("creating_worktree"),
-  Type.Literal("running_setup"),
-  Type.Literal("provisioning_environment"),
-  Type.Literal("preparing_context"),
-  Type.Literal("memory_flushing"),
-  Type.Literal("starting_model"),
+export const ChatRunStartupPhaseSchema = stringLiteralUnion([
+  "waiting_for_state",
+  "preparing_workspace",
+  "naming_worktree",
+  "preparing_worktree_base",
+  "creating_worktree",
+  "running_setup",
+  "provisioning_environment",
+  "preparing_context",
+  "memory_flushing",
+  "starting_model",
+  "waiting_for_model",
 ]);
 
-/** Transient working status; only the run owner publishes terminal failures. */
 export const ChatStatusEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("status"),
   phase: ChatRunStartupPhaseSchema,
+  waitReason: Type.Optional(stringLiteralUnion(["response", "slot"])),
   retry: Type.Optional(
     closedObject({
       attempt: Type.Integer({ minimum: 1, maximum: 10 }),
       maxAttempts: Type.Integer({ minimum: 1, maximum: 10 }),
-      reason: Type.Literal("rate_limit"),
+      reason: stringLiteralUnion([
+        "rate_limit",
+        "overloaded",
+        "server_error",
+        "timeout",
+        "output_limit",
+      ]),
+      retryAt: Type.Optional(Type.Number({ minimum: 0 })),
     }),
   ),
 });
 
-/** Incremental assistant output event; `replace` marks full-content refresh deltas. */
 export const ChatDeltaEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("delta"),
@@ -398,7 +541,6 @@ export const ChatDeltaEventSchema = closedObject({
   usage: Type.Optional(Type.Unknown()),
 });
 
-/** Successful terminal event for a completed chat run. */
 export const ChatFinalEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("final"),
@@ -408,10 +550,10 @@ export const ChatFinalEventSchema = closedObject({
   yielded: Type.Optional(Type.Literal(true)),
 });
 
-/** Terminal event for user-initiated or coordinator-initiated cancellation. */
 export const ChatAbortedEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("aborted"),
+  localModelMayStillBeFinishing: Type.Optional(Type.Literal(true)),
   message: Type.Optional(Type.Unknown()),
   errorMessage: Type.Optional(Type.String()),
   stopReason: Type.Optional(Type.String()),
@@ -425,7 +567,11 @@ const ChatErrorDetailSchema = closedObject({
   provider: ChatErrorDetailTextSchema,
   model: ChatErrorDetailTextSchema,
   failoverReason: ChatErrorDetailTextSchema,
+  rateLimitResetAt: Type.Optional(
+    Type.Number({ exclusiveMinimum: 0, maximum: MAX_DATE_TIMESTAMP_MS }),
+  ),
   providerRuntimeFailureKind: ChatErrorDetailTextSchema,
+  providerErrorCode: ChatErrorDetailTextSchema,
   providerErrorType: ChatErrorDetailTextSchema,
   httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
   providerErrorMessagePreview: ChatErrorDetailTextSchema,
@@ -433,7 +579,6 @@ const ChatErrorDetailSchema = closedObject({
 
 type ChatErrorDetail = Static<typeof ChatErrorDetailSchema>;
 
-/** Bounds already-redacted provider facts before lifecycle and chat publication. */
 export function projectChatErrorDetail(observation: unknown): ChatErrorDetail | undefined {
   const source = asOptionalRecord(observation);
   if (!source) {
@@ -444,13 +589,18 @@ export function projectChatErrorDetail(observation: unknown): ChatErrorDetail | 
       ? truncateUtf16Safe(value.trim(), CHAT_ERROR_DETAIL_MAX_CHARS)
       : undefined;
   const httpStatus = typeof source.httpStatus === "number" ? source.httpStatus : undefined;
-  // Only the observation owner's redacted facts cross this boundary; raw previews,
-  // bodies, and correlation hashes remain outside the closed chat contract.
+  const failoverReason = readText(source.failoverReason);
+  const rateLimitResetAt = asDateTimestampMs(source.rateLimitResetAt);
   const detail: ChatErrorDetail = {
     provider: readText(source.provider),
     model: readText(source.model),
-    failoverReason: readText(source.failoverReason),
+    failoverReason,
+    rateLimitResetAt:
+      failoverReason === "rate_limit" && rateLimitResetAt !== undefined && rateLimitResetAt > 0
+        ? rateLimitResetAt
+        : undefined,
     providerRuntimeFailureKind: readText(source.providerRuntimeFailureKind),
+    providerErrorCode: readText(source.providerErrorCode),
     providerErrorType: readText(source.providerErrorType),
     httpStatus:
       httpStatus !== undefined &&
@@ -464,19 +614,18 @@ export function projectChatErrorDetail(observation: unknown): ChatErrorDetail | 
   return Object.values(detail).some((value) => value !== undefined) ? detail : undefined;
 }
 
-/** Terminal event for failed chat runs with optional sanitized provider diagnostics. */
 export const ChatErrorEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("error"),
   message: Type.Optional(Type.Unknown()),
   errorMessage: Type.Optional(Type.String()),
   errorKind: Type.Optional(ChatEventErrorKindSchema),
+  suppressErrorNotice: Type.Optional(Type.Boolean()),
   errorDetail: Type.Optional(ChatErrorDetailSchema),
   usage: Type.Optional(Type.Unknown()),
   stopReason: Type.Optional(Type.String()),
 });
 
-/** Public chat stream event union consumed by gateway protocol validators. */
 export const ChatEventSchema = Type.Union([
   ChatStatusEventSchema,
   ChatDeltaEventSchema,
@@ -485,8 +634,6 @@ export const ChatEventSchema = Type.Union([
   ChatErrorEventSchema,
 ]);
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type ChatHistoryParams = Static<typeof ChatHistoryParamsSchema>;
 export type ChatStartupParams = Static<typeof ChatStartupParamsSchema>;
 export type ChatHistoryDeltaResult = Static<typeof ChatHistoryDeltaResultSchema>;

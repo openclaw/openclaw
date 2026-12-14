@@ -1,0 +1,83 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import type {
+  ScheduledExecutionContextResult,
+  ScheduledExecutionFacts,
+} from "./execution-context.js";
+import type { CronParentUnavailable } from "./types.js";
+
+export type ScheduledExecutionContext = ScheduledExecutionFacts &
+  Readonly<{
+    telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
+    requesterCeiling?: ScheduledRequesterCeiling;
+    assertCurrent: () => void;
+    assertOwnerCurrent?: () => void;
+  }>;
+
+type ScheduledOccurrenceRun = {
+  cfg: OpenClawConfig;
+  agentId: string;
+  runId: string;
+  runSessionKey: string;
+  executionSessionDelivery?: DeliveryContext;
+  toolsAllow?: readonly string[];
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+};
+
+export type MintedScheduledExecution = Readonly<{
+  result: ScheduledExecutionContextResult;
+  bind: (run: OperationalRunInstanceRef, assertAdmitted: () => void) => void;
+  current: () => ScheduledExecutionContext | undefined;
+  release: () => void;
+}>;
+
+export type ScheduledOccurrence = Readonly<{
+  pause?: CronParentUnavailable;
+  childParent?: Readonly<{
+    binding?: Readonly<{ sessionKey: string; entry: SessionEntry }>;
+    sandbox?: "required";
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+  }>;
+  mint: (run: ScheduledOccurrenceRun) => Promise<MintedScheduledExecution>;
+  release: () => void;
+}>;
+
+export function failedScheduledExecution(error: string): MintedScheduledExecution {
+  return {
+    result: { status: "fail", error },
+    bind() {},
+    current: () => undefined,
+    release() {},
+  };
+}
+
+export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrence {
+  return { mint: async () => failedScheduledExecution(error), release() {} };
+}
+
+export function buildScheduledParentPauseNotice(params: {
+  job: { id: string; name?: string };
+  pause: CronParentUnavailable;
+}): string {
+  const name = truncateUtf16Safe(
+    (params.job.name || params.job.id).replace(/\s+/g, " ").trim(),
+    120,
+  );
+  const { pause } = params;
+  const cause =
+    pause.reason === "worktree-missing"
+      ? `its worktree \`${pause.worktreePath ?? "unknown"}\` no longer exists`
+      : `it was ${pause.reason}`;
+  return [
+    `⚠️ Automation "${name}" is paused because the conversation that created it, \`${pause.parentSessionKey}\`, is unavailable: ${cause}.`,
+    "Its runs used that conversation's access, and no other access is used in its place.",
+    `Restore the conversation and run \`openclaw automations enable ${params.job.id}\`, or recreate the automation from another conversation.`,
+  ].join("\n");
+}

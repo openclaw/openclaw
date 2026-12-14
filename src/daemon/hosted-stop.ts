@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
 import type { detectGatewayRespawnSupervisor } from "../infra/supervisor-markers.js";
-import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { prepareHostedStopExecutor } from "./hosted-stop-executor.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
@@ -36,7 +35,6 @@ async function readProcessCgroup(pid: number): Promise<string> {
   return cgroup.slice(cgroup.indexOf(":", cgroup.indexOf(":") + 1) + 1);
 }
 
-/** Discovery is request-bound; only the returned executor can cross its planned kernel teardown. */
 export async function prepareHostedGatewayStop(
   owner: GatewayProcessOwner,
   assertCaller: () => void,
@@ -55,9 +53,6 @@ export async function prepareHostedGatewayStop(
     owner.supervisor === null ||
     (process.platform === "win32" && owner.supervisor === "schtasks")
   ) {
-    // Exit only the process this run loop owns, never a task selected by name.
-    // The generated Windows task supervisor propagates clean exit after extinction;
-    // its RestartOnFailure policy does not restart a successful task.
     return {
       async execute(assertCurrent) {
         signal.throwIfAborted();
@@ -68,16 +63,9 @@ export async function prepareHostedGatewayStop(
     };
   }
   const pid = process.pid;
-  const start = getFileLockProcessStartTime(pid);
-  if (start === null) {
-    throw new Error("Cannot verify the Gateway process identity. Stop it from an external shell.");
-  }
   const assertProcess = (assertCurrent: () => void) => {
     signal.throwIfAborted();
     assertCurrent();
-    if (getFileLockProcessStartTime(pid) !== start) {
-      throw new Error("Gateway process identity changed before native stop.");
-    }
   };
   const assertPreparing = () => assertProcess(assertCaller);
   assertPreparing();
@@ -86,8 +74,6 @@ export async function prepareHostedGatewayStop(
     const inspect = async (assertCurrent: () => void) => {
       const current = await probeLaunchAgentState(target, 5_000);
       assertProcess(assertCurrent);
-      // launchctl also prints nested coalition states. The probe's canonical
-      // status, not its raw diagnostic state, describes the running job.
       if (current.state !== "running" || current.runtime.pid !== pid) {
         throw new Error("LaunchAgent no longer owns this exact Gateway process.");
       }
@@ -115,8 +101,6 @@ export async function prepareHostedGatewayStop(
         if (result.disposition === "accepted") {
           return { outcome: "accepted" };
         }
-        // Neither child termination nor a still-visible job proves that bootout
-        // was rejected. Never resurrect a generation on an ambiguous native result.
         return {
           outcome: "uncertain",
           detail: `launchctl bootout acceptance unconfirmed: ${result.detail}`,
@@ -132,7 +116,8 @@ export async function prepareHostedGatewayStop(
 
   const cgroup = await readProcessCgroup(pid);
   assertPreparing();
-  const unit = cgroup.split("/").at(-1);
+  const serviceCgroup = cgroup.replace(/\/gateway$/u, "");
+  const unit = serviceCgroup.split("/").at(-1);
   if (!unit || !/^[A-Za-z0-9_.:@\\-]+\.service$/.test(unit)) {
     throw new Error(
       "This Gateway is not the main process of a systemd service. Stop it through the host that started it.",
@@ -140,9 +125,7 @@ export async function prepareHostedGatewayStop(
   }
   const uid = process.getuid?.();
   const scope =
-    uid !== undefined && cgroup.includes(`/user@${uid}.service/`) ? "--user" : "--system";
-  // Freeze one manager route. Do not use installed-service discovery's user-first
-  // fallback, which can select a different Gateway when both scopes exist.
+    uid !== undefined && serviceCgroup.includes(`/user@${uid}.service/`) ? "--user" : "--system";
   const readIdentity = async (assertCurrent: () => void) => {
     const current = await execSystemctl(
       [
@@ -164,7 +147,7 @@ export async function prepareHostedGatewayStop(
       fields.activestate !== "active" ||
       fields.substate !== "running" ||
       fields.mainpid !== String(pid) ||
-      fields.controlgroup !== cgroup ||
+      fields.controlgroup !== serviceCgroup ||
       !/^[a-f0-9]{32}$/i.test(fields.invocationid ?? "") ||
       !/^[1-9]\d*$/.test(fields.execmainstarttimestampmonotonic ?? "") ||
       !/^(?:0|)$/.test(fields.job ?? "missing")
@@ -173,8 +156,6 @@ export async function prepareHostedGatewayStop(
         "systemd no longer identifies this exact active Gateway without a pending job.",
       );
     }
-    // The unit/PID/cgroup and execution generation identify this Gateway;
-    // the service manager's own process is not the resource being stopped.
     return {
       identity: `${fields.invocationid}:${fields.execmainstarttimestampmonotonic}`,
       canStop: fields.canstop === "yes" && fields.refusemanualstop === "no",
@@ -204,7 +185,10 @@ export async function prepareHostedGatewayStop(
     verifyPlacement: async (executorPid) => {
       const executorCgroup = await readProcessCgroup(executorPid);
       assertPreparing();
-      if (!executorCgroup.endsWith(`/${scopeUnit}`) || executorCgroup.startsWith(`${cgroup}/`)) {
+      if (
+        !executorCgroup.endsWith(`/${scopeUnit}`) ||
+        executorCgroup.startsWith(`${serviceCgroup}/`)
+      ) {
         throw new Error("Native stop executor did not leave the Gateway service cgroup.");
       }
     },
@@ -241,8 +225,6 @@ export async function prepareHostedGatewayStop(
           return { outcome: "accepted" };
         }
         if (result.disposition === "refused") {
-          // An explicit command rejection plus the same active generation with
-          // no native job permits reopening. Lost transport never permits it.
           await assertIdentity(assertCurrent);
           return { outcome: "refused", detail: `systemd refused Gateway stop: ${result.detail}` };
         }

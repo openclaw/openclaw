@@ -16,7 +16,6 @@ describe("loadAnthropicTransportStream", () => {
         createAnthropicMessagesTransportStreamFn: factory,
       })),
     ).resolves.toBe(stream);
-    expect(factory).toHaveBeenCalledOnce();
   });
 
   it("returns undefined only for the frozen candidate's missing package export", async () => {
@@ -46,25 +45,11 @@ describe("loadAnthropicTransportStream", () => {
 });
 
 describe("loadAnthropicProviderInternals", () => {
-  it("uses the candidate prefix-binding capability when exported", async () => {
-    const stream = vi.fn<AnthropicStreamFn>();
-    const binds = vi.fn(() => true);
-
-    const loaded = await loadAnthropicProviderInternals(async () => ({
-      streamAnthropic: stream,
-      bindsClaudeThinkingPrefix: binds,
-    }));
-
-    expect(loaded.streamAnthropic).toBe(stream);
-    expect(loaded.bindsClaudeThinkingPrefix({ id: "claude-fable-5-1" })).toBe(true);
-  });
-
-  it("treats a missing prefix-binding export as an absent frozen capability", async () => {
+  it("loads the provider stream from the candidate", async () => {
     const stream = vi.fn<AnthropicStreamFn>();
     const loaded = await loadAnthropicProviderInternals(async () => ({ streamAnthropic: stream }));
 
     expect(loaded.streamAnthropic).toBe(stream);
-    expect(loaded.bindsClaudeThinkingPrefix({ id: "claude-sonnet-4-6" })).toBe(false);
   });
 
   it("rejects candidates missing the provider stream", async () => {

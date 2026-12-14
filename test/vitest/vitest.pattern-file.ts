@@ -1,23 +1,52 @@
-// Vitest pattern file helper reads include and exclude patterns from files.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { Minimatch } from "minimatch";
 import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
-import { narrowIncludePatterns } from "./vitest.include-patterns.ts";
+import {
+  isPlainRepoRelativePath,
+  narrowIncludePatterns,
+  resolveNonBrowserTestPattern,
+} from "./vitest.include-patterns.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const require = createRequire(import.meta.url);
 const globMatchers = new Map<string, Minimatch>();
 
+export const vitestE2eTestGlob = "**/*.e2e.test.?(c|m)[jt]s?(x)";
+export const vitestLiveTestGlob = "**/*.live.test.?(c|m)[jt]s?(x)";
+
+export const sharedVitestExcludePatterns: readonly string[] = Object.freeze([
+  "dist/**",
+  "test/fixtures/**",
+  "apps/macos/**",
+  "apps/macos/.build/**",
+  "**/node_modules/**",
+  "**/vendor/**",
+  "dist/OpenClaw.app/**",
+  "**/._*",
+  vitestLiveTestGlob,
+  vitestE2eTestGlob,
+]);
+
+export function isSharedVitestExcludedPath(file: string, scopedDir = ""): boolean {
+  const normalized = file.replaceAll("\\", "/");
+  const scopedFile = scopedDir ? path.posix.relative(scopedDir, normalized) : normalized;
+  return relativizeScopedPatterns(sharedVitestExcludePatterns, scopedDir).some((pattern) =>
+    matchesVitestGlob(scopedFile, pattern),
+  );
+}
+
 export function matchesVitestGlob(value: string, pattern: string): boolean {
-  // CI plans tests before installing dependencies; keep Node's matcher dependency-free.
+  const nonBrowser = resolveNonBrowserTestPattern(pattern);
+  if (nonBrowser) {
+    return matchesVitestGlob(value, nonBrowser);
+  }
   if (!process.versions.bun) {
     return path.matchesGlob(value, pattern);
   }
   let matcher = globMatchers.get(pattern);
   if (!matcher) {
-    // Keep Node's path.matchesGlob semantics when Bun does not support extglobs.
     const { Minimatch: Matcher }: typeof import("minimatch") = require("minimatch");
     matcher = new Matcher(pattern, {
       nocase: process.platform === "win32" || process.platform === "darwin",
@@ -135,10 +164,12 @@ export function collectVitestExcludePatterns(args: string[]): string[] {
   return patterns;
 }
 
+function normalizeVitestPath(file: string): string {
+  return path.sep === "\\" ? file.replaceAll("\\", "/") : file;
+}
+
 function normalizeCliFileFilter(filter: string): string {
-  // Line qualifiers belong to native task selection, not physical discovery or wrapper routing.
-  const file = filter.replace(/:\d+$/u, "");
-  return process.platform === "win32" ? file.replaceAll("\\", "/") : file;
+  return normalizeVitestPath(filter.replace(/:\d+$/u, ""));
 }
 
 function loadPatternListFromArgvForScope(
@@ -165,7 +196,9 @@ export function narrowIncludePatternsForCli(
     return null;
   }
 
-  return narrowIncludePatterns(includePatterns, cliPatterns, matchesVitestGlob);
+  return narrowIncludePatterns(includePatterns, cliPatterns, (value, pattern) =>
+    matchesVitestGlob(path.resolve(repoRoot, value), path.resolve(repoRoot, pattern)),
+  );
 }
 
 export function relativizeScopedPatterns(values: readonly string[], dir = ""): string[] {
@@ -183,7 +216,6 @@ export function relativizeScopedPatterns(values: readonly string[], dir = ""): s
   });
 }
 
-/** Project one candidate through the same scoped include and CLI file filters as Vitest. */
 export function matchesVitestCliSelection(
   file: string,
   include: string[],
@@ -198,11 +230,13 @@ export function matchesVitestCliSelection(
     narrowIncludePatternsForCli(include, ["node", "vitest", ...args], { scopedDir }) ??
     include;
   const relativeFile = path.posix.relative(scopedDir, file);
-  const absoluteFile = path.resolve(repoRoot, file);
+  const absoluteFile = normalizeVitestPath(path.resolve(repoRoot, file));
+  const includedLiteral = !scopedDir && isPlainRepoRelativePath(file) && patterns.includes(file);
   if (
-    !relativizeScopedPatterns(patterns, scopedDir).some((pattern) =>
-      matchesVitestGlob(path.isAbsolute(pattern) ? absoluteFile : relativeFile, pattern),
-    ) ||
+    (!includedLiteral &&
+      !relativizeScopedPatterns(patterns, scopedDir).some((pattern) =>
+        matchesVitestGlob(path.isAbsolute(pattern) ? absoluteFile : relativeFile, pattern),
+      )) ||
     collectVitestExcludePatterns(args).some((pattern) =>
       matchesVitestGlob(path.isAbsolute(pattern) ? absoluteFile : relativeFile, pattern),
     )
@@ -211,16 +245,17 @@ export function matchesVitestCliSelection(
   }
   const filters = collectVitestFileFilters(args).map(normalizeCliFileFilter);
   const dir = path.resolve(repoRoot, scopedDir);
-  // Vitest filterFiles uses OR/substring matching, not glob matching, after discovery.
   return (
     filters.length === 0 ||
     filters.some((filter) => {
       if (path.isAbsolute(filter) && absoluteFile.startsWith(filter)) {
         return true;
       }
-      const relativeFilter = filter.endsWith("/")
-        ? path.join(path.relative(dir, filter), "/")
-        : path.relative(dir, filter);
+      const relativeFilter = normalizeVitestPath(
+        filter.endsWith("/")
+          ? path.join(path.relative(dir, filter), "/")
+          : path.relative(dir, filter),
+      );
       return (
         relativeFile.toLocaleLowerCase().includes(filter.toLocaleLowerCase()) ||
         relativeFile.toLocaleLowerCase().includes(relativeFilter.toLocaleLowerCase())

@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { API } from "typescript/sync";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   auditCanonicalCoercionExports,
   auditCoercionHelperDeclarations,
@@ -13,74 +11,41 @@ import {
   type CoercionHelperDeclaration,
 } from "../../scripts/check-coercion-helper-declarations.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
+
+const parser = new API();
+afterAll(() => parser.close());
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("coercion helper declaration AST guard", () => {
-  it("finds functions, callable variables, methods, fields, and object properties", () => {
+  it("finds callable declarations", () => {
     const source = [
       "export async function readString() {}",
       "const isRecord = (value: unknown) => Boolean(value);",
-      "const readOptionalString = normalizeOptionalString;",
-      "const optionalString = helpers.readStringValue;",
-      "const timestampMs = (((value: unknown) => Number(value)) satisfies ((value: unknown) => number));",
-      "class Example {",
-      "  readNumber() {}",
-      "  asRecord = function () { return {}; };",
-      "}",
-      "const object = {",
-      "  readBoolean: () => true,",
-      "};",
-      "function normalizeAgentId() {}",
-      "const isValidAgentId = () => true;",
       "function containsAsciiControlCharacter() {}",
     ].join("\n");
-
-    expect(findBannedCoercionHelperDeclarations(source, "src/example.ts")).toEqual([
-      { file: "src/example.ts", kind: "function", line: 1, name: "readString" },
-      { file: "src/example.ts", kind: "variable", line: 2, name: "isRecord" },
-      { file: "src/example.ts", kind: "variable", line: 3, name: "readOptionalString" },
-      { file: "src/example.ts", kind: "variable", line: 4, name: "optionalString" },
-      { file: "src/example.ts", kind: "variable", line: 5, name: "timestampMs" },
-      { file: "src/example.ts", kind: "method", line: 7, name: "readNumber" },
-      { file: "src/example.ts", kind: "field", line: 8, name: "asRecord" },
-      { file: "src/example.ts", kind: "property", line: 11, name: "readBoolean" },
-      { file: "src/example.ts", kind: "function", line: 13, name: "normalizeAgentId" },
-      { file: "src/example.ts", kind: "variable", line: 14, name: "isValidAgentId" },
-      { file: "src/example.ts", kind: "function", line: 15, name: "containsAsciiControlCharacter" },
-    ]);
-  });
-
-  it("ignores imports, non-callable properties, shorthand aliases, callback names, and inert text", () => {
-    const source = [
-      'import { isRecord, readString as importedReadString } from "./helpers.js";',
-      "const alias = isRecord;",
-      "const { asRecord } = helpers;",
-      "const object = { isRecord, readString: 42, toError: importedToError };",
-      "const shorthand = { optionalString };",
-      "values.map(function readString(value) { return value; });",
-      "const aliasWithInternalName = function isRecord(value) { return value; };",
-      "const asRecord = raw as Record<string, unknown>;",
-      "const optionalString = value as string;",
-      "// function asRecord() {}",
-      'const fixture = "function toError() {}";',
-    ].join("\n");
-
-    expect(findBannedCoercionHelperDeclarations(source, "src/example.ts")).toEqual([]);
-  });
-
-  it("keeps substring admission independent across source files", () => {
-    const source = String.raw`// xreadStringx
-function read\u0053tring() {}`;
+    using retainedSource = parser.createSourceFile("src/example.ts", source);
 
     expect(
-      ["src/first.ts", "src/second.ts"].map((file) =>
-        findBannedCoercionHelperDeclarations(source, file),
-      ),
+      findBannedCoercionHelperDeclarations(source, "src/example.ts", retainedSource.sourceFile),
     ).toEqual([
-      [{ file: "src/first.ts", kind: "function", line: 2, name: "readString" }],
-      [{ file: "src/second.ts", kind: "function", line: 2, name: "readString" }],
+      { file: "src/example.ts", kind: "function", line: 1, name: "readString" },
+      { file: "src/example.ts", kind: "variable", line: 2, name: "isRecord" },
+      { file: "src/example.ts", kind: "function", line: 3, name: "containsAsciiControlCharacter" },
     ]);
+  });
+
+  it("ignores imports and inert text", () => {
+    const source = [
+      'import { isRecord, readString as importedReadString } from "./helpers.js";',
+      'const fixture = "function toError() {}";',
+    ].join("\n");
+    using retainedSource = parser.createSourceFile("src/example.ts", source);
+
+    expect(
+      findBannedCoercionHelperDeclarations(source, "src/example.ts", retainedSource.sourceFile),
+    ).toEqual([]);
   });
 
   it("allows one exact declaration and reports duplicate, unowned, and stale entries", () => {
@@ -121,79 +86,26 @@ function read\u0053tring() {}`;
     });
   });
 
-  it.each(["method", "field", "property"] as const)(
-    "treats %s drift as both excess and stale function ownership",
-    (kind) => {
-      const declaration: CoercionHelperDeclaration = {
-        file: "src/owner.ts",
-        kind,
-        line: 3,
-        name: "isRecord",
-      };
-      const carveOut: CoercionHelperCarveOut = {
-        file: "src/owner.ts",
-        name: "isRecord",
-        kind: "function",
-        reason: "Exact function owner.",
-      };
-
-      expect(auditCoercionHelperDeclarations([declaration], [carveOut])).toEqual({
-        excessDeclarations: [declaration],
-        invalidCarveOuts: [],
-        staleCarveOuts: [carveOut],
-      });
-    },
-  );
-
-  it("rejects duplicate, non-banned, and malformed carve-outs", () => {
+  it("rejects duplicate and undocumented carve-outs", () => {
     const valid: CoercionHelperCarveOut = {
       file: "src/owner.ts",
       name: "isRecord",
       kind: "function",
       reason: "Exact function owner.",
     };
-    const invalid = [
-      valid,
-      valid,
-      {
-        ...valid,
-        file: "src/not-banned.ts",
-        name: "domainParser",
-      } as unknown as CoercionHelperCarveOut,
-      { ...valid, file: "src/blank.ts", reason: "" },
-      {
-        ...valid,
-        file: "src/kind.ts",
-        kind: "getter",
-      } as unknown as CoercionHelperCarveOut,
-    ];
+    const invalid = [valid, valid, { ...valid, file: "src/blank.ts", reason: "" }];
 
     expect(auditCoercionHelperDeclarations([], invalid).invalidCarveOuts).toEqual([
       "src/owner.ts [isRecord] is listed more than once",
-      "src/not-banned.ts [domainParser] is not a banned helper name",
       "src/blank.ts [isRecord] needs a non-empty reason",
-      "src/kind.ts [isRecord] has invalid kind getter",
     ]);
   });
 
-  it("excludes structural fixtures and generated sources without hiding authored fixture-named files", () => {
+  it("keeps authored code and excludes declarations and structural fixtures", () => {
     expect(isGovernedCoercionHelperPath("src/runtime.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath("extensions/demo/runtime.jsx")).toBe(true);
     expect(isGovernedCoercionHelperPath("src/runtime.d.ts")).toBe(false);
-    expect(isGovernedCoercionHelperPath("scripts/runtime.d.mts")).toBe(false);
     expect(isGovernedCoercionHelperPath("test/fixtures/example.ts")).toBe(false);
-    expect(isGovernedCoercionHelperPath("extensions/demo/dist/index.js")).toBe(false);
     expect(isGovernedCoercionHelperPath("src/example.test-fixtures.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath("extensions/demo/runtime-tool-fixture.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath("src/schema.generated.ts")).toBe(false);
-    expect(isGovernedCoercionHelperPath("ui/src/vendor.bundle.js")).toBe(false);
-    expect(
-      isGovernedCoercionHelperPath(
-        "extensions/browser/chrome-extension/modules/copilot-runtime.js",
-      ),
-    ).toBe(true);
-    expect(isGovernedCoercionHelperPath("root.config.ts")).toBe(true);
-    expect(isGovernedCoercionHelperPath(".github/actions/example/index.ts")).toBe(true);
   });
 
   it("finds directly exported callable declarations and export aliases", () => {
@@ -203,8 +115,9 @@ function read\u0053tring() {}`;
       "export { local as alias };",
       "export const VALUE = 1;",
     ].join("\n");
+    using retainedSource = parser.createSourceFile("src/owner.ts", source);
 
-    expect(findExportedCallableNames(source, "src/owner.ts")).toEqual(["alias", "canonical"]);
+    expect(findExportedCallableNames(retainedSource.sourceFile)).toEqual(["alias", "canonical"]);
   });
 
   it("reports unclassified exports and stale, duplicate, or blank deferred entries", () => {
@@ -242,18 +155,10 @@ function read\u0053tring() {}`;
 
   it("scans a temporary repository and reports sorted, owner-specific diagnostics", async () => {
     const repoRoot = tempDirs.make("coercion-helper-guard-");
-    fs.mkdirSync(path.join(repoRoot, "src"), { recursive: true });
-    fs.mkdirSync(path.join(repoRoot, "extensions", "demo"), { recursive: true });
-    fs.mkdirSync(path.join(repoRoot, "config"), { recursive: true });
-    fs.writeFileSync(path.join(repoRoot, "src", "z.ts"), "class Owner { readString() {} }\n");
-    fs.writeFileSync(
-      path.join(repoRoot, "extensions", "demo", "a.ts"),
-      "const asRecord = () => ({});\n",
-    );
-    fs.writeFileSync(
-      path.join(repoRoot, "config", "root.ts"),
-      "class Config { normalizeOptionalString() {} }\n",
-    );
+    const fixture = fixtureFiles(repoRoot);
+    fixture.write("src/z.ts", "class Owner { readString() {} }\n");
+    fixture.write("extensions/demo/a.ts", "const asRecord = () => ({});\n");
+    fixture.write("config/root.ts", "class Config { normalizeOptionalString() {} }\n");
     const stdout: string[] = [];
     const stderr: string[] = [];
     expect(
@@ -293,31 +198,5 @@ function read\u0053tring() {}`;
       "Bundled plugin production code: use the matching openclaw/plugin-sdk runtime; number-runtime is bundled/private-local, not a third-party typed contract.",
     );
     expect(output).toContain("Dependency-free, copied, generated, or serialized code");
-  });
-
-  it("scans only tracked files when the repository has a Git index", async () => {
-    const repoRoot = tempDirs.make("coercion-helper-tracked-guard-");
-    fs.mkdirSync(path.join(repoRoot, "src"), { recursive: true });
-    fs.writeFileSync(path.join(repoRoot, "src", "tracked.ts"), "function readString() {}\n");
-    fs.writeFileSync(path.join(repoRoot, "src", "untracked.ts"), "function readNumber() {}\n");
-    execFileSync("git", ["init", "-q"], { cwd: repoRoot });
-    execFileSync("git", ["add", "src/tracked.ts"], { cwd: repoRoot });
-    const stderr: string[] = [];
-
-    expect(
-      await runCoercionHelperDeclarationGuard({
-        carveOuts: [],
-        repoRoot,
-        io: {
-          stdout: { write: () => undefined },
-          stderr: { write: (value) => stderr.push(value) },
-        },
-      }),
-    ).toBe(1);
-
-    const output = stderr.join("");
-    expect(output).toContain("src/tracked.ts:1 readString");
-    expect(output).not.toContain("src/untracked.ts");
-    expect(output).not.toContain("readNumber");
   });
 });

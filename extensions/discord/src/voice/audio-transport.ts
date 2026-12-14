@@ -5,8 +5,10 @@ import type {
   DiscordGatewayAdapterCreator,
   DiscordGatewayAdapterImplementerMethods,
 } from "@discordjs/voice";
-import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { toErrorObject, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   restoreDiscordAudioError,
   type DiscordAudioCommand,
@@ -22,7 +24,6 @@ import {
 const logger = createSubsystemLogger("discord/voice");
 const STOP_GRACE_MS = 2_000;
 
-/** A received frame owns cloned PCM; its credit remains held until the consumer settles. */
 export class DiscordAudioCapture extends Readable {
   physicalFinalized = false;
 
@@ -59,7 +60,6 @@ type FilePlayback = {
   abort: AbortController;
 };
 
-/** Control-plane handle, never a substitute SDK connection or audio player. */
 export class DiscordAudioTransport extends EventEmitter<{
   event: [event: DiscordAudioEvent];
   stopped: [];
@@ -67,7 +67,6 @@ export class DiscordAudioTransport extends EventEmitter<{
 }> {
   readonly speakingUsers = new Set<string>();
   playerStatus = "idle";
-  connectionStatus = "signalling";
   private readonly worker: DiscordAudioWorkerThread;
   private readonly adapter: DiscordGatewayAdapterImplementerMethods;
   private readonly captures = new Map<number, DiscordAudioCapture>();
@@ -76,23 +75,14 @@ export class DiscordAudioTransport extends EventEmitter<{
   private stopping = false;
   private terminal = false;
   private adapterDestroyed = false;
-  private readyResolve!: () => void;
-  private readyReject!: (error: Error) => void;
-  readonly ready: Promise<void>;
+  private readonly readiness = createDeferred<void>();
+  readonly ready = this.readiness.promise;
   private readonly exited: Promise<void>;
   private stopTask?: Promise<void>;
-  private physicalStopResolve!: () => void;
-  private readonly physicalStopped = new Promise<void>((resolve) => {
-    this.physicalStopResolve = resolve;
-  });
+  private readonly physicalStopped = createDeferred<void>();
 
   constructor(options: DiscordAudioWorkerOptions, adapterCreator: DiscordGatewayAdapterCreator) {
     super();
-    this.ready = new Promise((resolve, reject) => {
-      this.readyResolve = resolve;
-      this.readyReject = reject;
-    });
-    // Preserve rejection for the join caller without an unhandled startup rejection.
     void this.ready.catch(() => {});
     this.worker = createDiscordAudioWorkerThread(options);
     try {
@@ -130,7 +120,7 @@ export class DiscordAudioTransport extends EventEmitter<{
     try {
       this.worker.postMessage(command, transferList);
     } catch (error) {
-      this.finish(error instanceof Error ? error : new Error(String(error)));
+      this.finish(toStringifiedError(error));
     }
   }
 
@@ -142,8 +132,6 @@ export class DiscordAudioTransport extends EventEmitter<{
     const capture = new DiscordAudioCapture(id, (command) => this.send(command));
     this.captures.set(id, capture);
     capture.once("close", () => {
-      // Decoded EOF may precede the SDK source close. Retain the control
-      // projection until finalization can retire a still-processing reservation.
       if (capture.physicalFinalized) {
         this.captures.delete(id);
       }
@@ -156,20 +144,15 @@ export class DiscordAudioTransport extends EventEmitter<{
     this.send({ type: "passthrough", reason, expirySeconds });
   }
 
-  stopPlayback(): void {
-    this.send({ type: "player-stop" });
-  }
-
   async play(input: string | Readable): Promise<void> {
     if (this.stopping || this.terminal) {
       throw new Error("Discord voice session stopped before playback.");
     }
     const id = this.allocateId();
     const abort = new AbortController();
-    const complete = new Promise<void>((resolve, reject) => {
-      this.files.set(id, { resolve, reject, abort });
-    });
-    void complete.catch(() => {});
+    const complete = createDeferred<void>();
+    this.files.set(id, { ...complete, abort });
+    void complete.promise.catch(() => {});
     this.send(
       typeof input === "string"
         ? { type: "file-play", id, path: input }
@@ -187,8 +170,6 @@ export class DiscordAudioTransport extends EventEmitter<{
                   break;
                 }
                 const frame = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                // One bounded outstanding chunk follows the worker ffmpeg pipe's drain;
-                // never enqueue an entire provider stream in MessagePort memory.
                 for (
                   let offset = 0;
                   offset < frame.length && !abort.signal.aborted;
@@ -215,9 +196,9 @@ export class DiscordAudioTransport extends EventEmitter<{
             }
           })();
     try {
-      await Promise.all([pump, complete]);
+      await Promise.all([pump, complete.promise]);
     } catch (error) {
-      this.stopPlayback();
+      this.send({ type: "player-stop" });
       throw error;
     } finally {
       abort.abort();
@@ -233,24 +214,13 @@ export class DiscordAudioTransport extends EventEmitter<{
     this.stopping = true;
     this.send({ type: "stop" });
     const drained = (async () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
-          this.exited,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(() => {
-              void this.worker.terminate().then(() => resolve());
-            }, STOP_GRACE_MS);
-          }),
-        ]);
+        await raceWithTimeout(this.exited, STOP_GRACE_MS, () => this.worker.terminate());
       } finally {
-        clearTimeout(timer);
         this.finish(new Error("Discord voice session stopped."));
       }
     })();
-    // Old decoders may still own admitted recording bytes after sockets close.
-    // A replacement must wait for the final gateway leave, not the recorder.
-    this.stopTask = Promise.race([this.physicalStopped, drained]);
+    this.stopTask = Promise.race([this.physicalStopped.promise, drained]);
     return this.stopTask;
   }
 
@@ -266,16 +236,15 @@ export class DiscordAudioTransport extends EventEmitter<{
         break;
       case "gateway-destroy":
         this.destroyAdapter();
-        this.physicalStopResolve();
+        this.physicalStopped.resolve();
         break;
       case "ready":
-        this.readyResolve();
+        this.readiness.resolve();
         break;
       case "stopped":
         this.finish(new Error("Discord voice session stopped."), true);
         break;
       case "connection":
-        this.connectionStatus = event.status;
         if (event.status === "destroyed") {
           this.emit("stopped");
         }
@@ -296,11 +265,7 @@ export class DiscordAudioTransport extends EventEmitter<{
       case "capture-frame": {
         const capture = this.captures.get(event.id);
         if (capture && !capture.destroyed) {
-          capture.push({
-            ...event.frame,
-            pcm: Buffer.from(event.frame.pcm),
-            packet: Buffer.from(event.frame.packet),
-          });
+          capture.push(event.frame);
         }
         break;
       }
@@ -339,8 +304,8 @@ export class DiscordAudioTransport extends EventEmitter<{
         break;
       }
       case "error":
-        this.readyReject(restoreDiscordAudioError(event.error));
-        logger.warn("discord voice: " + event.error.message);
+        this.readiness.reject(restoreDiscordAudioError(event.error));
+        logger.warn("discord voice: audio worker failed", { code: event.error.code });
         break;
       case "log":
         if (event.level === "warn") {
@@ -357,7 +322,6 @@ export class DiscordAudioTransport extends EventEmitter<{
       case "output-close":
       case "output-mark":
       case "output-error":
-        // Individual playback lanes consume these events below.
         break;
     }
     if (!this.stopping) {
@@ -378,14 +342,11 @@ export class DiscordAudioTransport extends EventEmitter<{
       return;
     }
     this.terminal = true;
-    this.connectionStatus = "destroyed";
     this.playerStatus = "idle";
-    this.readyReject(error);
+    this.readiness.reject(error);
     this.destroyAdapter();
     this.speakingUsers.clear();
     for (const capture of this.captures.values()) {
-      // Graceful worker exit follows every decoded frame. Do not turn its EOF
-      // into an error while the parent still records the accepted final bytes.
       if (drained) {
         capture.push(null);
       } else {
@@ -401,11 +362,4 @@ export class DiscordAudioTransport extends EventEmitter<{
     this.files.clear();
     this.emit("stopped");
   }
-}
-
-export function createDiscordAudioTransport(
-  options: DiscordAudioWorkerOptions,
-  adapterCreator: DiscordGatewayAdapterCreator,
-): DiscordAudioTransport {
-  return new DiscordAudioTransport(options, adapterCreator);
 }

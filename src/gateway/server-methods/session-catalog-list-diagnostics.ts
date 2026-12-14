@@ -1,8 +1,11 @@
-import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SessionCatalogHost } from "../../../packages/gateway-protocol/src/index.js";
-import { areDiagnosticsEnabledForProcess } from "../../infra/diagnostic-events.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  createQueuedDiagnosticPhaseEmitter,
+} from "../../infra/diagnostic-events.js";
 import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
@@ -12,6 +15,51 @@ import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 import type { SessionCatalogListTiming } from "./session-catalog-list-admission.js";
 
 const catalogLog = createSubsystemLogger("gateway/session-catalog");
+const mappedProviders = new WeakSet<SessionCatalogProvider>();
+
+type CatalogWaitPhase = "projection_initial" | "provider" | "coalesced" | "projection_final";
+type CatalogSyncPhase = "planning" | "delivery";
+
+export function startSessionCatalogRequestDiagnostics() {
+  const emit = createQueuedDiagnosticPhaseEmitter();
+  if (!emit) {
+    return undefined;
+  }
+  const start = (phase: CatalogWaitPhase | CatalogSyncPhase, measureCpu: boolean) => {
+    const startedAt = Date.now();
+    const started = performance.now();
+    let cpu: NodeJS.CpuUsage | undefined;
+    if (measureCpu) {
+      try {
+        cpu = process.threadCpuUsage();
+      } catch {}
+    }
+    return () => {
+      const endedAt = Date.now();
+      const durationMs = performance.now() - started;
+      let threadCpuMs: number | undefined;
+      if (cpu) {
+        try {
+          const used = process.threadCpuUsage(cpu);
+          threadCpuMs = (used.user + used.system) / 1_000;
+        } catch {}
+      }
+      try {
+        emit({
+          name: `sessions.catalog.list.${phase}`,
+          startedAt,
+          endedAt,
+          durationMs,
+          ...(threadCpuMs === undefined ? {} : { details: { threadCpuMs } }),
+        });
+      } catch {}
+    };
+  };
+  return {
+    startWait: (phase: CatalogWaitPhase) => start(phase, false),
+    startSync: (phase: CatalogSyncPhase) => start(phase, true),
+  };
+}
 
 function countReturnedHosts(hosts: SessionCatalogHost[]) {
   const counts = {
@@ -41,6 +89,15 @@ export function startSessionCatalogListDiagnostics(
   }
   const id = provider.id;
   const providerId = typeof id === "string" && id.length <= 256 ? id : undefined;
+  if (providerId && !mappedProviders.has(provider) && catalogLog.isEnabled("debug")) {
+    try {
+      catalogLog.debug("session catalog provider identity", {
+        providerId,
+        providerIdHash: sha256Hex(providerId),
+      });
+      mappedProviders.add(provider);
+    } catch {}
+  }
   const trace = getActiveDiagnosticTraceContext();
   const startedAt = performance.now();
   const timing: SessionCatalogListTiming = {};
@@ -57,7 +114,6 @@ export function startSessionCatalogListDiagnostics(
         return;
       }
       try {
-        // Count returned hosts only; later waitUntil publications have their own lifetime.
         const hostCounts = hosts === undefined ? undefined : countReturnedHosts(hosts);
         runWithDiagnosticTraceContext(trace, () =>
           catalogLog.warn("slow session catalog provider list", {
@@ -65,9 +121,7 @@ export function startSessionCatalogListDiagnostics(
             pid: process.pid,
             threadId,
             isMainThread,
-            ...(providerId === undefined
-              ? {}
-              : { providerIdHash: createHash("sha256").update(providerId).digest("hex") }),
+            ...(providerId === undefined ? {} : { providerIdHash: sha256Hex(providerId) }),
             elapsedMs: Math.round(elapsedMs),
             admitted: timing.admittedAt !== undefined,
             providerInvoked: providerStartedAt !== undefined,
@@ -81,9 +135,6 @@ export function startSessionCatalogListDiagnostics(
             ...(timing.admittedStepMs === undefined
               ? {}
               : { admittedStepMs: Math.round(timing.admittedStepMs) }),
-            ...(timing.continuationWaitMs === undefined
-              ? {}
-              : { continuationWaitMs: Math.round(timing.continuationWaitMs) }),
             ...(timing.settledAt === undefined
               ? {}
               : { completionDelayMs: Math.round(finishedAt - timing.settledAt) }),
@@ -92,9 +143,7 @@ export function startSessionCatalogListDiagnostics(
             ...hostCounts,
           }),
         );
-      } catch {
-        // Diagnostic sinks and plugin-owned result inspection cannot replace the result or error.
-      }
+      } catch {}
     },
   };
 }

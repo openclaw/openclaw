@@ -1,4 +1,3 @@
-/** Playwright browser session facade. */
 export type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
@@ -14,14 +13,12 @@ export {
   ensureContextState,
   getPageForTargetId,
   hasCachedPlaywrightBrowserConnection,
-  retirePlaywrightBrowserConnection,
   retirePlaywrightBrowserConnectionExact,
 } from "./pw-session-connection.js";
 export {
   armObservedDialogResponseOnPage,
   createObservedDialogAbortSignalForPage,
   ensurePageState,
-  getObservedBrowserStateForPage,
   markObservedDialogsHandledRemotelyForPage,
   respondToObservedDialogOnPage,
   restoreRoleRefsForTarget,
@@ -43,6 +40,7 @@ export {
   focusPageByTargetIdViaPlaywright,
   forceDisconnectPlaywrightForTarget,
   getDocumentIdentitiesViaPlaywright,
+  getCurrentHistoryUrlViaPlaywright,
   getObservedBrowserStateViaPlaywright,
   listPagesViaPlaywright,
   refLocator,

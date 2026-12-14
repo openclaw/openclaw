@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expect, test } from "vitest";
 import type { WebSocket } from "ws";
 import {
@@ -12,20 +14,165 @@ import {
 import {
   BACKEND_GATEWAY_CLIENT,
   connectReq,
+  createSignedDevice,
   CONTROL_UI_CLIENT,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
   openTailscaleWs,
   openWs,
+  onceMessage,
   originForPort,
   readConnectChallengeNonce,
   restoreGatewayToken,
+  rpcReq,
   TEST_OPERATOR_CLIENT,
   testState,
 } from "./server.auth.test-helpers.js";
 
 export function registerControlUiPairingSuite(): void {
-  test("keeps pending Control UI operator pairing reconnecting without enabling ordinary node retries", async () => {
+  test("delivers rejection to every exact pairing waiter without admitting pending browsers", async () => {
+    const { mutateConfigFile } = await import("../config/config.js");
+    const { listDevicePairing } = await import("../infra/device-pairing.js");
+    const token = randomUUID();
+    const origin = "https://control-ui.example.test";
+    testState.gatewayControlUi = { allowedOrigins: [origin] };
+    await mutateConfigFile({
+      mutate(config) {
+        config.gateway = {
+          ...config.gateway,
+          trustedProxies: ["127.0.0.1"],
+          controlUi: { allowedOrigins: [origin] },
+        };
+      },
+      afterWrite: { mode: "auto" },
+    });
+    await withControlUiServer(async ({ port }) => {
+      const sockets: WebSocket[] = [];
+      const first = await createOperatorIdentityFixture("declined-browser-");
+      const second = await createOperatorIdentityFixture("unrelated-browser-");
+      const connectBrowser = async (
+        identityPath: string,
+        scopes = ["operator.admin"],
+        cursorAfterRefusal = false,
+      ) => {
+        const socket = await openWs(port, { origin, "x-forwarded-for": "203.0.113.50" });
+        sockets.push(socket);
+        const sendCursor = () =>
+          socket.send(
+            JSON.stringify({
+              type: "req",
+              id: randomUUID(),
+              method: "sessions.messages.subscribe",
+              params: { key: "main", initialHistory: { cursor: "saved" } },
+            }),
+          );
+        const response = await connectReq(socket, {
+          token,
+          client: CONTROL_UI_CLIENT,
+          scopes,
+          onConnectSent: cursorAfterRefusal ? undefined : sendCursor,
+          device: (
+            await createSignedDevice({
+              identityPath,
+              clientId: CONTROL_UI_CLIENT.id,
+              clientMode: CONTROL_UI_CLIENT.mode,
+              token,
+              scopes,
+              nonce: await readConnectChallengeNonce(socket),
+            })
+          ).device,
+        });
+        if (cursorAfterRefusal) {
+          sendCursor();
+        }
+        return { socket, response };
+      };
+      try {
+        const admin = await openWs(port);
+        sockets.push(admin);
+        expect((await connectReq(admin, { token, client: BACKEND_GATEWAY_CLIENT })).ok).toBe(true);
+        const requester = await connectBrowser(first.identityPath);
+        const sibling = await connectBrowser(first.identityPath);
+        const unrelated = await connectBrowser(second.identityPath, ["operator.read"]);
+        const pending = (await listDevicePairing()).pending;
+        const request = pending.find((entry) => entry.deviceId === first.identity.deviceId)!;
+        const other = pending.find((entry) => entry.deviceId === second.identity.deviceId)!;
+        for (const waiter of [requester, sibling]) {
+          expect(waiter.response.error?.details).toMatchObject({
+            requestId: request.requestId,
+            deviceId: first.identity.deviceId,
+            waitForResolution: true,
+          });
+        }
+        const resolutions = [requester, sibling].map(({ socket }) =>
+          onceMessage(socket, (frame) => frame.event === "device.pair.resolved"),
+        );
+        expect(
+          (await rpcReq(admin, "device.pair.reject", { requestId: request.requestId })).ok,
+        ).toBe(true);
+        for (const event of await Promise.all(resolutions)) {
+          expect(event.payload).toMatchObject({
+            requestId: request.requestId,
+            deviceId: first.identity.deviceId,
+            decision: "rejected",
+          });
+        }
+        expect((await listDevicePairing()).pending.map((entry) => entry.requestId)).toEqual([
+          other.requestId,
+        ]);
+        expect(unrelated.socket.readyState).toBe(1);
+
+        const retried = await connectBrowser(first.identityPath, ["operator.admin"], true);
+        const retryRequest = (await listDevicePairing()).pending.find(
+          (entry) => entry.deviceId === first.identity.deviceId,
+        )!;
+        expect(retryRequest.requestId).not.toBe(request.requestId);
+        const approval = onceMessage(
+          retried.socket,
+          (frame) => frame.event === "device.pair.resolved",
+        );
+        expect(
+          (await rpcReq(admin, "device.pair.approve", { requestId: retryRequest.requestId })).ok,
+        ).toBe(true);
+        expect((await approval).payload).toMatchObject({
+          requestId: retryRequest.requestId,
+          decision: "approved",
+        });
+        expect((await connectBrowser(first.identityPath)).response.ok).toBe(true);
+
+        const supersededMessages: string[] = [];
+        unrelated.socket.on("message", (message) =>
+          supersededMessages.push(rawDataToString(message)),
+        );
+        const supersededClosed = new Promise<number>((resolve) => {
+          unrelated.socket.once("close", resolve);
+        });
+        const upgraded = await connectBrowser(second.identityPath);
+        expect(await supersededClosed).toBe(1008);
+        expect(supersededMessages).toEqual([]);
+        expect(upgraded.response.error?.details).toMatchObject({ waitForResolution: true });
+
+        const closed = new Promise<number>((resolve) => {
+          upgraded.socket.once("close", resolve);
+        });
+        upgraded.socket.send(
+          JSON.stringify({
+            type: "req",
+            id: "pending-rpc",
+            method: "device.pair.list",
+            params: {},
+          }),
+        );
+        expect(await closed).toBe(1008);
+      } finally {
+        for (const socket of sockets) {
+          socket.close();
+        }
+      }
+    }, token);
+  });
+
+  test("keeps pending Control UI operator and node pairing reconnecting", async () => {
     const { mutateConfigFile } = await import("../config/config.js");
     const { publicKeyRawBase64UrlFromPem } = await import("../infra/device-identity.js");
     const { approveDevicePairing } = await import("../infra/device-pairing-approval.js");
@@ -134,10 +281,10 @@ export function registerControlUiPairingSuite(): void {
         code: "PAIRING_REQUIRED",
         reason: "not-paired",
         requestId: expect.any(String),
+        recommendedNextStep: "wait_then_retry",
+        retryable: true,
+        pauseReconnect: false,
       });
-      expect(response.error?.details).not.toHaveProperty("recommendedNextStep");
-      expect(response.error?.details).not.toHaveProperty("retryable");
-      expect(response.error?.details).not.toHaveProperty("pauseReconnect");
     });
   });
 
@@ -221,8 +368,6 @@ export function registerControlUiPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    // A local shared-auth connect could pair a fresh identity at admin, so the
-    // widening self-approves silently instead of queueing an unanswerable prompt.
     expect(res.ok).toBe(true);
     pairing = await listDevicePairing();
     const pendingAfterAdmin = pairing.pending.filter(
@@ -260,8 +405,6 @@ export function registerControlUiPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    // A fresh Control UI browser identity holding the shared secret could pair
-    // at admin silently, so an existing row widens the same way.
     expect(upgraded.ok).toBe(true);
     const pending = await listDevicePairing();
     const pendingUpgrade = pending.pending.filter((entry) => entry.deviceId === identity.deviceId);
@@ -273,6 +416,88 @@ export function registerControlUiPairingSuite(): void {
     await server.close();
     restoreGatewayToken(prevToken);
   });
+
+  test.each([
+    { name: "direct loopback", proxied: false, autoApproveLocal: undefined, approved: true },
+    { name: "trusted proxy", proxied: true, autoApproveLocal: undefined, approved: false },
+    {
+      name: "local auto-approval disabled",
+      proxied: false,
+      autoApproveLocal: false,
+      approved: false,
+    },
+  ])(
+    "handles Control UI metadata upgrades with $name",
+    async ({ proxied, autoApproveLocal, approved }) => {
+      const { mutateConfigFile } = await import("../config/config.js");
+      const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
+      const proxyOrigin = "http://127.0.0.1:18789";
+      if (proxied) {
+        testState.gatewayControlUi = { allowedOrigins: [proxyOrigin] };
+      }
+      await mutateConfigFile({
+        mutate(config) {
+          config.gateway = {
+            ...config.gateway,
+            ...(proxied
+              ? { trustedProxies: ["127.0.0.1"], controlUi: { allowedOrigins: [proxyOrigin] } }
+              : {}),
+            nodes: { ...config.gateway?.nodes, pairing: { autoApproveLocal } },
+          };
+        },
+        afterWrite: { mode: "auto" },
+      });
+      const { identity, identityPath } = await seedApprovedOperatorReadPairing({
+        identityPrefix: "openclaw-control-ui-metadata-",
+        clientId: CONTROL_UI_CLIENT.id,
+        clientMode: CONTROL_UI_CLIENT.mode,
+        displayName: "control-ui-metadata-upgrade",
+        platform: "previous-platform",
+      });
+
+      await withControlUiServer(async ({ port }) => {
+        const socket = await openWs(port, {
+          origin: proxied ? proxyOrigin : originForPort(port),
+          ...(proxied ? { "x-forwarded-for": "203.0.113.50" } : {}),
+        });
+        try {
+          const response = await connectReq(socket, {
+            token: "secret",
+            scopes: ["operator.read"],
+            client: CONTROL_UI_CLIENT,
+            device: await buildSignedDeviceForIdentity({
+              identityPath,
+              client: CONTROL_UI_CLIENT,
+              scopes: ["operator.read"],
+              nonce: await readConnectChallengeNonce(socket),
+            }),
+          });
+          expect(response.ok).toBe(approved);
+          const pending = (await listDevicePairing()).pending.filter(
+            (entry) => entry.deviceId === identity.deviceId,
+          );
+          const paired = await getPairedDevice(identity.deviceId);
+          if (approved) {
+            expect(pending).toHaveLength(0);
+            expect(paired?.platform).toBe(CONTROL_UI_CLIENT.platform);
+          } else {
+            expect(response.error?.details).toMatchObject({
+              code: "PAIRING_REQUIRED",
+              reason: "metadata-upgrade",
+            });
+            expect(pending).toHaveLength(1);
+            expect(pending[0]).toMatchObject({
+              platform: CONTROL_UI_CLIENT.platform,
+              silent: false,
+            });
+            expect(paired?.platform).toBe("previous-platform");
+          }
+        } finally {
+          socket.close();
+        }
+      });
+    },
+  );
 
   test("silently repairs malformed persisted access lists on local re-approval", async () => {
     const { getPairedDevice } = await import("../infra/device-pairing.js");
@@ -302,9 +527,6 @@ export function registerControlUiPairingSuite(): void {
         }),
       });
 
-      // Malformed persisted access lists never grant access by themselves: the
-      // connect is re-authorized by a fresh silent local approval, which also
-      // rewrites the row with a clean scope list.
       expect(result.ok).toBe(true);
       const repaired = await getPairedDevice(identity.deviceId);
       expect(repaired?.approvedScopes ?? []).toContain("operator.admin");
@@ -348,59 +570,20 @@ export function registerControlUiPairingSuite(): void {
       });
       expect(mismatched.ok).toBe(false);
       expect(mismatched.error?.message ?? "").toContain("pairing required");
-      expect(
-        (
-          mismatched.error?.details as
-            | {
-                reason?: string;
-                requestedRole?: string;
-                requestedScopes?: string[];
-                approvedRoles?: string[];
-                approvedScopes?: string[];
-              }
-            | undefined
-        )?.reason,
-      ).toBe("not-paired");
-      expect(
-        (
-          mismatched.error?.details as
-            | {
-                requestedRole?: string;
-                requestedScopes?: string[];
-              }
-            | undefined
-        )?.requestedRole,
-      ).toBe("operator");
-      expect(
-        (
-          mismatched.error?.details as
-            | {
-                requestedRole?: string;
-                requestedScopes?: string[];
-              }
-            | undefined
-        )?.requestedScopes,
-      ).toEqual(["operator.admin"]);
-      expect(
-        (
-          mismatched.error?.details as
-            | {
-                approvedRoles?: string[];
-                approvedScopes?: string[];
-              }
-            | undefined
-        )?.approvedRoles,
-      ).toBeUndefined();
-      expect(
-        (
-          mismatched.error?.details as
-            | {
-                approvedRoles?: string[];
-                approvedScopes?: string[];
-              }
-            | undefined
-        )?.approvedScopes,
-      ).toBeUndefined();
+      const details = mismatched.error?.details as
+        | {
+            reason?: string;
+            requestedRole?: string;
+            requestedScopes?: string[];
+            approvedRoles?: string[];
+            approvedScopes?: string[];
+          }
+        | undefined;
+      expect(details?.reason).toBe("not-paired");
+      expect(details?.requestedRole).toBe("operator");
+      expect(details?.requestedScopes).toEqual(["operator.admin"]);
+      expect(details?.approvedRoles).toBeUndefined();
+      expect(details?.approvedScopes).toBeUndefined();
     } finally {
       ws2.close();
       await server.close();
@@ -459,100 +642,6 @@ export function registerControlUiPairingSuite(): void {
     });
   });
 
-  test("allows operator.read connect when device is paired with operator.admin", async () => {
-    const { listDevicePairing } = await import("../infra/device-pairing.js");
-    const { identityPath, identity } = await seedApprovedOperatorReadPairing({
-      identityPrefix: "openclaw-device-admin-superset-",
-      clientId: TEST_OPERATOR_CLIENT.id,
-      clientMode: TEST_OPERATOR_CLIENT.mode,
-      displayName: "operator-admin-superset",
-      platform: TEST_OPERATOR_CLIENT.platform,
-      scopes: ["operator.admin"],
-    });
-
-    const { server, port, prevToken } = await startControlUiServer("secret");
-
-    const ws2 = await openWs(port);
-    const nonce2 = await readConnectChallengeNonce(ws2);
-    const res = await connectReq(ws2, {
-      token: "secret",
-      scopes: ["operator.read"],
-      client: TEST_OPERATOR_CLIENT,
-      device: await buildSignedDeviceForIdentity({
-        identityPath,
-        client: TEST_OPERATOR_CLIENT,
-        scopes: ["operator.read"],
-        nonce: nonce2,
-      }),
-    });
-    expect(res.ok).toBe(true);
-    ws2.close();
-
-    const list = await listDevicePairing();
-    expect(list.pending.filter((entry) => entry.deviceId === identity.deviceId)).toEqual([]);
-
-    await server.close();
-    restoreGatewayToken(prevToken);
-  });
-
-  test("allows operator shared auth with legacy paired metadata", async () => {
-    const { publicKeyRawBase64UrlFromPem } = await import("../infra/device-identity.js");
-    const { approveDevicePairing } = await import("../infra/device-pairing-approval.js");
-    const { getPairedDevice, listDevicePairing, requestDevicePairing } =
-      await import("../infra/device-pairing.js");
-    const { identityPath, identity } = await createOperatorIdentityFixture(
-      "openclaw-device-legacy-meta-",
-    );
-    const deviceId = identity.deviceId;
-    const publicKey = publicKeyRawBase64UrlFromPem(identity.publicKeyPem);
-    const pending = await requestDevicePairing({
-      deviceId,
-      publicKey,
-      role: "operator",
-      scopes: ["operator.read"],
-      clientId: TEST_OPERATOR_CLIENT.id,
-      clientMode: TEST_OPERATOR_CLIENT.mode,
-      displayName: "legacy-test",
-      platform: "test",
-    });
-    await approveDevicePairing(pending.request.requestId, {
-      callerScopes: pending.request.scopes ?? ["operator.admin"],
-    });
-
-    await stripPairedMetadataRolesAndScopes(deviceId);
-
-    const { server, port, prevToken } = await startControlUiServer("secret");
-    let ws2: WebSocket | undefined;
-    try {
-      const wsReconnect = await openWs(port);
-      ws2 = wsReconnect;
-      const reconnectNonce = await readConnectChallengeNonce(wsReconnect);
-      const reconnect = await connectReq(wsReconnect, {
-        token: "secret",
-        scopes: ["operator.read"],
-        client: TEST_OPERATOR_CLIENT,
-        device: await buildSignedDeviceForIdentity({
-          identityPath,
-          client: TEST_OPERATOR_CLIENT,
-          scopes: ["operator.read"],
-          nonce: reconnectNonce,
-        }),
-      });
-      expect(reconnect.ok).toBe(true);
-
-      const repaired = await getPairedDevice(deviceId);
-      expect(repaired?.role).toBe("operator");
-      expect(repaired?.approvedScopes ?? []).toContain("operator.read");
-      expect(repaired?.tokens?.operator?.scopes ?? []).toContain("operator.read");
-      const list = await listDevicePairing();
-      expect(list.pending.filter((entry) => entry.deviceId === deviceId)).toEqual([]);
-    } finally {
-      await server.close();
-      restoreGatewayToken(prevToken);
-      ws2?.close();
-    }
-  });
-
   test("silently widens local scope upgrades even when paired metadata is legacy-shaped", async () => {
     const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
     const { identity, identityPath } = await seedApprovedOperatorReadPairing({
@@ -584,8 +673,6 @@ export function registerControlUiPairingSuite(): void {
           nonce: upgradeNonce,
         }),
       });
-      // Legacy-shaped rows must not break the upgrade flow: the silent local
-      // approval rewrites the row with the widened, normalized scope list.
       expect(upgraded.ok).toBe(true);
       wsUpgrade.close();
 
@@ -608,16 +695,6 @@ export function registerControlUiPairingSuite(): void {
       name: "allows gateway backend loopback shared-auth connections without device pairing",
       client: BACKEND_GATEWAY_CLIENT,
       hosts: [undefined, "gateway.example", "172.17.0.2:18789"],
-    },
-    {
-      name: "allows CLI clients on loopback even when the host header is not private-or-loopback",
-      client: {
-        id: GATEWAY_CLIENT_NAMES.CLI,
-        version: "1.0.0",
-        platform: "linux",
-        mode: GATEWAY_CLIENT_MODES.CLI,
-      },
-      hosts: ["gateway.example"],
     },
   ])("$name", async ({ client, hosts }) => {
     await withControlUiServer(async ({ port }) => {

@@ -1,47 +1,61 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { asResolvedSourceConfig, asRuntimeConfig } from "../../config/materialize.js";
-import type { GatewayServiceState } from "../../daemon/service-types.js";
-import * as gatewayService from "../../daemon/service.js";
-import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-support.js";
-import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
-import type { UpdateRepairParams } from "../../infra/update-repair-protocol.js";
+import * as launcherFiles from "../../daemon/schtasks-inspection-deadline.js";
 import {
-  finishUpdateRun,
+  buildHiddenLauncherScript,
+  buildTaskScript,
+  readScheduledTaskCommand,
+  resolveStartupEntryPath,
+} from "../../daemon/schtasks-layout.js";
+import * as scheduler from "../../daemon/schtasks-state-probe.js";
+import type { GatewayService, GatewayServiceState } from "../../daemon/service-types.js";
+import { resolveGatewayService } from "../../daemon/service.js";
+import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
+import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-support.js";
+import * as tempRoot from "../../infra/tmp-openclaw-dir.js";
+import * as stateSchemas from "../../infra/update-candidate-state.js";
+import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
+import { materializeUpdateCandidateStateWorker } from "../../infra/update-candidate-state.test-support.js";
+import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
+import { findUpdateGatewayStop } from "../../infra/update-run-gateway-stop.js";
+import {
+  createUpdateRun,
   getUpdateRun,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
-import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import { classifyUpdateOutcome } from "../../shared/update-outcome.js";
+import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
+import { writeOpenClawPackageFixture } from "./update-cli-package.test-support.js";
+import { registerUnverifiedDefinitionRecoveryTests } from "./update-command-definition-recovery.test-support.js";
+import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
+import * as freshDoctor from "./update-command-fresh-doctor.js";
 import { createPostUpdateRepairFixture } from "./update-command-post-update-repair.test-support.js";
 import { registerCurrentCoreRuntimeRefreshTests } from "./update-command-post-update-runtime-refresh.test-support.js";
 import { finishUpdate } from "./update-command-post-update.js";
-import {
-  registerUnverifiedDefinitionRecoveryTest,
-  taskRecovery,
-} from "./update-command-post-update.test-support.js";
-import { repairUpdateService } from "./update-command-repair-service.js";
-import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-maintenance.js";
+import { successfulPluginUpdate, taskRecovery } from "./update-command-post-update.test-support.js";
+import { UpdateCommandFailure } from "./update-command-result.js";
 import { inspectManagedGatewayServiceBeforeUpdate } from "./update-command-service-plan.js";
 import { verifyUpdatedGateway } from "./update-command-verification.js";
 import { createWindowsTaskAutoStartRecovery } from "./update-command-windows-task.js";
 
+const { revalidateManagedGatewayServiceAfterUpdate } = await vi.importActual<
+  typeof import("./update-command-service-revalidation.js")
+>("./update-command-service-revalidation.js");
+
 const mocks = vi.hoisted(() => ({
-  repair:
-    vi.fn<typeof import("../../infra/update-repair-agent.js").prepareUnattendedUpdateRepair>(),
+  repair: vi.fn<typeof import("../../infra/update-repair-agent.js").runUpdateRepairLoop>(),
   rollback: vi.fn<typeof import("./update-command-rollback.js").rollbackFailedUpdate>(),
   restart: vi.fn<typeof import("./update-command-service.js").maybeRestartService>(),
   restartCommand:
     vi.fn<typeof import("./update-command-service-command.js").runUpdatedInstallGatewayCommand>(),
   healthy: false,
+  listenerHealthy: true,
   version: "2026.9.3",
   stop: vi.fn<
     typeof import("./update-command-service.js").maybeStopManagedServiceBeforeMutableUpdate
@@ -53,13 +67,25 @@ const mocks = vi.hoisted(() => ({
   readService: vi.fn<typeof import("../../daemon/service.js").readGatewayServiceState>(),
   execSchtasks: vi.fn<typeof import("../../daemon/schtasks-exec.js").execSchtasks>(),
 }));
-vi.mock("../../daemon/schtasks-exec.js", () => ({ execSchtasks: mocks.execSchtasks }));
+// mock-isolation: Recovery tests mutate only their synthetic Windows task, never host services.
+vi.mock("../../daemon/schtasks-exec.js", () => ({
+  execSchtasks: mocks.execSchtasks,
+  execScheduledTaskEnabledChange: (taskName: string, enabled: boolean) =>
+    mocks.execSchtasks(["/Change", "/TN", taskName, enabled ? "/ENABLE" : "/DISABLE"]),
+}));
 vi.mock("../../infra/update-repair-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-repair-agent.js")>()),
-  prepareUnattendedUpdateRepair: mocks.repair,
+  runUpdateRepairLoop: mocks.repair,
 }));
 vi.mock("./update-command-rollback.js", () => ({ rollbackFailedUpdate: mocks.rollback }));
-vi.mock("./progress.js", () => ({ printResult: mocks.print }));
+vi.mock("./progress.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./progress.js")>()),
+  printResult: mocks.print,
+  prepareResult:
+    async (...args: Parameters<typeof import("./progress.js").printResult>) =>
+    () =>
+      mocks.print(...args.slice(0, 3)),
+}));
 vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
   tryWriteCompletionCache: async () => {},
@@ -73,14 +99,22 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
     sourceConfig: asResolvedSourceConfig({}),
   }),
 }));
-vi.mock("../../daemon/service.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../daemon/service.js")>()),
-  readGatewayServiceState: mocks.readService,
-}));
+vi.mock("../../daemon/service.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../daemon/service.js")>();
+  return {
+    ...actual,
+    readGatewayServiceState: mocks.readService,
+    resolveGatewayService: vi.fn(actual.resolveGatewayService),
+  };
+});
 vi.mock("../daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon-cli/restart-health-probe.js")>()),
   resolveGatewayRestartProbeContext: async () => ({ config: {} }),
   confirmGatewayReachable: async () => ({ reachable: false }),
+}));
+vi.mock("../daemon-cli/restart-health-external.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon-cli/restart-health-external.js")>()),
+  waitForGatewayHealthyListener: async () => ({ healthy: mocks.listenerHealthy }),
 }));
 vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => {
   const readHealth = async ({ expectedVersion }: { expectedVersion?: string }) => ({
@@ -92,6 +126,7 @@ vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => {
     versionMismatch: mocks.version !== expectedVersion,
     portUsage: { status: "free", listeners: [] },
     staleGatewayPids: [],
+    waitOutcome: mocks.healthy ? "healthy" : "stopped-free",
   });
   return {
     ...(await importOriginal<typeof import("../daemon-cli/restart-health.js")>()),
@@ -100,15 +135,14 @@ vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => {
     waitForGatewayHttpReadiness: mocks.readyz,
   };
 });
-vi.mock("./update-command-supervisor.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./update-command-supervisor.js")>()),
-  hasLoadedLaunchdKeepAliveSupervisor: async () => false,
+vi.mock("./update-command-service-revalidation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./update-command-service-revalidation.js")>()),
+  revalidateManagedGatewayServiceAfterUpdate: mocks.revalidate,
 }));
 vi.mock("./update-command-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-service.js")>()),
   maybeRestartService: mocks.restart,
   maybeStopManagedServiceBeforeMutableUpdate: mocks.stop,
-  revalidateManagedGatewayServiceAfterUpdate: mocks.revalidate,
   resolveUpdatedGatewayRestartPort: async () => 19101,
   tryInstallShellCompletion: async () => {},
 }));
@@ -131,21 +165,59 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const fixture = () => createPostUpdateRepairFixture(dirs.make("post-update-repair-"));
+const fixture = (profile?: string) =>
+  createPostUpdateRepairFixture(dirs.make("post-update-repair-"), profile);
 
-describe("post-activation repair after rollback refusal or failure", () => {
-  beforeEach(() => {
+function stoppedService(
+  env: GatewayServiceState["env"],
+  command: GatewayServiceState["command"],
+  managerUid?: number,
+): GatewayServiceState {
+  return {
+    installed: true,
+    loadState: { status: "loaded" },
+    running: false,
+    runtime: { status: "stopped", ...(managerUid !== undefined && { systemd: { managerUid } }) },
+    env,
+    command,
+  };
+}
+
+async function revalidateService(params: FinishUpdateParams, state: GatewayServiceState) {
+  params.preManagedServiceStop!.serviceUpdateVerdict =
+    await revalidateManagedGatewayServiceAfterUpdate({ state, root: params.root });
+  mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+  mocks.readService.mockResolvedValue(state);
+}
+
+describe("post-activation failure settlement without inference", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(
+      dirs.make("post-update-repair-native-"),
+    );
+    const actualService =
+      await vi.importActual<typeof import("../../daemon/service.js")>("../../daemon/service.js");
+    vi.mocked(resolveGatewayService)
+      .mockReset()
+      .mockImplementation((...args) => ({
+        ...actualService.resolveGatewayService(...args),
+        isLoaded: async () => false,
+      }));
+    const verification = await vi.importActual<typeof import("./update-command-verification.js")>(
+      "./update-command-verification.js",
+    );
+    vi.mocked(verifyUpdatedGateway)
+      .mockReset()
+      .mockImplementation(verification.verifyUpdatedGateway);
     mocks.healthy = false;
     mocks.version = "2026.9.3";
-    mocks.readService.mockResolvedValue({
-      installed: true,
-      loadState: { status: "loaded" },
-      running: false,
-      runtime: { status: "stopped" },
-      env: process.env,
-      command: { programArguments: ["node", "/candidate/dist/entry.js", "gateway"] },
-    });
+    mocks.stop.mockReset();
+    mocks.readService.mockResolvedValue(
+      stoppedService(process.env, {
+        programArguments: ["node", "/candidate/dist/entry.js", "gateway"],
+      }),
+    );
     mocks.converge.mockImplementation(async (params: { result: unknown }) => ({
       resultWithPostUpdate: params.result,
     }));
@@ -161,6 +233,7 @@ describe("post-activation repair after rollback refusal or failure", () => {
       rolledBack: false,
     }));
     mocks.restart.mockImplementation(async (params) => {
+      params.onGatewayStartAttempted?.();
       if (!mocks.restart.mock.calls.slice(0, -1).length) {
         if (params.opts.run) {
           recordUpdateRunPhase(params.opts.run.runId, "verifying", undefined, {
@@ -175,6 +248,90 @@ describe("post-activation repair after rollback refusal or failure", () => {
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   });
+
+  it.each(["terminal", "boot-fails", "handoff"])(
+    "starts a stopped login item: %s",
+    async (owner) => {
+      const params = fixture();
+      const run = params.opts.run!;
+      const root = dirs.make("startup-package-");
+      const entry = await writeOpenClawPackageFixture(root, "2026.9.3", { entrySource: "" });
+      const node = path.join(root, "node.exe");
+      params.packageUpdateNodeRunner = path.join(root, "selected-node.exe");
+      await fs.writeFile(node, "fixture runtime");
+      await fs.link(node, params.packageUpdateNodeRunner);
+      params.result.root = params.root = root;
+      params.controlPlaneUpdateSentinelMeta = {
+        runId: run.runId,
+        ...(owner === "handoff" ? { handoffId: "managed-handoff", root } : {}),
+      };
+      const env = { ...run.env, APPDATA: String.raw`C:\Users\test\AppData\Roaming` };
+      const script = String.raw`C:\Users\test\.openclaw\gateway.cmd`;
+      const programArguments = [
+        node,
+        "--max-old-space-size=3966",
+        entry,
+        "gateway",
+        "--port",
+        "18789",
+      ];
+      const files = new Map([
+        [resolveStartupEntryPath(env, "vbs"), buildHiddenLauncherScript({ scriptPath: script })],
+        [script, buildTaskScript({ programArguments })],
+      ]);
+      vi.spyOn(scheduler, "probeScheduledTaskState").mockReturnValue({ status: "missing" });
+      vi.spyOn(launcherFiles, "readTaskFile").mockImplementation(async (file) => {
+        const contents = files.get(file);
+        if (contents === undefined) {
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        }
+        return contents;
+      });
+      const command = await readScheduledTaskCommand(env, {
+        requireEffective: true,
+        requireLoaded: true,
+      });
+      params.preManagedServiceStop!.serviceEnv = env;
+      await revalidateService(params, stoppedService(env, command, 501));
+      recordUpdateRunStep(run.runId, { step: "service-stop", status: "completed" }, run);
+      const start = vi.fn<GatewayService["start"]>(async () => {});
+      const service = resolveGatewayService();
+      vi.mocked(resolveGatewayService).mockReturnValue({ ...service, start });
+      mocks.listenerHealthy = owner === "terminal";
+      const startAttempted = vi.fn();
+      const finished = finishUpdate(params, {
+        candidateRuntime: true,
+        adoptedFinalization: true,
+        onGatewayStartAttempted: startAttempted,
+      });
+      if (owner === "handoff") {
+        await expect(finished).rejects.toBeInstanceOf(UpdateCommandFailure);
+        expect(mocks.restart).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+        expect(getUpdateRun(run.runId, run)?.status).not.toBe("succeeded");
+        return;
+      }
+      await finished;
+      const row = getUpdateRun(run.runId, run)!;
+      if (owner === "boot-fails") {
+        expect(row).toMatchObject({ status: "succeeded", reason: "manual-gateway-start" });
+        expect(row.origin.nextAction).toBe("To start the Gateway, run `openclaw gateway start`.");
+        expect(findUpdateGatewayStop([row])).toBeUndefined();
+        return;
+      }
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({ env: expect.objectContaining({ APPDATA: env.APPDATA }) }),
+      );
+      expect(row).toMatchObject({ status: "succeeded", phase: "finished" });
+      expect(row.reason).not.toBe("manual-gateway-start");
+      expect(row.steps).toContainEqual(
+        expect.objectContaining({ step: "service-start", status: "completed" }),
+      );
+      expect(findUpdateGatewayStop([row])).toEqual({ runId: run.runId, started: true });
+      expect(startAttempted).toHaveBeenCalledOnce();
+      expect(mocks.restart).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["ok", "readiness-pending", "still-starting"] as const)(
     "records the bounded readiness outcome and retains only unverified backups (%s)",
@@ -266,52 +423,33 @@ describe("post-activation repair after rollback refusal or failure", () => {
           expect.objectContaining({ step: "warning:gateway verification", detail: observation }),
         );
         expect(recorded?.origin.nextAction).not.toContain("Keep the gateway stopped");
-        if (outcome === "still-starting" && recorded) {
-          expect(renderUpdateRunReport(recorded).markdown).toContain("Gateway still starting");
-        }
       }
     },
   );
 
   registerCurrentCoreRuntimeRefreshTests(fixture, mocks);
 
-  registerUnverifiedDefinitionRecoveryTest({
+  registerUnverifiedDefinitionRecoveryTests({
     fixture,
     makeHome: () => dirs.make("update-definition-recovery-unverified-"),
     mocks,
   });
 
   it.each([
-    { rollback: "blocked", repaired: true },
-    { rollback: "blocked", repaired: false },
-    { rollback: "failed", repaired: true },
-    { rollback: "failed", repaired: false },
-    { rollback: "unavailable", repaired: true },
-    { rollback: "unavailable", repaired: false },
-    { rollback: "restored", repaired: true },
-    { rollback: "restored", repaired: false },
-    { rollback: "blocked", repaired: false, healthy: true, readinessUnavailable: true },
-    { rollback: "restored", repaired: false, healthy: true, readinessUnavailable: true },
+    { rollback: "blocked", restoredHealthy: false },
+    { rollback: "failed", restoredHealthy: false },
+    { rollback: "unavailable", restoredHealthy: false },
+    { rollback: "restored", restoredHealthy: false },
+    { rollback: "restored", restoredHealthy: true },
   ])(
-    "$rollback rollback with repaired=$repaired readinessUnavailable=$readinessUnavailable",
-    async ({ rollback, repaired, healthy, readinessUnavailable }) => {
-      const unready = Boolean(healthy && readinessUnavailable);
-      if (unready) {
-        vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
-          ...gatewayService.resolveGatewayService(),
-          readRuntime: async () => ({ status: mocks.healthy ? "running" : "stopped", pid: 4321 }),
-        });
-      }
-      if (readinessUnavailable) {
-        mocks.readyz.mockResolvedValue({ readyz: 503 });
-      }
+    "settles $rollback rollback before allowing post-failure triage (restoredHealthy=$restoredHealthy)",
+    async ({ rollback, restoredHealthy }) => {
       const params = fixture();
-      const installedRoot = dirs.make("repair-installed-runtime-");
-      await fs.writeFile(
-        path.join(installedRoot, "package.json"),
-        JSON.stringify({ name: "openclaw", version: "2026.9.3" }),
-      );
+      const installedRoot = await fs.realpath(dirs.make("repair-installed-runtime-"));
       params.result.root = installedRoot;
+      if (rollback !== "restored") {
+        await writeOpenClawPackageFixture(installedRoot, "2026.9.3");
+      }
       if (rollback === "unavailable") {
         params.result.mode = "git";
         params.rollbackBlockedReason = undefined;
@@ -328,37 +466,25 @@ describe("post-activation repair after rollback refusal or failure", () => {
       const run = params.opts.run!;
       const completeRecovery = vi.fn(async () => {});
       if (rollback === "restored") {
-        const candidateRoot = await fs.realpath(dirs.make("repair-candidate-runtime-"));
         const previousRoot = await fs.realpath(dirs.make("repair-previous-runtime-"));
         for (const [root, version] of [
-          [candidateRoot, "2026.9.3"],
+          [installedRoot, "2026.9.3"],
           [previousRoot, "2026.9.1"],
         ] as const) {
-          await fs.writeFile(
-            path.join(root, "package.json"),
-            JSON.stringify({ name: "openclaw", type: "module", version }),
-          );
-          await fs.mkdir(path.join(root, "dist"), { recursive: true });
-          await fs.writeFile(path.join(root, "dist", "entry.js"), "// fixture entrypoint\n");
+          await writeOpenClawPackageFixture(root, version, {
+            entryPath: path.join(root, "dist", "entry.js"),
+            entrySource: "// fixture entrypoint\n",
+          });
         }
-        const worker = "dist/infra/update-candidate-state.worker.js";
-        await fs.mkdir(path.dirname(path.join(candidateRoot, worker)), { recursive: true });
-        await fs.writeFile(
-          path.join(candidateRoot, worker),
-          `import ${JSON.stringify(pathToFileURL(path.resolve(worker)).href)};\n`,
-        );
-        params.result.root = candidateRoot;
+        await materializeUpdateCandidateStateWorker(installedRoot);
         params.root = previousRoot;
-        const originalService: GatewayServiceState = {
-          installed: true,
-          loadState: { status: "loaded" },
-          running: false,
-          runtime: { status: "stopped", systemd: { managerUid: 2001 } },
-          env: run.env,
-          command: {
+        const originalService = stoppedService(
+          run.env,
+          {
             programArguments: ["node", path.join(previousRoot, "dist", "entry.js"), "gateway"],
           },
-        };
+          2001,
+        );
         const originalVerdict = await inspectManagedGatewayServiceBeforeUpdate({
           root: previousRoot,
           state: originalService,
@@ -376,17 +502,13 @@ describe("post-activation repair after rollback refusal or failure", () => {
         const actual = await vi.importActual<typeof import("./update-command-rollback.js")>(
           "./update-command-rollback.js",
         );
-        mocks.rollback.mockImplementation(actual.rollbackFailedUpdate);
+        mocks.rollback.mockImplementation(async (rollbackParams) => {
+          mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+          return await actual.rollbackFailedUpdate(rollbackParams);
+        });
         mocks.stop.mockResolvedValue({
           ...params.preManagedServiceStop!,
-          windowsTaskAutoStartRecovery: {
-            suspended: Promise.resolve(true),
-            beginMutation: () => {},
-            restore: vi.fn(async () => {}),
-            handoff: () => {},
-            complete: completeRecovery,
-            interrupted: () => false,
-          },
+          windowsTaskAutoStartRecovery: { ...taskRecovery(), complete: completeRecovery },
         });
         params.rollbackBlockedReason = undefined;
         params.previousVerified = true;
@@ -400,6 +522,7 @@ describe("post-activation repair after rollback refusal or failure", () => {
           complete: vi.fn(async () => {}),
           rollback: async () => {
             mocks.version = "2026.9.1";
+            mocks.healthy = restoredHealthy;
             return {
               name: "package rollback",
               activePackageRoot: previousRoot,
@@ -412,88 +535,38 @@ describe("post-activation repair after rollback refusal or failure", () => {
         };
       }
       const activeRoot = rollback === "restored" ? params.root : params.result.root;
-      mocks.repair.mockImplementation(async (repair: UpdateRepairParams) => {
-        expect(repair.context.phase).toBe("verifying");
-        expect(repair.target).toMatchObject({
-          installRoot: activeRoot,
-          stateDir: run.env.OPENCLAW_STATE_DIR,
-          configPath: run.env.OPENCLAW_CONFIG_PATH,
-        });
-        expect(getUpdateRun(run.runId, { env: run.env })?.phase).toBe("repairing");
-        const signal = new AbortController().signal;
-        expect((await repair.validate(signal)).ok).toBe(false);
-        expect(mocks.restart).toHaveBeenCalledTimes(rollback === "restored" ? 2 : 1);
-        repair.onEvent?.({
-          type: "turn-started",
-          turn: 1,
-          model: "gpt-5.6-luna",
-          provider: "openai",
-        });
-        mocks.restartCommand.mockImplementationOnce(async () => {
-          mocks.healthy = healthy ?? repaired;
-          return "accepted";
-        });
-        const validation = await repair.validate(signal);
-        const attempt = {
-          turn: 1,
-          model: "gpt-5.6-luna",
-          provider: "openai",
-          durationMs: 20,
-          toolCalls: 1,
-          summary: "Repaired startup configuration.",
-          validation,
-        };
-        repair.onEvent?.({ type: "turn-finished", ...attempt });
-        repair.onEvent?.({
-          type: "stopped",
-          status: validation.ok ? "repaired" : "unrepaired",
-          reason: validation.stopReason,
-        });
-        return {
-          status: validation.ok ? "repaired" : "unrepaired",
-          reason: validation.stopReason,
-          finalValidation: validation,
-          attempts: [attempt],
-        };
+      const reason =
+        rollback === "blocked"
+          ? "state-migrated-no-rollback"
+          : rollback === "failed"
+            ? "source-rollback-failed"
+            : "readyz-unhealthy";
+      await expect(finishUpdate(params)).rejects.toMatchObject({
+        exitCode: 1,
+        result: {
+          status: "error",
+          reason,
+          root: activeRoot,
+          after: { version: rollback === "restored" ? "2026.9.1" : "2026.9.3" },
+        },
       });
-      if (repaired && rollback !== "restored") {
-        await expect(finishUpdate(params)).resolves.toMatchObject({ status: "ok" });
-      } else {
-        const reason =
-          rollback === "blocked"
-            ? "state-migrated-no-rollback"
-            : rollback === "failed"
-              ? "source-rollback-failed"
-              : "readyz-unhealthy";
-        await expect(finishUpdate(params)).rejects.toMatchObject({
-          exitCode: 1,
-          result: {
-            status: "error",
-            reason,
-            root: activeRoot,
-            after: { version: rollback === "restored" ? "2026.9.1" : "2026.9.3" },
-          },
-        });
-      }
-      // Plugin writes complete in the original stopped interval even when the
-      // subsequent activation/repair fails; they are never rerun after restore.
       expect(mocks.converge).toHaveBeenCalledOnce();
       expect(mocks.converge.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.restart.mock.invocationCallOrder[0]!,
       );
-      expect(mocks.repair).toHaveBeenCalledOnce();
+      expect(mocks.repair).not.toHaveBeenCalled();
       if (rollback === "restored") {
         expect(mocks.print.mock.calls.at(-1)?.[0]).toMatchObject({
           recovery: {
             serviceRestartSafe: true,
             packageRollbackVerified: true,
             version: "2026.9.1",
-            service: repaired ? "healthy" : "failed",
-            ...(!repaired ? { reason: "readyz-unhealthy" } : {}),
+            service: restoredHealthy ? "healthy" : "failed",
+            ...(!restoredHealthy ? { reason: "stopped-free" } : {}),
           },
         });
         expect(completeRecovery).toHaveBeenCalled();
-        if (repaired) {
+        if (restoredHealthy) {
           expect(completeRecovery).not.toHaveBeenCalledWith(false);
         } else {
           expect(completeRecovery).toHaveBeenCalledWith(false);
@@ -508,75 +581,38 @@ describe("post-activation repair after rollback refusal or failure", () => {
         );
       }
       expect(mocks.restart).toHaveBeenCalledTimes(rollback === "restored" ? 2 : 1);
-      expect(mocks.restartCommand).toHaveBeenCalledOnce();
-      expect(mocks.restartCommand).toHaveBeenCalledWith(
-        expect.objectContaining({
-          result: expect.objectContaining({ root: activeRoot }),
-          signal: expect.any(AbortSignal),
-        }),
-        "restart",
-      );
+      expect(mocks.restartCommand).not.toHaveBeenCalled();
       expect(getUpdateRun(run.runId, { env: run.env })).toMatchObject({
-        status:
-          rollback === "restored"
-            ? repaired
-              ? "rolled-back"
-              : "failed"
-            : repaired
-              ? "succeeded"
-              : "failed",
+        status: restoredHealthy ? "rolled-back" : "failed",
+        phase: "finished",
         after: { version: rollback === "restored" ? "2026.9.1" : "2026.9.3" },
-        ...(rollback === "restored" ? { reason: "readyz-unhealthy" } : {}),
-        repair: [expect.objectContaining({ attempt: 1 })],
-        ...(repaired
-          ? {
-              verification: {
-                serviceRunning: true,
-                versionMatch: true,
-                readyz: true,
-              },
-            }
-          : {}),
+        reason,
+        repair: [],
       });
-      if (unready) {
-        expect(getUpdateRun(run.runId, { env: run.env })).toMatchObject({
-          confirmedAtMs: null,
-          verification: { serviceRunning: true, readyz: false, settled: false },
-        });
-      }
     },
   );
 
-  it.each([
-    { activated: true, finalProof: true },
-    { activated: false, finalProof: true },
-    { activated: true, finalProof: false },
-  ])(
-    "settles Windows recovery after candidate repair and plugin activation (healthy=$activated, proof=$finalProof)",
-    async ({ activated, finalProof }) => {
+  it.each([true, false])(
+    "settles Windows recovery after plugin activation without inference (healthy=%s)",
+    async (activated) => {
       const params = fixture();
       const run = params.opts.run!;
       vi.stubEnv("OPENCLAW_WINDOWS_TASK_NAME", "repair-plugin-fixture");
       run.env.OPENCLAW_WINDOWS_TASK_NAME = "repair-plugin-fixture";
       const root = await fs.realpath(dirs.make("repair-plugin-windows-candidate-"));
-      await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
-      const state: GatewayServiceState = {
-        installed: true,
-        loadState: { status: "loaded" },
-        running: false,
-        runtime: { status: "stopped" },
-        env: run.env,
-        command: { programArguments: ["node", path.join(root, "dist/entry.js"), "gateway"] },
-        definitionMutationCapability: { kind: "sealed", reason: "system-owned" },
-      };
-      state.runtime!.systemd = { managerUid: 2001 };
+      await writeOpenClawPackageFixture(root, "2026.9.3");
+      const state = stoppedService(
+        run.env,
+        {
+          programArguments: ["node", path.join(root, "dist/entry.js"), "gateway"],
+        },
+        2001,
+      );
+      state.definitionMutationCapability = { kind: "sealed", reason: "system-owned" };
       params.preManagedServiceStop!.serviceManagerUid = 2001;
       params.root = root;
       params.result.root = root;
-      params.preManagedServiceStop!.serviceUpdateVerdict =
-        await revalidateManagedGatewayServiceAfterUpdate({ state, root });
-      mocks.readService.mockResolvedValue(state);
-      mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+      await revalidateService(params, state);
       const actual = await vi.importActual<typeof import("./update-command-rollback.js")>(
         "./update-command-rollback.js",
       );
@@ -603,26 +639,14 @@ describe("post-activation repair after rollback refusal or failure", () => {
       };
       const signals = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
       const baselineListeners = signals.map((signal) => process.listenerCount(signal));
-      const recoveries: ReturnType<typeof createWindowsTaskAutoStartRecovery>[] = [];
-      const createRecovery = () => {
-        const recovery = createWindowsTaskAutoStartRecovery({ serviceEnv: run.env });
-        recoveries.push(recovery);
-        return recovery;
-      };
-      const originalRecovery = createRecovery();
+      const originalRecovery = createWindowsTaskAutoStartRecovery({ serviceEnv: run.env });
       try {
         await originalRecovery.suspended;
         originalRecovery.beginMutation();
         params.preManagedServiceStop!.windowsTaskAutoStartRecovery = originalRecovery;
-        mocks.stop.mockImplementation(async () => {
-          const recovery = createRecovery();
-          await recovery.suspended;
-          mocks.healthy = false;
-          return { ...params.preManagedServiceStop!, windowsTaskAutoStartRecovery: recovery };
-        });
         mocks.restart.mockImplementation(async (restart) => {
           await startTask();
-          mocks.healthy = false;
+          mocks.healthy = activated;
           recordUpdateRunPhase(run.runId, "verifying", undefined, { env: run.env });
           if (!mocks.healthy) {
             restart.onVerificationFailure?.("readyz-unhealthy");
@@ -637,35 +661,11 @@ describe("post-activation repair after rollback refusal or failure", () => {
             requireRunningService: true,
             onVerified: restart.onVerified,
           });
+          expect(verification, JSON.stringify(verification)).toMatchObject({ ok: activated });
           if (!verification.ok) {
             restart.onVerificationFailure?.(verification.summary);
           }
           return verification.ok ? "ok" : "restart-health-failed";
-        });
-        mocks.restartCommand.mockImplementation(async () => {
-          await startTask();
-          mocks.healthy = activated;
-          return "accepted";
-        });
-        mocks.repair.mockImplementation(async (repair) => {
-          const signal = new AbortController().signal;
-          expect((await repair.validate(signal)).ok).toBe(false);
-          repair.onEvent?.({
-            type: "turn-started",
-            turn: 1,
-            provider: "openai",
-            model: "gpt-5.6-luna",
-          });
-          const validation = await repair.validate(signal);
-          expect(validation.ok).toBe(activated && finalProof);
-          const status = validation.ok ? "repaired" : "unrepaired";
-          repair.onEvent?.({ type: "stopped", status, reason: validation.stopReason });
-          return {
-            status,
-            reason: validation.stopReason,
-            attempts: [],
-            finalValidation: validation,
-          };
         });
         mocks.converge.mockImplementation(
           async (convergence: {
@@ -675,20 +675,17 @@ describe("post-activation repair after rollback refusal or failure", () => {
             expect(mocks.healthy).toBe(false);
             await convergence.beforeDoctor?.();
             expect(enabled).toBe(false);
-            if (!finalProof) {
-              mocks.readyz.mockResolvedValue({ readyz: 503 });
-            }
             return {
               resultWithPostUpdate: {
                 ...convergence.result,
-                postUpdate: { plugins: { status: "ok", changed: true } },
+                postUpdate: { plugins: { ...successfulPluginUpdate, changed: true } },
               },
               postUpdateConfigSnapshot: params.configSnapshot,
             };
           },
         );
 
-        if (activated && finalProof) {
+        if (activated) {
           await expect(finishUpdate(params)).resolves.toMatchObject({ status: "ok" });
         } else {
           await expect(finishUpdate(params)).rejects.toMatchObject({
@@ -696,234 +693,401 @@ describe("post-activation repair after rollback refusal or failure", () => {
             result: { status: "error" },
           });
         }
-        // Refused rollback leaves the original recovery owner in charge.
         await originalRecovery.restore();
         await originalRecovery.complete();
-        expect(mocks.rollback).toHaveBeenCalledOnce();
-        expect(mocks.repair).toHaveBeenCalledOnce();
+        expect(mocks.rollback).toHaveBeenCalledTimes(activated ? 0 : 1);
+        expect(mocks.repair).not.toHaveBeenCalled();
         expect(mocks.restart).toHaveBeenCalledOnce();
-        expect(mocks.restartCommand).toHaveBeenCalledOnce();
+        expect(mocks.restartCommand).not.toHaveBeenCalled();
         expect(mocks.stop).not.toHaveBeenCalled();
-        expect(enabled).toBe(activated && finalProof);
+        expect(enabled).toBe(activated);
         expect(signals.map((signal) => process.listenerCount(signal))).toEqual(baselineListeners);
       } finally {
-        for (const recovery of recoveries) {
-          await recovery.complete(false);
-        }
+        await originalRecovery.complete(false);
       }
     },
   );
 
-  it.each(["restart-result", "restart-error", "readiness-result", "restart-cleanup"] as const)(
-    "does not continue repair after revocation or cleanup uncertainty during %s",
-    async (boundary) => {
-      const params = fixture();
+  it("does not restart or start inference after service ownership changes", async () => {
+    const params = fixture();
+    mocks.revalidate.mockRejectedValueOnce(new Error("Gateway owner changed"));
+    await expect(finishUpdate(params)).rejects.toMatchObject({
+      result: { status: "error", reason: "state-migrated-no-rollback" },
+    });
+    expect(mocks.restart).not.toHaveBeenCalled();
+    expect(mocks.restartCommand).not.toHaveBeenCalled();
+    expect(mocks.repair).not.toHaveBeenCalled();
+    const run = params.opts.run!;
+    expect(getUpdateRun(run.runId, { env: run.env })).toMatchObject({
+      status: "failed",
+      phase: "finished",
+      repair: [],
+    });
+  });
+
+  it.each([
+    "settled",
+    "unsettled",
+    "missing",
+    "foreign",
+    "database-restored",
+    "source-rollback-failed",
+    "migration-required",
+    "migration-verified",
+    "migration-incomplete",
+    "migration-refused",
+    "migration-local-current",
+    "migration-local-client-newer",
+    "migration-local-daemon-newer",
+    "current-core-parked",
+    "current-core-rollback-refused",
+    "current-core-data-at-risk",
+    "operator-stopped",
+    "operator-stopped-before-doctor",
+  ] as const)(
+    "recovers the installed Gateway only for an owned stop and settled Doctor (%s)",
+    async (receipt) => {
+      const params = fixture("work");
       const run = params.opts.run!;
-      const onVerified = vi.fn();
-      const cleanup = new Error("Restart child cleanup is uncertain", {
-        cause: new CommandProcessCleanupError(),
-      });
-      let settledRun = getUpdateRun(run.runId, { env: run.env });
-      const revoke = () => {
-        finishUpdateRun(run.runId, { status: "failed", reason: "owner-revoked" }, { env: run.env });
-        settledRun = getUpdateRun(run.runId, { env: run.env });
-      };
-      mocks.repair.mockImplementation(async (repair) => {
-        const controller = new AbortController();
-        const initial = await repair.validate(controller.signal);
-        repair.onEvent?.({
-          type: "turn-started",
-          turn: 1,
-          provider: "openai",
-          model: "gpt-4.1",
+      const stateDir = run.env.OPENCLAW_STATE_DIR!;
+      const swap =
+        receipt === "migration-verified" ? await createRetainedPackageSwap(stateDir) : undefined;
+      mocks.version = swap ? "2.0.0" : "2026.9.7";
+      const root = swap?.packageRoot ?? path.join(stateDir, "candidate");
+      await writeOpenClawPackageFixture(root, mocks.version, { entrySource: "export {};\n" });
+      const scratch = path.join(root, "tmp");
+      await fs.mkdir(scratch);
+      vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(scratch);
+      params.root = root;
+      const migration = receipt.startsWith("migration-");
+      const localVersionOnly = receipt.startsWith("migration-local-");
+      const currentCore = receipt.startsWith("current-core-") || receipt.startsWith("operator-");
+      const untouched = receipt.startsWith("operator-");
+      const recovered =
+        receipt === "settled" ||
+        receipt === "migration-required" ||
+        receipt === "migration-verified" ||
+        receipt === "migration-local-current" ||
+        receipt === "current-core-parked" ||
+        receipt === "current-core-rollback-refused";
+      let agentVersion = localVersionOnly || receipt === "migration-verified" ? 23 : 21;
+      const doctor = vi.spyOn(freshDoctor, "runUpdateFinalizationDoctorInFreshProcess");
+      if (migration) {
+        params.candidateSchemaVersions = { state: 18, agent: 23 };
+        vi.spyOn(stateSchemas, "readUpdateStateSchemaVersions").mockImplementation(async () =>
+          Object.entries({
+            "state/openclaw.sqlite": 18,
+            "agents/main/agent/openclaw-agent.sqlite": agentVersion,
+            "client/credentials.sqlite": receipt === "migration-local-client-newer" ? 2 : 1,
+            "control/services.sqlite": receipt === "migration-local-daemon-newer" ? 2 : 1,
+          }).map(([file, userVersion]) => ({ path: path.join(stateDir, file), userVersion })),
+        );
+        doctor.mockImplementation(async () => {
+          expect(mocks.restartCommand).not.toHaveBeenCalled();
+          if (receipt === "migration-refused") {
+            throw new Error("Agent database migration refused: active writer");
+          }
+          if (receipt === "migration-required") {
+            agentVersion = 23;
+          }
         });
-        if (boundary === "readiness-result") {
-          mocks.healthy = true;
-          mocks.readyz.mockImplementationOnce(async () => {
-            revoke();
-            return { readyz: 200 };
-          });
-        } else {
-          mocks.restartCommand.mockImplementationOnce(async () => {
-            mocks.healthy = true;
-            if (boundary === "restart-cleanup") {
-              settledRun = getUpdateRun(run.runId, { env: run.env });
-              throw cleanup;
-            }
-            revoke();
-            if (boundary === "restart-error") {
-              throw new Error("Native restart failed after revocation");
-            }
-            return "accepted";
-          });
-        }
-        const validation = repair.validate(controller.signal);
-        if (boundary === "restart-cleanup") {
-          await expect(validation).rejects.toBe(cleanup);
-        } else {
-          await expect(validation).rejects.toThrow("Repair no longer owns the update attempt.");
-        }
-        return { status: "aborted", attempts: [], finalValidation: initial };
-      });
-      const repaired = repairUpdateService({
-        result: { ...params.result, status: "error", reason: "readyz-unhealthy" },
-        root: params.root,
-        env: run.env,
-        opts: params.opts,
-        gatewayPort: 19101,
-        timeoutMs: 1_000,
-        expectedService: params.preManagedServiceStop!,
-        onVerified,
-      });
-      if (boundary === "restart-cleanup") {
-        await expect(repaired).rejects.toBe(cleanup);
-      } else {
-        await repaired;
       }
-      expect(onVerified).not.toHaveBeenCalled();
-      expect(getUpdateRun(run.runId, { env: run.env })).toEqual(settledRun);
-    },
-  );
-
-  it.each(["owner-changed", "aborted"] as const)(
-    "does not restart after repair is %s",
-    async (fence) => {
-      const params = fixture();
-      mocks.repair.mockImplementation(async (repair) => {
-        const controller = new AbortController();
-        const initial = await repair.validate(controller.signal);
-        repair.onEvent?.({
-          type: "turn-started",
-          turn: 1,
-          provider: "openai",
-          model: "gpt-5.6-luna",
-        });
-        if (fence === "owner-changed") {
-          mocks.revalidate.mockRejectedValueOnce(new Error("Gateway owner changed"));
-        } else {
-          controller.abort(new Error("repair-budget"));
-        }
-        await expect(async () => repair.validate(controller.signal)).rejects.toThrow(
-          fence === "owner-changed" ? "Gateway owner changed" : "repair-budget",
-        );
-        repair.onEvent?.({ type: "stopped", status: "aborted", reason: fence });
-        return { status: "aborted", attempts: [], finalValidation: initial, reason: fence };
-      });
-      await expect(finishUpdate(params)).rejects.toMatchObject({
-        result: { status: "error", reason: "state-migrated-no-rollback" },
-      });
-      expect(mocks.restartCommand).not.toHaveBeenCalled();
-      expect(mocks.restart).toHaveBeenCalledOnce();
-      const run = params.opts.run!;
-      expect(getUpdateRun(run.runId, { env: run.env })).toMatchObject({
-        status: "failed",
-        repair: [expect.objectContaining({ summary: fence })],
-      });
-    },
-  );
-
-  it.each(["ownership-inspection", "after-enable"] as const)(
-    "settles Windows task state when repair aborts during %s",
-    async (abortAt) => {
-      const params = fixture();
-      const env = params.opts.run!.env;
-      const root = dirs.make("repair-windows-candidate-");
-      await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
-      const state: GatewayServiceState = {
-        installed: true,
-        loadState: { status: "loaded" },
-        running: false,
-        runtime: { status: "stopped" },
-        env,
-        command: { programArguments: ["node", path.join(root, "dist/entry.js"), "gateway"] },
-      };
-      state.runtime!.systemd = { managerUid: 2001 };
-      mocks.readService.mockResolvedValue(state);
-      mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
-      const expectedService = {
-        serviceEnv: env,
-        serviceManagerUid: 2001,
-        serviceUpdateVerdict: await revalidateManagedGatewayServiceAfterUpdate({ state, root }),
-      };
-      const controller = new AbortController();
-      const inspected = createDeferred();
-      const finishInspection = createDeferred();
-      const actions: string[] = [];
-      let enabled = false;
-      mocks.execSchtasks.mockImplementation(async (args) => {
-        if (args[0] === "/Query") {
-          return {
-            code: 0,
-            stdout: `<Task><Settings><Enabled>${enabled}</Enabled></Settings></Task>`,
-            stderr: "",
-          };
-        }
-        const action = args.at(-1)!;
-        actions.push(action);
-        enabled = action === "/ENABLE";
-        if (enabled && abortAt === "after-enable") {
-          controller.abort(new Error("repair-budget"));
-        }
-        return { code: 0, stdout: "", stderr: "" };
-      });
-      const recovery = createWindowsTaskAutoStartRecovery({
-        serviceEnv: env,
-        alreadySuspended: true,
-      });
-      mocks.repair.mockImplementation(async (repair) => {
-        const initial = await repair.validate(controller.signal);
-        repair.onEvent?.({
-          type: "turn-started",
-          turn: 1,
-          provider: "openai",
-          model: "gpt-5.6-luna",
-        });
-        if (abortAt === "ownership-inspection") {
-          mocks.readService.mockResolvedValueOnce(state).mockImplementationOnce(async () => {
-            inspected.resolve();
-            await finishInspection.promise;
-            return state;
-          });
-        }
-        const validation = expect(repair.validate(controller.signal)).rejects.toThrow(
-          "repair-budget",
-        );
-        if (abortAt === "ownership-inspection") {
-          await inspected.promise;
-          controller.abort(new Error("repair-budget"));
-          finishInspection.resolve();
-        }
-        await validation;
-        repair.onEvent?.({ type: "stopped", status: "aborted", reason: "repair-budget" });
-        return { status: "aborted", attempts: [], finalValidation: initial };
-      });
-      try {
-        const result = await repairUpdateService({
-          result: { ...params.result, root, status: "error", reason: "readyz-unhealthy" },
-          root,
-          env,
-          opts: params.opts,
-          gatewayPort: 19101,
-          timeoutMs: 1_000,
-          expectedService,
-          recoveryStop: {
-            ...expectedService,
-            stopped: true,
-            inspected: true,
-            runtimeInspected: true,
-            running: false,
-            windowsTaskAutoStartRecovery: recovery,
+      params.result = {
+        ...params.result,
+        root,
+        status: "error",
+        before: { version: "2026.9.7" },
+        after: { version: mocks.version },
+        reason: "state-migrated-no-rollback",
+        recovery:
+          receipt === "unsettled"
+            ? {
+                serviceRestartSafe: true,
+                version: mocks.version,
+              }
+            : {
+                serviceRestartSafe: false,
+                reason:
+                  receipt === "source-rollback-failed" ? receipt : "runtime-verification-failed",
+              },
+        steps: [
+          {
+            name: currentCore ? "finalize-doctor" : "post-install verification",
+            command: "openclaw doctor",
+            cwd: root,
+            durationMs: 5_000,
+            exitCode: 1,
+            termination: migration || currentCore ? "exit" : "timeout",
+            stderrTail: currentCore
+              ? "Doctor refused a maintenance step."
+              : migration
+                ? "Doctor config promotion refused: authority-check-failed: OpenClaw state is undergoing offline maintenance; retry when it finishes."
+                : "Doctor timed out while repairing state.",
+            failureFacts: currentCore
+              ? [{ check: "maintenance", code: "step-refused" }]
+              : migration
+                ? [{ check: "config-write", code: "authority-check-failed" }]
+                : [{ check: "package-runtime", code: "runtime-verification-failed" }],
           },
+        ],
+      };
+      if (receipt === "migration-verified") {
+        params.packageTransaction = swap?.transaction;
+        params.result.steps = [
+          {
+            name: "verifying",
+            command: "gateway verification",
+            cwd: root,
+            durationMs: 1,
+            exitCode: null,
+          },
+        ];
+      }
+      const settledStep = {
+        name: "doctor process settlement",
+        command: "settle doctor process groups",
+        cwd: receipt === "foreign" ? path.join(root, "other-candidate") : root,
+        durationMs: 1,
+        exitCode: 0,
+        advisory:
+          migration || currentCore
+            ? undefined
+            : {
+                kind: "recoverable-maintenance" as const,
+                message:
+                  "Doctor timed out; all tracked process groups stopped. Run `openclaw update repair`.",
+              },
+      };
+      if (receipt !== "missing" && receipt !== "migration-verified") {
+        params.result.steps.push(settledStep);
+      }
+      const unsettledReason =
+        "Doctor writers remain unsettled (PIDs: 41001, 41002). Data is at risk; run `openclaw update repair` after they stop.";
+      if (receipt === "unsettled") {
+        params.result.steps.push({
+          ...settledStep,
+          exitCode: 1,
+          advisory: undefined,
+          stderrTail: unsettledReason,
+          failureFacts: [
+            {
+              check: "doctor-process-settlement",
+              code: "doctor-processes-unsettled",
+              message: unsettledReason,
+            },
+          ],
         });
-        expect(result).toMatchObject({ status: "error", reason: "readyz-unhealthy" });
-        expect(actions).toEqual(abortAt === "after-enable" ? ["/ENABLE"] : []);
-        await recovery.complete(false);
-        expect(enabled).toBe(false);
-        expect(actions).toEqual(abortAt === "after-enable" ? ["/ENABLE", "/DISABLE"] : []);
-        expect(mocks.restartCommand).not.toHaveBeenCalled();
-      } finally {
-        finishInspection.resolve();
-        await recovery.complete(false);
+      }
+      if (receipt === "unsettled" || receipt === "database-restored") {
+        params.result.steps.push({
+          name: "database rollback",
+          command: "restore database snapshot",
+          cwd: root,
+          durationMs: 1,
+          exitCode: receipt === "database-restored" ? 0 : 1,
+        });
+      }
+      if (currentCore) {
+        const oldRun = createUpdateRun({ trigger: "cli" }, { env: run.env });
+        recordUpdateRunStep(
+          oldRun.runId,
+          {
+            step: `finalize:predecessor-stop:1:${process.getuid?.() ?? 501}:4321:fixture`,
+            status: "completed",
+            endedAtMs: 1,
+          },
+          { env: run.env },
+        );
+        params.coreAlreadyCurrent = true;
+        params.rollbackBlockedReason =
+          receipt === "current-core-rollback-refused" || receipt === "current-core-data-at-risk"
+            ? "state-migrated-no-rollback"
+            : undefined;
+        params.mutationStarted = false;
+        params.preManagedServiceStop!.stopped = false;
+        params.preManagedServiceStop!.running = receipt !== "operator-stopped";
+        const failureSteps = params.result.steps;
+        params.result = {
+          ...params.result,
+          status: "skipped",
+          reason: "already-current",
+          recovery: undefined,
+          steps: [],
+        };
+        mocks.stop.mockImplementation(async ({ onStopped }) => {
+          const stopped = {
+            ...params.preManagedServiceStop!,
+            stopped: receipt !== "operator-stopped-before-doctor",
+            stoppedAtMs: Date.now(),
+          };
+          if (stopped.stopped) {
+            onStopped?.(stopped);
+          }
+          return stopped;
+        });
+        mocks.converge.mockImplementation(
+          async (convergence: { beforeDoctor?: () => Promise<void> }) => {
+            await convergence.beforeDoctor?.();
+            if (receipt === "current-core-data-at-risk") {
+              params.result.steps.push(...failureSteps);
+              throw new DoctorMaintenanceRefusalError(
+                "State is unreadable",
+                {
+                  kind: "data-at-risk",
+                  reason: "unreadable-state",
+                },
+                {
+                  failureFacts: Array.from({ length: 5 }, () => ({
+                    check: "doctor",
+                    code: "doctor-failed",
+                  })),
+                },
+              );
+            }
+            return {
+              resultWithPostUpdate: {
+                ...params.result,
+                status: "error",
+                reason: "step-refused",
+                steps: failureSteps,
+              },
+            };
+          },
+        );
+      }
+      const managerUid = process.getuid?.() ?? 501;
+      const state = stoppedService(
+        run.env,
+        {
+          programArguments: [process.execPath, path.join(root, "dist/index.js"), "gateway"],
+        },
+        managerUid,
+      );
+      params.preManagedServiceStop!.serviceManagerUid = managerUid;
+      await revalidateService(params, state);
+      mocks.readService.mockImplementation(async () => ({
+        ...state,
+        running: mocks.healthy,
+        runtime: { ...state.runtime, status: mocks.healthy ? "running" : "stopped" },
+      }));
+      vi.mocked(resolveGatewayService).mockReturnValue(createMockGatewayService());
+      mocks.restartCommand.mockImplementation(async (restart, action) => {
+        restart.onGatewayStartAttempted?.(action);
+        if (migration) {
+          expect(agentVersion).toBe(23);
+        }
+        mocks.healthy = true;
+        return "accepted";
+      });
+      if (!currentCore) {
+        vi.mocked(verifyUpdatedGateway).mockImplementation(async ({ result }) => {
+          result.verification = {
+            serviceRunning: mocks.healthy,
+            readyz: mocks.healthy,
+            settled: mocks.healthy,
+            runningVersion: mocks.version,
+          };
+          return { ok: mocks.healthy, score: 7, summary: "Migrated candidate is healthy" };
+        });
+      }
+
+      await withUpdateCommandExecutor(run.runId, async (executor) => {
+        run.executorFence = await executor.enter(root);
+        const failure = await finishUpdate(params).catch((error: unknown) => error);
+        assert(failure instanceof UpdateCommandFailure);
+        if (localVersionOnly && !recovered) {
+          const refusal = failure.result.steps.findLast(
+            (step) => step.name === "gateway migration recovery",
+          );
+          expect(refusal?.stderrTail).toContain("expected schema 1, found 2");
+          expect(refusal?.stderrTail).toContain(
+            receipt === "migration-local-client-newer"
+              ? path.join("client", "credentials.sqlite")
+              : path.join("control", "services.sqlite"),
+          );
+        }
+        expect(failure.result.recovery, JSON.stringify(failure.result)).toEqual(
+          untouched
+            ? undefined
+            : expect.objectContaining(
+                recovered
+                  ? {
+                      serviceRestartSafe: true,
+                      service: "healthy",
+                      version: mocks.version,
+                    }
+                  : {
+                      serviceRestartSafe: false,
+                      ...(receipt === "current-core-data-at-risk" && {
+                        dataAtRisk: "unreadable-state",
+                      }),
+                    },
+              ),
+        );
+      });
+      expect(mocks.restartCommand).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      if (currentCore) {
+        expect(mocks.stop).toHaveBeenCalledTimes(receipt === "operator-stopped" ? 0 : 1);
+        expect(mocks.rollback).toHaveBeenCalledTimes(
+          receipt === "current-core-rollback-refused" || receipt === "current-core-data-at-risk"
+            ? 1
+            : 0,
+        );
+      }
+      if (migration) {
+        expect(doctor).toHaveBeenCalledTimes(
+          localVersionOnly || receipt === "migration-verified" ? 0 : 1,
+        );
+      }
+      const report = getUpdateRun(run.runId, { env: run.env });
+      expect(report?.verification.serviceRunning).toBe(untouched ? undefined : recovered);
+      expect(report?.verification.readyz).toBe(untouched ? undefined : recovered);
+      if (migration) {
+        expect(report?.status).toBe("failed");
+        if (receipt === "migration-verified") {
+          expect(report?.steps).toContainEqual(
+            expect.objectContaining({ step: "package-backup-retention", exitCode: 1 }),
+          );
+        } else {
+          expect(
+            report?.steps.find((step) => step.step === "post-install verification")?.failureFacts,
+          ).toContainEqual(expect.objectContaining({ code: "authority-check-failed" }));
+        }
+      }
+      if (localVersionOnly && !recovered) {
+        const refusal = report?.steps.findLast(
+          (step) => step.step === "gateway migration recovery",
+        );
+        expect(refusal).toMatchObject({ status: "failed", exitCode: 1 });
+      }
+      if (migration && !recovered) {
+        expect(report?.origin.nextAction).toContain("openclaw --profile work doctor --fix");
+        expect(report?.origin.nextAction).toContain("openclaw --profile work gateway start");
+      }
+      if (recovered) {
+        expect(report?.origin.nextAction).toContain("openclaw --profile work update repair");
+        expect(report?.origin.nextAction).toContain("installed Gateway is healthy");
+        expect(report?.origin.nextAction).toContain("running on the retained state");
+        expect(report?.origin.nextAction).toContain("openclaw --profile work gateway stop");
+        expect(report?.origin.nextAction).not.toContain("migrated state");
+      }
+      if (receipt === "unsettled") {
+        expect(mocks.rollback).not.toHaveBeenCalled();
+        expect(report?.origin.nextAction).toContain("41001, 41002");
+        expect(report?.origin.nextAction).toContain("Once the recorded processes have stopped");
+        expect(
+          report?.steps.findLast((step) => step.step === "doctor process settlement"),
+        ).toMatchObject({
+          status: "failed",
+          exitCode: 1,
+          failureFacts: [
+            {
+              check: "doctor-process-settlement",
+              code: "doctor-processes-unsettled",
+              message: unsettledReason,
+            },
+          ],
+        });
       }
     },
   );

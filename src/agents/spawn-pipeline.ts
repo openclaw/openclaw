@@ -1,3 +1,4 @@
+import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import type { SubagentLifecycleHookRunner } from "../plugins/hooks.js";
 import { registerSubagentRun } from "./subagents/registry/subagent-registry.js";
 import type { SubagentRegistrationScope } from "./subagents/registry/subagent-registry.types.js";
@@ -6,6 +7,7 @@ type SpawnPipelinePhase = "initialize" | "dispatch" | "register";
 
 export type SpawnBackendAdapter<TState> = {
   initialize(): Promise<TState>;
+  retainRegistrationScope?(scope: SubagentRegistrationScope): void;
   dispatchTurn(state: TState): Promise<{ runId: string }>;
   cleanupOnFailure(params: {
     phase: SpawnPipelinePhase;
@@ -32,7 +34,6 @@ type SpawnPipelineResult<TState> =
       ok: false;
       phase: SpawnPipelinePhase;
       error: unknown;
-      state?: TState;
       runId?: string;
     };
 
@@ -47,9 +48,6 @@ type SpawnPipelineParams<TState> = {
   buildRegistration: (state: TState, runId: string) => RegisterSubagentRunInput;
   hookRunner?: SubagentLifecycleHookRunner | null;
   progressOrigin?: SpawnProgressOrigin;
-  /** Session key the started-progress hook fires against. Backends differ on
-      purpose: native passes the controller-side requester key, ACP its
-      historical completion-owner key; do not collapse them. */
   progressSessionKey: string;
 };
 
@@ -65,27 +63,25 @@ export async function runSpawnPipeline<TState>(
     try {
       params.assertActive?.();
       state = await params.adapter.initialize();
-      // Retain initialization's rollback handle before checking a parent that
-      // may have closed while the backend was preparing its child.
       phase = "dispatch";
       params.assertActive?.();
       ({ runId } = await params.adapter.dispatchTurn(state));
       phase = "register";
       params.assertActive?.();
-      // Running and optional registration keep their synchronous handoff.
       registration = params.buildRegistration(state, runId);
-      const completion = registration.queued
-        ? registerSubagentRun(registration, {
+      await registerSubagentRun(
+        registration,
+        withExecRequestOwners(
+          {
             assertCurrent: params.assertActive,
             retainOwnership: (scope) => {
               registrationScope = scope;
+              params.adapter.retainRegistrationScope?.(scope);
             },
-          })
-        : registerSubagentRun(registration);
-      if (completion) {
-        await completion;
-      }
-      // Required queued registrations await here; ordinary child admission stays synchronous.
+          },
+          readExecRequestOwners(params),
+        ),
+      );
       params.admissionReservation?.release();
     } catch (error) {
       await params.adapter.cleanupOnFailure({
@@ -94,7 +90,7 @@ export async function runSpawnPipeline<TState>(
         error,
         ...(registrationScope ? { registrationScope } : {}),
       });
-      return { ok: false, phase, state, runId, error };
+      return { ok: false, phase, runId, error };
     }
 
     if (params.hookRunner?.hasHooks("subagent_progress")) {
@@ -112,9 +108,7 @@ export async function runSpawnPipeline<TState>(
             requesterSessionKey: params.progressSessionKey,
           },
         );
-      } catch {
-        // Presentation hooks are best-effort after the run is durably registered.
-      }
+      } catch {}
     }
     return { ok: true, state, runId, ...(registrationScope ? { registrationScope } : {}) };
   } finally {

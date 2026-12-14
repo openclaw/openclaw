@@ -1,16 +1,35 @@
-/** HTTP path for the Control UI bootstrap config payload. */
+import type { CanvasDocumentViewResult } from "../../packages/gateway-protocol/src/schema/canvas.js";
+import type { PluginControlUiModule } from "../../packages/gateway-protocol/src/schema/plugins.js";
+
 export const CONTROL_UI_BOOTSTRAP_CONFIG_PATH = "/control-ui-config.json";
 
-/** Fragment marker selecting the host-authorized browser-owner bootstrap profile. */
+export function matchesControlUiBootstrapConfigPath(pathname: string, basePath: string): boolean {
+  return (
+    pathname === `${basePath}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}` ||
+    (basePath === "" && pathname === `/__openclaw__${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`)
+  );
+}
+
+export const CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE = "data-openclaw-bootstrap-config";
+
 export const CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM = "bootstrapProfile";
 export const CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT = "owner";
 export type ControlUiBootstrapProfileHint = typeof CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT;
 
-/** Carries the gateway-configured Control UI mount path into browser bootstrap. */
+export const CONTROL_UI_OPERATOR_SCOPES = [
+  "operator.admin",
+  "operator.read",
+  "operator.write",
+  "operator.approvals",
+  "operator.questions",
+  "operator.pairing",
+] as const;
+
 export const CONTROL_UI_BASE_PATH_ATTRIBUTE = "data-openclaw-control-ui-base-path";
 
-/** Marks whether the served document CSP permits the terminal WASM runtime. */
 export const CONTROL_UI_TERMINAL_ENABLED_ATTRIBUTE = "data-openclaw-terminal-enabled";
+
+export const CONTROL_UI_ID_LABS_ATTRIBUTE = "data-openclaw-id-enabled";
 
 export const CONTROL_UI_ENVIRONMENT_ATTRIBUTE = "data-openclaw-environment";
 export const CONTROL_UI_ENVIRONMENT_COLORS = [
@@ -29,18 +48,20 @@ export type ControlUiEnvironment = {
   color: (typeof CONTROL_UI_ENVIRONMENT_COLORS)[number];
 };
 
-/** Sandbox policy for assistant-provided embed surfaces inside Control UI. */
-export type ControlUiEmbedSandboxMode = "strict" | "scripts" | "trusted";
+export type ControlUiEmbedSandboxMode = NonNullable<CanvasDocumentViewResult["embedSandbox"]>;
 
-/** Route grant successfully issued during authenticated Control UI bootstrap. */
 export type ControlUiPluginFrameGrantAck = {
   pluginId: string;
   path: string;
   match: "exact" | "prefix";
 };
 
-/** Runtime config consumed by the browser Control UI during bootstrap. */
 export type ControlUiBootstrapConfig = {
+  preferences?: {
+    profileId?: string;
+    config?: Record<string, unknown>;
+    entries?: Record<string, unknown>;
+  };
   basePath: string;
   assistantName: string;
   assistantAvatar: string;
@@ -49,30 +70,24 @@ export type ControlUiBootstrapConfig = {
   assistantAvatarReason?: string | null;
   assistantAgentId?: string;
   serverVersion?: string;
-  /** Exact immutable build serving this Control UI when available. */
   serverBuildId?: string;
-  /**
-   * Git branch of a source-checkout (non-release) gateway install. Omitted for
-   * package installs and mainline (main/master) checkouts so the UI only flags
-   * gateways running unreleased branch code.
-   */
   devGitBranch?: string;
   embedSandbox?: ControlUiEmbedSandboxMode;
   allowExternalEmbedUrls?: boolean;
   automaticallyFetchFavicons?: boolean;
+  chatBubblesEnabled?: boolean;
+  openclawIdEnabled?: boolean;
+  composerPredictionsEnabled?: boolean;
   seamColor?: string;
   environment?: ControlUiEnvironment;
-  /** Whether this Gateway's served UI may show the Discord community invitation. */
+  configReadOnly?: boolean;
+  configReadOnlyNotice?: string;
   communityInvite?: boolean;
-  /**
-   * Whether the operator terminal surface is enabled (`gateway.terminal.enabled`).
-   * The Control UI hides the terminal entirely when false so a disabled kill
-   * switch removes the surface rather than showing a button that errors on open.
-   */
+  newSessionModelDefaults?: "last-used" | "configured";
   terminalEnabled?: boolean;
-  /** Whether the Labs-gated CLI agents model-picker group is enabled. */
+  uploadsEnabled?: boolean;
   cliAgentsEnabled?: boolean;
-  /** Only explicit no-auth Gateways permit native asset loading without scoped cookies. */
   pluginAssetsRequireAuth?: boolean;
   pluginFrameGrants?: ControlUiPluginFrameGrantAck[];
+  pluginControlUiModules?: PluginControlUiModule[];
 };

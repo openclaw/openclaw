@@ -4,21 +4,17 @@ import type {
   RealtimeVoiceGatewayControl,
 } from "openclaw/plugin-sdk/realtime-voice";
 import {
-  buildRealtimeVoiceAgentControlSpeechMessage,
-  canonicalizeBase64,
   extractErrorCode,
   readErrorName,
   rawDataToString,
   toErrorObject,
   truncateUtf16Safe,
+  type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import { OpenAILiveDelegationQueue } from "./realtime-live-delegation-queue.js";
-import {
-  buildOpenAIQuicksilverDelegationPrompt,
-  type OpenAIQuicksilverTranscriptEntry,
-} from "./realtime-quicksilver-instructions.js";
+import { buildOpenAIQuicksilverDelegationPrompt } from "./realtime-quicksilver-instructions.js";
 import { buildOpenAIQuicksilverContextAppend } from "./realtime-quicksilver-protocol.js";
 import { projectOpenAIQuicksilverErrorMessage } from "./realtime-quicksilver-redaction.js";
 import type { OpenAIQuicksilverSocket } from "./realtime-quicksilver-socket.shared.js";
@@ -34,6 +30,15 @@ import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 const WEBSOCKET_OPEN = 1;
 const CONSULT_FAILURE_TEXT =
   "The agent task failed. Tell the user it did not complete and offer to try again.";
+const NATURAL_DELEGATION_ACK_MESSAGE = [
+  "Internal OpenClaw voice control note.",
+  "Do not delegate this note or call tools.",
+  "The request may not be accepted yet.",
+  "For this launch acknowledgment only, confirm hearing the request; never imply checking or doing it.",
+  "Reply in your own words and the user's language, under 8 words; vary naturally and avoid repeating recent acknowledgments.",
+  'Do not imply acceptance, work begun, or completion: no "on it", "taking that", "accepted", or equivalents in any language.',
+  "Do not guess an answer or promise one.",
+].join("\n");
 
 type PendingDelegation = {
   id: string;
@@ -61,7 +66,6 @@ type OpenAIQuicksilverDelegationControllerOptions = {
   model: string;
   onError?: (error: Error) => void;
   onFatalError: (error: Error) => void;
-  onAudio?: (audio: Buffer) => void;
   onSessionStarted?: (expiresAt: number | undefined) => void;
   onSessionClosed?: (
     reason: Extract<OpenAIQuicksilverInboundEvent, { kind: "session-closed" }>["reason"],
@@ -107,7 +111,6 @@ function projectWireEventType(
   return undefined;
 }
 
-/** Owns the provider's single active delegation and its once-consumed transcript context. */
 export class OpenAIQuicksilverDelegationController {
   private activeDelegationId: string | undefined;
   private readonly completionClaimsAdopted: boolean;
@@ -123,27 +126,25 @@ export class OpenAIQuicksilverDelegationController {
   private stopped = false;
   private drainDisposition: "abort" | "detach" | undefined;
   private readonly transcript = new OpenAIQuicksilverTranscript();
-  private readonly publicDelegations: OpenAILiveDelegationQueue | undefined;
+  private readonly delegations: OpenAILiveDelegationQueue;
 
   constructor(
     private readonly options: OpenAIQuicksilverDelegationControllerOptions,
     private readonly formatErrorMessage: OpenAIRealtimeHost["formatErrorMessage"],
   ) {
-    if (isOpenAIGptLiveApiModel(options.model)) {
-      this.publicDelegations = new OpenAILiveDelegationQueue({
-        isActive: () => !this.stopped && !this.drainDisposition && !options.signal.aborted,
-        readInput: () => this.transcript.latestUserInput(),
-        dispatch: (id, input) => this.startDelegation(id, input),
-        onExpired: (id) => {
-          this.sendAppend(
-            "Ask the user to repeat their request; no user transcript was received.",
-            "speakable",
-            id,
-          );
-        },
-        onError: (error) => this.fail(error),
-      });
-    }
+    this.delegations = new OpenAILiveDelegationQueue({
+      isActive: () => !this.stopped && !this.drainDisposition && !options.signal.aborted,
+      readInput: () => this.transcript.latestUserInput(),
+      dispatch: (id, input) => this.startDelegation(id, input),
+      onExpired: (id) => {
+        this.sendAppend(
+          "Ask the user to repeat their request; no user transcript was received.",
+          "speakable",
+          id,
+        );
+      },
+      onError: (error) => this.fail(error),
+    });
     this.completionClaimsAdopted = options.runAgentConsult.adoptCompletionClaims !== undefined;
     options.runAgentConsult.adoptCompletionClaims?.();
     if (options.signal.aborted) {
@@ -179,7 +180,12 @@ export class OpenAIQuicksilverDelegationController {
   }
 
   handleEvent(event: OpenAIQuicksilverInboundEvent): void {
-    if (this.stopped || event.kind === "ignored" || event.kind === "audio-cleared") {
+    if (
+      this.stopped ||
+      event.kind === "ignored" ||
+      event.kind === "audio-cleared" ||
+      event.kind === "audio"
+    ) {
       return;
     }
     if (
@@ -216,7 +222,7 @@ export class OpenAIQuicksilverDelegationController {
           onTranscript: this.options.onTranscript,
           canAppend: () => !this.stopped,
         });
-        this.publicDelegations?.resume();
+        this.delegations.resume();
       } else {
         this.transcript.append(event);
         this.options.onTranscript?.(event.role, event.text, event.kind === "transcript-done");
@@ -233,22 +239,12 @@ export class OpenAIQuicksilverDelegationController {
       }
       return;
     }
-    if (event.kind === "audio") {
-      if (!this.options.onAudio) {
-        // Browser and OAuth Gateway sessions negotiate audio over WebRTC.
-        return;
-      }
-      const audio = canonicalizeBase64(event.data);
-      if (!audio) {
-        this.fail(new Error("OpenAI GPT-Live returned malformed base64 audio"));
-        return;
-      }
-      this.options.onAudio(Buffer.from(audio, "base64"));
-      return;
-    }
-    if (this.publicDelegations) {
-      this.publicDelegations.enqueue(event.id);
+    if (isOpenAIGptLiveApiModel(this.options.model)) {
+      this.delegations.enqueue(event.id);
     } else {
+      if (!this.delegations.claim(event.id)) {
+        return;
+      }
       const input = event.prompt ?? this.transcript.latestUserInput();
       if (event.prompt === undefined && !input.trim()) {
         this.sendAppend(
@@ -265,7 +261,6 @@ export class OpenAIQuicksilverDelegationController {
   sendSessionContext(text: string, channel: "speakable" | "commentary"): void {
     const content = text.trim();
     if (content) {
-      // Standalone speech must not become the result of whichever delegation is active.
       this.sendAppend(content, channel);
     }
   }
@@ -275,7 +270,7 @@ export class OpenAIQuicksilverDelegationController {
       return;
     }
     this.drainDisposition = disposition;
-    this.publicDelegations?.stop();
+    this.delegations.stop();
     this.revokeRequesterFinal();
     this.pendingDelegation = undefined;
     if (disposition === "abort") {
@@ -284,24 +279,14 @@ export class OpenAIQuicksilverDelegationController {
   }
 
   stop(reason: Error): void {
-    if (this.stopped) {
-      return;
+    if (this.retire()) {
+      this.consultController?.abort(reason);
+      this.consultController = undefined;
     }
-    this.publicDelegations?.stop();
-    this.flushTranscript();
-    this.markStopped();
-    this.consultController?.abort(reason);
-    this.consultController = undefined;
   }
 
-  /** Releases sideband ownership without canceling work already accepted by the host. */
   detach(): void {
-    if (this.stopped) {
-      return;
-    }
-    this.publicDelegations?.stop();
-    this.flushTranscript();
-    this.markStopped();
+    this.retire();
   }
 
   flushTranscript(): void {
@@ -310,7 +295,7 @@ export class OpenAIQuicksilverDelegationController {
     }
   }
 
-  private consumeTranscript(): OpenAIQuicksilverTranscriptEntry[] {
+  private consumeTranscript(): RealtimeVoiceAgentConsultTranscriptEntry[] {
     const snapshot = this.transcript.consume();
     this.transcript.publish(snapshot.publication, { onTranscript: this.options.onTranscript });
     return snapshot.context;
@@ -328,7 +313,6 @@ export class OpenAIQuicksilverDelegationController {
         if (responded) {
           return;
         }
-        // Consume before sending: partial chunk delivery or a throwing socket cannot retry an action.
         responded = true;
         if (!socket || socket !== this.options.getSocket()) {
           return;
@@ -349,7 +333,6 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
     }
-    // Transcript is a once-delivered delta. Empty delegations must not consume it.
     if (this.stopped || this.drainDisposition || this.options.signal.aborted) {
       return;
     }
@@ -367,7 +350,6 @@ export class OpenAIQuicksilverDelegationController {
       if (runner.steer) {
         this.schedulePendingSteering(this.consultController, runner.steer);
       } else {
-        // Generic runners retain replacement fallback; Gateway runners steer in place.
         this.revokeRequesterFinal();
         this.consultController.abort(new Error("Realtime delegation superseded"));
       }
@@ -431,8 +413,6 @@ export class OpenAIQuicksilverDelegationController {
             return;
           }
           const fatal = toErrorObject(error, "Realtime delegation steering failed");
-          // The queued delegation belongs to this steering attempt. Do not let the
-          // active-run finalizer relaunch it after its owner has failed.
           this.pendingDelegation = undefined;
           controller.abort(fatal);
           this.fail(fatal);
@@ -442,7 +422,6 @@ export class OpenAIQuicksilverDelegationController {
           return;
         }
         this.activeDelegationId = delegation.id;
-        // Steering preserves the active host run; only its provider presentation target moves.
         const requesterFinalOwner = this.requesterFinalOwner;
         if (requesterFinalOwner) {
           this.requesterFinalOwner = {
@@ -463,12 +442,18 @@ export class OpenAIQuicksilverDelegationController {
     this.steeringPromise = completion;
   }
 
-  private markStopped(): void {
+  private retire(): boolean {
+    if (this.stopped) {
+      return false;
+    }
+    this.delegations.stop();
+    this.flushTranscript();
     this.stopped = true;
     this.revokeRequesterFinal();
     this.options.signal.removeEventListener("abort", this.onSessionAbort);
     this.pendingDelegation = undefined;
     this.transcript.clear();
+    return true;
   }
 
   private async runDelegation(
@@ -480,12 +465,8 @@ export class OpenAIQuicksilverDelegationController {
     let failed = false;
     const runner = this.options.runAgentConsult;
     try {
-      // Host-classified sessions disable vendor filler. Receipt is launch-only, not run admission.
       if (this.options.handleDelegationInput) {
-        this.sendSessionContext(
-          buildRealtimeVoiceAgentControlSpeechMessage("I’ll check that request."),
-          "speakable",
-        );
+        this.sendSessionContext(NATURAL_DELEGATION_ACK_MESSAGE, "speakable");
       }
       const result = await runner({
         prompt: delegation.prompt,
@@ -501,8 +482,6 @@ export class OpenAIQuicksilverDelegationController {
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
     } catch (error) {
-      // Browser and relay host cancellation may belong to a different signal.
-      // Both consumers must preserve the host's abort outcome, not offer a retry.
       if (
         signal.aborted ||
         readErrorName(error) === "AbortError" ||
@@ -579,7 +558,6 @@ export class OpenAIQuicksilverDelegationController {
     socket = this.options.getSocket(),
   ): boolean {
     for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
-      // A control reply belongs to this call/socket, not the task it may have cancelled.
       if (
         this.stopped ||
         this.drainDisposition ||

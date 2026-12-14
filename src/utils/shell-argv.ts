@@ -1,13 +1,9 @@
-// Shell argv helpers quote and parse shell-style argument strings.
 const DOUBLE_QUOTE_ESCAPES = new Set(["\\", '"', "$", "`", "\n", "\r"]);
 
-// POSIX double quotes only consume the backslash before a small escape set;
-// preserving other backslashes keeps command-risk analysis byte-faithful.
 function isDoubleQuoteEscape(next: string | undefined): next is string {
   return Boolean(next && DOUBLE_QUOTE_ESCAPES.has(next));
 }
 
-/** Returns whether a shell string contains an unquoted command separator or pipeline operator. */
 export function hasTopLevelShellControlOperator(raw: string): boolean {
   let quote: "'" | '"' | undefined;
   let escaped = false;
@@ -53,12 +49,15 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
   return false;
 }
 
-/** Splits a shell-like argv string into tokens, returning null for unterminated quotes or escapes. */
-export function splitShellArgs(raw: string): string[] | null {
-  return splitQuotedArgs(raw, "shell");
+type ShellSyntaxOptions = {
+  rejectShellSyntax?: boolean;
+  onUnquotedGlob?: (argvIndex: number) => void;
+};
+
+export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
+  return splitQuotedArgs(raw, "shell", false, options);
 }
 
-/** Groups quoted process arguments, preserving literal backslashes and hash characters. */
 export function splitCommandArgs(raw: string, options: { allowUnclosedQuotes: true }): string[];
 export function splitCommandArgs(
   raw: string,
@@ -75,76 +74,92 @@ function splitQuotedArgs(
   raw: string,
   syntax: "shell" | "command",
   allowUnclosedQuotes = false,
+  options?: ShellSyntaxOptions,
 ): string[] | null {
+  const rejectShellSyntax = options?.rejectShellSyntax;
   const backslashEscapes = syntax === "shell";
   const tokens: string[] = [];
   let buf = "";
-  let inSingle = false;
-  let inDouble = false;
+  let quote: "'" | '"' | undefined;
   let escaped = false;
+  let wordStarted = false;
 
   const pushToken = () => {
-    if (buf.length > 0) {
+    if (buf.length > 0 || (rejectShellSyntax && wordStarted)) {
       tokens.push(buf);
       buf = "";
     }
+    wordStarted = false;
   };
 
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw.charAt(i);
     if (escaped) {
-      buf += ch;
+      if (ch !== "\n") {
+        buf += ch;
+      }
       escaped = false;
       continue;
     }
-    if (backslashEscapes && !inSingle && !inDouble && ch === "\\") {
+    if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
+      return null;
+    }
+    if (backslashEscapes && !quote && ch === "\\") {
       escaped = true;
+      wordStarted = true;
       continue;
     }
-    if (inSingle) {
-      if (ch === "'") {
-        inSingle = false;
-      } else {
-        buf += ch;
-      }
-      continue;
-    }
-    if (inDouble) {
+    if (quote) {
       const next = raw[i + 1];
-      // Inside double quotes, only POSIX-recognized escapes consume the backslash.
-      if (backslashEscapes && ch === "\\" && isDoubleQuoteEscape(next)) {
-        buf += next;
+      if (quote === '"' && backslashEscapes && ch === "\\" && isDoubleQuoteEscape(next)) {
+        if (next !== "\n") {
+          buf += next;
+        }
         i += 1;
         continue;
       }
-      if (ch === '"') {
-        inDouble = false;
+      if (ch === quote) {
+        quote = undefined;
       } else {
+        if (rejectShellSyntax && quote === '"' && (ch === "$" || ch === "`")) {
+          return null;
+        }
         buf += ch;
       }
       continue;
     }
-    if (ch === "'") {
-      inSingle = true;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      wordStarted = true;
       continue;
     }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    // In POSIX shells, "#" starts a comment only when it begins a word; keep
-    // inline hashes inside tokens so URLs/fragments are not truncated.
-    if (syntax === "shell" && ch === "#" && buf.length === 0) {
+    if (syntax === "shell" && ch === "#" && (rejectShellSyntax ? !wordStarted : buf.length === 0)) {
+      if (rejectShellSyntax) {
+        return null;
+      }
       break;
     }
+    if (rejectShellSyntax && /[*?[]/u.test(ch)) {
+      if (!options?.onUnquotedGlob) {
+        return null;
+      }
+      options.onUnquotedGlob(tokens.length);
+    }
+    if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
+      return null;
+    }
     if (/\s/.test(ch)) {
+      if (rejectShellSyntax && ch !== " " && ch !== "\t") {
+        return null;
+      }
       pushToken();
       continue;
     }
     buf += ch;
+    wordStarted = true;
   }
 
-  if (escaped || (!allowUnclosedQuotes && (inSingle || inDouble))) {
+  if (escaped || (!allowUnclosedQuotes && quote)) {
     return null;
   }
   pushToken();
