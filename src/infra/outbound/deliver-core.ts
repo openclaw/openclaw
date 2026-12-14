@@ -700,8 +700,8 @@ export async function deliverOutboundPayloadsCore(
             !permanent &&
             content &&
             mediaProgress &&
-            mediaProgress.accepted > 0 &&
-            mediaProgress.accepted === mediaProgress.attempted &&
+            mediaProgress.attempted > 0 &&
+            mediaProgress.accepted + (mediaProgress.replaced ?? 0) === mediaProgress.attempted &&
             receipt?.parts.some((part) => part.kind === "text") &&
             payloadSummary.text.startsWith(content) &&
             content.length < payloadSummary.text.length
