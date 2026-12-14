@@ -322,29 +322,35 @@ if [ "$agent_ok" != true ]; then
 fi`;
 }
 
-// Foreground Gateways keep their command line on Linux and macOS, unless they were started
-// with inline credentials. Only match a runtime at the start of the command line, so that a
-// shell which merely mentions `gateway run` isn't killed along with them.
-export const POSIX_GATEWAY_PROCESS_PATTERN =
-  "^openclaw-gateway([[:space:]]|$)|^([^[:space:]]*/)?(node|bun)([[:space:]]+--[^[:space:]]+)*[[:space:]]+([^;&|]*/)?(openclaw(\\.mjs)?|dist/(index|entry)\\.js)[[:space:]]+gateway([[:space:]]+run)?([[:space:]]+--|[[:space:]]*$)";
+export const POSIX_GATEWAY_PID_FILE = "/tmp/openclaw-parallels-gateway.pid";
 
-export function posixStopGatewayScript(managedCommand?: string): string {
+export function posixStopGatewayScript(
+  managedCommand?: string,
+  pidFile = POSIX_GATEWAY_PID_FILE,
+): string {
   const stop = managedCommand
     ? `gateway_stop_args=(gateway stop)
 if ${managedCommand} gateway stop --help | grep -Eq '^[[:space:]]+--force([[:space:]]|$)'; then
   gateway_stop_args+=(--force)
 fi
 ${managedCommand} "\${gateway_stop_args[@]}"`
-    : `pkill -f '${POSIX_GATEWAY_PROCESS_PATTERN}' || [ "$?" -eq 1 ]`;
+    : "pkill -f '^openclaw-gateway([[:space:]]|$)' || [ \"$?\" -eq 1 ]";
   return `${stop}
+launched_gateway_pid="$(cat ${shellQuote(pidFile)} 2>/dev/null || true)"
+if [ -n "$launched_gateway_pid" ]; then
+  kill "$launched_gateway_pid" 2>/dev/null || true
+  wait "$launched_gateway_pid" 2>/dev/null || true
+fi
 gateway_stop_deadline=$((SECONDS + 30))
-while pgrep -f '${POSIX_GATEWAY_PROCESS_PATTERN}' >/dev/null; do
+while pgrep -f '^openclaw-gateway([[:space:]]|$)' >/dev/null ||
+  { [ -n "$launched_gateway_pid" ] && kill -0 "$launched_gateway_pid" 2>/dev/null; }; do
   if [ "$SECONDS" -ge "$gateway_stop_deadline" ]; then
     echo "gateway did not release state ownership before the local agent turn" >&2
     exit 1
   fi
   sleep 1
-done`;
+done
+rm -f ${shellQuote(pidFile)}`;
 }
 
 export async function startSmokeArtifactServer(input: {

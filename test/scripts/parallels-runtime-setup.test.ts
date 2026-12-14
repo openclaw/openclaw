@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { shellQuote } from "../../scripts/e2e/parallels/host-command.ts";
 import {
   ensureSmokeGuestRuntime,
   installSmokeRuntimeCompanions,
   SmokeRunController,
   type SmokeCliOptions,
-  POSIX_GATEWAY_PROCESS_PATTERN,
+  posixStopGatewayScript,
 } from "../../scripts/e2e/parallels/smoke-common.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -160,31 +160,28 @@ ${script}`,
   expect(bootstrap).toHaveBeenCalledTimes(needsBootstrap ? 1 : 0);
 });
 
-describe("POSIX_GATEWAY_PROCESS_PATTERN", () => {
-  const pattern = new RegExp(
-    POSIX_GATEWAY_PROCESS_PATTERN.replaceAll("[[:space:]]", "\\s").replaceAll(
-      "[^[:space:]]",
-      "\\S",
-    ),
-    "u",
+it.skipIf(process.platform === "win32")("stops only the Gateway that the lane launched", () => {
+  const pidFile = path.join(tempDirs.make("parallels-gateway-pid-"), "gateway.pid");
+  const output = execFileSync(
+    "bash",
+    [
+      "-c",
+      `set -euo pipefail
+pkill() { return 1; }
+pgrep() { return 1; }
+sleep 30 &
+echo $! >${shellQuote(pidFile)}
+launched=$!
+sleep 30 &
+bystander=$!
+${posixStopGatewayScript(undefined, pidFile)}
+kill -0 "$launched" 2>/dev/null && echo "launched alive" || echo "launched stopped"
+kill -0 "$bystander" 2>/dev/null && echo "bystander alive" || echo "bystander stopped"
+kill "$bystander"`,
+    ],
+    { encoding: "utf8" },
   );
 
-  it.each([
-    "openclaw-gateway",
-    "node /opt/homebrew/bin/openclaw gateway run",
-    "/usr/local/bin/node /usr/local/lib/node_modules/openclaw/openclaw.mjs gateway run --force",
-    "node --max-old-space-size=8192 /home/me/.openclaw/git-install/openclaw/dist/index.js gateway run",
-    "node /Users/me/Application Support/bin/openclaw gateway --port 18789",
-  ])("matches a foreground Gateway: %s", (command) => {
-    expect(pattern.test(command)).toBe(true);
-  });
-
-  it.each([
-    "node /opt/homebrew/bin/openclaw gateway status",
-    "node /opt/homebrew/bin/openclaw agent --local",
-    "bash -c pkill; openclaw gateway run --bind loopback",
-    "/bin/sh -c node /usr/bin/openclaw gateway run",
-  ])("ignores other commands: %s", (command) => {
-    expect(pattern.test(command)).toBe(false);
-  });
+  expect(output).toBe("launched stopped\nbystander alive\n");
+  expect(existsSync(pidFile)).toBe(false);
 });
