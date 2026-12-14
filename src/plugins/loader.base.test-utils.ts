@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { resolveBootstrapFilesForRun } from "../agents/bootstrap-files.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
@@ -26,7 +25,6 @@ import {
   resolvePluginInteractiveRegistrationsMatch,
 } from "./interactive-registry.js";
 import { resolvePluginRegistryLoadCacheKey } from "./loader-cache.js";
-import { callFixtureGatewayMethod } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins, resolveRuntimePluginRegistry } from "./loader.js";
 import {
   EMPTY_PLUGIN_SCHEMA,
@@ -968,18 +966,17 @@ describe("loadOpenClawPlugins", () => {
           pluginConfig: { allow: ["returned-gateway-method"] },
         });
 
-        const method = "returned-gateway-method.status";
-        const respond = await callFixtureGatewayMethod(
-          expectDefined(registry.gatewayHandlers[method], method),
-          method,
-        );
+        const responses: unknown[] = [];
+        await registry.gatewayHandlers["returned-gateway-method.status"]?.({
+          params: {},
+          context: {},
+          respond: (ok: boolean, payload: unknown, error?: unknown) =>
+            responses.push({ ok, payload, error }),
+        } as never);
 
-        expect(respond).toHaveBeenCalledExactlyOnceWith(
-          true,
-          { ok: true, status: "ready" },
-          undefined,
-          undefined,
-        );
+        expect(responses).toEqual([
+          { ok: true, payload: { ok: true, status: "ready" }, error: undefined },
+        ]);
       },
     },
     {
@@ -1000,18 +997,17 @@ describe("loadOpenClawPlugins", () => {
           pluginConfig: { allow: ["explicit-gateway-method"] },
         });
 
-        const method = "explicit-gateway-method.status";
-        const respond = await callFixtureGatewayMethod(
-          expectDefined(registry.gatewayHandlers[method], method),
-          method,
-        );
+        const responses: unknown[] = [];
+        await registry.gatewayHandlers["explicit-gateway-method.status"]?.({
+          params: {},
+          context: {},
+          respond: (ok: boolean, payload: unknown, error?: unknown) =>
+            responses.push({ ok, payload, error }),
+        } as never);
 
-        expect(respond).toHaveBeenCalledExactlyOnceWith(
-          true,
-          { status: "responded" },
-          undefined,
-          undefined,
-        );
+        expect(responses).toEqual([
+          { ok: true, payload: { status: "responded" }, error: undefined },
+        ]);
       },
     },
     {

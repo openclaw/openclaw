@@ -105,20 +105,13 @@ export function runSqliteWorkerStoreWrite<Operations extends SqliteWorkerOperati
   operation: (scope: Pick<SqliteWorkerStore<Operations>, "execute">) => Promise<T>,
   assertCurrent: () => void,
   nativeLocations: readonly string[],
-  options?: { beforeCommit?: () => void },
 ): Promise<T> {
-  const beforeCommit = options?.beforeCommit;
   return runSqliteWorkerStoreOperation(
     store,
     operation,
     undefined,
     assertCurrent,
-    createSqliteWorkerWriteAdmission((request) => {
-      assertCurrent();
-      if (request.stage === "commit") {
-        beforeCommit?.();
-      }
-    }, nativeLocations),
+    createSqliteWorkerWriteAdmission(assertCurrent, nativeLocations),
   );
 }
 

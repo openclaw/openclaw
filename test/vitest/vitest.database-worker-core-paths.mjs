@@ -1,5 +1,4 @@
 export const databaseWorkerCoreTestFiles = [
-  "src/infra/sqlite-worker-write-admission.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",

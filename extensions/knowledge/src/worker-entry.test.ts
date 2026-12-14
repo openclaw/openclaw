@@ -20,28 +20,32 @@ it("loads storage operations without host database engine lifecycle", async () =
   expect(operations.history).toBeTypeOf("function");
 });
 
-it.each([false, true])(
-  "starts the storage worker with its host-selected SDK (deferred store: %s)",
-  async (deferred) => {
+it.each([
+  ["registry", false],
+  ["storage", false],
+  ["storage", true],
+] as const)(
+  "starts the %s worker with its host-selected SDK (deferred store: %s)",
+  async (name, deferred) => {
     const root = tempDirs.make("knowledge-worker-entry-");
-    const entry = path.join(root, "storage-worker.mjs");
+    const entry = path.join(root, `${name}-worker.mjs`);
     await build({
-      entryPoints: [fileURLToPath(new URL("./storage-worker.ts", import.meta.url))],
+      entryPoints: [fileURLToPath(new URL(`./${name}-worker.ts`, import.meta.url))],
       outfile: entry,
       bundle: true,
       platform: "node",
       format: "esm",
       packages: "external",
-      external: ["./storage-host.js"],
+      external: ["./registry-host.js", "./storage-host.js"],
     });
     const sdk = path.join(root, "host SDK #.mjs");
     await writeFile(sdk, 'export const marker = "host-selected-sdk";');
     await writeFile(
-      path.join(root, "storage-host.js"),
+      path.join(root, `${name}-host.js`),
       `import { marker } from "openclaw/plugin-sdk/worker-fixture";
 import { basename } from "node:path";
-export function serve(port, data) {
-  port.postMessage({ marker, basename: basename(data.config.root) });
+export function ${name === "registry" ? "serveRegistry" : "serve"}(port, data) {
+  port.postMessage({ marker, basename: basename(${name === "registry" ? "data" : "data.config.root"}) });
   port.close();
 }`,
     );

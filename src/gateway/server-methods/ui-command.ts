@@ -20,7 +20,6 @@ import {
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type {
   GatewayClient,
   GatewayRequestHandlerOptions,
@@ -193,16 +192,15 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
           ...(options.params.agentId ? { agentId: options.params.agentId } : {}),
           ...(requestId ? { requestId } : {}),
         },
-        beforeDispatch: (recipient) => {
-          readGatewayRequestMutationAuthority(options).assertCurrent();
-          if (requestId) {
-            observation = waitForPresentation(
-              requestId,
-              recipient,
-              "portalId" in command ? command.portalId : undefined,
-            );
-          }
-        },
+        beforeDispatch: requestId
+          ? (recipient) => {
+              observation = waitForPresentation(
+                requestId,
+                recipient,
+                "portalId" in command ? command.portalId : undefined,
+              );
+            }
+          : undefined,
       });
       if (result.ok) {
         const presentation = observation ? await observation : undefined;

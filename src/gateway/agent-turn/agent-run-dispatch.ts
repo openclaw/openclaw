@@ -28,7 +28,7 @@ import { agentCommandFromGatewayIngress } from "../../commands/agent.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
-import { bindExecRequestCustody, withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import {
   getRpcSource,
   getRpcSourceForGateway,
@@ -356,11 +356,6 @@ export function dispatchAgentRunFromGateway(params: {
           turnKind: registeredRunEntry?.adapter.turnKind,
         },
         abortSignal: params.abortController.signal,
-        bindCustody: (custody) => {
-          if (registeredRunEntry) {
-            bindExecRequestCustody(registeredRunEntry.adapter, custody);
-          }
-        },
       },
       runAgent,
     );

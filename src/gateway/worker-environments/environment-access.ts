@@ -54,13 +54,7 @@ const COMPUTER_CLEANUP_TIMEOUT_MS = 2 * 30_000;
 
 export type WorkerEnvironmentNodeTunnel = Pick<
   NodeWorkerTunnelManager,
-  | "status"
-  | "start"
-  | "stop"
-  | "stopAll"
-  | "beginClose"
-  | "observeProcesses"
-  | "refreshProcessCustody"
+  "status" | "start" | "stop" | "stopAll" | "beginClose" | "observeProcesses"
 >;
 
 export function createWorkerEnvironmentTransportLifecycle(options: {

@@ -10,14 +10,15 @@ import { expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_DOWNLOAD_CHUNK_BYTES } from "./attachment-contract.js";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
+import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
   accessFor,
-  createKnowledgeServiceForTest as createKnowledgeService,
+  apiFor,
+  createVault,
   jsonRoundTrip,
   operatorContext,
   sessionActions,
-  storeFixture,
   toolContext,
   useTestTempDirs,
 } from "./test-support.js";
@@ -26,15 +27,13 @@ const tempDirs = useTestTempDirs();
 
 async function fixture() {
   const base = tempDirs.make("knowledge-files-");
-  const { root, config, api, workAccess } = await storeFixture(base, {
-    policy: { operatorRead: true, writesEnabled: true },
-  });
+  const { root, config } = await createVault(base);
+  const api = apiFor(base, config);
   return {
     base,
     root,
     config,
     api,
-    workAccess,
     owner: operatorContext(api),
     service: createKnowledgeService(api),
   };
@@ -203,7 +202,7 @@ it("upload resumes across reload, exact chunks replay, divergent chunks and meta
 
 it("attachment authority, record-scoped reads, tampering, paths and links are enforced", async () => {
   const f = await fixture(),
-    readOnly = operatorContext(f.api, ["operator.read"]);
+    readOnly = { ...f.owner, action: { client: { scopes: ["operator.read"] } } };
   await expect(f.service.attach(uploadInput(), readOnly)).rejects.toThrow(/authority/);
   await expect(f.service.attach(uploadInput({ filename: "../escape" }), f.owner)).rejects.toThrow(
     /Invalid/,
@@ -374,9 +373,7 @@ it("native feature adapter accepts full-size upload and download chunks", async 
   const f = await fixture(),
     { actions } = await register(f);
   const invoke = async (name: any, payload: any) => {
-    const response = await f.workAccess.run(async () =>
-      actions.get(name).handler({ ...f.owner.action, payload }),
-    );
+    const response = await actions.get(name).handler({ ...f.owner.action, payload });
     expect(response.ok, response.error).toBe(true);
     return response.result;
   };

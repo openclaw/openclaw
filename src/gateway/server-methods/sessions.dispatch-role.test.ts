@@ -173,7 +173,6 @@ it.each([
           observeProcesses: async () => {
             throw new Error("Process observation is outside dispatch allocation proof");
           },
-          refreshProcessCustody: async () => {},
         },
       });
       const createEnvironment = vi.spyOn(environmentService, "createWithRequest");

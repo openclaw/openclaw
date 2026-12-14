@@ -382,7 +382,6 @@ export default defineControlUiPlugin({
           ++s.statusGeneration;
           s.loadingGeneration = 0;
           s.viewing = agent;
-          s.grantResult = undefined;
           s.expectedVault = "";
           s.scopeChecked = false;
           s.scopeMismatch = false;

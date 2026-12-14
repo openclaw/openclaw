@@ -1,19 +1,5 @@
 # Team-shaped synthetic state
 
-## Knowledge hot import through a real Gateway
-
-`knowledge-hot-import-measure.ts` runs a real model-backed 32 MiB Knowledge import for a member conversation granted private read-write access. It uses an environment-backed OpenAI credential, fresh private Gateway state, the existing credentialed browser-delegation test fixture, shared benchmark transport/setup owners, and a read-only durable-receipt observer. The fixture verifies missing/wrong-key and ordinary-header refusal, distinct synthetic profiles, and the member's session-only scope before model turns. Its private delegation key is removed after the owned Gateway stops. It does not assert a real Enterprise identity or isolate processes running as the same OS user. Each invocation requires a new output directory and an authorized `OPENAI_API_KEY`. `--root` selects a clean, already-built checkout; `--head` must match both HEAD and build metadata.
-
-```sh
-node --import ./scripts/tsx.mjs scripts/perf/knowledge-hot-import-measure.ts \
-  --root /path/to/built-checkout --head <full-commit> \
-  --output .openclaw/tmp/knowledge-import-candidate
-```
-
-Run a separate `--profile` pass for the existing Gateway profiler's main/storage-worker CPU profiles, event-loop/GC diagnostics, worker CPU, and SQLite-reservation evidence. The durable rows must contain 33,554,432 bytes, 684 chunk records, one finalization, and the exact input hash. Valid timing requires observing the first 48 KiB chunk and durable completion before the run completes. The terminal model receipt and complete session history must prove one matching import call and result. Instrumented runs are attribution, not acceptance samples. No saved model-auth profile is created.
-
-For acceptance, pin both source/build identities and use the same Node binary, filesystem device, output parent, input, model, and fresh-state warmup. Record the reported filesystem and host/I/O-pressure counters. Run at least five serial ABAB timing pairs without other task-owned disk workloads; preserve every sample and failed setup receipt. Compare hot-import, send-to-durable, and full-turn median/p95/min/max under the published rule. A 20% regression is a stop, not permission to discard samples, relax durability, or weaken admission/Stop checks. Use the separate worker profile to attribute native COMMIT variance before proposing a correction.
-
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit

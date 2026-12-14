@@ -12,8 +12,6 @@ import type {
   GatewayRequestContext,
 } from "../../../src/gateway/server-methods/types.js";
 import { uiCommandHandlers } from "../../../src/gateway/server-methods/ui-command.js";
-import { createGatewayRequestContext } from "../../../src/gateway/server-request-context.js";
-import { makeContextParams } from "../../../src/gateway/server-request-context.test-support.js";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import {
   captureUiProof,
@@ -23,7 +21,6 @@ import {
   createChatFlowE2eSuite,
   expectDefined,
   installMockGateway,
-  requireRecord,
 } from "./chat-flow.test-support.ts";
 import { observe } from "./desktop-panel.test-support.ts";
 import { createRfbRawFrame, installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
@@ -177,7 +174,6 @@ suite.define(() => {
     );
     const deliveries: Promise<void>[] = [];
     const context = {
-      ...createGatewayRequestContext(makeContextParams()),
       getRuntimeConfig: () => ({}),
       getClientConnIds: (filter?: (client: GatewayClient) => boolean) =>
         new Set(
@@ -197,24 +193,11 @@ suite.define(() => {
                   const report = await browser.gateway.waitForRequest("ui.command.result", {
                     match: { requestId: payload.requestId },
                   });
-                  const reportParams = requireRecord(report.params);
                   const respond = vi.fn();
                   await expectDefined(
                     uiCommandHandlers["ui.command.result"],
                     "ui.command.result",
-                  )({
-                    req: {
-                      type: "req",
-                      id: report.id,
-                      method: "ui.command.result",
-                      params: reportParams,
-                    },
-                    params: reportParams,
-                    client: browser.client,
-                    isWebchatConnect: () => false,
-                    respond,
-                    context,
-                  });
+                  )({ params: report.params, client: browser.client, respond, context } as never);
                   expect(respond).toHaveBeenCalledWith(true, { ok: true });
                 }
               })(),
@@ -229,14 +212,7 @@ suite.define(() => {
         await expectDefined(
           uiCommandHandlers["ui.command"],
           "ui.command",
-        )({
-          req: { type: "req", id: "screen-requester-routing", method: "ui.command", params },
-          params,
-          client: null,
-          isWebchatConnect: () => false,
-          respond,
-          context,
-        });
+        )({ params, respond, context } as never);
         if (!validateUiCommandParams(params)) {
           throw new Error("Screen tool emitted an invalid UI command");
         }

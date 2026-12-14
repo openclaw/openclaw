@@ -5,11 +5,7 @@ import type {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
-import {
-  adoptExecRequestSession,
-  bindExecRequestCustody,
-  withExecRequestTurn,
-} from "../../infra/exec-request-context.js";
+import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -123,26 +119,7 @@ export function createTalkClientAgentRuntime(params: {
     params.assertCurrent?.();
     assertSourceCurrent();
     sourceAcquired = params.getRegisteredSource !== undefined;
-    const runSessionTurn: typeof withSessionTurn = source
-      ? (turn, run) =>
-          withExecRequestTurn(
-            {
-              identity: {
-                runId: requestedParams.runId,
-                ...getRpcSourceIdentity(source),
-                ownerConnId: source.adapter.requester?.connectionId,
-                ownerDeviceId: source.adapter.requester?.deviceId,
-                initiatingPersonalOperator: source.adapter.initiatingPersonalOperator,
-                controlUiVisible: source.adapter.controlUiVisible,
-                turnKind: source.adapter.turnKind,
-              },
-              abortSignal: source.input.abortSignal,
-              bindCustody: (custody) => bindExecRequestCustody(source.adapter, custody),
-            },
-            () => withSessionTurn(turn, run),
-          )
-      : withSessionTurn;
-    return await runSessionTurn(
+    return await withSessionTurn(
       {
         sessionKey,
         sessionId,

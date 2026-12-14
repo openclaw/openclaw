@@ -21,7 +21,6 @@ export const pluginApiDefaultHandlers = {
   registerChannel: () => {},
   registerGatewayMethod: () => {},
   registerGatewayAccessPolicy: () => {},
-  registerWorkAccessPolicy: () => {},
   registerRepositoryIntegration: () => {},
   registerSessionCatalog: () => {},
   registerReload: () => {},

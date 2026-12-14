@@ -14,14 +14,9 @@ import {
 } from "../config/sessions/transcript-store-identity.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
-  captureExecRequestCustodySelection,
-  getExecRequestAccessLossLineage,
-  readExecRequestCustody,
   matchesOperatorStartedWork,
-  type ExecRequestOwner,
   type OperatorStartedWorkSelector,
   type SessionWriteStartFacts,
-  type StartedWorkRequester,
 } from "../infra/exec-request-context.js";
 import type { GatewayAccessGrantTerminationResult } from "../plugins/gateway-access-policy.types.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
@@ -54,13 +49,13 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import { stopWorkerProcessesStartedBy } from "./worker-environments/stop-requester-processes.js";
 
-type AccessLossStopReason = "access-removed" | "access-reduced" | "plugin-retired";
+type AccessLossStopReason = "access-removed" | "access-reduced";
 
 type StoppedConversation = { chat: ChatRef; pin: TranscriptPin & { sessionId: string } };
 
 export async function stopWorkStartedBy(
   context: GatewayRequestContext,
-  params: (OperatorStartedWorkSelector | { owners: readonly ExecRequestOwner[] }) & {
+  params: OperatorStartedWorkSelector & {
     session?: ChatRef & { sessionId: string };
     stopReason: AccessLossStopReason;
     lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
@@ -68,43 +63,21 @@ export async function stopWorkStartedBy(
   },
 ): Promise<GatewayAccessGrantTerminationResult> {
   const { session: selectedSession } = params;
-  const exactOwners = "owners" in params ? new Set(params.owners) : undefined;
-  const workerSelection =
-    "owners" in params
-      ? {
-          targets: [
-            ...new Set(
-              params.owners.flatMap((owner) => [
-                ...getExecRequestAccessLossLineage(owner).remoteTargets.values(),
-              ]),
-            ),
-          ],
-        }
-      : params;
-  const intersects = exactOwners && captureExecRequestCustodySelection([...exactOwners]);
-  const ownsSource = (entry: RpcSourceRef) =>
-    intersects
-      ? intersects(readExecRequestCustody(entry.adapter))
-      : startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator);
   const startedBy = (
     identity: { sessionKey?: string; agentId?: string; sessionId?: string; storePath?: string },
     initiator?: AdmittedRunOperatorAuthority,
-    requester?: StartedWorkRequester,
   ) =>
-    !("owners" in params) &&
-    matchesOperatorStartedWork(params, initiator ?? requester) &&
-    (!params.lostWriteAccess ||
-      (initiator
-        ? params.lostWriteAccess(initiator)
-        : Boolean(
-            requester?.sessionWrite && params.lostWorkerWriteAccess?.(requester.sessionWrite),
-          ))) &&
+    matchesOperatorStartedWork(params, initiator) &&
+    (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
   const runs = registered.filter(
-    ([, entry]) => matchesGateway(entry.input) && !isEnqueuedRpcSource(entry) && ownsSource(entry),
+    ([, entry]) =>
+      matchesGateway(entry.input) &&
+      !isEnqueuedRpcSource(entry) &&
+      startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
   const direct = [
     ...new Set(
@@ -115,12 +88,13 @@ export async function stopWorkStartedBy(
   ]
     .filter((input) => !registeredInputs.has(input))
     .map((input) => ({ input, adapter: input.sourceAdapter ?? {} }))
-    .filter(ownsSource);
+    .filter((entry) =>
+      startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
+    );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
-    (identity) =>
-      startedBy(identity, identity.initiatingPersonalOperator, identity.workerRequester),
-    { includeIndependentServices: true, ...(exactOwners ? { owners: [...exactOwners] } : {}) },
+    (identity) => startedBy(identity, identity.initiatingPersonalOperator),
+    { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
   commands.cancel();
@@ -143,7 +117,7 @@ export async function stopWorkStartedBy(
     settlementFailures.push(error);
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  const workerResult = await stopWorkerProcessesStartedBy(context, workerSelection).catch(
+  const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
     (error: unknown): { unconfirmed: boolean; workerIds: string[] } => {
       settlementFailures.push(error);
       context.logGateway.warn(
@@ -153,11 +127,6 @@ export async function stopWorkStartedBy(
     },
   );
   const { workerIds } = workerResult;
-  if (params.stopReason === "plugin-retired") {
-    return settlementFailures.length || workerResult.unconfirmed
-      ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
-      : { status: "stopped" };
-  }
   const bySession = new Map<
     string,
     {
@@ -293,7 +262,7 @@ async function stopRun(
       runId,
       active,
       stopReason,
-      diagnosticReason: stopReason === "plugin-retired" ? "source-changed" : "authority-revoked",
+      diagnosticReason: "authority-revoked",
       hookContext: {},
       stoppedSession: { agentId, sessionKey },
     }));
@@ -350,11 +319,8 @@ async function stopDirectSource(
   const result = await stopSession({
     source: "mutation",
     mutation: { cancelQueued: false, stopChildren: true },
-    cause: stopReason === "plugin-retired" ? "source-changed" : "authority-revoked",
-    reason: createChatAbortSignalReason(
-      stopReason,
-      stopReason === "plugin-retired" ? "source-changed" : "authority-revoked",
-    ),
+    cause: "authority-revoked",
+    reason: createChatAbortSignalReason(stopReason, "authority-revoked"),
     capture: captureSessionControllerStop({ inputs: [active.input], includeQueued: false }),
     onCancelled: (target) => {
       if (target === active.input || target === operation) {

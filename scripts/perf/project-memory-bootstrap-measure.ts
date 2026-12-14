@@ -111,7 +111,6 @@ const [
   { resolveMemoryAudienceFromEntry },
   { withDiagnosticsTimelineObserver },
   { prepareProjectMemoryBootstrap },
-  { createTestPluginWorkAccess },
 ] = await Promise.all([
   import("../../extensions/knowledge/src/memory-provider.js"),
   import("../../extensions/knowledge/src/stores.js"),
@@ -128,7 +127,6 @@ const [
   import("../../src/plugins/memory-audience.js"),
   import("../../src/infra/diagnostics-timeline.js"),
   import("../../src/agents/project-memory-bootstrap.js"),
-  import("../../src/plugins/work-access-policy.test-support.js"),
 ]);
 
 await import("../../src/plugins/memory-runtime.js");
@@ -241,12 +239,7 @@ if (audience.status !== "granted") {
   throw new Error(audience.reason);
 }
 const runtime = createPluginRuntime();
-const workAccess = createTestPluginWorkAccess("knowledge");
-const stores = new Stores(
-  { runtime, registerWorkAccessPolicy: workAccess.register },
-  parsePolicy({}),
-  () => {},
-);
+const stores = new Stores({ runtime }, parsePolicy({}), () => {});
 const registry = createPluginRegistry({
   runtime,
   logger: { info() {}, warn() {}, error() {}, debug() {} },
@@ -434,16 +427,14 @@ try {
       assert.equal(loadedReplacements.size, replacements.size);
     }
     const warmupStart = performance.now();
-    await workAccess.run(async () => {
-      const warmup = await nativeRuntime.open({ cfg, agentId: "main", context });
-      assert(typeof warmup.provider?.candidates === "function");
-      try {
-        const page = await warmup.provider.candidates({ kind: "project", limit: 48 });
-        assert(page.hits.some((hit) => hit.excerpt.includes("Synthetic project 0 fact 0")));
-      } finally {
-        await warmup.provider.close();
-      }
-    });
+    const warmup = await nativeRuntime.open({ cfg, agentId: "main", context });
+    assert(typeof warmup.provider?.candidates === "function");
+    try {
+      const page = await warmup.provider.candidates({ kind: "project", limit: 48 });
+      assert(page.hits.some((hit) => hit.excerpt.includes("Synthetic project 0 fact 0")));
+    } finally {
+      await warmup.provider.close();
+    }
     const explicitWarmupMs = performance.now() - warmupStart;
     delayEnabled = true;
     global.gc?.();
@@ -500,5 +491,4 @@ try {
   hooks?.deregister();
   await owner.close();
   await stores.dispose();
-  await workAccess.close();
 }

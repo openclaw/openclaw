@@ -18,7 +18,6 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   openNodeSqliteDatabase,
-  requestSqliteWorkerOperationAdmission,
   runSqliteImmediateTransactionSync,
   type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
@@ -60,8 +59,7 @@ export type RegistrySnapshot = {
   pending: OperationRow | null;
   grants: ConversationGrants;
 };
-export type RegistryGrantResult = { applied: boolean; snapshot: RegistrySnapshot };
-class RegistryRecoveryRequired extends Error {}
+export class RegistryRecoveryRequired extends Error {}
 
 const registryPaths = (stateRoot: string) => ({
   registry: path.join(stateRoot, "registry.sqlite"),
@@ -229,37 +227,23 @@ export class StoreRegistry {
     return raw ? JSON.parse(raw) : {};
   }
 
-  grant(
-    sessionKey: string,
-    access: GrantAccess | "none",
-    expectedRevision: string,
-  ): RegistryGrantResult {
-    requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
-    return runSqliteImmediateTransactionSync(
-      this.db,
-      () => {
-        const grants = this.grants();
-        const applied = grantsRevision(grants) === expectedRevision;
-        if (applied) {
-          if (access === "none") {
-            delete grants[sessionKey];
-          } else {
-            grants[sessionKey] = access;
-          }
-          this.setMeta(
-            "conversation_grants",
-            Object.keys(grants).length ? canonicalJson(grants) : null,
-          );
-        }
-        return { applied, snapshot: this.snapshot() };
-      },
-      {
-        withCommit(commit) {
-          requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
-          commit();
-        },
-      },
-    );
+  grant(sessionKey: string, access: GrantAccess | "none", expectedRevision: string) {
+    this.tx(() => {
+      const grants = this.grants();
+      if (grantsRevision(grants) !== expectedRevision) {
+        return;
+      }
+      if (access === "none") {
+        delete grants[sessionKey];
+      } else {
+        grants[sessionKey] = access;
+      }
+      this.setMeta(
+        "conversation_grants",
+        Object.keys(grants).length ? canonicalJson(grants) : null,
+      );
+    });
+    return this.snapshot();
   }
 
   provision(binding: string): RegistrySnapshot {

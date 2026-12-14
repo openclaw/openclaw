@@ -21,12 +21,6 @@ const readOnly = () =>
   );
 export type Partition = Exclude<Scope, { visibility: "sample" }>;
 export type Principal = { agentId: string; scope: Partition };
-export type KnowledgeAccessFacts = { sessionKey: string; access: GrantAccess };
-export type PrincipalResolver<P extends Principal = Principal> = (() => P) & {
-  prepareAgent?(): string;
-  assertActive?(): void;
-  facts?(principal: P): KnowledgeAccessFacts | undefined;
-};
 export type VaultAccess = Principal & {
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -48,17 +42,8 @@ export function featurePrincipal(
   operatorAgent: string | undefined,
   grants: GrantLookup,
   requiredVisibility?: "private",
-): PrincipalResolver {
-  const assertActive = () => {
-    if (context.source === "tool") {
-      context.signal?.throwIfAborted();
-      context.tool.assertInvocationCurrent?.();
-      context.tool.assertMemoryAudienceCurrent?.();
-    } else if (context.source === "session-action") {
-      context.action.client?.assertCurrent?.();
-    }
-  };
-  const resolve = (): Principal => {
+): () => Principal {
+  return () => {
     if (context.source === "session-action") {
       const { client, sessionKey } = context.action;
       if (!operatorRead || !client?.connId || !client.scopes.some((s) => OPERATOR_READ.has(s))) {
@@ -105,31 +90,6 @@ export function featurePrincipal(
     }
     return principal;
   };
-  return Object.assign(resolve, {
-    prepareAgent: () => {
-      assertActive();
-      if (context.source === "tool") {
-        if (typeof context.tool.assertInvocationCurrent !== "function") {
-          throw denied();
-        }
-        if (!context.tool.memoryAudience) {
-          throw noAudience();
-        }
-        return context.tool.memoryAudience.agentId;
-      }
-      if (!operatorAgent) {
-        return resolve().agentId;
-      }
-      return operatorAgent;
-    },
-    assertActive,
-    facts: (principal: Principal): KnowledgeAccessFacts | undefined => {
-      const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
-      return audience?.kind === "conversation" && principal.scope.visibility === "private"
-        ? { sessionKey: audience.sessionKey, access: write ? "read-write" : "read" }
-        : undefined;
-    },
-  });
 }
 
 export function toolGrant(
@@ -170,40 +130,21 @@ export function memoryPrincipal(
   operatorRead: boolean,
   purpose: "default" | "status" | "cli" | undefined,
   grants: GrantLookup,
-): PrincipalResolver<MemoryPrincipal> {
-  if (!context.authority || typeof context.assertCurrent !== "function") {
+): () => MemoryPrincipal {
+  if (!context.authority) {
     throw denied();
   }
-  const caller = context.authority;
-  const audience = caller.kind === "session" ? caller.audience : undefined;
-  if (caller.kind === "host") {
-    if (purpose !== "status") {
-      throw denied();
-    }
-  } else if (caller.kind === "operator") {
-    if (!operatorRead || !caller.connId || !caller.scopes.some((s) => OPERATOR_READ.has(s))) {
-      throw denied();
-    }
-  } else if (caller.kind !== "session" || caller.sandboxed) {
-    throw denied();
-  } else if (!audience) {
-    throw noAudience();
-  } else if (audience.agentId !== requestedAgent) {
-    throw denied();
-  }
-  const assertActive = () => {
-    if (
-      context.authority !== caller ||
-      (caller.kind === "session" && caller.audience !== audience)
-    ) {
+  return () => {
+    if (typeof context.assertCurrent !== "function") {
       throw denied();
     }
     context.signal?.throwIfAborted();
     context.assertCurrent();
-  };
-  const resolve = (): MemoryPrincipal => {
-    assertActive();
+    const caller = context.authority;
     if (caller.kind === "host") {
+      if (purpose !== "status") {
+        throw denied();
+      }
       return {
         agentId: requestedAgent,
         scope: { visibility: "private" },
@@ -212,6 +153,9 @@ export function memoryPrincipal(
       };
     }
     if (caller.kind === "operator") {
+      if (!operatorRead || !caller.connId || !caller.scopes.some((s) => OPERATOR_READ.has(s))) {
+        throw denied();
+      }
       return {
         agentId: requestedAgent,
         scope: { visibility: "private" },
@@ -219,25 +163,19 @@ export function memoryPrincipal(
         sessionPrivate: false,
       };
     }
-    const principal = audiencePrincipal(audience, grants, false);
+    if (caller.kind !== "session" || caller.sandboxed) {
+      throw denied();
+    }
+    const principal = audiencePrincipal(caller.audience, grants, false);
+    if (principal.agentId !== requestedAgent) {
+      throw denied();
+    }
     return {
       ...principal,
       healthOnly: false,
       sessionPrivate: principal.scope.visibility === "private",
     };
   };
-  return Object.assign(resolve, {
-    prepareAgent: () => {
-      assertActive();
-      return requestedAgent;
-    },
-    assertActive,
-    facts: (principal: MemoryPrincipal): KnowledgeAccessFacts | undefined => {
-      return audience?.kind === "conversation" && principal.scope.visibility === "private"
-        ? { sessionKey: audience.sessionKey, access: "read" }
-        : undefined;
-    },
-  });
 }
 
 const MAINTENANCE_AGENT = "knowledge-maintenance";
@@ -261,14 +199,17 @@ export function assertCallerCurrent(context: FeatureInvocationContext): void {
   context.action.client.assertCurrent();
 }
 
-export function admitPrincipal<P extends Principal>(
-  resolve: PrincipalResolver<P>,
-): { principal: P; assertActive(): void } {
-  const principal = resolve();
+export function pinPrincipal<P extends Principal>(
+  resolve: () => P,
+): { principal: P; assertSame(): void } {
+  const principal = resolve(),
+    identity = JSON.stringify(principal);
   return {
     principal,
-    assertActive() {
-      resolve.assertActive?.();
+    assertSame() {
+      if (JSON.stringify(resolve()) !== identity) {
+        throw denied();
+      }
     },
   };
 }

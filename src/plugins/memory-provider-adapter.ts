@@ -1,6 +1,5 @@
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
-import { captureExecRequestContext } from "../infra/exec-request-context.js";
 import { assertMemoryCallerCurrent, prepareMemoryCallerRead } from "./memory-audience.js";
 import type {
   MemoryCitation,
@@ -50,7 +49,6 @@ export function bindMemoryProvider(
   options?: { readOnly?: boolean },
 ): MemoryProviderHandle {
   let closed = false;
-  const runInRequest = captureExecRequestContext();
   const instance =
     getPluginValueInstance(provider) ??
     (runtimeOwner ? getPluginValueInstance(runtimeOwner) : undefined);
@@ -76,7 +74,7 @@ export function bindMemoryProvider(
     }
     assertCurrent(true);
     phases.mark("memory.provider-call.execute");
-    const result = await runInRequest(run);
+    const result = await run();
     phases.mark("memory.provider-call.revalidate");
     const after = prepareMemoryCallerRead(context);
     if (after) {

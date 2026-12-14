@@ -1,4 +1,4 @@
-import { memoryPrincipal, type VaultAccess } from "./access.js";
+import { memoryPrincipal, pinPrincipal, type VaultAccess } from "./access.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import type {
   MemoryCitation,
@@ -51,20 +51,25 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         context.authority.audience?.kind === "owner-private"
           ? stores.prepareStorageCode()
           : undefined;
+      let pinned: ReturnType<typeof pinPrincipal<ReturnType<typeof resolvePrincipal>>>;
       try {
         await stores.ensure(context.signal);
         stores.assertLive(incarnation);
-        resolvePrincipal.prepareAgent?.();
+        pinned = pinPrincipal(resolvePrincipal);
       } catch (error) {
         await releaseCode?.();
         throw error;
       }
       const assertContentAccess = () => {
-        if (context.authority.kind === "host") {
+        if (pinned.principal.healthOnly) {
           throw new Error(
             "Knowledge access unavailable: trusted agent/session authority is required.",
           );
         }
+      };
+      const principal = () => {
+        pinned.assertSame();
+        return pinned.principal;
       };
       const openedGeneration = generations.get(agentId) ?? 0;
       let closed = false;
@@ -86,11 +91,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           assertContentAccess();
         }
         const opened = await stores.open(
-          resolvePrincipal,
-          {
-            provision: provision && context.authority.kind === "session",
-            signal: context.signal,
-          },
+          principal,
+          { provision: provision && context.authority.kind === "session" },
           incarnation,
         );
         if (opened.kind !== "ready") {
@@ -99,23 +101,22 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           }
           throw new Error(opened.message);
         }
-        const execute = async (access: VaultAccess) => {
-          const guarded: VaultAccess = {
-            ...access,
-            signal: context.signal,
-            assertCurrent: () => {
-              lease();
-              access.assertCurrent();
-            },
-          };
-          guarded.assertCurrent();
+        const guarded: VaultAccess = {
+          ...opened.access,
+          signal: context.signal,
+          assertCurrent: () => {
+            lease();
+            opened.access.assertCurrent();
+          },
+        };
+        const execute = async () => {
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
         };
         return useLane
-          ? opened.runtime.admit(opened.admit, execute, { signal: context.signal })
-          : execute(opened.admit());
+          ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
+          : execute();
       };
       return {
         provider: {
@@ -298,7 +299,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     warning: "Automatic recall uses only owner-approved private records.",
                   };
                 }
-                if (context.authority.kind !== "session") {
+                if (!pinned.principal.sessionPrivate) {
                   throw new Error(
                     "Automatic recall requires an owner-private memory audience or an owner read grant.",
                   );
@@ -362,7 +363,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               false,
             ),
           health: async () => {
-            const healthOnly = context.authority.kind === "host";
+            const healthOnly = pinned.principal.healthOnly;
             try {
               return await run(
                 false,
@@ -410,7 +411,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 throw error;
               }
               lease();
-              resolvePrincipal.assertActive?.();
+              principal();
               return {
                 status: "unavailable" as const,
                 message: "Knowledge vault readiness unavailable.",

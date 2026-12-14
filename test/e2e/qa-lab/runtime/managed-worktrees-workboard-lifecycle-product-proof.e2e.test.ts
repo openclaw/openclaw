@@ -1,4 +1,3 @@
-// QA Lab product proof for the Workboard-owned managed-worktree lifecycle.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -137,9 +136,7 @@ async function waitForMaterializedWorktree(params: {
       const candidate = path.join(worktreesRoot, fingerprint.name, params.name);
       try {
         return await fs.realpath(candidate);
-      } catch {
-        // The dispatcher has not materialized this checkout yet.
-      }
+      } catch {}
     }
     return undefined;
   };
@@ -153,9 +150,7 @@ async function waitForMaterializedWorktree(params: {
       if (materialized) {
         return materialized;
       }
-      // Run-end cleanup can remove the checkout; observe it while dispatch is still running.
       if (await Promise.race([sleep(20, false, { signal: params.signal }), dispatched])) {
-        // Dispatch awaits materialization. A fresh scan after its reply closes the last tick race.
         const finalPath = await inspect();
         if (finalPath) {
           return finalPath;
@@ -203,7 +198,6 @@ async function dispatchCardAndWaitForWorktree(params: {
       started: dispatch.started[0]!,
     };
   } finally {
-    // Join the observer before afterEach removes the fixture or dispatch failure escapes.
     observation.abort();
     await materializedPromise.catch(() => {});
   }
@@ -369,8 +363,6 @@ describe("managed worktrees Workboard-owner product proof", () => {
       });
       await expect(fs.access(materializedPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-      // The mock provider reaches terminal without calling the Workboard worker protocol.
-      // Close the first card at the operator boundary so its agent-global owner slot is free.
       const completed = (await activeHarness.gateway.call("workboard.cards.complete", {
         id: card.id,
         summary: "Clean worktree lifecycle completed.",

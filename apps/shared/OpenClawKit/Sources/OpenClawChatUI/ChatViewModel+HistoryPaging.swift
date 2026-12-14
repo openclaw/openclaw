@@ -18,6 +18,10 @@ extension OpenClawChatViewModel {
         !self.usesWebConversation && self.historyOlderCursor != nil
     }
 
+    func isProvisionalHistoryRow(_ id: UUID) -> Bool {
+        self.provisionalOlderHistoryIDs.contains(id) && self.olderHistoryMessageIDs.contains(id)
+    }
+
     /// Loads rows before the oldest loaded row. Callers for the same boundary share one read.
     /// Returns true when rows were prepended.
     @discardableResult
@@ -175,6 +179,8 @@ extension OpenClawChatViewModel {
             if !finishing { self.olderHistoryWillPrepend?() }
             if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
             self.replaceMessages(updated)
+        } else {
+            self.seedInputHistory(from: updated)
         }
         return finishing || !canonical.isEmpty
     }

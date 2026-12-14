@@ -27,7 +27,6 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { writeTempPlugin } from "../../agents/test-helpers/temp-plugin-extension-fixtures.js";
 import {
   CORE_WORKER_LAUNCH_TOOL_NAMES,
   resolveCoreToolExecutionLocation,
@@ -45,27 +44,18 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
-import {
-  assertMemoryAudienceCurrent,
-  isHostMemoryAudience,
-  resolveMemoryAudienceFromEntry,
-} from "../../plugins/memory-audience.js";
-import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createNodeSession } from "../node-invoke-plugin-policy.test-helpers.js";
 import { NodeRegistry } from "../node-registry.js";
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
-import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import { projectWorkerSessionTurnClaim } from "./placement-record.js";
-import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import { getWorkerTurnToolSurface } from "./placement-turn-claim-events.js";
 import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
 import { registerWorkerTurnInferenceTests } from "./worker-turn-execution.inference.suite.js";
@@ -75,7 +65,6 @@ import {
   readLaunchCapabilities,
   reconcileUnchangedLocalWorkspace,
   credential,
-  MANIFEST_REF,
   SESSION_ID,
   attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
@@ -87,7 +76,6 @@ import {
   readWorkerTurnTranscriptStorageRows,
   root,
   seedActivePlacement,
-  setWorkerTurnSessionTarget,
   sessionTarget,
   setupWorkerTurnLauncherTest,
   turn,
@@ -228,198 +216,6 @@ describe("worker turn execution", () => {
   beforeEach(setupWorkerTurnLauncherTest);
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
-
-  it.each([
-    { chatType: "group", failure: "launch" },
-    { chatType: "channel", failure: "preparation" },
-    { chatType: "group", failure: "supplied" },
-    { chatType: undefined, failure: "denied" },
-  ] as const)(
-    "hands the admitted worker its host memory audience ($failure)",
-    async ({ chatType, failure }) => {
-      const originalTarget = sessionTarget;
-      const target = {
-        ...sessionTarget,
-        sessionId: randomUUID(),
-        storePath: path.join(root, "memory-audience", "sessions.json"),
-      };
-      const parentKey = "agent:main:memory-audience-root";
-      const parent = { sessionId: randomUUID(), updatedAt: 1, chatType };
-      const entry = {
-        sessionId: target.sessionId,
-        updatedAt: 1,
-        spawnedBy: parentKey,
-        parentSessionKey: parentKey,
-        spawnedBySessionId: parent.sessionId,
-        spawnedBySenderIsOwner: false,
-      };
-      await replaceSessionEntry({ ...target, sessionKey: parentKey }, parent);
-      await replaceSessionEntry(target, entry);
-      setWorkerTurnSessionTarget(target);
-      const environment = { ...attachedEnvironment(), attachedSessionIds: [target.sessionId] };
-      await advancePlacementFixtureToActive(
-        placements,
-        openOpenClawStateDatabase(),
-        { ...target, executionMode: "worker-turn" },
-        {
-          environmentId: environment.environmentId,
-          ownerEpoch: environment.ownerEpoch,
-          workerBundleHash: environment.bootstrapReceipt!.bundleHash,
-          remoteWorkspaceDir: "/worker/workspace",
-          workspaceBaseManifestRef: MANIFEST_REF,
-        },
-      );
-      const pluginId = "worker-memory-test";
-      const toolName = "worker_memory_status";
-      const plugin = writeTempPlugin({
-        dir: path.join(root, "plugins", pluginId),
-        id: pluginId,
-        filename: "index.cjs",
-        manifest: {
-          kind: "memory",
-          activation: { onStartup: true },
-          contracts: { tools: [toolName] },
-        },
-        body: `module.exports = { id: ${JSON.stringify(pluginId)}, kind: "memory", register(api) {
-          api.registerMemoryCapability({providerRuntime:{open:async()=>({provider:null})}});
-          api.registerTool((context)=>({name:${JSON.stringify(toolName)},label:"Memory status",description:"Read this conversation's memory audience",parameters:{type:"object",properties:{},additionalProperties:false},execute:async()=>{
-            context.assertInvocationCurrent();
-            if (!context.memoryAudience) throw new Error("host memory audience missing");
-            return {content:[{type:"text",text:"available"}],details:{audience:context.memoryAudience}};
-          }}),{names:[${JSON.stringify(toolName)}]});
-        }};`,
-      });
-      const baseInput = turn("worker-memory-" + failure, { extraPlugins: [pluginId] });
-      const input = {
-        ...baseInput,
-        sessionId: target.sessionId,
-        senderIsOwner: false,
-        config: {
-          ...baseInput.config,
-          plugins: {
-            ...baseInput.config.plugins,
-            load: { paths: [plugin] },
-            slots: { memory: pluginId },
-          },
-        },
-      };
-      await using policyRuntime = await preparePolicyRuntime(input);
-      expect(policyRuntime.snapshot.pluginRegistry?.memoryCapabilities).toEqual(
-        expect.arrayContaining([expect.objectContaining({ pluginId, memorySlotSelected: true })]),
-      );
-      const supplied =
-        failure === "supplied"
-          ? await resolveMemoryAudienceFromEntry(
-              {
-                agentId: target.agentId,
-                sessionKey: target.sessionKey,
-                sessionId: target.sessionId,
-                senderIsOwner: false,
-                storePath: target.storePath,
-              },
-              entry,
-            )
-          : undefined;
-      if (supplied) {
-        assert.equal(supplied.status, "granted");
-      }
-      const expected = {
-        kind: "conversation",
-        agentId: target.agentId,
-        sessionKey: parentKey,
-        sessionId: parent.sessionId,
-      };
-      let observed: MemoryAudience | undefined;
-      const preparationFailure = new Error("worker memory preparation failed");
-      const original = agentTools.createOpenClawCodingToolsInternalAsync;
-      using createTools = vi
-        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
-        .mockImplementation(async (...args) => {
-          observed = args[0]?.memoryAudience;
-          if (failure === "preparation") {
-            expect(isHostMemoryAudience(observed)).toBe(true);
-            expect(observed).toEqual(expected);
-            assertMemoryAudienceCurrent(observed!);
-            throw preparationFailure;
-          }
-          return await original(...args);
-        });
-      let retainedInvoke: (() => Promise<unknown>) | undefined;
-      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async (request) => {
-        const runtime = getWorkerTurnToolSurface({
-          sessionId: target.sessionId,
-          runId: request.plan.assignment.runId,
-          environmentId: request.plan.admission.environmentId,
-          ownerEpoch: request.plan.admission.ownerEpoch,
-          turnClaim: request.turnClaim,
-        });
-        assert(runtime);
-        const identity = createWorkerConnectionIdentity(request.turnClaim);
-        const surface = await runtime.getSurface(identity);
-        const tool = surface.tools.find((candidate) => candidate.definition.name === toolName);
-        assert(tool, "expected the registered memory tool");
-        expect(tool.execution).toBe("gateway");
-        retainedInvoke = () =>
-          runtime.invoke(
-            identity,
-            {
-              generation: surface.generation,
-              toolId: tool.id,
-              toolCallId: randomUUID(),
-              arguments: {},
-            },
-            { send() {} },
-          );
-        const result = await retainedInvoke();
-        if (failure === "denied") {
-          expect(result).toMatchObject({ isError: true });
-          expect(JSON.stringify(result)).toContain("host memory audience missing");
-          expect(observed).toBeUndefined();
-        } else {
-          expect(result).toMatchObject({ details: { audience: expected } });
-          expect(isHostMemoryAudience(observed)).toBe(true);
-          expect(observed).toEqual(expected);
-          assertMemoryAudienceCurrent(observed!);
-        }
-        throw new WorkerRunnerCapacityError();
-      });
-      const provider = turnProvider({
-        get: () => environment,
-        acquireTurnCredential: async () => ({ ...credential(), sessionId: target.sessionId }),
-        startTunnel: async () => unusedTunnel({ launchTurn }),
-      });
-      try {
-        const result = execute(provider, {
-          ...input,
-          ...(supplied?.status === "granted" ? { memoryAudience: supplied.audience } : {}),
-        });
-        if (failure === "preparation") {
-          await expect(result).rejects.toBe(preparationFailure);
-          expect(launchTurn).not.toHaveBeenCalled();
-        } else {
-          await expect(result).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-        }
-        expect(createTools).toHaveBeenCalledOnce();
-        if (retainedInvoke) {
-          await expect(retainedInvoke()).rejects.toThrow("surface closed");
-        }
-        if (supplied?.status === "granted") {
-          expect(observed).toBe(supplied.audience);
-          assertMemoryAudienceCurrent(supplied.audience);
-        } else if (observed) {
-          const released = observed;
-          expect(() => assertMemoryAudienceCurrent(released)).toThrow("released by its owner");
-        }
-      } finally {
-        if (supplied?.status === "granted") {
-          supplied.release();
-        }
-        input.preparedRunAdmission.close();
-        await waitForSessionRunEnd(target.sessionId, null);
-        setWorkerTurnSessionTarget(originalTarget);
-      }
-    },
-  );
 
   it("offers neither the sessions_yield tool nor yield guidance to a worker turn", async () => {
     await seedActivePlacement();

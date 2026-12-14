@@ -22,9 +22,8 @@ import type { GatewayClient, GatewayRequestContext } from "./server-methods/type
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { resolveSessionResourceToolPolicy } from "./session-resource-tool-policy.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
-import { authorizeOwnSessionMutation, wasSessionSendAdmitted } from "./session-sharing-policy.js";
+import { authorizeOwnSessionMutation } from "./session-sharing-policy.js";
 import { prepareSessionSharing } from "./session-sharing-read.js";
-import { bindSessionWorkStart } from "./session-work-start.js";
 
 type RetainedGatewaySessionAccess = {
   readonly signal: AbortSignal;
@@ -446,24 +445,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       };
     };
     assertPreparationCurrent();
-    const admitted = captured?.authority;
-    const sessions = admitted?.readCurrentRoleFacts?.().policy?.sessions;
-    bindSessionWorkStart(target, {
-      assertTargetCurrent: assertSession,
-      storePath: original.readSource?.path ?? original.storePath,
-      workerRequester: admitted
-        ? {
-            profileId: admitted.profileId,
-            gatewayAccessGrant: admitted.gatewayAccessGrant,
-            sessionWrite: {
-              scopes: admitted.scopes,
-              sessions,
-              principalKind: admitted.openclawIdPrincipal?.kind,
-              admittedSend: wasSessionSendAdmitted(admitted, original),
-            },
-          }
-        : undefined,
-    });
     return {
       assertPreparationCurrent,
       authority: {

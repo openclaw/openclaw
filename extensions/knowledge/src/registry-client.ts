@@ -1,26 +1,22 @@
-import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import {
+  createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
-import {
-  hasSqliteWorkerOutcomeUnknown,
-  openSqliteWorkerStore,
-  runSqliteWorkerStoreWrite,
-  SqliteWorkerError,
-  type SqliteWorkerStore,
-} from "openclaw/plugin-sdk/sqlite-runtime";
 import { pluginFilesLocation } from "./plugin-files.js";
-import type { RegistryMethods, RegistryOperations } from "./registry-host.js";
+import type { RegistryOperations, RegistryRequest, RegistryResponse } from "./registry-host.js";
 import { KnowledgeRestartError } from "./restart-error.js";
-import type { RegistryGrantResult, RegistrySnapshot } from "./store-registry.js";
+import { sdkUrls } from "./storage-client.js";
+import type { RegistrySnapshot } from "./store-registry.js";
 
 const stopped = () =>
   new KnowledgeRestartError(
     "registry-stopped",
     "Knowledge store registry stopped; retry the original request.",
   );
+type Pending = { resolve(value: unknown): void; reject(error: unknown): void };
 const registryEntrypoint = createPluginRuntimeProcessEntrypoint(
   "knowledgeRegistry",
   import.meta.url,
@@ -28,175 +24,120 @@ const registryEntrypoint = createPluginRuntimeProcessEntrypoint(
 export class RegistryUnavailable extends Error {}
 
 export class RegistryClient {
-  private worker?: Promise<SqliteWorkerStore<RegistryOperations>>;
-  private closing?: Promise<void>;
+  private worker?: Worker;
   private idleTimer?: NodeJS.Timeout;
-  private pending = 0;
+  private closing?: Promise<void>;
+  private readonly pending = new Map<number, Pending>();
+  private nextId = 0;
   private disposed = false;
   current?: RegistrySnapshot;
   failure?: RegistryUnavailable;
-  constructor(
-    private readonly stateRoot: () => string,
-    private readonly publish?: (
-      before: RegistrySnapshot | undefined,
-      after: RegistrySnapshot,
-    ) => void,
-  ) {}
-  assertAvailable(): void {
-    if (this.failure) {
-      throw this.failure;
-    }
-  }
-  private fail(error: unknown): RegistryUnavailable {
-    return (this.failure = new RegistryUnavailable(
-      error instanceof Error ? error.message : String(error),
-      { cause: error },
-    ));
-  }
+  constructor(private readonly stateRoot: () => string) {}
 
-  private install<T>(result: { value: T; snapshot?: RegistrySnapshot }, committed = false): T {
-    if (result.snapshot) {
-      try {
-        this.publish?.(this.current, result.snapshot);
-      } catch (error) {
-        const failure = this.fail(error);
-        if (committed) {
-          return result.value;
-        }
-        throw failure;
-      }
-      this.current = result.snapshot;
-      this.failure = undefined;
-    }
-    return result.value;
-  }
-  private async run<T>(
-    operation: (store: SqliteWorkerStore<RegistryOperations>) => Promise<T>,
-  ): Promise<T> {
-    clearTimeout(this.idleTimer);
-    this.pending += 1;
-    try {
-      return await operation(await this.start());
-    } catch (error) {
-      const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(error);
-      if (outcomeUnknown) {
-        this.fail(error);
-      }
-      if (
-        outcomeUnknown ||
-        (error instanceof SqliteWorkerError &&
-          (error.code === "closed" || error.code === "unavailable"))
-      ) {
-        try {
-          await this.close();
-        } catch (cleanup) {
-          throw new AggregateError([error, cleanup], "Knowledge registry cleanup failed", {
-            cause: cleanup,
-          });
-        }
-      }
-      throw error;
-    } finally {
-      this.pending -= 1;
-      if (!this.pending && this.worker && !this.disposed && getResourceProfile() === "lean") {
-        const worker = this.worker;
-        this.idleTimer = setTimeout(() => {
-          if (!this.pending && this.worker === worker) {
-            void this.close().catch((error: unknown) => {
-              this.fail(error);
-            });
-          }
-        }, 60_000).unref();
-      }
-    }
-  }
-  async call<Op extends Exclude<keyof RegistryOperations, "grant">>(
+  async call<Op extends keyof RegistryOperations>(
     op: Op,
-    ...args: RegistryOperations[Op]["input"]
-  ): Promise<ReturnType<RegistryMethods[Op]>> {
-    return this.run(async (worker) =>
-      this.install(await worker.execute({ type: op, input: args })),
-    );
-  }
-  async grant(
-    args: RegistryOperations["grant"]["input"],
-    assertCurrent: () => void,
-    beforeCommit?: () => void,
-  ): Promise<RegistryGrantResult> {
-    try {
-      return await this.run((worker) =>
-        runSqliteWorkerStoreWrite(
-          worker,
-          async (scope) => this.install(await scope.execute({ type: "grant", input: args }), true),
-          assertCurrent,
-          [path.join(this.stateRoot(), "registry.sqlite")],
-          { beforeCommit },
-        ),
-      );
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        try {
-          await this.load();
-        } catch (reconciliation) {
-          throw new AggregateError(
-            [error, reconciliation],
-            "Knowledge registry write outcome is unknown",
-            { cause: reconciliation },
-          );
-        }
-      }
-      throw error;
+    ...args: Parameters<RegistryOperations[Op]>
+  ): Promise<ReturnType<RegistryOperations[Op]>> {
+    clearTimeout(this.idleTimer);
+    if (this.closing) {
+      await this.closing;
     }
+    const worker = this.start(),
+      id = ++this.nextId;
+    const value = await new Promise<unknown>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      worker.ref();
+      worker.postMessage({ id, op, args } satisfies RegistryRequest, []);
+    });
+    if (value && typeof value === "object" && "bindings" in value && "stores" in value) {
+      // SAFETY: only snapshot-returning registry operations answer with both bindings and stores.
+      this.current = value as RegistrySnapshot;
+    }
+    // SAFETY: the registry worker answers each operation with that operation's return value.
+    return value as ReturnType<RegistryOperations[Op]>;
   }
   async load(): Promise<RegistrySnapshot> {
     try {
+      this.failure = undefined;
       return await this.call("snapshot");
-    } catch (error) {
-      throw this.fail(error);
+    } catch (e) {
+      if (e instanceof RegistryUnavailable) {
+        this.failure = e;
+      }
+      throw e;
     }
   }
   close(): Promise<void> {
     clearTimeout(this.idleTimer);
-    if (this.closing) {
-      return this.closing;
-    }
     const worker = this.worker;
     this.worker = undefined;
-    if (!worker) {
-      return Promise.resolve();
-    }
-    this.closing = worker
-      .then((store) => store.close())
-      .finally(() => {
+    this.fail(stopped());
+    if (worker) {
+      this.closing = worker.terminate().then(() => {
         this.closing = undefined;
       });
-    return this.closing;
+    }
+    return this.closing ?? Promise.resolve();
   }
   dispose() {
     this.disposed = true;
     return this.close();
   }
-  private async start(): Promise<SqliteWorkerStore<RegistryOperations>> {
-    if (this.closing) {
-      await this.closing;
+  private start(): Worker {
+    if (this.worker) {
+      return this.worker;
     }
     if (this.disposed) {
       throw stopped();
     }
-    if (!this.worker) {
-      const stateRoot = this.stateRoot();
-      const opened = openSqliteWorkerStore<RegistryOperations>({
-        moduleUrl: resolveRuntimeWorkerUrl(registryEntrypoint),
-        databasePath: path.join(stateRoot, "registry.sqlite"),
-        input: { files: pluginFilesLocation(), stateRoot },
-      });
-      this.worker = opened;
-      void opened.catch(() => {
-        if (this.worker === opened) {
-          this.worker = undefined;
+    const worker = createCpuTrackedWorker(resolveRuntimeWorkerUrl(registryEntrypoint), {
+      workerData: { sdk: sdkUrls(), files: pluginFilesLocation(), stateRoot: this.stateRoot() },
+    });
+    worker.unref();
+    worker.on("message", (message: RegistryResponse) => {
+      const call = this.pending.get(message.id);
+      if (!call) {
+        return;
+      }
+      this.pending.delete(message.id);
+      if (!this.pending.size) {
+        worker.unref();
+        if (getResourceProfile() === "lean") {
+          this.idleTimer = setTimeout(() => {
+            if (this.worker === worker && !this.pending.size) {
+              void this.close().catch(() => {});
+            }
+          }, 60_000).unref();
         }
-      });
+      }
+      if (message.ok) {
+        call.resolve(message.value);
+      } else {
+        call.reject(
+          message.recovery ? new RegistryUnavailable(message.message) : new Error(message.message),
+        );
+      }
+    });
+    worker.on("error", (error) => {
+      if (this.worker === worker) {
+        this.worker = undefined;
+        this.fail(error);
+      }
+    });
+    worker.on("exit", () => {
+      if (this.worker === worker) {
+        this.worker = undefined;
+        this.fail(new Error("Knowledge store registry worker exited; retry the original request."));
+      }
+    });
+    this.worker = worker;
+    return worker;
+  }
+  private fail(error: unknown) {
+    const calls = [...this.pending.values()];
+    this.pending.clear();
+    for (const call of calls) {
+      call.reject(error);
     }
-    return this.worker;
   }
 }

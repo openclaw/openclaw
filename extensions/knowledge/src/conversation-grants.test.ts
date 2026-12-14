@@ -4,13 +4,12 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { featurePrincipal } from "./access.js";
 import { contract } from "./contract.js";
+import { createKnowledgeService } from "./service.js";
 import { parsePolicy } from "./stores-config.js";
 import type { GrantChangeInput } from "./stores-contract.js";
 import { Stores } from "./stores.js";
 import {
   afterTest,
-  bindKnowledgeMemoryRuntimeForTest,
-  createKnowledgeServiceForTest as createKnowledgeService,
   defaultOrder,
   hostApi,
   operatorContext,
@@ -31,14 +30,10 @@ async function fixture(options = {}) {
     ...options,
     extra: {
       registerService: (s: any) => services.push(s),
-      registerMemoryCapability: (c: any) =>
-        (capability = {
-          ...c,
-          providerRuntime: bindKnowledgeMemoryRuntimeForTest(host.workAccess, c.providerRuntime),
-        }),
+      registerMemoryCapability: (c: any) => (capability = c),
     },
   });
-  const service = createKnowledgeService(host.api, host.workAccess);
+  const service = createKnowledgeService(host.api);
   afterTest(() => services.forEach((s: any) => s.stop()));
   const admin = operatorContext(host.api, ["operator.admin"]);
   const owner = toolContext(host.api, "main");
@@ -152,7 +147,7 @@ it("revoking or narrowing a grant fences work already resolved against it", asyn
   afterTest(() => stores.stop());
   await stores.ensure();
   const setGrant = (access: string) =>
-    stores.registry.grant([GROUP, access as "read", stores.grants().revision], () => {});
+    stores.registry.call("grant", GROUP, access as "read", stores.grants().revision);
   await setGrant("read-write");
   const open = async (write: boolean) => {
     const opened = await stores.open(
@@ -162,19 +157,15 @@ it("revoking or narrowing a grant fences work already resolved against it", asyn
     if (opened.kind !== "ready") {
       throw new Error("expected a ready store");
     }
-    return f.workAccess.run(() =>
-      opened.runtime.admit(opened.admit, async (access) => {
-        expect(access.scope).toStrictEqual({ visibility: "private" });
-        return access;
-      }),
-    );
+    expect(opened.access.scope).toStrictEqual({ visibility: "private" });
+    return opened.access;
   };
   const [reading, writing] = [await open(false), await open(true)];
   await setGrant("read");
   reading.assertCurrent();
-  expect(() => writing.assertCurrent()).toThrow();
+  expect(() => writing.assertCurrent()).toThrow(/read-only/);
   await setGrant("none");
-  expect(() => reading.assertCurrent()).toThrow();
+  expect(() => reading.assertCurrent()).toThrow(/authority is required/);
 });
 
 it("grant changes need operator admin and the current revision, and persist in the registry", async () => {
@@ -211,8 +202,9 @@ it("grant changes need operator admin and the current revision, and persist in t
   ).toStrictEqual([GROUP]);
   let checks = 0;
   const disconnecting = operatorContext(f.api, ["operator.admin"], () => {
-    checks += 1;
-    throw new Error("connection closed");
+    if (++checks > 1) {
+      throw new Error("connection closed");
+    }
   });
   const late = await f.service.stores_grant(
     {
@@ -223,14 +215,13 @@ it("grant changes need operator admin and the current revision, and persist in t
     disconnecting,
   );
   expect(late.outcome).toBe("forbidden");
-  expect(checks).toBe(1);
   expect(
     (await f.service.stores_snapshot({}, f.admin)).grants.entries.map((e) => e.sessionKey),
   ).toStrictEqual([GROUP]);
   expect(await f.titles(f.chat("agent:main:discord:channel:888"))).toStrictEqual([]);
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
   await Promise.all(f.services.map((s: any) => s.stop()));
-  const restarted = createKnowledgeService(f.api, f.workAccess);
+  const restarted = createKnowledgeService(f.api);
   expect(
     (await restarted.records_detail({}, f.chat(GROUP))).records.map((r) => r.title),
   ).toStrictEqual(["Owner plan"]);
@@ -241,7 +232,7 @@ it("a memory-provider lease opened first after a restart sees the persisted gran
   await f.save(f.owner, "Owner plan");
   await f.grant(GROUP, "read");
   await Promise.all(f.services.map((s: any) => s.stop()));
-  createKnowledgeService(f.api, f.workAccess);
+  createKnowledgeService(f.api);
   const lease = await f.capability().providerRuntime.open({
     cfg: {},
     agentId: "main",
@@ -285,7 +276,7 @@ it("conversations granted saves can approve automatic recall; read-only and ungr
   await f.grant(GROUP, "read-write");
   const record = (await f.service.record_detail({ id: saved.id }, f.owner)).record!;
   await Promise.all(f.services.map((s: any) => s.stop()));
-  const restarted = createKnowledgeService(f.api, f.workAccess);
+  const restarted = createKnowledgeService(f.api);
   const approved = await restarted.recall(
     {
       requestId: randomUUID(),

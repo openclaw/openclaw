@@ -430,50 +430,25 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
         viewedName,
         sessions,
         async (sessionKey, access) => {
-          const expectedRevision = state.storesSnapshot!.grants.revision;
-          state.grantResult = undefined;
           try {
             const result = await base.invoke("stores_grant", {
-              expectedRevision,
+              expectedRevision: state.storesSnapshot!.grants.revision,
               sessionKey,
               access,
             });
-            if (
-              !state.disposed &&
-              viewedAgent() === viewedId &&
-              (state.storesSnapshot?.grants.revision === expectedRevision ||
-                (result.snapshot &&
-                  state.storesSnapshot?.grants.revision === result.snapshot.grants.revision))
-            ) {
-              if (result.snapshot) {
-                state.storesSnapshot = result.snapshot;
-                renderStoreContext();
-              }
-              if (result.outcome === "applied") {
-                state.grantResult = {
-                  agentId: viewedId,
-                  revision: result.snapshot?.grants.revision,
-                  message: result.message,
-                };
-              }
+            if (result.snapshot) {
+              state.storesSnapshot = result.snapshot;
             }
             if (result.outcome !== "applied") {
               return result.message;
             }
             ui.announce(result.message);
-            if (viewedAgent() === viewedId && state.tab === "settings") {
-              void load(true);
-            }
+            void load(true);
             return undefined;
           } catch {
             return t("knowledge.settings.accessFailed");
           }
         },
-        state.grantResult?.agentId === viewedId &&
-          (state.grantResult.revision === undefined ||
-            state.grantResult.revision === storesSnapshot.grants.revision)
-          ? state.grantResult.message
-          : "",
       ),
     );
   } else if (state.settingsSection === "maintenance") {

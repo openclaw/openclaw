@@ -1,8 +1,4 @@
 export const toolingIsolatedTestFiles = [
-  "test/knowledge-recall-authority.integration.test.ts",
-  "test/knowledge-routed-feature.integration.test.ts",
-  "test/knowledge-routed-grant.integration.test.ts",
-  "test/knowledge-routed-source.integration.test.ts",
   "test/model-request-provider-policy.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/scripts/upgrade-survivor-migration-chain.test.ts",

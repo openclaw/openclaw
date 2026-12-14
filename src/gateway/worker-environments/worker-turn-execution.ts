@@ -8,25 +8,16 @@ import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runner/effective-tool-policy.js";
-import { resolveEmbeddedAttemptMemoryAudience } from "../../agents/embedded-agent-runner/run/attempt-memory-audience.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
-import { assertAgentHarnessRunAdmission } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
-import {
-  captureExecRequestContext,
-  currentExecRequestOwners,
-  getExecRequestAccessLossLineage,
-  type ExecRequestWorkerTarget,
-} from "../../infra/exec-request-context.js";
 import { logWarn } from "../../logger.js";
-import { resolveLoadedMemoryProviderKind } from "../../plugins/memory-state.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
@@ -118,11 +109,8 @@ export async function executeWorkerTurn(
   );
   return await preparedRuntime.run(async () => {
     const backend = "cloud-worker";
-    const inRequest = captureExecRequestContext();
     const runPrepared = <T>(run: () => T): T =>
-      inRequest(() =>
-        preparedRuntime.run(() => withPluginRuntimeGenerationScope(preparedRuntime.snapshot, run)),
-      );
+      preparedRuntime.run(() => withPluginRuntimeGenerationScope(preparedRuntime.snapshot, run));
     params.assertRunCurrent();
     input.abortSignal?.throwIfAborted();
     const turn = { ...input, config: preparedRuntime.snapshot.config };
@@ -293,35 +281,6 @@ export async function executeWorkerTurn(
       takeFinishingOutcome,
     } = turnOwner;
     assertActive();
-    const operator = readAdmittedRunOperatorAuthority(admittedRunContext);
-    const remoteTarget: ExecRequestWorkerTarget = Object.freeze({
-      runId: turn.runId,
-      ...(operator
-        ? {
-            requester: Object.freeze({
-              profileId: operator.profileId,
-              ...(operator.gatewayAccessGrant
-                ? { gatewayAccessGrant: operator.gatewayAccessGrant }
-                : {}),
-            }),
-          }
-        : {}),
-      placement: Object.freeze({
-        state: placement.state,
-        generation: placement.generation,
-        environmentId: placement.environmentId,
-        activeOwnerEpoch: placement.activeOwnerEpoch,
-        sessionId: placement.sessionId,
-        agentId: placement.agentId,
-        sessionKey: placement.sessionKey,
-      }),
-    });
-    for (const owner of currentExecRequestOwners() ?? []) {
-      getExecRequestAccessLossLineage(owner).remoteTargets.set(
-        JSON.stringify([turn.runId, placement.environmentId, placement.generation]),
-        remoteTarget,
-      );
-    }
     const authority = runtimeIdentity.approvalAuthority;
     const authorityAbort = new AbortController();
     const signal = turn.abortSignal
@@ -358,30 +317,7 @@ export async function executeWorkerTurn(
       }
     };
     let githubGrant: Awaited<ReturnType<typeof bindWorkerGitHubTurn>>;
-    let releaseMemoryAudience: (() => void) | undefined;
     try {
-      const admittedTurn = { ...turn, admittedRunContext, sessionTarget: transcriptTarget };
-      const needsMemoryAdmission =
-        !turn.memoryAudience &&
-        turn.sessionPersistence !== "detached" &&
-        runPrepared(() => resolveLoadedMemoryProviderKind(turn.config)) === "native";
-      const sessionAdmission = needsMemoryAdmission
-        ? await runPrepared(() => assertAgentHarnessRunAdmission(admittedTurn))
-        : undefined;
-      if (needsMemoryAdmission && !sessionAdmission) {
-        throw new Error("Cloud worker memory audience requires its admitted session entry");
-      }
-      const audience = await runPrepared(() =>
-        resolveEmbeddedAttemptMemoryAudience({
-          run: admittedTurn,
-          agentId: transcriptTarget.agentId,
-          sessionKey: transcriptTarget.sessionKey,
-          sessionId: transcriptTarget.sessionId,
-          admission: sessionAdmission,
-          assertCallerCurrent: assertActive,
-        }),
-      );
-      releaseMemoryAudience = audience.release;
       const isAuthorized = () => {
         try {
           assertActive();
@@ -438,7 +374,6 @@ export async function executeWorkerTurn(
                 const codingTools = await createOpenClawCodingToolsInternalAsync(
                   {
                     ...turn,
-                    memoryAudience: audience.memoryAudience,
                     agentId: placement.agentId,
                     conversationCapabilityProfile: capabilityProfile,
                     preparedModelRuntime: preparedRuntime.snapshot,
@@ -855,20 +790,13 @@ export async function executeWorkerTurn(
         startedAt,
       });
     } finally {
+      await githubGrant?.revoke();
       try {
-        await githubGrant?.revoke();
+        await releaseConfiguredMcp();
       } finally {
-        try {
-          await releaseConfiguredMcp();
-        } finally {
-          try {
-            await toolRuntime?.close();
-          } finally {
-            releaseMemoryAudience?.();
-            stopWatchingClaim();
-            stopWatchingRun();
-          }
-        }
+        await toolRuntime?.close();
+        stopWatchingClaim();
+        stopWatchingRun();
       }
     }
   });

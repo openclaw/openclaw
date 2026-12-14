@@ -63,12 +63,9 @@ export function createToolResultsFixture() {
     const tool = async (name: string, input: Record<string, unknown> = {}) =>
       (await call(name, input)).value;
     const ui = async (operation: string, payload: Record<string, unknown>) => {
-      const response = await f.workAccess.run(async () =>
-        actions.get(operation).handler({
-          payload,
-          client: { connId: "lean", scopes: ["operator.write"], assertCurrent() {} },
-        }),
-      );
+      const response = await actions
+        .get(operation)
+        .handler({ payload, client: { connId: "lean", scopes: ["operator.write"] } });
       expect(response.ok, response.error).toBe(true);
       return response.result;
     };

@@ -246,9 +246,6 @@ export type OpenClawPluginApi = {
   registerGatewayAccessPolicy: (
     policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
   ) => void;
-  registerWorkAccessPolicy: <Facts extends PluginJsonValue>(
-    policy: import("./work-access-policy.types.js").PluginWorkAccessPolicy<Facts>,
-  ) => void;
   registerSessionCatalog: (provider: SessionCatalogProvider) => void;
   registerCli: (
     registrar: OpenClawPluginCliRegistrar,

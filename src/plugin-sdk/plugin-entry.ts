@@ -7,11 +7,6 @@ import type {
 import { createCachedLazyValueGetter } from "./lazy-value.js";
 
 export type {
-  PluginWorkAccessPolicy,
-  PluginWorkAccessLifetime,
-} from "../plugins/work-access-policy.types.js";
-
-export type {
   StorageProvider,
   StorageProviderOpenParams,
   StorageBackend,

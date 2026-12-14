@@ -156,13 +156,9 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       check();
       return operation();
     },
-    admit: vi.fn((admit: () => unknown, operation: (access: unknown) => unknown) =>
-      operation(admit()),
-    ),
   };
   const stub = {
     async ensure() {},
-    hasCurrentRegistry: () => true,
     grantFor: () => undefined,
     recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
@@ -170,7 +166,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
         kind: "ready",
         binding: "agent:main",
         runtime,
-        admit: () => ({ scope: { visibility: "private" }, assertCurrent() {} }),
+        access: { scope: { visibility: "private" }, assertCurrent() {} },
       };
     },
   };
@@ -185,15 +181,6 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
     assertMemoryAudienceCurrent() {},
   };
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-shared");
-  runtime.admit.mockClear();
-  expect(
-    await readMemoryIndex(
-      stores,
-      { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } },
-      1,
-    ),
-  ).toBe("index of vault-shared");
-  expect(runtime.admit).not.toHaveBeenCalled();
   vaultId = "vault-own";
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
 });
@@ -241,32 +228,25 @@ it("a grant revoked while the store opens never releases the pinned private inde
   );
   afterTest(() => stores.stop());
   await stores.ensure();
-  await stores.registry.grant(
-    [f.conversation.sessionKey, "read", stores.grants().revision],
-    () => {},
-  );
+  await stores.registry.call("grant", f.conversation.sessionKey, "read", stores.grants().revision);
   const ctx = hookContext(f, { memoryAudience: f.conversation }),
     asOf = Date.now();
-  expect(await f.workAccess.run(() => readMemoryIndex(stores, ctx, asOf))).toContain(
-    "Private page title",
-  );
+  expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
   const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
-  expect(await f.workAccess.run(() => readMemoryIndex(stores, cacheOnly, asOf))).toContain(
-    "Private page title",
-  );
-  await expect(
-    f.workAccess.run(() => readMemoryIndex(stores, cacheOnly, asOf + 1)),
-  ).rejects.toThrow("timed out");
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow("timed out");
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
-    await stores.registry.grant(
-      [f.conversation.sessionKey, "none", stores.grants().revision],
-      () => {},
+    await stores.registry.call(
+      "grant",
+      f.conversation.sessionKey,
+      "none",
+      stores.grants().revision,
     );
     return open(...args);
   };
-  expect(await f.workAccess.run(() => readMemoryIndex(stores, ctx, asOf))).toBe("");
-  expect(await f.workAccess.run(() => readMemoryIndex(stores, cacheOnly, asOf))).toBe("");
+  expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {

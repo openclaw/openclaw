@@ -184,7 +184,6 @@ describe("worker provider node teardown", () => {
           },
           logger: { warn },
           nodeTunnelManager: {
-            refreshProcessCustody: async () => {},
             status: () => "stopped",
             start: vi.fn(),
             stop: async () => {},

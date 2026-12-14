@@ -51,18 +51,6 @@ export class StoreRuntime {
     return this.schedule(check, operation, options);
   }
 
-  admit<T>(
-    admit: () => import("./access.js").VaultAccess,
-    operation: (access: import("./access.js").VaultAccess) => Promise<T>,
-    options?: LaneOptions,
-  ): Promise<T> {
-    return this.enqueue(
-      () => {},
-      () => operation(admit()),
-      options,
-    );
-  }
-
   private async schedule<T>(
     check: () => void,
     operation: () => Promise<T>,

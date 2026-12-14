@@ -81,18 +81,17 @@ export async function openPrivatePartition(
     await stores.ensure(signal);
   }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
-  const opened = await stores.open(principal, { provision: false, cacheOnly, signal });
+  if (!principal().sessionPrivate) {
+    return undefined;
+  }
+  const opened = await stores.open(principal, { provision: false, cacheOnly });
   if (opened.kind !== "ready") {
     return undefined;
   }
-  const admitted = (access: ReturnType<typeof opened.admit>) =>
-    access.scope.visibility === "private"
-      ? { ...opened, access: { ...access, signal } }
-      : undefined;
-  if (cacheOnly) {
-    return admitted(opened.admit());
+  if (opened.access.scope.visibility !== "private") {
+    return undefined;
   }
-  return opened.runtime.admit(opened.admit, async (access) => admitted(access), { signal });
+  return { ...opened, access: { ...opened.access, signal } };
 }
 
 export async function readMemoryIndex(

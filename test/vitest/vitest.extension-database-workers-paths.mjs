@@ -1,5 +1,4 @@
 export const databaseWorkerExtensionTestRoots = [
-  "extensions/knowledge",
   "extensions/logbook",
   "extensions/memory-core",
   "extensions/skill-workshop",

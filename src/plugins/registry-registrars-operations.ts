@@ -25,7 +25,6 @@ import type {
   PluginGatewayAccessPolicy,
   PluginGatewayAccessPolicyV2,
 } from "./gateway-access-policy.types.js";
-import type { PluginJsonValue } from "./host-hook-json.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { WidgetPresenter } from "./plugin-registration.types.js";
@@ -47,8 +46,6 @@ import type {
   OpenClawPluginServiceV2,
   OpenClawPluginServiceV3,
 } from "./types.js";
-import { bindPluginWorkAccessPolicy } from "./work-access-policy-registration.js";
-import type { PluginWorkAccessPolicy } from "./work-access-policy.types.js";
 
 function isOfficialCodexPluginRecord(
   record: Pick<PluginRecord, "id" | "origin" | "packageName" | "rootDir" | "source">,
@@ -309,19 +306,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     );
   };
 
-  const registerWorkAccessPolicy = <Facts extends PluginJsonValue>(
-    record: PluginRecord,
-    policy: PluginWorkAccessPolicy<Facts>,
-  ) => {
-    if (policy.version !== 1 || typeof policy.bindLifetime !== "function") {
-      reportRegistrationError(record, "Invalid work-access policy");
-      return;
-    }
-    bindPluginWorkAccessPolicy(policy, getPluginInstance(record), () =>
-      getGatewayContextResolver(state.registryParams.runtime)?.(),
-    );
-  };
-
   const registerRepositoryIntegration = (
     record: PluginRecord,
     integration: import("./repository-integration.types.js").RepositoryIntegration,
@@ -537,7 +521,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     registerNodeHostCommand,
     registerNodeInvokePolicy,
     registerGatewayAccessPolicy,
-    registerWorkAccessPolicy,
     registerRepositoryIntegration,
     registerSecurityAuditCollector,
     registerService,

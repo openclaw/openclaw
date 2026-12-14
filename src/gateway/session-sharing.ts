@@ -6,7 +6,6 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { SessionWriteStartFacts } from "../infra/exec-request-context.js";
 import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
@@ -77,7 +76,6 @@ import {
   readSessionMutationTarget,
 } from "./session-sharing-target-read.js";
 import { prepareSessionSharingWorkerGrant } from "./session-sharing-worker-grant.js";
-import { bindSessionWorkStart } from "./session-work-start.js";
 import type { PreparedTalkSessionTarget } from "./talk/session-target.types.js";
 
 export { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
@@ -307,7 +305,6 @@ export function resolveSessionMutationAuthorization(
     bindsOwnProfile ||
     bindsDictationRecovery ||
     params.participationRequired ||
-    params.method === "plugins.sessionAction" ||
     params.method === "chat.send";
   const ownProfile = resolveOwnSessionProfileAuthorization({
     client: params.client,
@@ -341,7 +338,6 @@ export function resolveSessionMutationAuthorization(
     }
   }
   const authorizedTargets: AuthorizedSessionMutationTarget[] = [];
-  let sessionWrite: SessionWriteStartFacts | undefined;
   for (const targetRef of targetRefs) {
     const resolved = resolveAuthorizedTarget(targetRef);
     if ("error" in resolved) {
@@ -373,15 +369,6 @@ export function resolveSessionMutationAuthorization(
       });
     if (error) {
       return { error };
-    }
-    if (targetRefs.length === 1 && target?.entry.sessionId) {
-      const sessions = policy?.policy?.sessions;
-      sessionWrite = {
-        scopes: params.client?.connect.scopes ?? [],
-        sessions,
-        principalKind: params.client?.internal?.openclawIdPrincipal?.kind,
-        admittedSend: authorizesAgentRun,
-      };
     }
     authorizedTargets.push({
       ...targetRef,
@@ -745,34 +732,11 @@ export function resolveSessionMutationAuthorization(
     authorizedTargets[0]?.resolved &&
     authorizedTargets[0].sessionId
       ? {
-          admittedTarget: bindSessionWorkStart(
-            Object.freeze({
-              agentId: authorizedTargets[0].resolved.agentId,
-              sessionKey: authorizedTargets[0].resolved.canonicalKey,
-              sessionId: authorizedTargets[0].sessionId,
-            }),
-            {
-              assertTargetCurrent: () =>
-                withSelectedStorage(() =>
-                  assertAdmittedTargetCurrent(
-                    authorizedTargets[0]!,
-                    params.context.getRuntimeConfig(),
-                  ),
-                ),
-              storePath:
-                authorizedTargets[0].resolved.readSource?.path ??
-                authorizedTargets[0].resolved.storePath,
-              workerRequester: params.client?.authenticatedUserProfile
-                ? {
-                    profileId: params.client.authenticatedUserProfile.profileId,
-                    gatewayAccessGrant:
-                      params.client.internal?.operatorRunAuthority?.gatewayAccessGrant ??
-                      params.client.internal?.operatorAccessAuthority?.gatewayAccessGrant,
-                    sessionWrite,
-                  }
-                : undefined,
-            },
-          ),
+          admittedTarget: Object.freeze({
+            agentId: authorizedTargets[0].resolved.agentId,
+            sessionKey: authorizedTargets[0].resolved.canonicalKey,
+            sessionId: authorizedTargets[0].sessionId,
+          }),
         }
       : {}),
     recordCreatedSession: createSessionCreationAuthorizationRecorder({

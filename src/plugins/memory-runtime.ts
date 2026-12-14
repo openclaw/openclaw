@@ -5,7 +5,6 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { withExecRequestInvocation } from "../infra/exec-request-context.js";
 import { normalizePluginsConfig } from "./config-state.js";
 import { withPluginHostCleanupTimeout } from "./host-hook-cleanup-timeout.js";
 import { loadPluginRegistryHandle } from "./loader.js";
@@ -301,14 +300,6 @@ export function isActiveMemoryProviderNative(params: {
 }
 
 export async function getActiveMemoryProviderCore(
-  params: MemoryProviderOpenParams,
-): Promise<ActiveMemoryProviderResult> {
-  return withExecRequestInvocation({ agentId: params.agentId }, params.context.signal, () =>
-    openActiveMemoryProviderCore(params),
-  );
-}
-
-async function openActiveMemoryProviderCore(
   params: MemoryProviderOpenParams,
 ): Promise<ActiveMemoryProviderResult> {
   using phases = observeDiagnosticsTimelinePhases("memory.provider-open.authority");

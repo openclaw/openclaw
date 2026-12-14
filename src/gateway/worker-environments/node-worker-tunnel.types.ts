@@ -1,5 +1,4 @@
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
-import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type { Deferred } from "../../shared/deferred.js";
 import type { NodeWorkerWorkspaceExecInput } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
@@ -38,7 +37,6 @@ export type NodeEnvironmentOwner = Omit<
   drainLocalWork?: () => Promise<void>;
   deviceFolder?: string;
   nativeWorkspaceLeases?: Map<string, NodeWorkerWorkspaceExecInput>;
-  requestOwners?: Set<ExecRequestOwner>;
 };
 
 export type NodeTunnelEntry = NodeEnvironmentOwner & {
@@ -47,7 +45,6 @@ export type NodeTunnelEntry = NodeEnvironmentOwner & {
   handle?: WorkerTurnTunnelHandle;
   initialization?: Promise<void>;
   launchTasks: Set<Promise<unknown>>;
-  requestOwners: Set<ExecRequestOwner>;
   workspaceTasks: Set<Promise<unknown>>;
   nativeWorkspaceLeases: Map<string, NodeWorkerWorkspaceExecInput>;
   readiness: Deferred<WorkerTurnTunnelHandle>;
