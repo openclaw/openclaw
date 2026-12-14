@@ -508,27 +508,37 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   }
 });
 
-it("keeps old requester aliases private unless they collide with a live tool", async () => {
-  const manager = SessionManager.inMemory();
-  const seen = new Set<string>();
-  for (const requesterMcpListingKey of ["alice", "bob", "alice", "bob"]) {
-    const tools = weatherTools(
-      [],
-      requesterMcpListingKey === "alice" ? "weather.probe" : "weather-probe",
-    );
-    const pin = toolPin(manager, "weather", "active", requesterMcpListingKey);
-    const listed = prepareSessionToolSurface({
-      ...pin,
-      tools,
-      legacyRefusalAliases: readSessionToolReservations(pin, tools),
-    });
-    expect(listed).toHaveLength(seen.size ? 2 : 1);
-    const live = listed.find((item) => item.execute === tools[0]!.execute)!;
-    expect(seen.has(live.name)).toBe(false);
-    seen.add(live.name);
-    await savePin(manager, pin);
-  }
-});
+it.each([false, true])(
+  "keeps old requester aliases private unless they collide with a live tool (persisted=%s)",
+  async (persisted) => {
+    const manager = SessionManager.inMemory();
+    const seen = new Set<string>();
+    const memory = toolPin(manager, "weather", "active");
+    for (const requesterMcpListingKey of ["alice", "bob", "alice", "bob"]) {
+      const tools = weatherTools(
+        [],
+        requesterMcpListingKey === "alice" ? "weather.probe" : "weather-probe",
+      );
+      const pin = persisted
+        ? toolPin(manager, "weather", "active", requesterMcpListingKey)
+        : { ...memory, requesterMcpListingKey };
+      const listed = prepareSessionToolSurface({
+        ...pin,
+        tools,
+        legacyRefusalAliases: readSessionToolReservations(pin, tools),
+      });
+      expect(listed).toHaveLength(seen.size ? 2 : 1);
+      const live = listed.find((item) => item.execute === tools[0]!.execute)!;
+      expect(seen.has(live.name)).toBe(false);
+      seen.add(live.name);
+      if (persisted) {
+        await savePin(manager, pin);
+      } else {
+        prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
+      }
+    }
+  },
+);
 
 it("restores a direct tool when its legacy suffix is no longer needed", async () => {
   const calls: string[] = [];

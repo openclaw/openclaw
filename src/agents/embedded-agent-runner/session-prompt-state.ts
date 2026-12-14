@@ -311,7 +311,11 @@ export function readSessionToolSnapshot(params: ToolScope) {
     boundary: params.historyBoundaryCount,
     requester: params.requesterMcpListingKey,
   };
-  const pin = readToolSurfaceCheckpoint(params.entries);
+  const current = params.state.pendingToolSurface ?? params.state.toolSurface;
+  const pin =
+    current?.tools && current.historyId === source.historyId
+      ? current
+      : readToolSurfaceCheckpoint(params.entries);
   if (!pin || pin.historyId !== source.historyId) {
     return { ...source, pin: undefined, bindings: undefined, requesterChanged: false };
   }
