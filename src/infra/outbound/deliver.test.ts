@@ -1377,6 +1377,98 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps partial settlement when reporting recovered ids rejects (bestEffort=%s)",
+    async (bestEffort) => {
+      const receiptFor = (messageIds: string[]) =>
+        createMessageReceiptFromOutboundResults({
+          results: messageIds.map((messageId) => ({ messageId })),
+          kind: "text",
+        });
+      const originalError = new Error("reply chain failed");
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: "post-2",
+          receipt: receiptFor(["post-1", "post-2"]),
+        });
+        throw createChannelPartialDeliveryError(originalError, {
+          messageIds: ["post-1", "post-2", "post-3"],
+          receipt: receiptFor(["post-1", "post-2", "post-3"]),
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("result observer failed"));
+      const onPayloadDeliveryOutcome = vi.fn();
+      const onError = vi.fn();
+      const delivery = deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort,
+        onDeliveryResult,
+        onPayloadDeliveryOutcome,
+        onError,
+      });
+
+      let results;
+      if (bestEffort) {
+        results = await delivery;
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({ message: "reply chain failed", cause: originalError }),
+          expect.objectContaining({ text: "caption" }),
+        );
+      } else {
+        const thrown = await delivery.catch((error: unknown) => error);
+        expect(thrown).toMatchObject({
+          message: "reply chain failed",
+          cause: { message: "reply chain failed", cause: originalError },
+        });
+        results = (thrown as { results: typeof results }).results;
+        expect(onError).not.toHaveBeenCalled();
+      }
+
+      expect(results).toHaveLength(1);
+      expect(results?.[0]?.messageId).toBe("post-3");
+      expect(results?.[0]?.receipt?.platformMessageIds).toEqual(["post-1", "post-2", "post-3"]);
+      expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+      expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "failed",
+          error: expect.objectContaining({
+            message: "reply chain failed",
+            cause: originalError,
+          }),
+          sentBeforeError: true,
+          results: [
+            expect.objectContaining({
+              messageId: "post-3",
+              receipt: expect.objectContaining({
+                platformMessageIds: ["post-1", "post-2", "post-3"],
+              }),
+            }),
+          ],
+        }),
+      );
+      expect(logMocks.warn).toHaveBeenCalledWith(
+        "Outbound delivery-result observer failed after platform send.",
+        expect.objectContaining({ channel: "matrix", error: "result observer failed" }),
+      );
+    },
+  );
+
   it("groups mixed Matrix attachments only for non-durable delivery", async () => {
     const mediaUrls = ["https://example.com/missing.png", "https://example.com/good.png"];
     const missing = Object.assign(new Error("missing attachment"), { status: 404 });
