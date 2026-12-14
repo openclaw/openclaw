@@ -8218,6 +8218,15 @@ try {
     teamStressTelemetryActive = false;
     flushTeamStressRpcMinute();
   }
+  const pendingCpu = wholeSoakCpuBefore ? readGatewayCpuUsage(gateway) : undefined;
+  const pendingDiagnostics = finishWholeWorkloadDiagnostics?.();
+  const pendingResources =
+    soakScenario || values["turn-start-phases"]
+      ? readGatewayResources(gateway, { includeWorkers: true })
+      : undefined;
+  const pendingTelemetry = values["team-stress"]
+    ? controlTeamStressTelemetry(gateway, "stop")
+    : undefined;
   const pendingCron = stressCronJobId
     ? rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } }).then((job) => {
         if (!isRecord(job) || job.enabled !== false)
@@ -8235,15 +8244,6 @@ try {
           retainedProfileStoppedAt = Date.now();
         })
       : undefined;
-  const pendingCpu = wholeSoakCpuBefore ? readGatewayCpuUsage(gateway) : undefined;
-  const pendingDiagnostics = finishWholeWorkloadDiagnostics?.();
-  const pendingResources =
-    soakScenario || values["turn-start-phases"]
-      ? readGatewayResources(gateway, { includeWorkers: true })
-      : undefined;
-  const pendingTelemetry = values["team-stress"]
-    ? controlTeamStressTelemetry(gateway, "stop")
-    : undefined;
   const pendingPreload = builtinSrePreload
     ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
     : true;

@@ -956,7 +956,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             storm: options.refusedCallStorm,
             preload,
             probes: options.sreTargets,
-            durationMs: !options.smoke && untracedTiming ? options.durationMs : undefined,
+            durationMs: !options.smoke && mode === "timing" ? options.durationMs : undefined,
           },
         );
         if (issue) {
