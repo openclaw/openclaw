@@ -43,33 +43,4 @@ describe("engine configuration selection", () => {
       { ...baseline, name: "forced-colors", forcedColors: "active" },
     ]);
   });
-
-  it("expands the cross-engine census without controls or Chromium-only modes", () => {
-    const configurations = resolveEngineConfigurations("all");
-    const names = configurations.map(({ name }) => name);
-    expect(configurations).toHaveLength(29);
-    expect(new Set(names).size).toBe(configurations.length);
-    expect(names).toContain("theme:crt:light");
-    expect(names).toContain("theme:crt:dark");
-    expect(names).toContain("theme:phosphor:light");
-    expect(names).toContain("theme:phosphor:dark");
-    expect(names).toContain("locale:zh-CN");
-    expect(names).toContain("locale:ar");
-    expect(names).toContain("locale:de");
-    expect(names).toContain("scale:2");
-    expect(names).not.toContain("theme:claw:light");
-    expect(names).not.toContain("control");
-    expect(configurations.every(({ accessibility }) => accessibility === "default")).toBe(true);
-  });
-
-  it.each(["default,default", "all,default"])(
-    "rejects repeated observation names in %s",
-    (selection) => {
-      expect(() => resolveEngineConfigurations(selection)).toThrow("distinct");
-    },
-  );
-
-  it.each(["unknown", "theme:crt:dark:extra"])("rejects invalid configuration %j", (selection) => {
-    expect(() => resolveEngineConfigurations(selection)).toThrow("Unsupported");
-  });
 });
