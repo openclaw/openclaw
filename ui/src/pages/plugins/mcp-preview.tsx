@@ -7,33 +7,42 @@ import { PluginPreviewIdentity } from "./preview-identity.tsx";
 
 export type PluginMcpPreview = NonNullable<
   PluginDiscoveryDetailResult["detail"]["mcpServerDetails"]
->[number] & { description?: string };
+>[number] & { app?: { name: string; description?: string; iconUrl?: string } };
 
 export function showPluginMcpPreview(server: PluginMcpPreview, signal: AbortSignal): Promise<void> {
+  const title = server.app?.name.trim() || server.name;
   const fields = [
+    [t("pluginsPage.mcpDetails.appId"), title !== server.name ? server.name : undefined],
     [
       t("pluginsPage.mcpDetails.endpoint"),
       server.endpointRedacted ? t("pluginsPage.mcpDetails.endpointRedacted") : server.url,
     ],
-    [t("pluginsPage.mcpDetails.transport"), server.transport],
+    [
+      t("pluginsPage.mcpDetails.transport"),
+      server.transport ? t(`pluginsPage.mcpDetails.transports.${server.transport}`) : undefined,
+    ],
     [
       t("pluginsPage.mcpDetails.authentication"),
       server.auth ? t(`pluginsPage.mcpDetails.auth.${server.auth}`) : undefined,
     ],
     [t("pluginsPage.mcpDetails.scope"), server.scope],
-    [t("pluginsPage.mcpDetails.description"), server.description],
   ].filter(([, value]) => value);
-  const setup = server.description ? undefined : server.setup;
+  const setup = server.setup;
   return withPromiseModalHost<undefined>({ signal, value: undefined }, ({ render, finish }) => {
     render(() => (
       <openclaw-modal-dialog
         class="plugin-mcp-dialog"
-        label={server.name}
+        label={title}
         onModal-cancel={() => finish(undefined)}
       >
         <article class="oc-dialog plugin-mcp-preview">
           <header class="oc-dialog__header">
-            <PluginPreviewIdentity icon="server" title={server.name} />
+            <PluginPreviewIdentity
+              icon="server"
+              iconUrl={server.app?.iconUrl}
+              title={title}
+              description={server.app?.description}
+            />
             <IconButton
               size={28}
               class="oc-dialog__close"
