@@ -300,6 +300,7 @@ describe("Google AI Ultra stable release validation", () => {
       expect(result.stdout, result.stderr).toContain(
         "Missing a single usable, device-bound Google AI Ultra OAuth profile",
       );
+      expect(result.stdout).toContain("Ask the credential owner to provision or renew");
       expect(result.stdout + result.stderr).not.toContain("synthetic-not-a-live-key");
     },
     30_000,

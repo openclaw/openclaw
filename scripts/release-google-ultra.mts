@@ -54,7 +54,7 @@ try {
       const [profileId, ...otherIds] = Object.keys(store.profiles);
       if (!profileId || otherIds.length > 0 || !isBoundPlan(store.profiles[profileId])) {
         failure =
-          "Missing a single usable, device-bound Google AI Ultra OAuth profile. An API key, Gemini CLI sign-in, or copied profile is not accepted.";
+          "Missing a single usable, device-bound Google AI Ultra OAuth profile. Ask the credential owner to provision or renew the OpenClaw Google AI Ultra sign-in on this runner under its service user using the stable release runbook. API keys, Gemini CLI sign-ins, and copied profiles are not accepted.";
         throw new Error(failure);
       }
       const cfg: OpenClawConfig = { ...base, auth: { order: { google: [profileId] } } };

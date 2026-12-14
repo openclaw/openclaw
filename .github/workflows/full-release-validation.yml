@@ -1672,7 +1672,7 @@ jobs:
                 -f skip_package_telegram_e2e="$SKIP_PACKAGE_TELEGRAM_E2E"
                 -f rerun_group="$RERUN_GROUP"
               )
-              if [[ "${VALIDATION_PURPOSE:-publish}" != publish ]]; then
+              if [[ -n "${VALIDATION_PURPOSE:-}" ]]; then
                 args+=(-f validation_purpose="$VALIDATION_PURPOSE")
               fi
               if [[ -n "${TARGET_CONTEXT_REF// }" ]]; then

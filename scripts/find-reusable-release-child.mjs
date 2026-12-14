@@ -52,12 +52,17 @@ const source = readFileSync(sourcePath, "utf8");
 let selection;
 try {
   const inputs = releaseChildDispatchInputs(source, args);
+  const purpose = args.some(
+    (arg, index) => index % 2 === 1 && arg.startsWith("validation_purpose="),
+  )
+    ? inputs.validation_purpose
+    : undefined;
   const transportRef = process.env.GITHUB_REF ?? "";
   const requiredJobs =
     role === "releaseChecksIndependent" &&
     process.env.GITHUB_REPOSITORY === "openclaw/openclaw" &&
     ["stable", "full"].includes(inputs.release_profile) &&
-    (inputs.validation_purpose || "publish") === "publish" &&
+    purpose === "publish" &&
     /^refs\/heads\/release-ci\/[0-9a-f]{12}-[0-9]+$/u.test(transportRef) &&
     transportRef.startsWith(
       "refs/heads/release-ci/" + process.env.PARENT_WORKFLOW_SHA?.slice(0, 12) + "-",
