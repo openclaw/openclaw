@@ -346,16 +346,45 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   const f = await fixture();
   const a = f.instance();
   await a.run(() => register("seed"));
+  const original = {
+    allowedUsers: ["original-user"],
+    callbackData: "original-callback",
+    sessionKey: "original-session",
+  };
+  const replacement = {
+    allowedUsers: ["replacement-user"],
+    callbackData: "replacement-callback",
+    sessionKey: "replacement-session",
+  };
+  await a.run(() =>
+    registerDiscordComponentEntries({
+      entries: [button("reused", original)],
+      modals: [{ ...modal("reused"), ...original }],
+    }),
+  );
   const { db } = openOpenClawStateDatabase({ env: f.state.env });
   db.exec(`CREATE TRIGGER reject_discord_registry_insert
     BEFORE INSERT ON plugin_state_entries
-    WHEN NEW.plugin_id = 'discord' AND NEW.namespace = 'discord.modals'
-    BEGIN SELECT RAISE(ABORT, 'modal registration unavailable'); END`);
+    WHEN NEW.plugin_id = 'discord'
+      AND NEW.namespace IN ('discord.components', 'discord.modals')
+    BEGIN SELECT RAISE(ABORT, 'registry registration unavailable'); END`);
   try {
-    await a.run(() => registerDiscordComponentEntries({ entries: [], modals: [modal("failed")] }));
+    await a.run(() =>
+      registerDiscordComponentEntries({
+        entries: [button("reused", replacement)],
+        modals: [modal("failed"), { ...modal("reused"), ...replacement }],
+      }),
+    );
   } finally {
     db.exec("DROP TRIGGER reject_discord_registry_insert");
   }
+  expect(await a.run(() => readBoth("reused"))).toMatchObject([original, original]);
+  expect(
+    await a.run(() =>
+      Promise.all([resolveComponent({ id: "reused" }), resolveModal({ id: "reused" })]),
+    ),
+  ).toMatchObject([original, original]);
+  expect(await a.run(() => readBoth("reused"))).toEqual([null, null]);
   expect(await a.run(() => resolveModal({ id: "failed" }))).toMatchObject({ id: "failed" });
   const ids = ["memory-only", "memory-sibling"];
   await a.run(() =>
@@ -381,6 +410,7 @@ it("keeps confirmed memory-only registrations usable after a durable write fails
   const b = f.instance();
   expect(await b.run(() => resolveModal({ id: "failed" }))).toBeNull();
   expect(await b.run(() => readBoth("memory-only"))).toEqual([null, null]);
+  expect(await b.run(() => readBoth("reused"))).toEqual([null, null]);
 });
 
 it("recovers a mixed-persistence group on the same instance without replay", async () => {

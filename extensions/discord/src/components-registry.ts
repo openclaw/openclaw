@@ -185,6 +185,7 @@ function readPersistedRegistryEntry<T extends { id: string }>(
 
 async function registerPersistentRegistryEntries<T extends { id: string }>(params: {
   entries: T[];
+  entriesById: Map<string, T>;
   ttlMs: number;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<void> {
@@ -207,12 +208,16 @@ async function registerPersistentRegistryEntries<T extends { id: string }>(param
           { ttlMs: params.ttlMs },
         );
       } catch (error) {
-        const absent = await store.lookup(entry.id).then(
-          (persisted) => persisted === undefined,
-          () => false,
-        );
-        if (absent) {
+        const persisted = await store.lookup(entry.id).catch(() => null);
+        if (persisted === undefined) {
           discordComponentRegistryState.memoryOnlyEntries.add(entry);
+        } else {
+          const durableEntry = readPersistedRegistryEntry(persisted ?? undefined);
+          if (durableEntry) {
+            params.entriesById.set(entry.id, durableEntry);
+          } else {
+            params.entriesById.delete(entry.id);
+          }
         }
         disablePersistentComponentRegistry(state, error);
       }
@@ -314,11 +319,13 @@ export function registerDiscordComponentEntries(params: {
     await Promise.all([
       registerPersistentRegistryEntries({
         entries: normalizedEntries,
+        entriesById: discordComponentRegistryState.componentEntries,
         ttlMs,
         openStore: getPersistentComponentStore,
       }),
       registerPersistentRegistryEntries({
         entries: normalizedModals,
+        entriesById: discordComponentRegistryState.modalEntries,
         ttlMs,
         openStore: getPersistentModalStore,
       }),

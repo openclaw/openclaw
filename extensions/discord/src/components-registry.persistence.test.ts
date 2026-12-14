@@ -176,6 +176,9 @@ it.each([false, true])(
       lookup.mockRejectedValue(new Error("lookup unavailable"));
     }
     await register([], [modal("modal", { title: "replacement" })]);
+    expect(await resolveModal({ id: "modal", consume: false })).toEqual(
+      unreadable ? null : expect.objectContaining({ title: "modal" }),
+    );
     expect(await resolveModal({ id: "modal" })).toBeNull();
     lookup.mockRestore();
     persistence().persistentRegistryDisabled = false;
