@@ -24,9 +24,9 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
     acquireLocalService: loadAcquireLocalService,
     complete: async (input) => {
       const params = { ...input };
-      const target = captureSessionActionModelTarget(params.agentId);
-      if (!target) {
-        return (await loadLlm()).complete(params);
+      const target = captureSessionActionModelTarget();
+      if (!target?.active) {
+        return (await loadLlm()).complete(params, target);
       }
       const captured = target.captureOperator().catch((cause: unknown) => {
         throw createLlmOperatorAuthorizationError(cause);

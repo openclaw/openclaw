@@ -795,15 +795,16 @@ it("binds an authorized session action through the lazy SDK without enabling ove
     ).finally(request.release);
   };
   expect((await run("work")).agentId).toBe("work");
+  expect((await run(undefined, ["main"])).agentId).toBe("main");
   expect(target.assertCurrent).toHaveBeenCalled();
-  await expectDenied(run("other"));
+  await expect(run("other")).rejects.toThrow(/cannot override/);
   await expectDenied(run("work", ["main"]));
-  for (const agentId of ["work", undefined, "main"]) {
-    const settled = Promise.withResolvers<void>();
-    const late = run(agentId, ["work"], settled.promise);
-    await Promise.resolve();
-    settled.resolve();
-    await expectDenied(late, expect.stringContaining("session action has ended"));
-  }
-  expect(mocks.acquire).toHaveBeenCalledTimes(1);
+  const settled = Promise.withResolvers<void>();
+  const late = run("work", ["work"], settled.promise);
+  await Promise.resolve();
+  settled.resolve();
+  await expectDenied(late);
+  await expectDenied(run(undefined, ["main"], settled.promise));
+  await expectDenied(run("main", ["main"], settled.promise));
+  expect(mocks.acquire).toHaveBeenCalledTimes(2);
 });

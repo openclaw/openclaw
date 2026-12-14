@@ -3,7 +3,6 @@ import type { CapturedGatewayOperatorAuthority } from "../../gateway/operator-in
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
-import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 
 export type SessionActionModelTarget = Readonly<{
   pluginId: string;
@@ -12,9 +11,8 @@ export type SessionActionModelTarget = Readonly<{
   captureOperator: () => Promise<CapturedGatewayOperatorAuthority>;
 }>;
 
-export type CapturedSessionActionModelTarget = SessionActionModelTarget & {
-  operator: CapturedGatewayOperatorAuthority;
-};
+export type CapturedSessionActionModelTarget = SessionActionModelTarget &
+  Readonly<{ active: boolean; operator?: CapturedGatewayOperatorAuthority }>;
 
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionActionModelTarget"),
@@ -40,19 +38,8 @@ export async function withSessionActionModelTarget<T>(
 }
 
 export function captureSessionActionModelTarget(
-  agentId: string | undefined,
   pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId,
-): SessionActionModelTarget | undefined {
+): CapturedSessionActionModelTarget | undefined {
   const target = targets.getStore();
-  if (target && !target.active) {
-    throw createLlmOperatorAuthorizationError(new Error("Plugin session action has ended."));
-  }
-  return target?.active && target.agentId === agentId && target.pluginId === pluginId
-    ? {
-        pluginId: target.pluginId,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        captureOperator: target.captureOperator,
-      }
-    : undefined;
+  return target && target.pluginId === pluginId ? { ...target } : undefined;
 }
