@@ -319,6 +319,25 @@ function detectFileType(fileName: string): "pdf" | "doc" | "xls" | "ppt" | "stre
   }
 }
 
+const FEISHU_FILE_TYPE_BY_CONTENT_TYPE = new Map<string, "pdf" | "doc" | "xls" | "ppt">([
+  ["application/pdf", "pdf"],
+  ["application/msword", "doc"],
+  ["application/vnd.ms-word.document.macroenabled.12", "doc"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "doc"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.template", "doc"],
+  ["application/vnd.ms-excel", "xls"],
+  ["application/vnd.ms-excel.sheet.macroenabled.12", "xls"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.template", "xls"],
+  ["application/vnd.ms-powerpoint", "ppt"],
+  ["application/vnd.ms-powerpoint.presentation.macroenabled.12", "ppt"],
+  ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt"],
+  ["application/vnd.openxmlformats-officedocument.presentationml.slideshow", "ppt"],
+  ["application/vnd.openxmlformats-officedocument.presentationml.template", "ppt"],
+]);
+
+const FEISHU_VIDEO_CONTENT_TYPES = new Set(["video/mp4", "video/quicktime", "video/x-msvideo"]);
+
 type FeishuMedia = {
   buffer: Buffer;
   fileName: string;
@@ -340,19 +359,20 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
     return { fileType: "opus", msgType: "audio" };
   }
 
-  if (
-    detectedContentType === "application/pdf" ||
-    normalizeLowercaseStringOrEmpty(contentType).split(";")[0]?.trim() === "application/pdf"
-  ) {
-    return { fileType: "pdf", msgType: "file" };
+  const loaderContentType = normalizeLowercaseStringOrEmpty(contentType).split(";")[0]?.trim();
+  for (const verifiedContentType of [detectedContentType, loaderContentType]) {
+    const fileType = verifiedContentType
+      ? FEISHU_FILE_TYPE_BY_CONTENT_TYPE.get(verifiedContentType)
+      : undefined;
+    if (fileType) {
+      return { fileType, msgType: "file" };
+    }
+    if (verifiedContentType && FEISHU_VIDEO_CONTENT_TYPES.has(verifiedContentType)) {
+      return { fileType: "mp4", msgType: "media" };
+    }
   }
 
-  if (
-    [".mp4", ".mov", ".avi"].includes(ext) ||
-    contentType === "video/mp4" ||
-    contentType === "video/quicktime" ||
-    contentType === "video/x-msvideo"
-  ) {
+  if ([".mp4", ".mov", ".avi"].includes(ext)) {
     return { fileType: "mp4", msgType: "media" };
   }
 
@@ -562,8 +582,6 @@ export async function sendMediaFeishu(
       );
       return {
         buffer: media.buffer,
-        // Display-name overrides apply to the upload's file_name only;
-        // upload type selection classifies from the source name.
         fileName: fileName ?? media.fileName ?? "file",
         sourceFileName: media.fileName ?? fileName ?? "file",
         contentType: media.contentType,

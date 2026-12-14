@@ -635,9 +635,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     audioAsVoice: boolean | undefined,
     fallbackText?: string,
   ): Promise<FeishuReplyDeliveryResult> => {
-    // Resolve the SDK media/attachment pairs before sending, so positional
-    // attachment names survive. The loop below sends once per URL, in
-    // order, so pair by index.
     const mediaEntries = collectReplyMediaEntries(payload, mediaUrls);
     let mediaEntryIndex = 0;
     let sentFallbackText = false;

@@ -126,10 +126,6 @@ type FeishuOutboundPayload = Parameters<
 type FeishuSendPayloadContext = Parameters<NonNullable<ChannelOutboundAdapter["sendPayload"]>>[0];
 type FeishuSendTextContext = Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0];
 
-// The SDK owns attachment-to-media association (collectReplyMediaEntries):
-// attachments with a source reference match that media, unreferenced ones
-// match positionally. Resolve one media URL's paired display name through
-// that owner instead of re-deriving the pairing locally.
 function resolveFeishuPayloadMediaFileName(
   payload: FeishuOutboundPayload,
   mediaUrl: string,
@@ -321,10 +317,6 @@ async function sendFeishuFallbackPayload(params: {
     throw new Error("Feishu fallback delivery is not available.");
   }
 
-  // Card fallbacks can exceed media-caption limits. Deliver attachments first,
-  // then preserve the complete fallback through the normal 4k text fanout.
-  // Resolve the SDK media/attachment pairs before flattening to URL-only
-  // sendMedia calls so positional attachment names are not dropped.
   const mediaEntries = collectReplyMediaEntries(params.payload, mediaUrls);
   let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
   for (const { url: mediaUrl, attachment } of mediaEntries) {
@@ -679,10 +671,6 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
         propagateMediaUploadFailure,
         filename: explicitFileName,
       } = ctx;
-      // Payload-carrying callers (sendPayload fallbacks via the shared
-      // text/media helper) spread the payload into this context at runtime
-      // but flatten media into URL-only calls; resolve this URL's paired
-      // attachment name through the SDK owner before the pairing is lost.
       const payload = (ctx as { payload?: FeishuOutboundPayload }).payload;
       const payloadFileName =
         payload && mediaUrl ? resolveFeishuPayloadMediaFileName(payload, mediaUrl) : undefined;

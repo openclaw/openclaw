@@ -240,6 +240,33 @@ describe("sendMediaFeishu msg_type routing", () => {
     expect(messageData()).toMatchObject({ msg_type: "file" });
   });
 
+  it.each([
+    ["application/msword", "report.docx", "doc"],
+    [
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "report.docx",
+      "doc",
+    ],
+    ["application/vnd.ms-excel", "report.xlsx", "xls"],
+    ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "report.xlsx", "xls"],
+    ["application/vnd.ms-powerpoint", "report.pptx", "ppt"],
+    [
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "report.pptx",
+      "ppt",
+    ],
+  ] as const)(
+    "keeps verified Office content (%s) on its native upload type",
+    async (contentType, fileName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce(webMedia("report.bin", contentType, "office-bytes"));
+
+      await sendMedia({ mediaUrl: "/tmp/report.bin", fileName });
+
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: fileName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
   it("rejects images exceeding the platform image-upload limit before contacting Feishu", async () => {
     const oversizedImage = Buffer.alloc(10 * 1024 * 1024 + 1);
     validPngImage.copy(oversizedImage);
