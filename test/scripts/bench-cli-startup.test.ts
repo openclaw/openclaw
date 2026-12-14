@@ -23,10 +23,8 @@ const benchmarkArgs = resolveRuntimeWorkerArgv(benchmarkUrl, testNodeExecPath);
 type CaseResult = Parameters<typeof testing.collectFailedSamples>[0]["cases"][number];
 type CliSample = CaseResult["samples"][number];
 
-const stats = (value: number) => ({ avg: value, p50: value, p95: value, min: value, max: value });
-
 function cliSample(overrides: Partial<CliSample> = {}): CliSample {
-  return { ms: 10, firstOutputMs: 5, maxRssMb: 50, exitCode: 0, signal: null, ...overrides };
+  return { maxRssMb: 50, exitCode: 0, signal: null, ...overrides };
 }
 
 const failures = (overrides: Partial<CaseResult> = {}, entry = "openclaw.mjs") =>
@@ -35,17 +33,7 @@ const failures = (overrides: Partial<CaseResult> = {}, entry = "openclaw.mjs") =
     cases: [
       {
         id: "version",
-        name: "--version",
-        args: ["--version"],
-        contract: null,
         samples: [cliSample()],
-        summary: {
-          sampleCount: 1,
-          durationMs: stats(10),
-          firstOutputMs: stats(5),
-          maxRssMb: stats(50),
-          exitSummary: "code:0x1",
-        },
         ...overrides,
       },
     ],
