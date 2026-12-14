@@ -279,7 +279,13 @@ it("steers configured, session and explicit inputs through current authority int
       const queuedCompletion = await beginReplyMessageInjectionTarget(
         target,
         RUNTIME_EVENT_USER_PROMPT,
-        { userTurnTranscriptRecorder: completion, currentInboundContext: { text, fragments } },
+        {
+          userTurnTranscriptRecorder: completion,
+          currentInboundContext: {
+            text: "draft",
+            consumeForSubmission: () => ({ text, fragments }),
+          },
+        },
       );
       await expect(queuedCompletion.outcome).resolves.toMatchObject({ status: "accepted" });
       await completionObserved.promise;

@@ -8,6 +8,11 @@ import {
   makeChatHost,
 } from "./chat-host.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import {
+  chatDraftForPersistence,
+  handleChatDraftChange,
+  handleChatInputHistoryKey,
+} from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
 const recipient = (profileId: string, start = 0) => ({ profileId, start, end: start + 5 });
@@ -73,6 +78,38 @@ it("retains replacement recipients during history loading", async () => {
   expect(findChatSendPayload(host).mentions).toEqual([recipient("profile-first")]);
   expect(host.chatMessage).toBe("@Alex please review");
   expect(host.chatMentions).toEqual([recipient("profile-second")]);
+});
+
+it("keeps a newer draft and its recipient when a send finishes during prompt recall", async () => {
+  const requested = createDeferred();
+  const response = createDeferred<{ status: string }>();
+  const host = makeChatHost({
+    chatMessage: "Check the totals.",
+    requestHandlers: {
+      "chat.send": () => {
+        requested.resolve();
+        return response.promise;
+      },
+    },
+  });
+  const sending = handleSendChat(host);
+  const draft = "@Alex please keep the quarterly figures";
+  const mentions = [recipient("profile-alex")];
+  const caret = { selectionStart: 0, selectionEnd: 0 };
+  try {
+    await requested.promise;
+    expect(host.chatMessage).toBe("");
+    handleChatDraftChange(host, draft, mentions);
+    expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" })).toBe(true);
+    expect(host.chatMessage).toBe("Check the totals.");
+  } finally {
+    response.resolve({ status: "started" });
+    await sending;
+  }
+  expect(chatDraftForPersistence(host).chatMessage).toBe(draft);
+  expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+  expect(host.chatMessage).toBe(draft);
+  expect(host.chatMentions).toEqual(mentions);
 });
 
 const commands = ["/new @Alex", "/status @Alex", "/btw @Alex review"];

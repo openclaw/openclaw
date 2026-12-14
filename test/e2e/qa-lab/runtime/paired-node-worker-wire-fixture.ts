@@ -429,6 +429,8 @@ type WireWorkerHostOptions = {
   bundleRetention?: boolean;
   bundleStatus?: boolean;
   environmentSession?: boolean;
+  /** Existing folders this node consents to run sessions in; advertises device folders. */
+  deviceFolders?: readonly string[];
   onInvoke?: (frame: NodeInvokeRequestPayload) => void;
   beforeInvoke?: (frame: NodeInvokeRequestPayload, host: PairedNodeWorkerHost) => Promise<void>;
   afterInvoke?: (frame: NodeInvokeRequestPayload, host: PairedNodeWorkerHost) => Promise<void>;
@@ -483,7 +485,11 @@ export async function createPairedNodeWorkerHost(
   };
   await fs.mkdir(options.root, { recursive: true, mode: 0o700 });
   await fs.mkdir(nodeEnv.HOME, { recursive: true, mode: 0o700 });
-  const workspace = new NodeWorkerWorkspaceRuntime({ root: nodeHostRoot, env: nodeEnv });
+  const workspace = new NodeWorkerWorkspaceRuntime({
+    root: nodeHostRoot,
+    env: nodeEnv,
+    ...(options.deviceFolders ? { folders: options.deviceFolders } : {}),
+  });
   const bundleInstaller = new NodeWorkerBundleInstaller({ root: nodeHostRoot, env: nodeEnv });
   const nativeInferenceSnapshot = options.nodeConfig
     ? snapshotNodeWorkerNativeInference(options.nodeConfig, nodeEnv)
@@ -531,6 +537,7 @@ export async function createPairedNodeWorkerHost(
       ...(options.bundleRetention ? { bundleRetention: NODE_WORKER_BUNDLE_RETENTION_VERSION } : {}),
       ...(options.bundleStatus ? { bundleStatus: NODE_WORKER_BUNDLE_STATUS_VERSION } : {}),
       ...(nativeInferenceSnapshot ? { nativeInference: NODE_WORKER_NATIVE_INFERENCE_VERSION } : {}),
+      ...(options.deviceFolders ? { deviceFolders: true as const } : {}),
     },
   });
 

@@ -85,7 +85,10 @@ import {
   detectLegacyDebugProxyCaptureSidecar,
   migrateLegacyDebugProxyCaptureSidecar,
 } from "./state-migrations.debug-proxy.js";
-import { detectLegacyDeviceAuth, migrateLegacyDeviceAuth } from "./state-migrations.device-auth.js";
+import {
+  detectPendingLegacyDeviceAuth,
+  migrateLegacyDeviceAuth,
+} from "./state-migrations.device-auth.js";
 import {
   detectLegacyDeviceIdentity,
   migrateLegacyDeviceIdentity,
@@ -440,7 +443,11 @@ async function detectLegacyStateMigrationsInReadSnapshot(
   const auditLogs = detectDoctorOwnedState(detectLegacyAuditLogs);
   const managedOutgoingImages = detectDoctorOwnedState(detectLegacyManagedOutgoingImages);
   const apns = detectDoctorOwnedState(detectLegacyApnsRegistrations);
-  const deviceAuth = detectDoctorOwnedState(detectLegacyDeviceAuth);
+  const deviceAuth = detectPendingLegacyDeviceAuth({
+    stateDir,
+    env,
+    doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
+  });
   const sharedAuthStore = await detectSharedAuthStoreMigration({
     stateDir,
     env,
@@ -699,6 +706,9 @@ async function detectLegacyStateMigrationsInReadSnapshot(
       sources: legacyAgentSources,
       targetDir: targetAgentDir,
       hasLegacy: agentDirHasLegacy,
+      hasInspectionFailures: legacyAgentInspections.some(
+        ({ inspection }) => inspection.status === "failed",
+      ),
     },
     pluginPlans: {
       hasLegacy: pluginPlans.length > 0,
