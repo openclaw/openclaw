@@ -123,7 +123,6 @@ export function snapshotSessions(
         state: Object.values(state).some((value) => value !== undefined) ? state : undefined,
         childrenDisplayMode: display?.childrenDisplayMode,
         childLoadParentKeys: row.childLoadParentKeys?.filter((key) => !isIncognitoSessionKey(key)),
-        // Parent attention can summarize private descendants even after their rows are omitted.
         snapshotSubtitle: privateChildren ? undefined : display?.snapshotSubtitle,
         children: snapshotSessions(row.children, presentation),
       };
@@ -157,7 +156,6 @@ export function snapshotSections(
   const retained = new Set<string>(sections.map((section) => section.id));
   return {
     sections,
-    // Pinned and Online render outside the projected list sections.
     collapsedSections: [...collapsedSections].filter(
       (id) => id === "pinned" || id === "online" || retained.has(id),
     ),

@@ -1,4 +1,3 @@
-// Offline synthetic fixture verification through the measured build's database owners.
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";

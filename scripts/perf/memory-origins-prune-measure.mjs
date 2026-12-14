@@ -1,12 +1,3 @@
-/**
- * Synthetic owner probe, not a Gateway or btrfs reproduction. No operator data.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/memory-origins-prune-measure.mjs <fresh-directory> [rows] [baseline-classifier.ts]
- * Default: 62,000 indexed files, ~1.1 GiB text, 5,000 session origins.
- * Only classification changes: one unchanged owner serves two A/A controls,
- * then five alternating A/B pairs on the same fixture and physical connection.
- * Acceptance is diagnostic coverage, not faster SQL: the owner is unchanged.
- * Reports warm owner CPU/wall time and a separate sampled-allocation pass.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

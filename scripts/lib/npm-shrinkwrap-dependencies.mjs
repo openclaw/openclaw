@@ -1,12 +1,9 @@
 import { isRecord } from "./record-shared.mjs";
 
-// A shipped shrinkwrap is npm's install tree, not merely dependency evidence.
-// Check the packed manifest: pnpm resolves workspace: declarations during pack.
 export function assertNpmShrinkwrapDependencies(manifest, shrinkwrap) {
   const packages = shrinkwrap?.packages;
   const rootDependencies = packages?.[""]?.dependencies;
   for (const [name, spec] of Object.entries(manifest.dependencies ?? {})) {
-    // npm lets optionalDependencies override dependencies, including platform skips.
     if (Object.hasOwn(manifest.optionalDependencies ?? {}, name)) {
       continue;
     }

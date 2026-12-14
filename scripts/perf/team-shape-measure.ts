@@ -1,10 +1,3 @@
-// Synthetic loopback sessions.list traffic; the child owns only its fixture.
-// Cold restart burst (65 clients, one cold + one warm full sidebar page, no preconditioning):
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-measure.ts --cold-burst \
-//   --state-dir <synthetic-fixture> --entry <already-built-revision>/dist/entry.js
-// Repeat against each revision with the same fixture; result.json records selection equality,
-// startup/connect timings, client samples, raw handler phases/work, and host load.
-// Warm search allocation: pass --search-allocation --samples 1 and alternate built revisions.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -126,7 +119,6 @@ async function connect() {
   return client;
 }
 async function connectCohort() {
-  // 32 is the server's per-IP preauthentication budget.
   for (let offset = 0; offset < clientCount; offset += 30) {
     await Promise.all(Array.from({ length: Math.min(30, clientCount - offset) }, connect));
   }
@@ -561,7 +553,6 @@ if (isMainThread) {
       },
     },
   ];
-  // Pre-establish the same client count, then discard sockets before the reconnect cohort.
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
@@ -607,7 +598,6 @@ if (isMainThread) {
       await controlGatewayProfile(child, "cpu", "start", profilePath);
       const before = await readGatewayCpuUsage(child);
       let mutations = 0;
-      // Exclude the final cohort's tick so response speed cannot change the workload.
       const mutationTarget =
         mutationMs && phase === "steady"
           ? Math.max(0, Math.ceil(((count - 1) * pollMs) / mutationMs) - 1)

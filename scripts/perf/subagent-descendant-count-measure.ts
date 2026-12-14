@@ -1,11 +1,3 @@
-/**
- * Descendant-count owner probe: 10k retained runs, 2k requesters, 5% unended groups.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-descendant-count-measure.ts timing
- * Repeat with allocation for collected-object sampling; fixture/warmup are excluded.
- * Each run makes 3,000 fresh query windows, 6 million count calls. Compare frozen
- * base/candidate in alternating order. Accept lower sampled bytes/query and no
- * consistent CPU regression; this is owner evidence, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

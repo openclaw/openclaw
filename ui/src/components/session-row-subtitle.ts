@@ -34,9 +34,6 @@ export function sidebarSessionRowSubtitleParams(
   session: SidebarRecentSession,
   display?: CatalogBackingSessionDisplay,
 ) {
-  // The default sidebar stays one line per session until the operator turns
-  // previews on. Only the agent-first roster keeps preview-independent status
-  // lines; attention details stay on the leading icon tooltip and hovercard.
   if (host.sidebarAgentsMode !== "roster" && !host.sessionsShowPreview) {
     return null;
   }
@@ -58,7 +55,6 @@ export function sidebarSessionRowSubtitleParams(
   };
 }
 
-/** Resolves the single subtitle slot without displacing visible status. */
 export function resolveSidebarSessionSubtitle(params: {
   session: SidebarRecentSession;
   hasDisplay: boolean;
@@ -72,9 +68,6 @@ export function resolveSidebarSessionSubtitle(params: {
   > | null;
 }): SidebarSessionSubtitle {
   const { session } = params;
-  // Questions and approvals use the leading attention icon tooltip; failures use
-  // the session hovercard. None should grow a second line or fall back to
-  // lower-priority activity.
   if (
     session.attention.kind === "question" ||
     session.attention.kind === "approval" ||
@@ -104,16 +97,10 @@ export function resolveSidebarSessionSubtitle(params: {
     (session.lastReadAt ?? 0) < projectedDigest.updatedAt,
   );
   const observer = running || finalDigestUnread ? projectedDigest?.headline : undefined;
-  // Preview off hides ambient text only. Subtitle-owned attention and a critical
-  // observer headline survive the toggle: agent-declared attention and the
-  // stuck / waiting-on-user health states still belong beside their session, even
-  // when the operator hides routine activity previews.
   if (!params.showPreview) {
     const critical = isCriticalObserverHealth(projectedDigest?.health) ? observer : undefined;
     return { subtitle: attention ?? critical, narration: undefined };
   }
-  // Agent-declared status (sessions tool) outranks live narration: it is an
-  // explicit message to the user, not ambient activity.
   const agentStatus = session.agentStatusNote || undefined;
   if (
     running &&

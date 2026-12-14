@@ -102,8 +102,6 @@ export function evaluateReleasePublishGates(input: {
       );
     }
   }
-  // The evidence owner independently authenticates policy/admission/artifacts before these
-  // result-only gates. A packet never changes source/channel/SDK/package integrity above.
   if (fastTrack) {
     if (
       fastTrack.request.releaseTag !== input.releaseTag ||
@@ -165,8 +163,6 @@ export function evaluateReleasePublishGates(input: {
   try {
     validateReleaseManifestAdvisoryJobs(
       manifest,
-      // The successful publisher already applied this manifest's Q policy. Closeout must not
-      // re-judge published evidence under a later evaluator, which can retire grant shapes.
       consumer === "stable-closeout"
         ? { deferWaiverPolicy: true }
         : { waiverPolicy: readReleaseManifestWaivers(manifest, input.readWorkflowSource) },
