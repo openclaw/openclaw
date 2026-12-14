@@ -1077,7 +1077,9 @@ it("recognizes only the untagged opening prompt across a page boundary", async (
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
   const question = { ...userText("What changed?"), idempotencyKey: "question" };
-  const messages = [userText("Import from Memory")];
+  const messages = [
+    userText(setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"))),
+  ];
   const { ui, render } = fixture({
     sessions: { [label]: session },
     history: { memory: [statusLine("done", "One file read."), question] },
@@ -1231,6 +1233,9 @@ it("confirms stopping an import queued behind a running question", async () => {
   expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
   messages.push(statusLine("failed", "Example only."));
   expect((await render()).textContent).not.toContain("Example only.");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
+  messages.push(userText("What else?"), { role: "assistant", content: "Nothing else." });
+  Object.assign(session, { lastRunId: "another-question" });
   expect(await countScribesOn(ui.s.context.host, "main")).toBe(0);
   session.status = "failed";
   const failedQuestion = await render();

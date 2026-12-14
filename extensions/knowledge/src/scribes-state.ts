@@ -382,12 +382,18 @@ async function memoryReport(
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
   const inLastRun = (at?: number) =>
     at !== undefined && session.startedAt !== undefined ? at >= session.startedAt : undefined;
+  const isOpeningImport = (sent: unknown, page: ScribeHistory) =>
+    !page.olderCursor &&
+    sent === page.messages?.find(isUser) &&
+    /^(?:Run the Knowledge scribe "Learn from Memory" once\b|Import from Memory$)/i.test(
+      messageText(sent).trim(),
+    );
   const isPrompt = (sent: unknown, at?: number, page = history) =>
     isImport(sent) ??
     (sent !== undefined &&
       (lastRun && inLastRun(at) !== false && (lastPrompt === undefined || sent === lastPrompt)
         ? lastRun.startsWith(key)
-        : !page.olderCursor && sent === page.messages?.find(isUser)));
+        : isOpeningImport(sent, page)));
   const answer = parseScribeResult(
     messages,
     (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent, messageTime(reply))),
