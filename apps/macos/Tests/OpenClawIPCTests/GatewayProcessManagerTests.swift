@@ -858,7 +858,7 @@ struct GatewayProcessManagerTests {
     }
 
     @Test(.testWaitLimit, arguments: [false, true])
-    func `fresh bundled startup and service handoff launch on a clear port with a minimal PATH`(
+    func `app startup admits a child on a clear wildcard bind including during service handoff`(
         serviceHandoff: Bool) async throws
     {
         let port = try self.fixtureGatewayPort()
@@ -884,11 +884,8 @@ struct GatewayProcessManagerTests {
             let route = try await connection.captureRequiredRoute()
             #expect(route.url.host == "127.0.0.1" && route.url.port == port)
             manager.readinessListenerDescriptor = { _, _ in nil }
-            // A fresh bundled app owns startup on an empty port; it must not require a CLI or /usr/sbin on PATH.
-            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
-            manager.recoveryListenerPresence = { port in
-                await PortGuardian.shared.recoveryListenerPresence(on: port, env: ["PATH": "/usr/bin:/bin"])
-            }
+            // #161709: normal bundled startup must launch its own child when the configured port is clear.
+            manager.recoveryListenerPresence = { requestedPort in requestedPort == port ? .absent : .unknown }
             AppDefaults.standard.set(GatewayHosting.app.rawValue, forKey: GatewayHosting.defaultsKey)
             manager.desiredActive = true
             let rootURL = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/test")
@@ -903,6 +900,20 @@ struct GatewayProcessManagerTests {
             let gateway = try #require(OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])
             #expect(gateway["customBindHost"] as? String == "0.0.0.0")
         }
+    }
+
+    @Test(.testWaitLimit)
+    func `recovery probe distinguishes bound and listening sockets with a minimal PATH`() async throws {
+        let socket = try self.boundGatewaySocket()
+        defer { try? socket.handle.close() }
+        let guardian = PortGuardian(recordStoreFactory: { throw CocoaError(.featureUnsupported) })
+        let env = ["PATH": "/usr/bin:/bin"]
+
+        let bound = await guardian.recoveryListenerPresence(on: socket.port, env: env)
+        #expect(bound == .absent)
+        try #require(Darwin.listen(socket.handle.fileDescriptor, 1) == 0)
+        let listening = await guardian.recoveryListenerPresence(on: socket.port, env: env)
+        #expect(listening == .present)
     }
 
     @Test(.testWaitLimit, arguments: ["unchanged", "port-change", "stop", "new-generation"].filter {
@@ -3269,11 +3280,17 @@ struct GatewayProcessManagerTests {
     }
 
     private func availableGatewayPort() throws -> Int {
+        let socket = try self.boundGatewaySocket()
+        try socket.handle.close()
+        return socket.port
+    }
+
+    private func boundGatewaySocket() throws -> (handle: FileHandle, port: Int) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        defer { _ = Darwin.close(fd) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -3299,7 +3316,7 @@ struct GatewayProcessManagerTests {
         guard resolved == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        return Int(UInt16(bigEndian: assigned.sin_port))
+        return (handle, Int(UInt16(bigEndian: assigned.sin_port)))
     }
 
     private func withGatewayConfig<T>(
