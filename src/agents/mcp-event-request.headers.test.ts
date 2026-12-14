@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { logWarn } from "../logger.js";
 import { requestMcpEvent } from "./mcp-event-request.js";
 // Load the lazily imported transport during collection, as the sibling suite does.
 import "./mcp-transport.js";
@@ -30,6 +31,15 @@ vi.mock("./mcp-oauth.js", () => ({
 }));
 // mock-isolation: Transport diagnostics must not initialize global logging.
 vi.mock("../logger.js", () => ({ logDebug: vi.fn(), logWarn: vi.fn() }));
+
+const server = { url: "https://mcp.example.com/events", transport: "streamable-http" };
+const inputSchema = {
+  type: "object",
+  properties: {
+    region: { type: "string", "x-mcp-header": "Region" },
+    severity: { type: "string" },
+  },
+};
 
 beforeEach(() => {
   // Select direct DNS; ambient proxy coverage belongs to mcp-http-fetch.test.ts.
@@ -105,4 +115,150 @@ it.each([
   } else {
     await expect(poll).rejects.toThrow("MCP HTTP response exceeds 10485760 bytes");
   }
+});
+
+function sentHeaders() {
+  return Object.fromEntries(new Headers(mocks.fetch.mock.calls[0]![1]?.headers));
+}
+
+async function send(
+  method: "events/subscribe" | "events/unsubscribe" | "events/list",
+  requestParams: Record<string, unknown> | undefined,
+  schema?: unknown,
+) {
+  mocks.fetch.mockClear();
+  await requestMcpEvent({
+    serverName: "incidents",
+    server,
+    method,
+    params: requestParams,
+    inputSchema: schema,
+    assertCurrent: () => {},
+  });
+  return sentHeaders();
+}
+
+it.each(["events/subscribe", "events/unsubscribe"] as const)(
+  "sends Mcp-Name and the annotated argument as Mcp-Param on %s",
+  async (method) => {
+    const headers = await send(
+      method,
+      { name: "incident.created", arguments: { region: "us-west1", severity: "high" } },
+      inputSchema,
+    );
+    expect(headers).toMatchObject({
+      "mcp-method": method,
+      "mcp-name": "incident.created",
+      "mcp-param-region": "us-west1",
+    });
+    expect(headers).not.toHaveProperty("mcp-param-severity");
+  },
+);
+
+it("sends no event headers on events/list", async () => {
+  const headers = await send("events/list", undefined);
+  expect(headers).toMatchObject({ "mcp-method": "events/list" });
+  expect(headers).not.toHaveProperty("mcp-name");
+});
+
+it("omits Mcp-Param for an annotated argument that has no value", async () => {
+  for (const args of [{ region: null }, {}]) {
+    const headers = await send(
+      "events/subscribe",
+      { name: "incident.created", arguments: args },
+      inputSchema,
+    );
+    expect(headers["mcp-name"]).toBe("incident.created");
+    expect(headers).not.toHaveProperty("mcp-param-region");
+  }
+});
+
+it("encodes values and nested properties the way the Streamable HTTP transport does", async () => {
+  const schema = {
+    type: "object",
+    properties: {
+      tenant: { type: "string", "x-mcp-header": "Tenant" },
+      page: { type: "integer", "x-mcp-header": "Page" },
+      urgent: { type: "boolean", "x-mcp-header": "Urgent" },
+      filter: {
+        type: "object",
+        properties: { team: { type: "string", "x-mcp-header": "Team" } },
+      },
+    },
+  };
+  const base64 = (text: string) => "=?base64?" + Buffer.from(text).toString("base64") + "?=";
+  const headers = await send(
+    "events/subscribe",
+    {
+      name: "caf\u00e9.opened",
+      arguments: { tenant: "Zo\u00eb", page: 3, urgent: false, filter: { team: " core " } },
+    },
+    schema,
+  );
+  expect(headers).toMatchObject({
+    "mcp-name": base64("caf\u00e9.opened"),
+    "mcp-param-tenant": base64("Zo\u00eb"),
+    "mcp-param-page": "3",
+    "mcp-param-urgent": "false",
+    "mcp-param-team": base64(" core "),
+  });
+});
+
+it.each([
+  ["a number property", { n: { type: "number", "x-mcp-header": "N" } }],
+  ["a name that is not a token", { a: { type: "string", "x-mcp-header": "Bad Name" } }],
+  [
+    "names that differ only by case",
+    {
+      a: { type: "string", "x-mcp-header": "Same" },
+      b: { type: "string", "x-mcp-header": "same" },
+    },
+  ],
+  [
+    "a property under items",
+    { list: { type: "array", items: { type: "string", "x-mcp-header": "Item" } } },
+  ],
+])("refuses to send with an inputSchema that has %s", async (_label, properties) => {
+  await expect(
+    send(
+      "events/subscribe",
+      { name: "incident.created", arguments: {} },
+      { type: "object", properties },
+    ),
+  ).rejects.toThrow("MCP event inputSchema is invalid");
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("sends unsubscribe with the valid headers and a warning when the schema has a forbidden annotation", async () => {
+  const schema = {
+    type: "object",
+    properties: {
+      region: { type: "string", "x-mcp-header": "Region" },
+      score: { type: "number", "x-mcp-header": "Score" },
+    },
+  };
+  const headers = await send(
+    "events/unsubscribe",
+    { name: "incident.created", arguments: { region: "us-west1", score: 1.5 } },
+    schema,
+  );
+  expect(headers).toMatchObject({
+    "mcp-name": "incident.created",
+    "mcp-param-region": "us-west1",
+  });
+  expect(headers).not.toHaveProperty("mcp-param-score");
+  expect(logWarn).toHaveBeenCalledWith(expect.stringContaining("inputSchema is invalid"));
+});
+
+it("sends any finite number as its string form, like the SDK does for tool parameters", async () => {
+  const schema = {
+    type: "object",
+    properties: { ratio: { type: "integer", "x-mcp-header": "Ratio" } },
+  };
+  const headers = await send(
+    "events/subscribe",
+    { name: "incident.created", arguments: { ratio: 1.5 } },
+    schema,
+  );
+  expect(headers["mcp-param-ratio"]).toBe("1.5");
 });

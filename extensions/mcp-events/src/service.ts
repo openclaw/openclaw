@@ -456,6 +456,7 @@ export class McpEventsService {
           ttlMs: REQUEST_TTL_MS,
         },
         this.signal,
+        binding.facts.definition.inputSchema,
       );
       guard();
       const result = parseSubscriptionResult(response, this.now);
@@ -708,7 +709,7 @@ export class McpEventsService {
         if (!binding.source) {
           throw new Error("Original account authority unavailable after restart");
         }
-        await binding.source.unsubscribe(this.signal);
+        await binding.source.unsubscribe(this.signal, binding.facts.definition.inputSchema);
         await this.mutate(
           binding,
           (facts) => {

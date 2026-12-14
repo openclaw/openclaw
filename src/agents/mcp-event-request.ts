@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Transport, JSONRPCMessage } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { logWarn } from "../logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
@@ -15,16 +16,6 @@ export type McpEventRequestMethod =
   | "events/subscribe"
   | "events/unsubscribe";
 
-class McpEventRequestError extends Error {
-  constructor(
-    readonly code: number,
-    reason?: string,
-  ) {
-    super("MCP Events request failed (code " + code + (reason ? ", reason " + reason : "") + ")");
-    this.name = "McpEventRequestError";
-  }
-}
-
 /** SEP-2243 field value: plain when header-safe ASCII, otherwise the Base64 sentinel form. */
 function encodeMcpHeaderValue(value: string): string {
   const plain =
@@ -33,6 +24,121 @@ function encodeMcpHeaderValue(value: string): string {
     !(value.startsWith("=?base64?") && value.endsWith("?=")) &&
     /^[\t\x20-\x7e]*$/u.test(value);
   return plain ? value : "=?base64?" + Buffer.from(value, "utf8").toString("base64") + "?=";
+}
+
+type McpParamDeclaration = { path: string[]; headerName: string };
+
+const MCP_PARAM_TYPES = new Set(["string", "integer", "boolean"]);
+const MCP_HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// Keywords whose values are data, not subschemas, so an `x-mcp-header` key inside them is inert.
+const MCP_SCHEMA_DATA_KEYWORDS = new Set(["default", "const", "enum", "examples"]);
+
+/**
+ * Collect the `x-mcp-header` annotations of an event type's `inputSchema` using the
+ * Streamable HTTP transport's constraints for tool parameters: the annotation sits on a
+ * string, integer or boolean property reachable through `properties` only, carries an
+ * RFC 9110 token, and is unique ignoring case. An annotation that breaks a constraint is
+ * reported in `faults` and left out of `declarations`.
+ */
+function readMcpParamDeclarations(inputSchema: unknown): {
+  declarations: McpParamDeclaration[];
+  faults: string[];
+} {
+  const declarations: McpParamDeclaration[] = [];
+  const faults: string[] = [];
+  const seen = new Set<string>();
+  const visit = (node: unknown, path: string[], reachable: boolean): void => {
+    if (Array.isArray(node)) {
+      node.forEach((item) => visit(item, path, false));
+      return;
+    }
+    if (!isRecord(node)) {
+      return;
+    }
+    if (Object.hasOwn(node, "x-mcp-header")) {
+      const name = node["x-mcp-header"];
+      if (!reachable || path.length === 0) {
+        faults.push("x-mcp-header is only allowed on properties reached through properties");
+      } else if (typeof name !== "string" || !MCP_HEADER_TOKEN.test(name)) {
+        faults.push("x-mcp-header must be an RFC 9110 token");
+      } else if (typeof node.type !== "string" || !MCP_PARAM_TYPES.has(node.type)) {
+        faults.push("x-mcp-header is only allowed on string, integer or boolean properties");
+      } else if (seen.has(name.toLowerCase())) {
+        faults.push("x-mcp-header names must be unique ignoring case");
+      } else {
+        seen.add(name.toLowerCase());
+        declarations.push({ path, headerName: name });
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (MCP_SCHEMA_DATA_KEYWORDS.has(key)) {
+        continue;
+      }
+      if (key === "properties" && isRecord(value)) {
+        for (const [property, child] of Object.entries(value)) {
+          visit(child, [...path, property], reachable);
+        }
+        continue;
+      }
+      visit(value, path, false);
+    }
+  };
+  visit(inputSchema, [], true);
+  return { declarations, faults };
+}
+
+/**
+ * Mcp-Name and Mcp-Param-* headers SEP-3415 requires on the requests that carry an event name.
+ * A schema with a forbidden annotation fails subscribe and refresh, because the event type must
+ * not be offered. Unsubscribe still goes out with the valid headers so cleanup is not stranded.
+ */
+function buildMcpEventRoutingHeaders(
+  method: McpEventRequestMethod,
+  requestParams: Record<string, unknown> | undefined,
+  inputSchema?: unknown,
+): Record<string, string> {
+  const name = requestParams?.name;
+  if (typeof name !== "string") {
+    return {};
+  }
+  const headers: Record<string, string> = { "Mcp-Name": encodeMcpHeaderValue(name) };
+  if (inputSchema === undefined) {
+    return headers;
+  }
+  const { declarations, faults } = readMcpParamDeclarations(inputSchema);
+  if (faults.length > 0) {
+    const reason = "MCP event inputSchema is invalid: " + faults[0] + ".";
+    if (method !== "events/unsubscribe") {
+      throw new Error(reason);
+    }
+    logWarn(reason + " Unsubscribing without the invalid headers.");
+  }
+  for (const { path, headerName } of declarations) {
+    let value: unknown = requestParams?.arguments;
+    for (const key of path) {
+      value = isRecord(value) ? value[key] : undefined;
+    }
+    const text =
+      typeof value === "string"
+        ? value
+        : typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+          ? String(value)
+          : undefined;
+    if (text !== undefined) {
+      headers["Mcp-Param-" + headerName] = encodeMcpHeaderValue(text);
+    }
+  }
+  return headers;
+}
+
+class McpEventRequestError extends Error {
+  constructor(
+    readonly code: number,
+    reason?: string,
+  ) {
+    super("MCP Events request failed (code " + code + (reason ? ", reason " + reason : "") + ")");
+    this.name = "McpEventRequestError";
+  }
 }
 
 class McpEventTransportError extends Error {
@@ -46,6 +152,8 @@ export async function requestMcpEvent(params: {
   server: unknown;
   method: McpEventRequestMethod;
   params?: Record<string, unknown>;
+  /** The event type's `inputSchema` from `events/list`, which names the `x-mcp-header` arguments. */
+  inputSchema?: unknown;
   cfg?: OpenClawConfig;
   agentDir?: string;
   requesterScope?: SessionMcpRequesterScope;
@@ -72,12 +180,10 @@ export async function requestMcpEvent(params: {
     cfg: params.cfg,
     agentDir: params.agentDir,
     requesterScope: params.requesterScope,
-    // SEP-3415 routes events/poll, subscribe, and unsubscribe by event name; events/list has none.
+    // SEP-3415 routes events/poll, subscribe and unsubscribe by event name and annotated arguments; events/list has none.
     requestHeaders: {
       "Mcp-Method": params.method,
-      ...(typeof params.params?.name === "string"
-        ? { "Mcp-Name": encodeMcpHeaderValue(params.params.name) }
-        : {}),
+      ...buildMcpEventRoutingHeaders(params.method, params.params, params.inputSchema),
     },
     beforeRequest: assertCurrent,
   });

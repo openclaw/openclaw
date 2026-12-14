@@ -424,6 +424,7 @@ export function createPluginServiceMcpEvents(params: {
           method: Parameters<typeof requestMcpEvent>[0]["method"],
           originalParams: Record<string, unknown>,
           signal: AbortSignal,
+          inputSchema?: unknown,
         ) => {
           const cleanupOnly = method === "events/unsubscribe";
           const previous = pending;
@@ -566,6 +567,7 @@ export function createPluginServiceMcpEvents(params: {
                 serverName: input.serverName,
                 method,
                 params: wireParams,
+                inputSchema,
                 signal,
                 assertCurrent: connection.assertCurrent,
               });
@@ -612,7 +614,7 @@ export function createPluginServiceMcpEvents(params: {
             assertCurrent,
             revalidate,
             dispose,
-            request: async (method, requestParams, signal) => {
+            request: async (method, requestParams, signal, inputSchema) => {
               if (
                 !["server/discover", "events/list", "events/poll", "events/subscribe"].includes(
                   method,
@@ -620,9 +622,10 @@ export function createPluginServiceMcpEvents(params: {
               ) {
                 throw new Error("Unsupported MCP Events method.");
               }
-              return await execute(method, requestParams, signal);
+              return await execute(method, requestParams, signal, inputSchema);
             },
-            unsubscribe: (signal) => execute("events/unsubscribe", {}, signal),
+            unsubscribe: (signal, inputSchema) =>
+              execute("events/unsubscribe", {}, signal, inputSchema),
           };
         } catch (error) {
           dispose();
