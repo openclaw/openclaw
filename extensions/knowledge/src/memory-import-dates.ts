@@ -36,20 +36,29 @@ const calendar = new RegExp(
   "giu",
 );
 
-function dateRole(prefix: string): DateField | undefined {
+function dateRole(
+  prefix: string,
+  suffix: string,
+  kind: RememberItem["kind"],
+): DateField | undefined {
   if (/\b(?:valid (?:from|since)|effective(?: from| on)?|valid_from)[: ]*$/iu.test(prefix)) {
     return "valid_from";
   }
   if (/\b(?:valid (?:until|through)|expires?(?: at| on)?|expiry|expires_at)[: ]*$/iu.test(prefix)) {
     return "expires_at";
   }
-  if (/\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(prefix)) {
+  if (
+    /\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(prefix) ||
+    (kind === "commitment" &&
+      !suffix &&
+      /^(?:submit|file|deliver|send|pay|return|complete|finish)\b.*\bon\s+$/iu.test(prefix))
+  ) {
     return "due_at";
   }
   return undefined;
 }
 
-function statedDates(text: string) {
+function statedDates(text: string, kind: RememberItem["kind"]) {
   const dates: { value: string; role: DateField | undefined }[] = [];
   let afterValidityStart: number | undefined;
   for (const match of text.matchAll(calendar)) {
@@ -66,10 +75,17 @@ function statedDates(text: string) {
     ) {
       continue;
     }
+    if (
+      raw.length === 4 &&
+      !/\b(?:in|during|year|founded|established|since)[: ]+$/iu.test(prefix) &&
+      !(prefix === "" && /^[: ,]+(?:was|is|marked|saw)\b/iu.test(suffix))
+    ) {
+      continue;
+    }
     const closesValidity =
       afterValidityStart !== undefined &&
       /^\s+(?:until|through)\s+$/iu.test(prefix.slice(afterValidityStart));
-    const role = closesValidity ? "expires_at" : dateRole(prefix);
+    const role = closesValidity ? "expires_at" : dateRole(prefix, suffix, kind);
     afterValidityStart =
       role === "valid_from" && validSourceDate(raw) ? match.index + raw.length : undefined;
     if (!month) {
@@ -151,9 +167,8 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
       return item;
     }
     const statement = verified && citedStatement(learning.excerpt.trim(), statementText(item.text));
-    const dates = statement ? statedDates(statement) : [];
+    const dates = statement ? statedDates(statement, item.kind) : [];
     const compound = statement && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(statement);
-    const singleDate = dates.length === 1;
     for (const field of fields) {
       const value = proposed[field];
       if (value == null || !supported(field, value, item)) {
@@ -162,15 +177,10 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
       if (field === "due_at" && compound) {
         continue;
       }
-      const match = dates.findIndex(({ role, value: stated }) => {
-        if (role) {
-          return role === field && matchesDate(stated, value);
-        }
-        return (
-          (field === "occurred_at" || (field === "due_at" && singleDate)) &&
-          matchesDate(stated, value)
-        );
-      });
+      const match = dates.findIndex(
+        ({ role, value: stated }) =>
+          (role ?? "occurred_at") === field && matchesDate(stated, value),
+      );
       if (match >= 0) {
         dates.splice(match, 1);
         item[field] = value;

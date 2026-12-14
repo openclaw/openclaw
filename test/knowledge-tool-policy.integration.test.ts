@@ -164,6 +164,8 @@ it("dates only the cited event when importing a Memory note", async () => {
   const submit = "Submit the forms on 2026-12-16.";
   const discussion =
     "We discussed the report due on 2026-12-15 and agreed to file the extension next Friday.";
+  const agreement = "On 2026-12-15 we agreed to file next Friday.";
+  const founded = "Founded: 2022.";
   const since = "The permit has been valid since 2025-01-01T00:00:00Z.";
   const sameDay = "On 2026-12-15 we agreed to submit the report by 2026-12-15.";
   const pass = "The pass is valid from 2024-01-01T00:00:00Z until 2035-01-01T00:00:00Z.";
@@ -174,6 +176,8 @@ it("dates only the cited event when importing a Memory note", async () => {
     due,
     submit,
     discussion,
+    agreement,
+    founded,
     since,
     sameDay,
     pass,
@@ -196,6 +200,8 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
       { kind: "commitment", text: discussion, due_at: "2026-12-15" },
+      { kind: "commitment", text: agreement, occurred_at: "2026-12-15", due_at: "2026-12-15" },
+      { kind: "fact", text: founded, occurred_at: "2022" },
       { kind: "fact", text: since, expires_at: "2025-01-01T00:00:00Z" },
       { kind: "commitment", text: sameDay, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       {
@@ -207,8 +213,8 @@ it("dates only the cited event when importing a Memory note", async () => {
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 9, completed: [file.path] });
-  const records = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 11, completed: [file.path] });
+  const records = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
     details.map((r) => [
@@ -228,6 +234,8 @@ it("dates only the cited event when importing a Memory note", async () => {
     [due]: { due: "2026-12-15" },
     [submit]: { due: "2026-12-16" },
     [discussion]: {},
+    [agreement]: { event: "2026-12-15" },
+    [founded]: { event: "2022" },
     [since]: {},
     [sameDay]: { event: "2026-12-15", due: "2026-12-15" },
     [pass]: { start: "2024-01-01T00:00:00Z", expiry: "2035-01-01T00:00:00Z" },
@@ -261,6 +269,7 @@ it.each([true, false])(
 
 it.each([
   { text: "The Orchard committee meets at noon.", kind: "event", occurred_at: "12:00" },
+  { text: "The committee meets at 1200.", kind: "event", occurred_at: "1200" },
   {
     text: "Processing of the permit was paused until 2025-01-01T00:00:00Z.",
     kind: "fact",
