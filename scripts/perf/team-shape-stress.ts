@@ -214,7 +214,6 @@ type SreArm = Pick<StressRun, "mode" | "pair" | "side"> & { control: boolean };
 type SreCampaign = {
   options: Record<string, unknown>;
   builds: Record<string, unknown>;
-  toolingSourceSha256: Record<string, string>;
   hostFingerprint: string | null;
   harnessSourceTree: string | null;
   node: string;
@@ -305,16 +304,6 @@ function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | unde
     !/^[a-f0-9]{40}$/u.test(campaign.harnessSourceTree ?? "")
   )
     return "host, Node runtime or clean harness source tree is unverified";
-  if (
-    [
-      "team-shape-stress.ts",
-      "team-shape-stress-fixture.ts",
-      "transcript-broadcast-measure.ts",
-      "scripts/lib",
-    ].some((name) => !sha256(campaign.toolingSourceSha256[name])) ||
-    !Object.values(campaign.toolingSourceSha256).every(sha256)
-  )
-    return "measurement source fingerprints are incomplete";
   const build = campaign.builds[arm.control ? "base" : arm.side];
   if (
     !isRecord(build) ||
@@ -371,8 +360,6 @@ export function selectSreBaseline(
   ) {
     return reject("smoke status, host identity or Node runtime is incompatible or unverified");
   }
-  if (!isDeepStrictEqual(source.toolingSourceSha256, current.toolingSourceSha256))
-    return reject("harness or fixture source differs or is unverified");
   for (const field of shapeFields) {
     if (current.options[field] === undefined || options[field] !== current.options[field]) {
       return reject(`fixture or workload mismatch: ${field}`);
@@ -636,13 +623,10 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     options.now = baselineSource.options.now;
   }
   const machine = options.sreTargets ? readProcessMachineIdentity() : null;
-  const helperSourceSha256 = await stressBuildDigest(path.join(root, "scripts/lib"));
-  if (!helperSourceSha256)
-    throw new Error("Measurement helpers must be a self-contained source tree");
   const comparisonIssues: Record<string, string> = {};
   const manifest = {
     format: "openclaw-team-stress-v1",
-    harnessSourceTree: stressHarnessTree(root),
+    harnessSourceTree: options.sreTargets && !options.smoke ? stressHarnessTree(root) : null,
     comparisonIssues,
     options: {
       ...options,
@@ -655,49 +639,6 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           .update(`openclaw:team-stress:v1\0${process.arch}\0${machine}`)
           .digest("hex")
       : null,
-    toolingSourceSha256: {
-      "scripts/lib": helperSourceSha256,
-      ...Object.fromEntries(
-        [
-          "team-shape-stress.ts",
-          "team-shape-stress-fixture.ts",
-          "team-shape-fixture.ts",
-          "team-shape-sessions.ts",
-          "team-shape-extras.ts",
-          "team-shape-stress-report.ts",
-          "team-shape-stress-receipts.ts",
-          "team-shape-stress-loader.mjs",
-          "team-shape-stress-telemetry.ts",
-          "team-shape-sre.ts",
-          "team-shape-heap-containment.ts",
-          "team-shape-preload.ts",
-          "sre-preload-evidence.mjs",
-          "sre-heap-ballast-preload.mjs",
-          "sre-root-leak-preload.mjs",
-          "../lib/managed-memory.mts",
-          "../lib/managed-memory-launcher.mts",
-          "../lib/managed-memory-entrypoint.mts",
-          "../lib/managed-child-process.mts",
-          "../lib/process-memory.mts",
-          "../lib/gateway-ws-client.ts",
-          "../lib/gateway-bench-runtime.ts",
-          "../lib/gateway-bench-child.ts",
-          "../lib/gateway-bench-profile.ts",
-          "../lib/gateway-bench-diagnostics.ts",
-          "../lib/gateway-bench-profile-preload.ts",
-          "../lib/strict-integer-option.ts",
-          "team-shape-usability-targets.ts",
-          "transcript-broadcast-measure.ts",
-          "2312-oldgen-fixture.ts",
-          "2312-oldgen-preload.mjs",
-        ].map((name) => [
-          name,
-          createHash("sha256")
-            .update(readFileSync(path.join(root, "scripts/perf", name)))
-            .digest("hex"),
-        ]),
-      ),
-    },
     node: process.version,
     order: "serial counterbalanced AB/BA; no CPU affinity on macOS",
     runs,
@@ -855,6 +796,12 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           path.join(options.output, `${runName}.log`),
           options.memoryLimitBytes ?? undefined,
         );
+        if (
+          manifest.harnessSourceTree !== null &&
+          stressHarnessTree(root) !== manifest.harnessSourceTree
+        ) {
+          throw new Error("Harness source changed during measurement; evidence is not reusable");
+        }
         const outputs = readdirSync(state).filter((name) => name.startsWith("broadcast-measure-"));
         if (outputs.length !== 1) {
           throw new Error(`Expected one measurement output in ${state}`);

@@ -924,12 +924,6 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
     hostFingerprint: hash,
     harnessSourceTree: "c".repeat(40),
     builds: { candidate: build },
-    toolingSourceSha256: {
-      "team-shape-stress.ts": hash,
-      "team-shape-stress-fixture.ts": hash,
-      "transcript-broadcast-measure.ts": hash,
-      "scripts/lib": hash,
-    },
   };
   const m = {
     health: { count: 1, p99Ms: 2 },
