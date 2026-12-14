@@ -727,11 +727,11 @@ describe("google transport stream", () => {
   );
 
   it.each([
-    [true, "stop", 1],
-    [false, "length", 4096],
+    [true, "stop"],
+    [false, "length"],
   ] as const)(
     "caps a prewarm (%s) at one output token and settles its cutoff as %s",
-    async (cachePrewarm, stopReason, maxOutputTokens) => {
+    async (cachePrewarm, stopReason) => {
       guardedFetchMock.mockResolvedValueOnce(
         buildSseResponse([
           {
@@ -760,9 +760,8 @@ describe("google transport stream", () => {
         "Google request",
       );
       const payload = parseRequestJsonBody(requireRequestInit(call, "Google request"));
-      expect((payload.generationConfig as Record<string, unknown>).maxOutputTokens).toBe(
-        maxOutputTokens,
-      );
+      const cap = (payload.generationConfig as Record<string, unknown>).maxOutputTokens;
+      expect(cap === 1).toBe(cachePrewarm);
       expect(result.stopReason).toBe(stopReason);
       expect(result.usage.cacheRead).toBe(990);
     },

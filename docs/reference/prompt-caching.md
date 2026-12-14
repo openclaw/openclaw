@@ -360,7 +360,10 @@ A session gets prewarms only when all of these hold:
 - The route's transport can send a prewarm: Anthropic Messages, OpenAI
   Responses, Chat Completions, or Gemini. Bedrock Converse gets none even though
   its replies report a cache-write tier, because it would answer the prewarm as
-  an ordinary request. With `cacheRetention: "none"` the request carries no
+  an ordinary request. Chat Completions on the native OpenAI API gets none:
+  OpenAI fails a reasoning reply cut short by the one-token cap instead of
+  returning it, so those sessions keep their cache countdown but get no
+  prewarm (OpenAI Responses, the provider's default, prewarms). With `cacheRetention: "none"` the request carries no
   cache markers, so it gets none even when earlier replies wrote a cache. A
   session that sends a caller-managed Gemini `cachedContent` gets none: that
   cache keeps its own expiry, and reading it does not extend it.
@@ -420,8 +423,9 @@ remembers the last 256 skipped sessions in memory, so with more, or after a
 restart or keep-warm is turned off and on, the same reason can log again:
 `route changed`,
 `fast mode auto`, `model unavailable`, `near context limit`,
-`no known warmable lifetime`, `prewarm unsupported on the ultrafast tier` or
-`not interactive`. No settled reply (including a tool call still running), a
+`no known warmable lifetime`, `explicit cached content`,
+`prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`
+or `not interactive`. No settled reply (including a tool call still running), a
 non-embedded runtime and a lapsed wake log at debug only. A used-up prewarm
 budget and a provider backoff send nothing without a log line; the failed
 prewarm that starts a backoff logs a warning.

@@ -1169,7 +1169,11 @@ describe("keep-warm eligibility", () => {
     provider: "anthropic",
     baseUrl: "https://api.anthropic.com",
   };
-  const completions = { api: "openai-completions" as const, provider: "moonshot" };
+  const completions = {
+    api: "openai-completions" as const,
+    provider: "moonshot",
+    baseUrl: "https://api.moonshot.ai/v1",
+  };
   it.each([
     ["a route without a known lifetime", completions, undefined, 0, undefined],
     [

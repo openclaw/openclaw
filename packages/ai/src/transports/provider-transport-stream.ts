@@ -1,6 +1,7 @@
 import type { Api, Model, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-payload-policy.js";
@@ -92,8 +93,13 @@ export function resolvePromptCachePrewarmRefusal(
   model: Pick<Model, "api" | "baseUrl" | "id" | "provider">,
   requestParams?: Record<string, unknown>,
 ): string | undefined {
-  if (requestParams?.cacheRetention === "none" || !PROMPT_CACHE_PREWARM_FORMS.get(model.api)) {
+  const form = PROMPT_CACHE_PREWARM_FORMS.get(model.api);
+  if (requestParams?.cacheRetention === "none" || !form) {
     return "no known warmable lifetime";
+  }
+  if (form === "one output token" && isNativeOpenAIEndpoint(model)) {
+    // OpenAI fails a reasoning reply cut short by its output cap (400) instead of returning it.
+    return "prewarm unsupported on this route";
   }
   if (typeof requestParams?.cachedContent === "string" && requestParams.cachedContent.trim()) {
     // A caller-managed explicit cache keeps its own expiry; reading it does not extend it.

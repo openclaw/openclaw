@@ -12,6 +12,7 @@ async function send(
   options: SimpleStreamOptions,
   usage: Record<string, unknown>,
   finishReason = "stop",
+  compat: Record<string, unknown> = {},
 ) {
   let request: Record<string, unknown> = {};
   let result: Awaited<ReturnType<typeof collectStream>>["result"] | undefined;
@@ -34,6 +35,7 @@ async function send(
         id: "anthropic/claude-sonnet-4.6",
         provider: "openrouter",
         baseUrl,
+        compat,
       });
       ({ result } = await collectStream(
         createOpenAICompletionsTransportStreamFn()(model, replyContext(), {
@@ -93,6 +95,8 @@ it.each([
         total_tokens: 1001,
         prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 600 },
       },
+      "stop",
+      { cacheControlFormat: "anthropic", supportsLongCacheRetention: true },
     );
 
     expect(JSON.stringify(request)).toContain(

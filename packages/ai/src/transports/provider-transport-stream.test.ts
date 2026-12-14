@@ -149,6 +149,13 @@ it.each([
     undefined,
     undefined,
   ],
+  // OpenAI keeps the cache, but fails a reasoning reply cut short by a one-token cap.
+  [
+    "native OpenAI Chat Completions",
+    makeProviderModel("openai-completions", "openai", "gpt-5.6", nativeOpenAI),
+    undefined,
+    "prewarm unsupported on this route",
+  ],
   // A caller-managed explicit cache keeps its own expiry; reading it does not extend it.
   [
     "explicit cached content",
