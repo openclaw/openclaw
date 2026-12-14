@@ -1,4 +1,5 @@
 import {
+  AgentProfilesError,
   type AgentProfileV2Context,
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
@@ -7,6 +8,7 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
+import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type {
   ModelProfileToolSearchDefaults,
   PreparedModelProfile,
@@ -53,6 +55,13 @@ function resolveExplicitProfile(
   return { profileId, source: agent !== undefined ? "agent-explicit" : "defaults-explicit" };
 }
 
+function profileRequirementError(message: string): Error {
+  const error = new Error(message);
+  recordModelFallbackStop(error);
+  return error;
+}
+
+/** Validate owner settings once and enforce requirements on the selected profile. */
 export function prepareOpenClawModelProfiles(
   registry: unknown,
   options: {
@@ -97,11 +106,21 @@ export function prepareOpenClawModelProfiles(
     context: ChatProfileContext,
     selection?: ProfileSelection,
   ): PreparedModelProfile {
-    const resolved = resolveAgentProfileV2(prepared, context, {
-      fallbackProfileId,
-      baseProfileIds,
-      explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
-    });
+    let resolved: ReturnType<typeof resolveAgentProfileV2>;
+    try {
+      resolved = resolveAgentProfileV2(prepared, context, {
+        fallbackProfileId,
+        baseProfileIds,
+        explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
+      });
+    } catch (error) {
+      // A profile rejection cannot be repaired by trying a different model.
+      // Keep the canonical error identity through the existing fallback boundary.
+      if (error instanceof AgentProfilesError) {
+        recordModelFallbackStop(error);
+      }
+      throw error;
+    }
 
     for (const owner of resolved.requiredOwners) {
       if (
@@ -109,7 +128,7 @@ export function prepareOpenClawModelProfiles(
         owner.schemaVersion !== 1 ||
         context.runtime !== "embedded"
       ) {
-        throw new Error(
+        throw profileRequirementError(
           "Model profile " +
             resolved.profileId +
             " requires unsupported owner " +
@@ -123,7 +142,7 @@ export function prepareOpenClawModelProfiles(
 
     const requirements = resolved.common?.behavior?.chat?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
-      throw new Error(
+      throw profileRequirementError(
         "The selected route does not satisfy model profile " +
           resolved.profileId +
           " requirements.",

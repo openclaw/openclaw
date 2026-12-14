@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const helper = path.resolve(".github/actions/setup-node-env/dependency-fingerprint.mjs");
@@ -195,11 +196,7 @@ function createFingerprintFixture() {
       input,
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     }).trim();
-  const write = (file: string, contents: string) => {
-    const absolute = path.join(root, file);
-    mkdirSync(path.dirname(absolute), { recursive: true });
-    writeFileSync(absolute, contents);
-  };
+  const { write } = fixtureFiles(root);
   const git = (args: string[], input?: string) => run("git", args, input);
   git(["init", "-q"]);
   return {

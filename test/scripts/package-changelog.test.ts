@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderReleaseDocsMirror } from "../../scripts/lib/release-docs-mirror.mjs";
@@ -10,6 +10,7 @@ import {
 } from "../../scripts/package-changelog.mjs";
 import { withEnv } from "../../src/test-utils/env.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -22,11 +23,7 @@ const oversizedChangelog = cumulativeChangelog.replace(current, `${current}${lar
 
 function makeChangelog(source = oversizedChangelog, version = "2026.5.28-beta.1") {
   const root = tempDirs.make("openclaw-package-changelog-");
-  const write = (file: string, content: string) => {
-    const target = path.join(root, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, content);
-  };
+  const { write } = fixtureFiles(root);
   const read = (file = "CHANGELOG.md") => readFileSync(path.join(root, file), "utf8");
   write("package.json", `${JSON.stringify({ version })}\n`);
   write("CHANGELOG.md", source);
