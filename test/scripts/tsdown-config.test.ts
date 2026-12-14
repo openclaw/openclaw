@@ -1368,7 +1368,10 @@ console.log("relocated Bash parser works without native grammar package");
           path.join(path.dirname(require.resolve("highlight.js/package.json")), "LICENSE"),
         ),
       );
-      const samples = [["typescript", "const answer: number = 42; // done"]] as const;
+      const samples = [
+        ["typescript", "const answer: number = 42; // done"],
+        ["python", "def f(x):\n    return f'{x!r}'"],
+      ] as const;
       const script = `
 import assert from "node:assert/strict";
 import { createRequire, registerHooks } from "node:module";
