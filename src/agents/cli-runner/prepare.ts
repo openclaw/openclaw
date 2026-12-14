@@ -620,17 +620,27 @@ async function prepareCliRunContextWithinReadFence(
   const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
-    try {
+    const warn = (error: unknown) => {
+      cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
+      return undefined;
+    };
+    openClawHistoryMessages = await loadCliSessionHistoryMessages(params).catch(warn);
+    if (openClawHistoryMessages) {
+      if (
+        params.beforePrompt &&
+        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+      ) {
+        await params.beforePrompt();
+      }
       promptBuildHookResult = await resolvePromptBuildHookResult({
         config: runConfig,
         prompt: params.prompt,
-        messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
+        messages: openClawHistoryMessages,
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
         projectMemoryBudget,
-      });
-    } catch (error) {
-      cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
+      }).catch(warn);
     }
   }
   const promptBuildToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
