@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import {
   controlSrePreload,
@@ -17,14 +17,22 @@ import {
   stormEvidenceProblem,
   probeEvidenceProblem,
 } from "../../scripts/perf/team-shape-sre.ts";
-import { createTeamStressFanoutReceipts } from "../../scripts/perf/team-shape-stress-receipts.ts";
+import {
+  createTeamStressFanoutReceipts,
+  createTeamStressCommittedReceiptReader,
+} from "../../scripts/perf/team-shape-stress-receipts.ts";
 import {
   stressHarnessTree,
   stressBuildDigest,
   stressBuildMatches,
 } from "../../scripts/perf/team-shape-stress.ts";
 import { judgeUsabilityTargets } from "../../scripts/perf/team-shape-usability-targets.ts";
+import { clearRuntimeConfigSnapshot } from "../../src/config/runtime-snapshot.js";
 import { projectChatDisplayMessage } from "../../src/gateway/chat-display-projection.js";
+import {
+  transcriptMessage,
+  useTranscriptFixture,
+} from "../../src/gateway/session-transcript-fixtures.test-support.js";
 import {
   createNestedToolActivity,
   nestedToolActivityContent,
@@ -34,6 +42,29 @@ import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-ev
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+
+describe("committed stress receipt reader", () => {
+  const fixture = useTranscriptFixture("stress-receipt-reader-");
+  it("reads the configured fixture store without ambient runtime config", async () => {
+    const message = {
+      role: "toolResult",
+      toolName: "read",
+      toolCallId: "call",
+      isError: false,
+      content: [{ type: "text", text: "fixture receipt" }],
+    };
+    const scope = await fixture.writeTranscript("receipt", [
+      transcriptMessage("committed", null, message),
+    ]);
+    clearRuntimeConfigSnapshot();
+    const read = await createTeamStressCommittedReceiptReader(
+      { session: { store: scope.storePath } },
+      { OPENCLAW_STATE_DIR: fixture.path("unrelated-state") },
+    );
+    await expect(read(scope.sessionKey, scope.sessionId, "committed")).resolves.toEqual(message);
+    await expect(read(scope.sessionKey, scope.sessionId, "missing")).resolves.toBeUndefined();
+  });
+});
 it("detects a rebuilt selected distribution before accepting its old identity", async () => {
   const directory = temporary.make("selected-build-");
   const dist = path.join(directory, "dist");

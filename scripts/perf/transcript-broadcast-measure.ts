@@ -82,6 +82,7 @@ import {
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
   createTeamStressFanoutReceipts,
+  createTeamStressCommittedReceiptReader,
   parseStressSpawnReceipt,
 } from "./team-shape-stress-receipts.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
@@ -8336,14 +8337,9 @@ try {
     );
   }
   if (teamStressFanout) {
-    await teamStressFanout.verifyCommittedReceipts(async (sessionKey, sessionId, messageId) => {
-      const { readSessionMessageByIdAsync } =
-        await import("../../src/gateway/session-transcript-readers.js");
-      const result = await readSessionMessageByIdAsync({ sessionKey, sessionId, env }, messageId, {
-        allowResetArchiveFallback: true,
-      });
-      return result.found && !result.oversized ? result.message : undefined;
-    });
+    await teamStressFanout.verifyCommittedReceipts(
+      await createTeamStressCommittedReceiptReader(cfg, env),
+    );
     teamStressFanout.assertComplete();
   }
   if (

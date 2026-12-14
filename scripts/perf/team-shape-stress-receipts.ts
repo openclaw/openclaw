@@ -1,7 +1,25 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
 import { readOwnNestedToolActivity } from "../../src/sessions/nested-tool-activity.ts";
 import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
+
+export async function createTeamStressCommittedReceiptReader(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+) {
+  const [{ bindSessionTranscriptStoreScope }, { readSessionMessageByIdAsync }] = await Promise.all([
+    import("../../src/config/sessions/session-accessor.transcript-target.js"),
+    import("../../src/gateway/session-transcript-readers.js"),
+  ]);
+  return async (sessionKey: string, sessionId: string, messageId: string) => {
+    const scope = bindSessionTranscriptStoreScope({ sessionKey, sessionId, env }, config);
+    const result = await readSessionMessageByIdAsync(scope, messageId, {
+      allowResetArchiveFallback: true,
+    });
+    return result.found && !result.oversized ? result.message : undefined;
+  };
+}
 
 export function parseStressSpawnReceipt(text: string) {
   const invalid = () => new Error("stress subagent spawn did not return an accepted native child");
