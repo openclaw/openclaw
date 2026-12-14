@@ -37,7 +37,6 @@ type WorkerCredentialMaterial = {
   credentialHash: string;
 };
 
-/** Hash opaque worker credentials with their exact durable authority before persistence. */
 export function hashWorkerCredential(credential: string, claim?: WorkerSessionTurnClaim): string {
   if (!claim) {
     return sha256Base64Url(`${WORKER_CREDENTIAL_HASH_DOMAIN}${credential}`);
@@ -46,7 +45,6 @@ export function hashWorkerCredential(credential: string, claim?: WorkerSessionTu
   return sha256Base64Url(`${WORKER_TURN_CREDENTIAL_HASH_DOMAIN}${binding}\0${credential}`);
 }
 
-/** Generate one high-entropy credential. Plaintext is returned only to its delivery owner. */
 export function createWorkerCredentialMaterial(
   generateToken: (bytes: number) => string = generateSecureToken,
   claim?: WorkerSessionTurnClaim,

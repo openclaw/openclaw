@@ -1,14 +1,11 @@
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
-import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
+import { SavedMemoryImportInput } from "./memory-import-progress-contract.js";
 
-// Every Knowledge tool definition is sent with each model request that loads the plugin's
-// tools. Measured at 86.3k characters after knowledge_scribe_checkpoint joined the
-// scribe tools; raise these only with a reason in the PR.
 const TOTAL_MAX_CHARS = 87_000;
 const TOOL_MAX_CHARS = 7_000;
 
-it.each(["legacy", "selected"])("tool definitions fit the budget (%s)", (mode) => {
+it.each(["workspace", "saved"])("tool definitions fit the budget (%s)", (mode) => {
   const tools = Object.values(contract.operations).flatMap((operation) =>
     "tool" in operation
       ? [
@@ -16,14 +13,13 @@ it.each(["legacy", "selected"])("tool definitions fit the budget (%s)", (mode) =
             name: operation.tool.name,
             description: operation.description,
             parameters:
-              operation === contract.operations.memory_import_progress && mode === "selected"
-                ? SelectedMemoryImportProgressInput
+              operation === contract.operations.memory_import_progress && mode === "saved"
+                ? SavedMemoryImportInput
                 : operation.input,
           }),
         ]
       : [],
   );
-  // Hosts inline local references for most providers, so a $ref would hide the served size.
   expect(tools.filter((tool) => tool.includes('"$ref"'))).toStrictEqual([]);
   const sizes = tools.map((tool) => ({ name: JSON.parse(tool).name, chars: tool.length }));
   expect(sizes.filter((tool) => tool.chars > TOOL_MAX_CHARS)).toStrictEqual([]);

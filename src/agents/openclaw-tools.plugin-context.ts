@@ -67,18 +67,14 @@ export type OpenClawPluginToolOptions = Pick<
     pluginId: string;
     toolName: string;
   };
-  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
   recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
   activeProjectKeys?: readonly string[];
   approvalReviewerDeviceId?: string;
-  /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
   runtimePluginToolOwnerId?: string;
 };
 
-/** Construction can carry plugin-only facts without lending them to core tool policy. */
 export type ToolFactoryOptions = OpenClawToolsOptions &
   Pick<OpenClawPluginToolOptions, "recordedInputProvenance" | "pluginToolSandbox"> & {
-    /** Names owned by tools assembled before this factory. */
     existingToolNames?: ReadonlySet<string>;
   };
 
@@ -97,27 +93,23 @@ export function resolveOpenClawPluginToolInputs(params: {
   }
   const scribe = options?.toolBindings?.knowledge_scribe;
   const audience = options?.memoryAudience;
-  const toolBindings = isMemoryScribeSelection(scribe)
+  const config = resolvedConfig ?? options?.config ?? {};
+  const selected = isMemoryScribeSelection(scribe) && scribe.sources.includes("lancedb");
+  const canRead =
+    audience?.kind === "owner-private" &&
+    !options?.sandboxed &&
+    !options?.sandbox?.enabled &&
+    !options?.pluginToolSandbox;
+  const toolBindings = selected
     ? {
         ...options?.toolBindings,
-        knowledge_memory_import_expects_lancedb:
-          scribe.sources.includes("memory-md") &&
-          hasLanceDbImportSource(resolvedConfig ?? options?.config ?? {}),
-        knowledge_memory_import_context_window: options?.modelContextWindowTokens,
-        ...(scribe.sources.includes("memory-md") &&
-        audience?.kind === "owner-private" &&
-        !options?.sandboxed &&
-        !options?.sandbox?.enabled
+        knowledge_memory_import_expects_lancedb: hasLanceDbImportSource(config),
+        ...(canRead
           ? {
               knowledge_memory_import_lancedb: {
                 read: async (cursor?: string, signal?: AbortSignal) => {
                   const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
-                  return readLanceDbImportPage(
-                    resolvedConfig ?? options?.config ?? {},
-                    audience.agentId,
-                    cursor,
-                    signal,
-                  );
+                  return readLanceDbImportPage(config, audience.agentId, cursor, signal);
                 },
               },
             }
@@ -144,8 +136,6 @@ export function resolveOpenClawPluginToolInputs(params: {
           ...(modelProvider && modelId ? { modelRef: modelKey(modelProvider, modelId) } : {}),
         }
       : undefined;
-  // Delivery context is normalized once here so plugin tools receive the same
-  // channel/account/thread shape as gateway-delivered agent tools.
   const deliveryContext = normalizeDeliveryContext({
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
@@ -173,7 +163,6 @@ export function resolveOpenClawPluginToolInputs(params: {
         ? {
             backgroundRun: {
               sourceSessionKey: forkSource,
-              // Only a plugin's own fork carries its tool grant; core forks have no plugin owner.
               ...(options?.runtimePluginToolOwnerId
                 ? { ownerPluginId: options.runtimePluginToolOwnerId }
                 : {}),

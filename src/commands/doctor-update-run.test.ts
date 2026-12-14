@@ -138,7 +138,6 @@ it("repairs config after update history discovery cannot launch its runtime", as
         expectHistoryNote("EACCES");
         return state.statePath("state", "openclaw.sqlite");
       } finally {
-        // Physical admissions outlive handles; retire this fixture before its files are deleted.
         await state.restoreEnv();
         retireSqliteDatabaseAdmissionForPath(state.statePath("state", "openclaw.sqlite"));
       }
@@ -292,7 +291,6 @@ it.each(["completed", "skipped", undefined] as const)(
         recordUpdateRunStep(run.runId, { step: "finalize:doctor:model-retirement", status });
       }
       const history = finishUpdateRun(run.runId, { status: "succeeded" });
-      // Another run's completion must not settle the selected history's warning.
       const active = createUpdateRun({ trigger: "cli" });
       recordUpdateRunStep(active.runId, {
         step: "finalize:doctor:model-retirement",

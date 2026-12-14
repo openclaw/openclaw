@@ -190,10 +190,20 @@ describe("MemoryDB agent isolation", () => {
         .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category }))
         .toSorted((a, b) => a.id.localeCompare(b.id));
       const cursor = rows[3]!.id;
+      const before = await snapshotTree(getDbPath());
       await expect(readMemoryImportPage(source)).resolves.toEqual({
         entries: rows.slice(0, 4),
         nextCursor: cursor,
       });
+      expect(await snapshotTree(getDbPath())).toEqual(before);
+      const parked = getDbPath() + ".parked";
+      await fs.rename(getDbPath(), parked);
+      try {
+        await expect(readMemoryImportPage({ ...source, cursor })).rejects.toThrow(/changed/);
+        await expect(readMemoryImportPage(source)).resolves.toEqual({ entries: [] });
+      } finally {
+        await fs.rename(parked, getDbPath());
+      }
       await db.delete("alpha", cursor);
       await expect(readMemoryImportPage({ ...source, cursor })).resolves.toEqual({
         entries: rows.slice(4),
@@ -299,7 +309,6 @@ async function snapshotTree(root: string): Promise<Record<string, string>> {
   return tree;
 }
 
-// `doctor --lint --all` runs every detector against the user's real store.
 test("detection leaves an explicit dbPath byte-identical", async () => {
   await createLegacyTable(getDbPath(), [
     { id: "legacy-envelope", text: "Sender (untrusted metadata): Alex\nI prefer tea" },
@@ -348,7 +357,6 @@ test("deletes only structurally complete legacy envelope rows", async () => {
     stateMigrations[1],
     "memory-lancedb legacy envelope state migration",
   );
-  // Destructive cleanup must remain behind doctor --fix, never startup migration.
   expect(migration.doctorOnly).toBe(true);
   await expect(migration.detectLegacyState(params)).resolves.toEqual({
     preview: [

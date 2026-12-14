@@ -73,7 +73,6 @@ describe("device pairing setup schemas", () => {
     expect(Value.Check(DevicePairSetupStatusResultSchema, { deliveryUncertain: completion })).toBe(
       true,
     );
-    // Retention bookkeeping is store-side and must not reach the wire.
     expect(
       Value.Check(DevicePairSetupStatusResultSchema, {
         completion: { ...completion, retainUntilMs: 1_800_000_600_000 },

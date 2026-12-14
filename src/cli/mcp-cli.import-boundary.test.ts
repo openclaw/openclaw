@@ -17,7 +17,6 @@ async function runImportBoundaryChild(forbidden: RegExp, workload: string) {
   return withOpenClawTestState(
     { prefix: "mcp-import-", scenario: "minimal", applyEnv: false },
     async (state) => {
-      // A fresh child keeps Vitest's shared module cache from bypassing the guard.
       const script = String.raw`
         import assert from "node:assert/strict";
         import { registerHooks } from "node:module";
@@ -44,7 +43,6 @@ async function runImportBoundaryChild(forbidden: RegExp, workload: string) {
       const result = await runCliProcessChild({
         nodeExecutable,
         nodeArgs: [...workerArgs, "--input-type=module", "--eval", script],
-        // Inherit only runner paths/compiler temp dirs, not Vitest or operator flags.
         env: { PATH, ESBUILD_WORKER_THREADS, ...state.envVars, TMPDIR, TMP, TEMP },
         timeoutMs: 30_000,
       });

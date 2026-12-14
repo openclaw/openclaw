@@ -31,7 +31,6 @@ import {
   type WebPushMutationProfileFacts,
 } from "./push-web-store.records.js";
 import { ensureWebPushSubscriptionBindingColumns } from "./push-web-store.schema.js";
-// Canonical shared-SQLite store for Web Push subscriptions and VAPID identity.
 import type { EngineConnection } from "./sql-connection.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
 import {
@@ -223,7 +222,6 @@ export function hasBoundWebPushSubscriptionsInDatabase(database: OpenClawStateDa
   return hasBound;
 }
 
-/** Lists only subscriptions reconciled by an authenticated browser device. */
 export function listBoundWebPushSubscriptionsInDatabase(
   database: OpenClawStateDatabase,
 ): BoundWebPushSubscription[] {
@@ -243,11 +241,6 @@ export function listBoundWebPushSubscriptionsInDatabase(
   });
 }
 
-/**
- * Record the subscriptions that may receive the request before network I/O.
- * Definite failures are removed after send; retaining the crash-ambiguous set
- * lets restart recovery replace any actionable notification that may exist.
- */
 export function prepareWebPushApprovalDeliveriesInDatabase(params: {
   approvalId: string;
   subscriptions: readonly BoundWebPushSubscription[];
@@ -314,7 +307,6 @@ export function prepareWebPushApprovalDeliveriesInDatabase(params: {
   }, options);
 }
 
-/** Load current targets and discard rows whose original browser ownership no longer matches. */
 export function listWebPushApprovalDeliveryTargetsInDatabase(params: {
   approvalId: string;
   database: OpenClawStateDatabase;
@@ -368,7 +360,6 @@ export function listWebPushApprovalDeliveryTargetsInDatabase(params: {
   }, webPushDatabaseOptions(params.database));
 }
 
-/** Remove only targets whose terminal replacement was accepted. */
 export function deleteWebPushApprovalDeliveryTargetsInDatabase(params: {
   approvalId: string;
   subscriptionIds: readonly string[];
@@ -390,7 +381,6 @@ export function deleteWebPushApprovalDeliveryTargetsInDatabase(params: {
   }, webPushDatabaseOptions(params.database));
 }
 
-/** Page through a stable snapshot of terminal approvals that still need replacement. */
 export function listTerminalWebPushApprovalDeliveryIdsInDatabase(params: {
   database: OpenClawStateDatabase;
   afterApprovalId?: string;
@@ -452,7 +442,6 @@ export function listTerminalWebPushApprovalDeliveryIdsInDatabase(params: {
   };
 }
 
-/** Reread the endpoint row inside the write transaction before creating or updating it. */
 export function upsertWebPushSubscriptionInDatabase(
   params: WebPushSubscriptionMutation & {
     endpointHash: string;
@@ -487,15 +476,11 @@ export function upsertWebPushSubscriptionInDatabase(
       subscription,
       binding: params.binding,
     });
-    // Device preferences belong to the exact browser/profile binding. Key refreshes
-    // preserve them; ownership transfer resets them before the new owner can read.
     const bindingChanged = Boolean(
       existingRow &&
       (existingRow.device_id !== row.device_id ||
         existingRow.user_profile_id !== row.user_profile_id),
     );
-    // Reconnect/profile handoff may rebind the same browser subscription, but
-    // knowing its endpoint alone must not permit replacing its owner or keys.
     if (
       bindingChanged &&
       existingRow &&
@@ -562,7 +547,6 @@ export function deleteBoundWebPushSubscriptionInDatabase(
   });
 }
 
-/** Delete an expired send target only if no newer registration replaced it in flight. */
 export function deleteWebPushSubscriptionIfCurrentInDatabase(params: {
   endpointHash: string;
   subscription: WebPushSubscription;
@@ -590,7 +574,6 @@ export function deleteWebPushSubscriptionIfCurrentInDatabase(params: {
   }, webPushDatabaseOptions(params.database));
 }
 
-/** First committed keypair wins so concurrent gateway bootstraps share one signing identity. */
 export function insertVapidKeyPairIfAbsentInDatabase(params: {
   candidate: VapidKeyPair;
   database: OpenClawStateDatabase;

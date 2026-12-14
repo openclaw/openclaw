@@ -1,4 +1,3 @@
-// Covers embedded backend behavior used by the TUI runtime.
 import fs from "node:fs/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
@@ -1226,9 +1225,6 @@ describe("EmbeddedTuiBackend", () => {
   it.each([{ input: { sessionKey: "global" }, owner: "main" }, ...selectedGlobalSessionCases])(
     "keeps the selected owner and gateway subagent binding off for embedded /btw: $input.sessionKey ($owner)",
     async ({ input, owner }) => {
-      // The embedded TUI runs the side question locally, so it must not borrow the
-      // active registry's subagent and node capabilities. Only gateway-hosted
-      // callers opt into allowGatewaySubagentBinding.
       loadSessionEntryMock.mockReturnValue({
         cfg: { session: { scope: "global" } },
         agentId: owner,
@@ -1822,7 +1818,6 @@ describe("EmbeddedTuiBackend", () => {
           result: { transcriptCommit: "unconfirmed", errorMessage: error.message },
         });
       } else {
-        // The controller reports an unconfirmed answer as consumed, never replayable.
         steerSessionControllerOperationMock.mockResolvedValue({
           status: "indeterminate",
           errorMessage: error.message,

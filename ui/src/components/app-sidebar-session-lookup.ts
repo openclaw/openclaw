@@ -52,7 +52,6 @@ export function findSidebarHovercardRow(
   sessionKey: string,
   projectedRows: readonly SidebarRecentSession[],
 ): SidebarSessionHovercardRow | undefined {
-  // The rendered tree owns folded descendant attention; a flat row loses it.
   const projected = findSidebarSessionInTree(projectedRows, (row) => row.key === sessionKey);
   const navigationState = source.getSessionNavigationState();
   const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);

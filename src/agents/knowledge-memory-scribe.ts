@@ -25,55 +25,28 @@ type SourceReadPage = {
 };
 
 type ImportFile = { path: string; sha256?: string };
-type ImportFailure = { inputRejected: true } | { checkFailed: string };
 type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
+const savedMemoryRecovery = {
+  unavailable:
+    "LanceDB memories were skipped. Import them in the owner’s private chat outside the sandbox.",
+  "migration-required":
+    "These memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
+  "plugin-required": "Make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
+  failed: "Could not read saved memories. Check the Memory (LanceDB) plugin and its database.",
+};
 type ImportProgress = {
+  expectsLanceDb?: boolean;
+  lanceDbStatus?: keyof typeof savedMemoryRecovery;
   sourceRoot?: string;
   files?: readonly ImportFile[];
-  lanceDbPreview?: boolean;
   completed: readonly string[];
-  saved?: number;
-  unresolvedDate?: true;
-  nextCursor?: string;
-  expectsLanceDb?: boolean;
-  lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
   noDurableFacts?: string;
   unchanged?: true;
   readPage?: SourceReadPage;
   requireRead?: ImportFile;
   completion?: Completion;
 };
-
-const unassignedLanceDb = "These LanceDB memories have no assigned agent.";
-const lanceDbRecovery = {
-  "migration-required": `${unassignedLanceDb} Run openclaw doctor --fix, then restart OpenClaw.`,
-  "plugin-required":
-    "To import saved memories, make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
-};
-
-function reportedStatus(text: string) {
-  const lines = text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).map((line) =>
-    line
-      .replace(/[*\x60>]/g, "")
-      .trim()
-      .replace(/^_+|_+$/g, ""),
-  );
-  const index = lines.findLastIndex((line) =>
-    /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
-  );
-  return index < 0 ? undefined : lines.slice(index).filter(Boolean).join(" ");
-}
-
-export function hasLanceDbImportSource(
-  config: OpenClawConfig,
-  stateDir = resolveStateDir(),
-): boolean {
-  return (
-    Boolean(config.plugins?.entries?.["memory-lancedb"]?.config?.dbPath) ||
-    existsSync(join(stateDir, "memory", "lancedb", "memories.lance"))
-  );
-}
 
 function compareReadPositions(left: ReadPosition, right: ReadPosition): number {
   return left.offset - right.offset || (left.cursor ?? 0) - (right.cursor ?? 0);
@@ -98,6 +71,16 @@ export function bindMemoryImportWorkspace(
   };
 }
 
+export function hasLanceDbImportSource(
+  config: OpenClawConfig,
+  stateDir = resolveStateDir(),
+): boolean {
+  return (
+    Boolean(config.plugins?.entries?.["memory-lancedb"]?.config?.dbPath) ||
+    existsSync(join(stateDir, "memory", "lancedb", "memories.lance"))
+  );
+}
+
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
   if (isMemoryScribeSelection(scribe)) {
     return new MemoryScribeWork(scribe.sources);
@@ -105,32 +88,21 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
   return scribe === "memory" ? new MemoryScribeWork() : undefined;
 }
 
-/** Projects this run's checkpoint results, not the model's recollection of earlier runs. */
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    {
-      sha256?: string;
-      state: "unverified" | "skipped" | "processed" | "reviewed";
-      facts?: "saved" | "known";
-    }
+    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private readonly reads = new Map<string, SourceReadPage & Completion>();
   private sourceRoot?: string;
   private workspaceChecked = false;
-  private unresolvedDate = false;
-  private savedMemoriesPending = false;
-  private workspaceOnly = false;
-  private lanceDbStatus?: ImportProgress["lanceDbStatus"];
-
+  private savedMemories?: "pending" | "complete" | keyof typeof savedMemoryRecovery;
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
   private lastContinuation?: string;
-  private lastError?: ImportFailure;
 
   constructor(readonly sources?: readonly MemoryScribeSource[]) {
     if (sources?.includes("memory-md")) {
-      this.savedMemoriesPending = true;
       this.missingWorkspace.add("MEMORY.md");
     }
     if (sources?.includes("dreams")) {
@@ -142,22 +114,11 @@ export class MemoryScribeWork {
   }
 
   observe = async (
-    progress: ImportProgress | { listedSource: string } | ImportFailure,
-    sourceFile?: ImportFile,
+    progress: ImportProgress,
+    completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
-  ): Promise<string | true | { sha256: string } | undefined> => {
-    if ("inputRejected" in progress || "checkFailed" in progress) {
-      this.lastError = progress;
-      return undefined;
-    }
-    if ("listedSource" in progress) {
-      const file = this.files.get(progress.listedSource);
-      if (!file?.sha256) {
-        return undefined;
-      }
-      return { sha256: file.sha256 };
-    }
+  ): Promise<string | true | undefined> => {
     if ("sourceRoot" in progress) {
       this.sourceRoot = progress.sourceRoot;
     }
@@ -192,21 +153,19 @@ export class MemoryScribeWork {
         true
       );
     }
-    this.lastError = undefined;
-    this.unresolvedDate ||= progress.unresolvedDate === true;
-    const imported = progress.completed.includes("lancedb");
-    if (imported || progress.lanceDbStatus || progress.lanceDbPreview) {
-      this.lanceDbStatus = progress.lanceDbStatus;
-      if (imported) {
-        this.savedMemoriesPending = false;
-      }
+    if (progress.lanceDbStatus) {
+      this.savedMemories = progress.lanceDbStatus;
+    } else if (progress.completed.includes("lancedb")) {
+      this.savedMemories = "complete";
+    } else if (progress.files && progress.expectsLanceDb && this.sources?.includes("lancedb")) {
+      this.savedMemories ??= "pending";
     }
-    if (sourceFile) {
-      const checked = this.files.get(sourceFile.path);
-      if (sourceFile.path.startsWith("lancedb:") && progress.completed.includes(sourceFile.path)) {
+    if (completedFile) {
+      const checked = this.files.get(completedFile.path);
+      if (completedFile.path.startsWith("lancedb:")) {
         if (checked?.state !== "processed") {
-          this.files.set(sourceFile.path, {
-            sha256: sourceFile.sha256,
+          this.files.set(completedFile.path, {
+            sha256: completedFile.sha256,
             state: progress.unchanged ? "skipped" : "processed",
           });
         }
@@ -215,18 +174,14 @@ export class MemoryScribeWork {
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
-        checked.sha256 === sourceFile.sha256
+        checked.sha256 === completedFile.sha256 &&
+        progress.completed.includes(completedFile.path)
       ) {
-        if (progress.saved !== undefined && checked.facts !== "saved") {
-          checked.facts = progress.saved > 0 ? "saved" : "known";
-        }
-        if (progress.completed.includes(sourceFile.path)) {
-          checked.state = progress.unchanged
-            ? "skipped"
-            : progress.noDurableFacts && !checked.facts
-              ? "reviewed"
-              : "processed";
-        }
+        checked.state = progress.unchanged
+          ? "skipped"
+          : progress.noDurableFacts
+            ? "reviewed"
+            : "processed";
       }
     } else if (progress.files) {
       const found = new Set(progress.files.map((file) => file.path));
@@ -245,10 +200,6 @@ export class MemoryScribeWork {
             throw error;
           });
         await this.dailyInventory;
-      }
-      if (!this.workspaceChecked && progress.expectsLanceDb === false) {
-        this.savedMemoriesPending = false;
-        this.workspaceOnly = true;
       }
       this.workspaceChecked = true;
       for (const path of requestedPaths ?? found) {
@@ -270,22 +221,16 @@ export class MemoryScribeWork {
           this.reads.delete(key);
         }
         if (
-          previous &&
-          previous.sha256 === sha256 &&
-          (previous.state === "processed" ||
-            previous.state === "reviewed" ||
-            (previous.state === "unverified" && !completed.has(path)))
+          (previous?.state === "processed" || previous?.state === "reviewed") &&
+          previous.sha256 === sha256
         ) {
           continue;
         }
-        this.files.set(path, {
-          sha256,
-          state: completed.has(path) ? "skipped" : "unverified",
-        });
+        this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
       }
     }
     const next = this.nextAction();
-    if (!next && (imported || this.lanceDbStatus)) {
+    if (!next && (progress.lanceDbStatus || progress.completed.includes("lancedb"))) {
       return `End the run with this final reply. ${this.report()}`;
     }
     return next;
@@ -303,9 +248,7 @@ export class MemoryScribeWork {
   private recheckChangedSource(file: ImportFile): string | undefined {
     const hash = this.reads.get(this.sourcePath(file.path))?.sha256;
     if (hash && file.sha256 && hash !== file.sha256) {
-      const check = this.workspaceOnly
-        ? { operation: "check", files: [{ path: file.path }] }
-        : { operation: "check", file: { path: file.path } };
+      const check = { operation: "check", files: [{ path: file.path }] };
       return `${file.path} changed. Call knowledge_memory_import_progress with ${JSON.stringify(check)} and use the returned file.`;
     }
     return undefined;
@@ -347,132 +290,80 @@ export class MemoryScribeWork {
       const read =
         this.remainingRead({ path, sha256: file.sha256 }) ??
         "Finish this source with its supported facts.";
-      const fileArg = JSON.stringify(this.workspaceOnly ? { path, sha256: file.sha256 } : { path });
+      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       if (path === "DREAMS.md") {
         return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and the readReceipt from the final page.`;
       }
-      const review = this.workspaceOnly
-        ? "Only if it contains no durable facts, give result.noDurableFacts explaining why."
-        : 'Standing preferences and decisions are durable. When no durable fact is present, use a single "skip" item with the reason as its text.';
-      return `${read} Use save for earlier batches and quotations. After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. ${review}`;
+      return `${read} After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
       return 'Call knowledge_memory_import_progress with {"operation":"check"} to check the workspace sources selected in the import dialog.';
     }
     if (missing && missing !== "memory/") {
-      const check = this.workspaceOnly
-        ? { operation: "check", files: [{ path: missing }] }
-        : { operation: "check", file: { path: missing } };
+      const check = { operation: "check", files: [{ path: missing }] };
       return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
     }
-    if (this.savedMemoriesPending && !this.lanceDbStatus) {
-      return 'Call knowledge_memory_import_progress with {"operation":"import","file":{"path":"lancedb"}} to copy this agent’s saved memories.';
+    if (this.savedMemories === "pending") {
+      return 'Call knowledge_memory_import_progress with {"operation":"import_lancedb"} to copy this agent’s saved memories.';
     }
     return undefined;
   }
 
   continueIncomplete(finalText: string): string | undefined {
-    if (this.lastError && "checkFailed" in this.lastError) {
-      return undefined;
-    }
-    const correction = this.lastError
-      ? 'The previous call saved nothing. Call knowledge_memory_import_progress with {"operation":"check"} and follow its nextAction.'
-      : undefined;
-    const next = this.nextAction() ?? correction;
+    const next = this.nextAction();
     if (
       !next ||
       next === this.lastContinuation ||
-      (!correction &&
-        !/^Scribe status\s*:\s*done\b/i.test(reportedStatus(finalText) ?? "") &&
-        finalText.trim() !== this.report())
+      (this.formatReport(finalText) === undefined && finalText.trim() !== this.report())
     ) {
       return undefined;
     }
     this.lastContinuation = next;
-    this.lastError = undefined;
-    return correction ?? next;
+    return next;
   }
 
   formatReport = (text: string): string | undefined => {
-    if (this.lastError && "checkFailed" in this.lastError) {
-      return this.report();
-    }
-    const status = reportedStatus(text) ?? "";
-    if ((!status && this.sources) || /^Scribe status\s*:\s*done\b/i.test(status)) {
-      return this.report();
-    }
-    const failure =
-      /^(Scribe status\s*:\s*(?:failed|needs[ -]attention))\b\s*[—–:-]?\s*(.*)$/i.exec(status);
-    if (failure) {
-      const recovery = this.lanceDbStatus;
-      if (recovery === "migration-required" || recovery === "plugin-required") {
-        const normalize = (clause: string) =>
-          clause
-            .replace(/[.!?;]+$/, "")
-            .trim()
-            .toLowerCase();
-        const known = new Set(
-          [...lanceDbRecovery[recovery].split(/(?<=[.!?])\s+/), "Start the import again."].map(
-            normalize,
-          ),
-        );
-        const detail = failure[2]!
-          .split(/(?<=[.!?;])\s+/)
-          .filter((sentence) => {
-            const clause = normalize(sentence);
-            if (!clause || known.has(clause)) {
-              return false;
-            }
-            if (recovery !== "migration-required") {
-              return true;
-            }
-            const isProgress =
-              /^(?:(?:\d+ )?(?:lancedb )?memor(?:y|ies) (?:were |was )?processed|processed \d+ (?:lancedb )?memor(?:y|ies))(?: but not assigned to an agent)?$/.test(
-                clause,
-              );
-            return (
-              !isProgress &&
-              ![
-                "lancedb migration required",
-                "lancedb migration is required",
-                "lancedb needs migration",
-              ].includes(clause)
-            );
-          })
-          .join(" ");
-        return this.report(detail ? `${failure[1]} — ${detail}` : undefined);
+    const status = text
+      .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
+      .map((line) =>
+        line
+          .replace(/[*\x60>]/g, "")
+          .trim()
+          .replace(/^_+|_+$/g, ""),
+      )
+      .findLast((line) =>
+        /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
+      );
+    if (this.savedMemories && this.savedMemories !== "complete") {
+      const report = this.report();
+      const failure = /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\s*[—–:-]?\s*(.+)$/i.exec(
+        status ?? "",
+      );
+      if (failure && !report.includes(failure[1]!)) {
+        return `${status} ${report.replace(/^Scribe status: needs attention — /, "")}`;
       }
-      if (
-        recovery ||
-        [...this.files.values()].some((file) => file.facts || file.state === "processed")
-      ) {
-        return this.report(status);
-      }
+      return report;
     }
-    return undefined;
+    return /^Scribe status\s*:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
   };
 
-  report(reportedFailure?: string): string {
-    const checkFailure =
-      this.lastError && "checkFailed" in this.lastError ? this.lastError.checkFailed : undefined;
-    const failure = checkFailure ? `Scribe status: failed — ${checkFailure}` : reportedFailure;
+  report(): string {
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
-    const partial = states.filter(
-      (file) => file.state === "unverified" && file.facts === "saved",
-    ).length;
-    const unverified = states.length - processed - skipped - reviewed - partial;
+    const unverified = states.length - processed - skipped - reviewed;
     const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
       ? "source"
       : "file";
     const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-    const uncheckedLanceDb =
-      this.workspaceChecked &&
-      this.savedMemoriesPending &&
-      (!this.lanceDbStatus || this.lanceDbStatus === "unavailable");
+    const savedIssue =
+      this.savedMemories === "pending"
+        ? "This run did not import the selected LanceDB memories."
+        : this.savedMemories && this.savedMemories !== "complete"
+          ? savedMemoryRecovery[this.savedMemories]
+          : undefined;
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
       this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,
@@ -480,79 +371,40 @@ export class MemoryScribeWork {
         ? "daily notes"
         : undefined,
     ].filter(Boolean);
-    const lanceDbIssue = this.lanceDbStatus
-      ? {
-          ...lanceDbRecovery,
-          "migration-required": /\bopenclaw doctor --fix\b/i.test(failure ?? "")
-            ? [
-                unassignedLanceDb,
-                /\brestart OpenClaw\b/i.test(failure ?? "") ? undefined : "Restart OpenClaw.",
-              ]
-                .filter(Boolean)
-                .join(" ")
-            : lanceDbRecovery["migration-required"],
-          failed:
-            "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database.",
-          unavailable: this.savedMemoriesPending
-            ? "LanceDB memories were skipped. Import them in the owner’s private chat outside the sandbox."
-            : "LanceDB memories were skipped in this conversation.",
-        }[this.lanceDbStatus]
-      : undefined;
-    const issues = [
-      !this.workspaceChecked
-        ? "This run did not check the selected Memory files."
-        : missing.length
-          ? `This run did not finish checking ${missing.join(", ")}.`
-          : undefined,
-      uncheckedLanceDb && !this.lanceDbStatus
-        ? "This run did not check the selected LanceDB memories."
-        : undefined,
-      lanceDbIssue && !failure?.includes(lanceDbIssue) ? lanceDbIssue : undefined,
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const workspaceIssue = !this.workspaceChecked
+      ? "This run did not check the selected Memory files."
+      : missing.length
+        ? `This run did not finish checking ${missing.join(", ")}.`
+        : "";
+    const issues = [workspaceIssue, savedIssue].filter(Boolean).join(" ");
     let counts: string;
     if (!states.length) {
-      counts = issues || failure ? "" : "No Memory files to import.";
+      counts = issues
+        ? ""
+        : this.savedMemories
+          ? "No saved memories or files to import."
+          : "No Memory files to import.";
     } else if (skipped === states.length) {
-      counts = `${issues || failure ? "" : "Nothing new to import. "}Already imported: ${files(skipped)}.`;
+      counts = `${issues ? "" : "Nothing new to import. "}Already imported: ${files(skipped)}.`;
     } else {
       counts = [
         processed ? `Processed ${files(processed)}.` : undefined,
         reviewed ? `Reviewed ${files(reviewed)} with no durable facts reported.` : undefined,
         skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
-        partial ? `Saved facts from ${files(partial)} without a completed checkpoint.` : undefined,
         unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
       ]
         .filter(Boolean)
         .join(" ");
     }
-    const dateNote = this.unresolvedDate
-      ? "A date was unresolved. The original quotation was kept."
-      : undefined;
-    const summary = [counts, dateNote, issues]
-      .filter((part) => part && !failure?.includes(part))
-      .join(" ");
+    const summary = [counts, issues].filter(Boolean).join(" ");
     const needsRetry =
+      Boolean(savedIssue) ||
       !this.workspaceChecked ||
       missing.length > 0 ||
-      uncheckedLanceDb ||
-      (this.lanceDbStatus !== undefined && this.lanceDbStatus !== "unavailable") ||
       states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
-    if (!needsRetry && !failure) {
-      return `Scribe status: done — ${summary}`;
-    }
-    return [
-      failure ?? "Scribe status: needs attention —",
-      summary,
-      checkFailure ||
-      this.lanceDbStatus === "unavailable" ||
-      /\b(?:and retry|then retry|start the import again)\b/i.test(failure ?? "")
-        ? undefined
-        : "Start the import again.",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    return needsRetry
+      ? `Scribe status: needs attention — ${summary} Start the import again.`
+      : `Scribe status: done — ${summary}`;
   }
 }
 

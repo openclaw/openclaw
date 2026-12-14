@@ -1,4 +1,3 @@
-// Slack-specific structured-data fallback keeps raw chart/table values literal in mrkdwn.
 import {
   renderMessagePresentationChartFallbackText,
   renderMessagePresentationFallbackText,
@@ -26,7 +25,6 @@ function escapeSlackPresentationFallbackBlock(
       ...block,
       buttons: block.buttons.map((button) => {
         const commandAction = button.action?.type === "command" ? button.action : undefined;
-        // Slack cannot escape backticks inside inline code; label any changed command bytes.
         const label = commandAction?.command.includes("`")
           ? `${button.label} [${SLACK_UNCOPYABLE_COMMAND_WARNING}]`
           : button.label;

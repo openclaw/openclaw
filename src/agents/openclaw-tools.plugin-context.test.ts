@@ -55,8 +55,9 @@ it("forwards one host-minted memory audience and its currency assertion", async 
     onTestFinished(resolution.release);
   }
   expect(memoryAudience).toBeDefined();
-  const bindings = (sources: string[]) =>
+  const bindings = (sources: string[], sandboxed = false) =>
     resolve({
+      sandboxed,
       agentSessionKey: sessionKey,
       memoryAudience,
       config: {
@@ -64,11 +65,13 @@ it("forwards one host-minted memory audience and its currency assertion", async 
       },
       toolBindings: structuredClone({ knowledge_scribe: { kind: "memory", sources } }),
     }).toolBindings;
-  const selected = bindings(["memory-md"]);
+  expect(bindings(["memory-md"])?.knowledge_memory_import_lancedb).toBeUndefined();
+  const selected = bindings(["memory-md", "lancedb"]);
   expect(selected?.knowledge_memory_import_expects_lancedb).toBe(true);
   const reader = selected?.knowledge_memory_import_lancedb;
   assert(isRecord(reader) && typeof reader.read === "function");
   expect(bindings(["daily-notes"])?.knowledge_memory_import_lancedb).toBeUndefined();
+  expect(bindings(["memory-md", "lancedb"], true)?.knowledge_memory_import_lancedb).toBeUndefined();
 
   const result = resolve({ memoryAudience, agentSessionKey: sessionKey });
 

@@ -62,7 +62,6 @@ export function resolveAccount(
   const rawAccount = getRawAccountConfig(channelCfg, id);
   const merged = resolveMergedSynologyChatAccountConfig(cfg, id);
 
-  // Env var fallbacks (primarily for the "default" account)
   const envToken = normalizeOptionalString(process.env.SYNOLOGY_CHAT_TOKEN) ?? "";
   const envIncomingUrl = normalizeOptionalString(process.env.SYNOLOGY_CHAT_INCOMING_URL) ?? "";
   const envNasHost = normalizeOptionalString(process.env.SYNOLOGY_NAS_HOST) ?? "localhost";
@@ -80,14 +79,11 @@ export function resolveAccount(
     false;
   const rawAllowedUserIds = merged.allowedUserIds ?? envAllowedUserIds;
 
-  // Merge: account override > base channel config > env var
   return {
     accountId: id,
     enabled: merged.enabled ?? true,
     token: merged.token ?? envToken,
     incomingUrl: merged.incomingUrl ?? envIncomingUrl,
-    // The public callback is an exact per-route mapping. A named account with
-    // its own webhookPath must not silently publish capabilities on the base route.
     webhookUrl:
       normalizeOptionalString(
         id === DEFAULT_ACCOUNT_ID ? merged.webhookUrl : rawAccount.webhookUrl,

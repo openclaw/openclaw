@@ -123,7 +123,6 @@ const stateDbTempDirs: string[] = [];
 const schemaRepairs = (["sync SDK", "async Doctor"] as const).flatMap((mode) =>
   [false, true].map((readabilityFirst) => ({ mode, readabilityFirst })),
 );
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixtureLifetime = createFixtureLifetime();
 const processTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -454,7 +453,6 @@ function materializeCurrentStateDatabase(stateDir: string): string {
   if (!canonicalStateDatabaseTemplatePath) {
     throw new Error("canonical state database template was not initialized");
   }
-  // These cases own post-initialization schema or row behavior. Fresh creation stays real below.
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   fs.copyFileSync(canonicalStateDatabaseTemplatePath, databasePath);
@@ -1601,9 +1599,7 @@ describe("openclaw state database", () => {
     expectCurrentStateVersion(native);
     expectRows(native, "PRAGMA integrity_check").toEqual([{ integrity_check: "ok" }]);
     expectRows(migrated.db, "PRAGMA foreign_key_check").toEqual([]);
-    // The shipped v2026.7.1-2 database really carried these curator projections.
     expectAbsent(migrated.db, "skill_lifecycle", "skill_workshop_proposal_origin_runs");
-    // Published v1 state has no deletion history to lose; migration initializes its journal.
     const expected = createInitialStateSchemaShape();
     expect(normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(native))).toEqual(
       normalizeSqliteSchemaShapeSql(expected),
@@ -1611,9 +1607,6 @@ describe("openclaw state database", () => {
     expect(readRetainedAgentDeletionsFromDatabase(migrated.db, fixture.databasePath)).toEqual({
       status: "empty",
     });
-    // The fixture's auth_profile_stores row is keyed 'fixture-store', not the
-    // production 'shared' key, so the v13 fold drops the table without
-    // importing it into the KV.
     expectRow(
       migrated.db,
       "SELECT value_json FROM config_machine_state WHERE state_key = 'authProfiles.store'",

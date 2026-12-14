@@ -61,9 +61,7 @@ describe("scribes catalog", () => {
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
     );
-    expect(memory).toContain(
-      "- Memory sources: saved memories (MEMORY.md and any LanceDB memories for this agent) and the Dreaming diary (DREAMS.md).",
-    );
+    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
@@ -82,11 +80,9 @@ describe("scribes catalog", () => {
     expect(move(generated(REVIEW_WEEKLY_SCHEDULE), weekly, nightly)).toBe(
       generated(REVIEW_NIGHTLY_SCHEDULE),
     );
-    // A custom schedule leaves the amounts to the skill, and an offered one brings them back.
     const onCustom = move(generated(REVIEW_WEEKLY_SCHEDULE), weekly, custom);
     expect(onCustom).not.toContain("- Each run:");
     expect(move(onCustom, custom, weekly)).toBe(generated(REVIEW_WEEKLY_SCHEDULE));
-    // An edited message, or another scribe's, is kept as it is.
     const edited = `${generated(REVIEW_WEEKLY_SCHEDULE)}\nAlso tidy page titles.`;
     expect(move(edited, weekly, nightly)).toBe(edited);
     expect(rescheduledRunMessage("granola", "Granola message", weekly, nightly)).toBe(
@@ -136,7 +132,6 @@ describe("scribes catalog", () => {
     expect(once).toContain("- Slack user token: also read every channel the owner's Slack user");
     expect(once).toContain("- Direct messages and group DMs: included.");
     expect(once).not.toContain("Each run:");
-    // Every choice the dialog offers is recognized, and an edited one keeps its settings.
     const optedRun = runPrompt(scribeSetup("slack", "ongoing", opted, "UTC"));
     expect(checkRunMessage("slack", optedRun)).toEqual({ state: "current", options: opted });
     expect(checkRunMessage("slack", `${optedRun}\nSkip #random.`)).toEqual({ state: "custom" });
@@ -223,7 +218,6 @@ describe("scribes catalog", () => {
     }
   });
 
-  // Every choice of each scribe with editable settings, as the start dialog offers them.
   const editableChoices = [
     ...(["active", "all"] as const).flatMap((scope) =>
       (["30d", "90d", "all", "today"] as const).map((since) => ({
@@ -270,9 +264,6 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    // A changed digest means existing scribes' run messages no longer read as generated, so the
-    // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
-    // in scribes-catalog.ts (unless only new choices were added), then update this digest.
     expect(digest).toBe("774ed26495a18bbe4017d7f382a96a20a7e2da909c3338469c22ba5f737fdcf6");
   });
 
@@ -280,13 +271,11 @@ describe("scribes catalog", () => {
     const cron = (expr: string) => ({ kind: "cron", expr });
     const runMessage = (id: "claim-consolidation" | "granola", options: object) =>
       runPrompt(scribeSetup(id, "ongoing", options as never, "UTC"));
-    // The access step every run message carried before the never-written-store wording.
     const earlierOf = (message: string) =>
       message.replace(
         /writes are enabled; a never-written store [^.]+\./,
         "writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write).",
       );
-    // Consolidation as claim filing only, before runs followed every step of its skill.
     const claimsOnly = (message: string) =>
       message
         .replace(
@@ -297,7 +286,6 @@ describe("scribes catalog", () => {
           "withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged",
           "withdrawn and left",
         );
-    // Consolidation runs before they named how many Timelines and pages to take on.
     const withoutAmounts = (message: string) =>
       message.replace(/\n\nSettings:\n- Each run: [^\n]+/, "");
     const current = runMessage("claim-consolidation", defaultOptions("claim-consolidation"));
@@ -317,7 +305,6 @@ describe("scribes catalog", () => {
     ).toMatchObject({
       state: "current",
     });
-    // An unedited message from before the amounts takes those of the schedule it runs on.
     expect(
       checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_NIGHTLY_SCHEDULE)),
     ).toMatchObject({
@@ -330,7 +317,6 @@ describe("scribes catalog", () => {
       state: "outdated",
       current,
     });
-    // A custom schedule gets no amounts: its message without them is already current.
     expect(checkRunMessage("claim-consolidation", beforeAmounts, { kind: "every" })).toMatchObject({
       state: "current",
     });
@@ -359,8 +345,6 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("claim-consolidation", `${current}\nTidy titles.`)).toEqual({
       state: "custom",
     });
-    // An edited message from the version just before amounts is offered them; its schedule picks
-    // which, a custom schedule gets none, and a message naming its own amount keeps it.
     expect(checkRunMessage("claim-consolidation", `${beforeAmounts}\nTidy titles.`)).toEqual({
       state: "differs",
       current,
@@ -383,8 +367,6 @@ describe("scribes catalog", () => {
     ).toEqual({ state: "custom" });
     const granola = runMessage("granola", { meetings: "all", since: "today" });
     expect(granola).toContain("- Each run: ingest 4 meetings.");
-    // A Granola message from before run amounts upgrades unedited, and an edited one keeps its
-    // meeting settings.
     const granolaBeforeAmounts = granola.replace("\n- Each run: ingest 4 meetings.", "");
     expect(checkRunMessage("granola", granolaBeforeAmounts)).toEqual({
       state: "outdated",
@@ -396,11 +378,9 @@ describe("scribes catalog", () => {
       "skipped and left for later",
     );
     expect(checkRunMessage("granola", edited)).toEqual({ state: "differs", current: granola });
-    // A once run ingests everything pending; only scheduled runs carry a target.
     expect(
       setupPrompt(scribeSetup("granola", "once", defaultOptions("granola"), "UTC")),
     ).not.toContain("Each run:");
-    // Granola runs gained the needs-attention rule; a message from before it is upgraded.
     expect(granola).toContain("end with `Scribe status: needs attention — <why>` instead.");
     const beforeAttention = granolaBeforeAmounts.slice(
       0,
@@ -414,7 +394,6 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("granola", `${granola}\nAlso tag speakers.`)).toEqual({
       state: "custom",
     });
-    // The same for a Granola message that keeps the current access and attention rules.
     expect(checkRunMessage("granola", `${granolaBeforeAmounts}\nAlso tag speakers.`)).toEqual({
       state: "differs",
       current: granola,
@@ -451,7 +430,6 @@ describe("scribes catalog", () => {
 });
 
 describe("scribes state", () => {
-  // One conversations scribe loaded through fake Gateway reads.
   async function conversationsScribe(world: {
     session?: { key: string; displayName: string; archived?: boolean; status?: string };
     job?: ScribeJob;
@@ -656,7 +634,6 @@ describe("scribes state", () => {
           const run = { ts: 2_000, runAtMs: 1_000, runId: "r1", sessionKey: "s-run" };
           return { entries: [run] };
         }
-        // The run's transcript, kept after its session is cleaned up.
         if (method === "cron.history" && params?.runId === "r1") {
           return { messages: [assistant("Scribe status: failed — store is read-only")] };
         }
@@ -677,7 +654,6 @@ describe("scribes state", () => {
     ]);
     const repair = { ...user("Repair the Knowledge scribe"), timestamp: 1_500 };
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
-    // The repair decides the state; the shown result stays the run's.
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
   });
 
@@ -699,8 +675,7 @@ describe("scribes state", () => {
     expect(await detectSources({ request } as never, "main")).toEqual({
       activeConversations: 148,
       memoryFile: { size: 4096 },
-      // Composio declares no sign-in the page can read: installed and on is ready.
-      plugins: { composio: "ready", granola: "ready", notion: "ready", "memory-lancedb": "ready" },
+      plugins: { composio: "ready", granola: "ready", notion: "ready" },
     });
     const failing = vi.fn(async () => {
       throw new Error("missing scope");
@@ -710,14 +685,11 @@ describe("scribes state", () => {
 });
 
 describe("plugin readiness", () => {
-  // Slack is installed with no readable account state, and Composio is installed and on (its
-  // sign-in is checked by runs), so only Granola's readiness varies.
   const read = async (answer: () => unknown) => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "plugins.inspect") {
         return params?.pluginId === "slack" ||
           params?.pluginId === "composio" ||
-          params?.pluginId === "memory-lancedb" ||
           params?.pluginId === "notion"
           ? { plugin: { installed: true, enabled: true } }
           : answer();
@@ -734,10 +706,9 @@ describe("plugin readiness", () => {
     expect(request).toHaveBeenCalledWith("plugins.inspect", {
       pluginId: scribeById("granola")!.plugin!.id,
     });
-    const { composio, notion, "memory-lancedb": savedMemory, ...others } = detection.plugins ?? {};
+    const { composio, notion, ...others } = detection.plugins ?? {};
     expect(composio).toBe("ready");
     expect(notion).toBe("ready");
-    expect(savedMemory).toBe("ready");
     return Object.keys(others).length ? others : undefined;
   };
 
@@ -800,7 +771,6 @@ describe("Slack readiness", () => {
     botTokenStatus: bot ? "available" : "missing",
     userTokenStatus: userToken ? "available" : "missing",
   });
-  // A user-only account (no bot token) is ready and says it has no bot token.
   it.each([
     [{ running: false }, "needs-sign-in", undefined],
     [{ configured: false }, "needs-sign-in", undefined],

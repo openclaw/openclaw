@@ -63,7 +63,6 @@ function packageSchedule(
     },
   };
 }
-/** A same-version campaign publishes no target: it restarts to finish an earlier update. */
 function finishingSchedule(
   campaign: Partial<NonNullable<UpdateScheduleState["campaign"]>>,
 ): UpdateScheduleState {
@@ -238,7 +237,6 @@ describe("SidebarUpdateCard", () => {
         ? element.action()
         : element.find<HTMLButtonElement>(".sidebar-issues-panel__action");
       trigger!.click();
-      // Bridge loss must happen before the preflight promise continues.
       if (bridgeLost) {
         Reflect.deleteProperty(window, "webkit");
       }
@@ -346,7 +344,6 @@ describe("SidebarUpdateCard", () => {
       const details = element.find("details")!;
       const expanded = element.expand();
       if (!history) {
-        // A click before the queued toggle starts discovery must not activate.
         expect(element.props().onCheckStatus).not.toHaveBeenCalled();
         expect(element.action()?.disabled).toBe(true);
         expect(element.action()?.getAttribute("aria-busy")).toBe("true");
@@ -407,7 +404,6 @@ describe("SidebarUpdateCard", () => {
     expect(element.text()).toContain(checkFailure);
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(element.props().onUpdate).not.toHaveBeenCalled();
-    // A later status read can clear the unavailable target without clearing its error.
     await element.update({
       updateAvailable: null,
       updateRun: succeededRun(),
@@ -742,7 +738,6 @@ describe("SidebarUpdateCard", () => {
       absent: "Update available",
     },
     {
-      // Applying is busy, which otherwise titles the row "Updating Gateway…".
       name: "an applying owed plugin retry",
       update: null,
       schedule: finishingSchedule({ state: "applying" }),
@@ -793,9 +788,7 @@ describe("SidebarUpdateCard", () => {
   ] as const)(
     "keeps the $name finishing restart visible beside the update that owes it",
     async ({ campaign, status, hold }) => {
-      // Only the clock is fixed; the details toggle event still needs real timers.
       vi.useFakeTimers({ now: 1_000, toFake: ["Date"] });
-      // The Gateway reports the update that left plugins owed as its last, successful run.
       const element = await mount(null, {
         compact: true,
         updateSchedule: finishingSchedule({ id: "campaign-owed", ...campaign }),
@@ -847,7 +840,6 @@ describe("SidebarUpdateCard", () => {
 
     expect(element.find("details")?.classList).toContain("sidebar-issues-panel__details--error");
     await element.expand();
-    // No target to refresh: opening must not swap the countdown for "Checking…".
     expect(element.props().onCheckStatus).not.toHaveBeenCalled();
     expect(element.find(".sidebar-issues-panel__state")?.textContent).toBe(status);
     expect(element.action()?.textContent).toBe(status);

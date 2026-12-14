@@ -1,4 +1,3 @@
-// Failure destinations accept explicit threads without changing legacy routes.
 import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";

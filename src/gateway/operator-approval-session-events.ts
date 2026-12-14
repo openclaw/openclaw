@@ -80,7 +80,6 @@ function resolveApprovalSourceStreamKeyForRecord(record: OperatorApprovalRecord)
   );
 }
 
-/** Project durable approval truth to exact, explicitly opted-in session audiences. */
 export function createOperatorApprovalSessionEventRuntime(params: {
   clients: Iterable<GatewayClient>;
   sessionMessageSubscribers: Pick<SessionMessageSubscriberRegistry, "getApprovals">;
@@ -96,7 +95,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
   const controlUiBasePath = normalizeControlUiBasePath(params.controlUiBasePath);
   const replayScopes = new Map<string, ApprovalReplayScope>();
   const idleScopes = new Map<string, ApprovalReplayScope>();
-  // Pending participation exec approvals by audience session; ordinary sessions stay empty.
   const participationApprovals = new Map<string, Set<string>>();
   const trackParticipationApproval = (record: OperatorApprovalRecord, bound: boolean) => {
     for (const sessionKey of record.audienceSessionKeys) {
@@ -118,7 +116,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       Boolean(
         params.isCurrent?.() !== false &&
         !client?.invalidated &&
-        // No durable projection can reconstruct a lost host-only exec binding.
         (record.kind !== "exec" ||
           !params.getLiveManager ||
           (live &&
@@ -227,8 +224,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       source.sessionId &&
       (pending ? livePending : event.record.status !== "pending")
     ) {
-      // Only the approval owner emits these transitions. Tool-result approval
-      // text can arrive after resolution and cannot re-open an attention request.
       emitAgentEvent({
         runId: source.runId,
         sessionId: source.sessionId,
@@ -246,16 +241,11 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     const approval = snapshot && {
       ...snapshot,
       ...(turnActor ? { turnActor } : {}),
-      // Full participation snapshots go only to the exact creator/admin recipient below.
       ...(snapshot.status === "pending" && boundRecord?.participation ? { canDecide: true } : {}),
     };
     if (!approval || event.record.audienceSessionKeys.length === 0) {
       return;
     }
-    // The audience walk seeds the fully canonicalized source stream key as its
-    // first entry; publish that exact form so parents can correlate the event
-    // with a stream key they subscribed to. Raw source aliases (bare "global",
-    // "main", unscoped child keys) never reach subscribers.
     const sourceStreamKey = resolveApprovalSourceStreamKeyForRecord(event.record);
     const canReceive = approvalRecipient(event.record);
     const participationApprovalRecipient =
@@ -316,8 +306,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     };
     const readRevision = scope.revision;
     const prepared = await prepareOperatorApprovalReplay(input);
-    // A replay read can be the first observer after a suspended timer. Emit
-    // the durable timeout tombstone before returning the authoritative set.
     if (prepared.outcome === "expired") {
       for (const record of prepared.records) {
         const reconciled = await params.reconcileTerminal?.(record);
@@ -377,8 +365,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       const deviceId = client?.connect.device?.id;
       const reviewerDeviceId = admin ? undefined : deviceId?.trim();
       const ordinaryReviewer = canReviewOperatorApproval(client);
-      // Resolve this session's live participation approvals before the store applies its
-      // bounded replay limit; ordinary approvals keep the store's reviewer selection.
       const liveManager = params.getLiveManager?.("exec");
       const include: string[] = [];
       const exclude: string[] = [];
@@ -412,8 +398,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         }
       };
       assertCurrent();
-      // Completed replay is reusable only while the durable owner confirms its
-      // selection and deadline, independently of runtime lifecycle publications.
       const key = JSON.stringify([sessionKey, reviewerDeviceId, kind, execApprovalSelection]);
       let scope = replayScopes.get(key);
       if (!scope) {
@@ -477,7 +461,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
           prepared = await preparation;
         }
         assertCurrent();
-        // Cached store selections are shared; authorization and live bindings never are.
         const recipients = new Map(
           prepared.records.map((record) => [record.id, approvalRecipient(record)]),
         );

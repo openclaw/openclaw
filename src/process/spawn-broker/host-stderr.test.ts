@@ -180,7 +180,6 @@ it.skipIf(process.platform === "win32").each(["loader", "permission"])(
     } finally {
       process.execPath = executable;
       await host?.close().catch((error: unknown) => {
-        // Early bootstrap EPIPE can make the intentional loader exit arrive during close.
         expect(kind).toBe("loader");
         expect(error).toMatchObject({
           name: "AggregateError",

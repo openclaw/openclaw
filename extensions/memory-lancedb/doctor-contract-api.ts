@@ -1,11 +1,15 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { acquireMemoryTableUsage } from "./lancedb-custody.js";
+import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { acquireMemoryTableUsage, resolveLocalTablePath } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
   memoryAgentPredicate,
@@ -13,7 +17,6 @@ import {
   MEMORY_TABLE_NAME,
   quoteLanceSqlString,
 } from "./lancedb-schema.js";
-import { resolveExistingMemorySource } from "./memory-stats.js";
 
 type LanceDbModule = typeof import("@lancedb/lancedb");
 type LanceDbConnection = Awaited<ReturnType<LanceDbModule["connect"]>>;
@@ -34,12 +37,6 @@ function resolveLegacyMemoryOwner(config: OpenClawConfig): {
     : { agentId: resolveDefaultAgentId(config), label: "default" };
 }
 
-// Doctor deletes rows containing a complete known legacy sentinel line, a legacy
-// label followed by a fenced JSON body, or the complete legacy external-content
-// header line. Bare label-like prose and partial header prefixes survive.
-// Accepted tradeoff: deleting a genuinely contaminated row can also discard
-// salvageable trailer text stored in that row; doctor-only keeps this destructive
-// cleanup behind explicit operator intent.
 const LEGACY_ENVELOPE_SENTINELS = [
   "Conversation info (untrusted metadata):",
   "Sender (untrusted metadata):",
@@ -72,8 +69,6 @@ function isLegacyEnvelopeContaminatedText(text: unknown): boolean {
 
 async function scanLegacyEnvelopeRowIds(table: LanceDbTable): Promise<string[]> {
   const contaminatedIds: string[] = [];
-  // Stream record batches instead of toArray(): scan holds one batch of
-  // id/text at a time so large or remote tables do not materialize fully.
   for await (const batch of table.query().select(["id", "text"])) {
     for (const row of batch.toArray() as Array<Record<string, unknown>>) {
       if (!isLegacyEnvelopeContaminatedText(row.text)) {
@@ -95,15 +90,54 @@ export function resolveMemoryLanceDbPluginRoot(moduleUrl: string): string {
 
 const DEFAULT_PLUGIN_ROOT = resolveMemoryLanceDbPluginRoot(import.meta.url);
 
+function resolveHome(env: NodeJS.ProcessEnv): string {
+  return env.HOME?.trim() || os.homedir();
+}
+
+function resolveConfiguredDbPath(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  pluginRoot: string,
+  stateDir: string,
+): string {
+  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
+  const configured = typeof pluginConfig?.dbPath === "string" ? pluginConfig.dbPath.trim() : "";
+  if (!configured) {
+    return resolveDefaultDbPath(stateDir);
+  }
+  if (configured.includes("://")) {
+    return configured;
+  }
+  if (configured.startsWith("~")) {
+    return path.resolve(configured.replace(/^~(?=$|[\\/])/, () => resolveHome(env)));
+  }
+  return path.resolve(pluginRoot, configured);
+}
+
+function resolveStorageOptions(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): Record<string, string> | undefined {
+  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
+  const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
+  if (!rawOptions) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(rawOptions).map(([key, value]) => {
+      if (typeof value !== "string") {
+        throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
+      }
+      return [key, resolveEnvVars(value, env)];
+    }),
+  );
+}
+
 async function openMemoryTable(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   pluginRoot: string;
   stateDir: string;
-  /**
-   * Migrations hold a usage lease. Detection takes none so it never writes into the
-   * user's table directory; `ltm optimize` prunes no versions, so its files survive.
-   */
   custody?: true;
 }): Promise<{
   connection: LanceDbConnection | null;
@@ -111,16 +145,21 @@ async function openMemoryTable(params: {
   dbPath: string;
   usage?: Awaited<ReturnType<typeof acquireMemoryTableUsage>>;
 }> {
-  const source = resolveExistingMemorySource(params);
-  const { dbPath } = source;
-  if (!source.exists) {
+  const dbPath = resolveConfiguredDbPath(
+    params.config,
+    params.env,
+    params.pluginRoot,
+    params.stateDir,
+  );
+  const localPath = resolveLocalTablePath(dbPath);
+  if (localPath !== null && !fs.existsSync(localPath)) {
     return { connection: null, table: null, dbPath };
   }
   const usage = params.custody ? await acquireMemoryTableUsage(dbPath) : null;
   let connection: LanceDbConnection | null = null;
   try {
     const lancedb = await import("@lancedb/lancedb");
-    const { storageOptions } = source;
+    const storageOptions = resolveStorageOptions(params.config, params.env);
     connection = await lancedb.connect(dbPath, storageOptions ? { storageOptions } : {});
     const table = (await connection.tableNames()).includes(MEMORY_TABLE_NAME)
       ? await connection.openTable(MEMORY_TABLE_NAME)
@@ -201,8 +240,6 @@ export function createMemoryLanceDbStateMigrations(
     {
       id: "memory-lancedb-legacy-envelope-rows",
       label: "Memory LanceDB legacy envelope contamination",
-      // Row deletion is destructive; gate it behind explicit `doctor --fix` so
-      // startup auto-migration never purges memories without operator intent.
       doctorOnly: true,
       async detectLegacyState(params: StateMigrationParams) {
         return await withMemoryTable({ ...params, pluginRoot }, async (opened) => {

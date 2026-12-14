@@ -108,7 +108,7 @@ export async function readLanceDbImportPage(
       }
     }
   }
-  if (hasLanceDbImportSource(config, stateDir)) {
+  if (cursor !== undefined || hasLanceDbImportSource(config, stateDir)) {
     return { lanceDbStatus: "plugin-required" };
   }
   return { entries: [] };

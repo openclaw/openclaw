@@ -13,7 +13,6 @@ import {
   runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
-// Opt-in migration proof: the external baseline is captured on the unchanged base.
 const output = process.env.OPENCLAW_STATE_SQL_CAPTURE;
 const baseline = process.env.OPENCLAW_STATE_SQL_BASELINE;
 
@@ -44,7 +43,6 @@ it.skipIf(!output)(
       diagnostics.push({ source: "capture", phase, engine: "sqlite", threadId });
     const root = path.join(path.dirname(output), "sqlite-statement-fixture");
     fs.mkdirSync(path.dirname(output), { recursive: true });
-    // The path is task-owned and reused so interpolated SQL paths cannot differ between runs.
     fs.rmSync(root, { recursive: true, force: true });
     fs.mkdirSync(root);
     const options = { env: { OPENCLAW_STATE_DIR: root } };

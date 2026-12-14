@@ -4,7 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
-import { isKnowledgeScribeScope, isMemoryScribeSelection } from "../knowledge-scribe-scope.js";
+import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
   participationToolConstraints,
   type ParticipationCeiling,
@@ -19,16 +19,12 @@ type PublicationListing = ToolDefinition &
 export type ToolSurface = {
   routeKey: string;
   historyId: string | null;
-  /** Digest of tool policy and participation scope; a change starts a new pin. */
   toolPolicy: string;
-  /** Absent until the series' first request pins its tools; a listing can precede it. */
   tools?: ToolDefinition[];
   publicationListing?: PublicationListing;
-  /** Last observed personal MCP definition scope; never execution authority. */
   requesterMcpListingKey?: string;
 };
 
-/** The latest checkpointed pin, unless a later model change retired it. */
 export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
   const entry = selectToolSurfaceCheckpoint(
     entries,
@@ -51,7 +47,6 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
     : undefined;
 }
 
-/** Array and scalar readers retire a pin on every newer checkpoint or model change. */
 function selectToolSurfaceCheckpoint<T extends { type: string }>(
   entries: readonly T[],
   isCheckpoint: (entry: T) => boolean,
@@ -68,19 +63,14 @@ function selectToolSurfaceCheckpoint<T extends { type: string }>(
   return undefined;
 }
 
-/** Configuration and admitted participation scope a pin depends on. */
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
   participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
-  tools?: readonly ToolDefinition[],
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
-  const memoryImport = isMemoryScribeSelection(scribe)
-    ? tools?.find((tool) => tool.name === "knowledge_memory_import_progress")
-    : undefined;
   return sha256Hex(
     stableStringify([
       config?.tools,
@@ -89,14 +79,7 @@ export function resolveSessionToolPolicyDigest(
       config?.mcp,
       config?.desktop,
       readGitHubPublicationToolSelection(config ?? {}),
-      // Start a new pin when entering or leaving a Scribe, including pre-scope pins
-      // that listed its tools in ordinary chats. Never key on volatile callback bindings.
       scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
-      ...(memoryImport
-        ? [{ memoryImport: [memoryImport.description, memoryImport.parameters] }]
-        : []),
-      // Hard participation ceilings must not revive the creator's pinned tools or
-      // leave the next creator turn pinned to a participant's narrower inventory.
       ...(participationCeiling
         ? [
             {
