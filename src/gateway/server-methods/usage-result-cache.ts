@@ -46,7 +46,10 @@ export type SessionsUsageSnapshot = Pick<
   sessionRevision: number;
   changeKeys: ReadonlySet<string>;
 };
-type SessionsUsageCacheValue = SessionsUsageSnapshot & { changeRevision: number };
+type SessionsUsageCacheValue = SessionsUsageSnapshot & {
+  changeRevision: number;
+  accessRevision: number;
+};
 const sessionsUsageCache = new Map<string, UsageCacheEntry<SessionsUsageCacheValue>>();
 
 const USAGE_CHANGE_LOG_MAX = 4096;
@@ -142,9 +145,7 @@ export async function loadSessionsUsageSnapshotCached(
     load: () => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
-  const restricted = params.visibilityIdentity
-    ? `:${readUserProfileAliasRevision()}:${params.summedPage ? "" : readGatewayAccessRevision()}`
-    : "";
+  const restricted = params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : "";
   return await loadUsageResultCached({
     cache: sessionsUsageCache,
     maxEntries: 8,
@@ -155,9 +156,14 @@ export async function loadSessionsUsageSnapshotCached(
     revisionOnly: true,
     load: async () => {
       const changeRevision = trackUsageSessionChanges();
-      return { ...(await params.load()), changeRevision };
+      const accessRevision = readGatewayAccessRevision();
+      return { ...(await params.load()), changeRevision, accessRevision };
     },
-    canReuse: (result) => !sessionsChangedSince(result.changeRevision, result.changeKeys),
+    canReuse: (result) =>
+      !sessionsChangedSince(result.changeRevision, result.changeKeys) &&
+      (result.summed !== undefined ||
+        !params.visibilityIdentity ||
+        result.accessRevision === readGatewayAccessRevision()),
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });
 }

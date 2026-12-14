@@ -931,8 +931,9 @@ The second, `idx_agent_session_windows_transcript_updated_at` on
 `session_windows(transcript_updated_at, session_id, session_key)`, lets the overview find the session windows of a
 date range from the index alone instead of scanning `session_windows`. Like the first, it is created lazily with the
 tables, adds no column, is not unique, and leaves the agent schema version and `min_reader` unchanged; older builds
-accept it and keep it current. The overview reads totals, series, cache hit rate, page rows and the viewer's visible
-sessions in one read transaction per agent.
+accept it and keep it current. The overview reads totals, series, cache hit rate, the page's sessions and the viewer's
+visible sessions in one read transaction per agent; each page row's own usage figures come from the
+per-session rollup read that follows it.
 
 ### Usage-ranked tool index
 

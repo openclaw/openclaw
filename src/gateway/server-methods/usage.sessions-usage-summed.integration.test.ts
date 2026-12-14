@@ -336,6 +336,51 @@ it.for(["owner", "invited viewer"] as const)(
   },
 );
 
+it("reloads a restricted per-session overview after access is granted", async () => {
+  await withOpenClawTestState(
+    { label: "usage-fallback-grant", prepareProfileCatalog: true },
+    async (state) => {
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
+      const config = await captureRuntimeConfigAsyncReader()();
+      const { viewer, owner, agentId, first } = await seedSharedUsage(state);
+      await refreshUsage({ config, agentId, waitForRefresh: true });
+      const projection = await sessionRows.ready();
+      const context = bindSessionRowProjection(
+        createDirectChatContext({ getRuntimeConfig: () => config }),
+        () => projection,
+      );
+      using observers = new DisposableStack();
+      observers.adopt(
+        vi.spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents").mockResolvedValue(undefined),
+        (spy) => spy.mockRestore(),
+      );
+      const read = async () => {
+        const [ok, payload, error] = usageReply(
+          await invokeUsage(
+            "sessions.usage",
+            { agentId, range: "all", projection: "overview" },
+            config,
+            { context, client: usageClient(viewer.id) },
+          ),
+        );
+        expect(ok, JSON.stringify(error)).toBe(true);
+        return payload as SessionsUsageResult;
+      };
+      try {
+        expect((await read()).totals.totalTokens).toBe(23);
+        await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
+        bumpGatewayAccessRevision();
+        const granted = await read();
+        expect(granted.totals.totalTokens).toBe(40);
+        expect(granted.sessions).toHaveLength(2);
+      } finally {
+        await sessionRows.dispose();
+      }
+    },
+  );
+});
+
 it("sums the unfiltered overview in SQL and shows the same rows as per-session reads", async () => {
   await withOpenClawTestState({ label: "usage-summed" }, async (state) => {
     await state.writeConfig({
@@ -611,6 +656,20 @@ it("sums the unfiltered overview in SQL and shows the same rows as per-session r
               }),
             );
           }
+        }
+      }
+      const { agentScope: _agentScope, ...agentRequest } = request;
+      for (const order of [
+        { sort: "tokens", offset: 7 },
+        { sort: "recent", sortDirection: "asc", offset: 3 },
+        { sort: "cost", offset: 2, selectedSessions: ["agent:main:dashboard:summed-main-13"] },
+      ]) {
+        for (const groupBy of ["family", "instance"]) {
+          const params = { ...agentRequest, agentId: "main", groupBy, ...order };
+          const label = JSON.stringify(params);
+          const summed = await readUsage(params);
+          expect(summed.sessions.length, label).toBeGreaterThan(0);
+          expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }
       }
       const families = await readUsage({ ...request, groupBy: "family" });

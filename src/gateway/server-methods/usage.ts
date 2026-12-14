@@ -268,6 +268,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         ? {
             ...(activity ? { creatorsOnly: true } : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
+            ...(effectiveAgentId ? { slice: { offset: Math.max(0, p.offset ?? 0), limit } } : {}),
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
             selected: p.selectedSessions ?? [],

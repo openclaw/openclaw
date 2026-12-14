@@ -1124,8 +1124,30 @@ UNION ALL SELECT ${columns({
     refresh,
     refreshFiles,
   };
+  const direction = params.page.ascending ? -1 : 1;
+  const slice = params.page.slice;
+  const hydrated =
+    slice && !(params.page.days && params.page.selected.length > 0)
+      ? report.page
+          .toSorted(
+            (left, right) =>
+              direction *
+              (right.metric - left.metric ||
+                right.updatedAt - left.updatedAt ||
+                (left.sessionKey < right.sessionKey
+                  ? -1
+                  : left.sessionKey > right.sessionKey
+                    ? 1
+                    : 0)),
+          )
+          .filter(
+            (row, rank) =>
+              (rank >= slice.offset && rank < slice.offset + slice.limit) ||
+              params.page.selected.includes(row.sessionKey),
+          )
+      : report.page;
   const pageKeys = new Set<string>();
-  for (const row of report.page) {
+  for (const row of hydrated) {
     if (storedFacts.has(row.sessionKey)) {
       pageKeys.add(row.sessionKey);
     }
@@ -1137,7 +1159,7 @@ UNION ALL SELECT ${columns({
     const pageEntries = selectSessionEntryRows({ db }, PAGE_ENTRY_PROJECTION).where(
       "session_key",
       "in",
-      [...pageKeys],
+      sqliteStringSet([...pageKeys]),
     );
     const fileOf = new Map(
       params.files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
@@ -1262,6 +1284,7 @@ export function readKeptUsageSourcesInDatabase(
 export type UsageOverviewSqlPageOrder = {
   creatorsOnly?: boolean;
   size: number;
+  slice?: { offset: number; limit: number };
   sort: "recent" | "tokens" | "cost" | "messages" | "errors";
   ascending: boolean;
   selected: string[];
