@@ -204,6 +204,31 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   }
 });
 
+it("only reads the inbox for paused manual runs that can receive notices", async () => {
+  const deps = cronTestDeps({ storePath: resolveDefaultCronStorePath(process.env), ...gateway() });
+  const cron = new CronService(deps);
+  try {
+    const input = cronTestInput({
+      enabled: false,
+      schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+      delivery: { mode: "none" },
+    });
+    const isolated = await cron.add(input);
+    const paused = await cron.add({ ...input, ...receiver });
+    const worker = await import("../plugin-state/plugin-state-worker-client.js");
+    using read = vi
+      .spyOn(worker, "listPluginStateInWorker")
+      .mockRejectedValue(new Error("inbox unavailable"));
+    await expect(cron.run(isolated.id, "force")).resolves.toMatchObject({ ran: true });
+    expect(deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    await expect(cron.run(paused.id, "force")).rejects.toThrow("inbox unavailable");
+    expect(deps.runSessionEvent).not.toHaveBeenCalled();
+  } finally {
+    cron.stop();
+  }
+});
+
 it("drains accepted notices in order when their combined text no longer fits one check", async () => {
   const adapter = gateway();
   const job = cronTestJob({ ...receiver, id: "converged" });
