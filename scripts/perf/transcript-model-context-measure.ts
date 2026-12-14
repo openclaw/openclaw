@@ -46,6 +46,13 @@ const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
+if (reader !== "model" && prefixTurns > 0) {
+  assert.equal(
+    Boolean(values["owner-file"]),
+    Boolean(values["navigation-file"]),
+    "Compacted message and seed benchmarks require --owner-file and --navigation-file together",
+  );
+}
 const warmups = Number(values.warmups);
 const resultBytes =
   values["result-bytes"] === undefined ? undefined : Number(values["result-bytes"]);
