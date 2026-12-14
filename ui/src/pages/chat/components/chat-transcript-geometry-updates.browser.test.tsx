@@ -10,9 +10,10 @@ import "../../../styles/chat.ts";
 import { ChatPaneRuntime } from "../chat-pane-render.ts";
 import { createPaneTestHost } from "../chat-pane.test-support.ts";
 import { makeMessage } from "../chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
-import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import type { ChatTranscript } from "./chat-transcript-controller.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
@@ -176,6 +177,66 @@ function scrollReader(viewport: HTMLElement, offset: number) {
   viewport.dispatchEvent(new Event("scroll"));
   flush();
 }
+
+it("paints corrected Find overscan without rebuilding the accepted result rows", async () => {
+  const messages = geometryMessages(60);
+  for (const [index, message] of messages.entries()) {
+    if (index % 3 === 0) {
+      message.content = `Needle ${index}`;
+    }
+  }
+  const { host, session, slot, viewport, virtualizer } = await mountPane(
+    false,
+    120,
+    undefined,
+    0,
+    messages,
+  );
+  slot.style.height = "920px";
+  session.syncViewportGeometry();
+  const search = getTranscriptState(host.paneId).search;
+  search.toggle();
+  search.setQuery(compileTranscriptSearch("Needle"));
+  onTestFinished(() => search.reset());
+  await settleLayout();
+  expect(session.layout.rows).toHaveLength(20);
+  await expect.poll(() => CSS.highlights.get("openclaw-chat-search")?.size).toBeGreaterThan(0);
+
+  const first = requireElement(host, '.chat-virtual-row[data-index="0"]');
+  const retained = requireElement(host, '.chat-virtual-row[data-index="2"]');
+  const tenth = '.chat-virtual-row[data-index="9"]:not([data-prepared-row])';
+  expect(host.querySelector(tenth)).toBeNull();
+  expect(viewport.scrollTop).toBe(0);
+  const invalidated = vi.fn();
+  onTestFinished(host.transcript.subscribe(invalidated));
+  const projectRows = vi.spyOn(session, "render");
+  const margin = virtualizer.options.scrollMargin;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let top: number;
+  try {
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(virtualizer.isScrolling).toBe(true);
+    first.style.height = "10px";
+    top = retained.getBoundingClientRect().top;
+    vi.advanceTimersByTime(virtualizer.options.isScrollingResetDelay);
+    expect(virtualizer.isScrolling).toBe(false);
+    expect(virtualizer.options.scrollMargin).toBeCloseTo(margin - 110, 0);
+  } finally {
+    vi.useRealTimers();
+  }
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+  });
+  const overscan = requireElement(host, tenth);
+  expect(overscan.textContent).toContain("Needle 27");
+  expect(overscan.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    viewport.getBoundingClientRect().bottom,
+  );
+  expect(retained.getBoundingClientRect().top).toBeCloseTo(top, 0);
+  expect(viewport.scrollTop).toBe(0);
+  expect(projectRows, "parent row rebuild during stable Find settlement").not.toHaveBeenCalled();
+  expect(invalidated).not.toHaveBeenCalled();
+});
 
 it.each([30, "estimate", "oversized"] as const)(
   "keeps a measuring predecessor paintable without moving retained content (%s)",
