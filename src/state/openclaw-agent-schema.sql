@@ -115,7 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_entry_not_valid
   WHERE entry_valid != 1;
 
 CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references
-  ON session_nodes(session_key)
+  ON session_nodes(has_optional_references, session_key)
   WHERE has_optional_references = 1;
 
 CREATE TABLE IF NOT EXISTS session_participants (

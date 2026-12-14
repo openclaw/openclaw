@@ -235,11 +235,13 @@ function ensureAgentSchema(
       const trajectorySchemaSql = requiresTrajectoryMigration
         ? withoutTrajectoryPayloadColumns(schemaSql)
         : schemaSql;
-      const predicateSafeSchemaSql = requiresJsonPredicateMigration
-        ? trajectorySchemaSql.replace(
-            /\nCREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references\b[^;]*;\n/gu,
-            "",
+      const optionalReferencesIndexMatch = requiresJsonPredicateMigration
+        ? /\nCREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references\b[^;]*;\n/u.exec(
+            trajectorySchemaSql,
           )
+        : null;
+      const predicateSafeSchemaSql = optionalReferencesIndexMatch
+        ? trajectorySchemaSql.replace(optionalReferencesIndexMatch[0], "")
         : trajectorySchemaSql;
       const storageSchemaSql = requiresSnapshotMigration
         ? withoutSessionEntrySnapshotsSchema(predicateSafeSchemaSql)
@@ -259,10 +261,8 @@ function ensureAgentSchema(
         }
         if (crossesVersion(AGENT_JSON_PREDICATE_SCHEMA_VERSION)) {
           migrateAgentJsonPredicatesInTransaction(db);
-          if (targetVersion >= OPENCLAW_AGENT_SCHEMA_VERSION) {
-            db.exec(
-              "CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references ON session_nodes(session_key) WHERE has_optional_references = 1;",
-            );
+          if (optionalReferencesIndexMatch) {
+            db.exec(optionalReferencesIndexMatch[0]);
           }
         }
         if (

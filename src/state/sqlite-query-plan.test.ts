@@ -382,9 +382,16 @@ describe("sqlite hot query plans", () => {
     check(
       `SELECT session_key, current_session_id, entry_json
          FROM session_nodes
-         WHERE has_optional_references = 1 OR current_session_id = ?`,
-      ["session-1"],
-      ["idx_agent_session_nodes_optional_references", "idx_agent_session_nodes_current_session_id"],
+         WHERE has_optional_references = 1
+            OR current_session_id IN (?, ?)
+            OR session_key IN (SELECT session_key FROM session_windows WHERE session_id IN (?, ?))`,
+      ["session-1", "session-2", "session-1", "session-2"],
+      [
+        "MULTI-INDEX OR",
+        "idx_agent_session_nodes_optional_references",
+        "idx_agent_session_nodes_current_session_id",
+        "sqlite_autoindex_session_nodes_1",
+      ],
       ["SCAN session_nodes"],
     );
     check(
