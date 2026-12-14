@@ -14,6 +14,7 @@ export type ProviderDefaultThinkingPolicyContext = ProviderThinkingPolicyContext
     NonNullable<AgentProfileV2Chat["defaults"]>["reasoning"]
   >["level"];
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   params?: Record<string, unknown>;
   compat?: {
     thinkingFormat?: string;

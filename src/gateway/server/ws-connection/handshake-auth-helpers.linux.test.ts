@@ -1,5 +1,3 @@
-// Linux native-app admission tests: openclaw-linux joins the native UI client class,
-// pairing auto-approves only for direct-local connections.
 import { describe, expect, it } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,

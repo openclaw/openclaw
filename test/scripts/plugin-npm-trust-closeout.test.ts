@@ -155,7 +155,6 @@ it.each(["success", "failure"])(
         "const args = process.argv.slice(2);",
         'let body; if (args.includes("POST")) body = fs.readFileSync(0, "utf8");',
         'fs.appendFileSync(process.env.CALLS, JSON.stringify({args, body}) + "\\n");',
-        // Real gh rejects this combination; the fake must too.
         'if (args.includes("--slurp") && (args.includes("--jq") || args.includes("--template"))) { console.error("the `--slurp` option is not supported with `--jq` or `--template`"); process.exit(1); }',
         "let result;",
         'if (args.some(a => a.includes("/commits/"))) result = process.env.TOOLING_SHA;',

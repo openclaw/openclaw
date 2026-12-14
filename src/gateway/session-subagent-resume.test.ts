@@ -1,5 +1,3 @@
-/** Real registry and SQLite proof for explicit parent-owned resume admission. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../agents/subagents/registry/subagent-control.test-support.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -63,7 +61,6 @@ async function updateRun(runId: string, update: (draft: SubagentRunRecord) => vo
   return subagentRuns.get(runId)!;
 }
 
-// Seed the same paused registry state that the yield terminal observer records.
 async function arrangePausedChild(childSessionKey = childKey, lifecycleRevision?: string) {
   const storePath = await writeSubagentSessionEntry({
     stateDir: fixture.stateDir,
@@ -289,7 +286,6 @@ it.each(["selection", "admission"] as const)(
     } else {
       await expect(adopt()).rejects.toThrow(/controlled/);
     }
-    // Still paused: no successor replaced the yielded run.
     expect(childRow().subagentRunState).toBe("paused");
   },
 );
@@ -300,7 +296,6 @@ it.each(["resume", "cancel"] as const)(
     const lifecycleRevision = "original-incarnation";
     const state = await arrangePausedChild(undefined, lifecycleRevision);
     const storePath = state.entry.controllerStorePath!;
-    // v2026.9.5 registration persisted neither physical-store field.
     await updateRun(previousRunId, (draft) => {
       delete draft.controllerStorePath;
       delete draft.requesterStorePath;

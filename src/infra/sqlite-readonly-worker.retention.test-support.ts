@@ -37,7 +37,6 @@ const readOptions = {
   env: { ...process.env },
 } as const;
 
-// The lifecycle starts before either request, as it does at Gateway startup.
 const scope = createSqliteReadOnlyWorkerScope();
 const broker = transport === "broker" ? createSpawnBrokerHost() : undefined;
 const callerContext = new AsyncLocalStorage<object>();

@@ -599,8 +599,6 @@ describe("research recovery fault injection", () => {
       if (reason === "service-reloaded") {
         await scheduler.stop();
       } else {
-        // The host retires this capability on reset/deletion; the feature must
-        // consume that live decision even when an already-admitted poll returns.
         current.mockImplementation(() => {
           throw new Error("conversation retired");
         });

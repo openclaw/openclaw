@@ -1,8 +1,3 @@
-// Owner microbenchmark: 40 synthetic plugins, published Gateway inventory, external-auth reads.
-// Run each revision in an isolated OPENCLAW_STATE_DIR on the approved benchmark host:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-metadata-frame-measure.ts timing 4000
-// Repeat with allocation, alternating revisions. Sampling includes collected objects;
-// CPU/GC timing is a separate untraced pass. This does not measure Gateway/RPC latency.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

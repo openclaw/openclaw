@@ -284,7 +284,6 @@ describe("Team Reports storage", () => {
       await expect(store.latestSourceWarnings()).rejects.toMatchObject(originalError);
       await expect(store.latestPeople()).rejects.toMatchObject(originalError);
       if (failure === "unsafe extracted total") {
-        // Direct document reads validate JSON numbers without SQLite's integer extraction.
         expect(await store.getPeriodDocument("day", "2026-08-20")).toEqual({
           report: { ...data, activeMembers: 9_007_199_254_740_992 },
           summary,

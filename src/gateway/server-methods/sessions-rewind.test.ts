@@ -108,7 +108,6 @@ import { registerChatAbortController } from "../chat-abort.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 
-// One teardown owns drainage and deletion so a failed drain retains the fixture root.
 const tempDirs = createTempDirTracker();
 const storedImageId = "stored-image.png";
 const canonicalImageId = "canonical-image.png";
@@ -247,7 +246,6 @@ beforeEach(async () => {
         __openclaw: {
           media: [
             { path: storedImagePath, contentType: "image/png" },
-            // Duplicate ref proves dedupe: the response must carry this image once.
             { path: storedImagePath, contentType: "image/png" },
             { path: `${storedImagePath}.missing`, contentType: "image/png" },
             ...[
@@ -813,8 +811,6 @@ describe("upstream session message-cut methods", () => {
     ).toBe(true);
   });
   it("lists empty branches for externally owned conversations", async () => {
-    // Listing is read-only: "no local branches" is the truthful steady state,
-    // not an error to latch into the UI.
     const listed = await invoke("sessions.branches.list");
     expectCutReply(listed, { branches: [] });
   });

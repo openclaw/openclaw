@@ -182,7 +182,6 @@ async function openClient(context: Context) {
   const messages = vi.spyOn(Worker.prototype, "postMessage");
   const readRelay = () => execute(context, read);
   try {
-    // Exercise native idle ownership without preparing the unrelated task-flow runtime.
     expect(await readRelay()).toBeUndefined();
     const store = operations.mock.calls.at(-1)?.[0];
     const worker = messages.mock.contexts[0];
@@ -206,7 +205,6 @@ function expireReusingCaller(context: Context) {
   const failed = getOpenClawStateWorkerOwner()
     .open(caller)
     .catch((error: unknown) => error);
-  // The reused open has yielded. Cold admission through a new hardlink drops only the stale alias.
   unlinkSync(staleAlias);
   linkSync(pathname, freshAlias);
   captureContext({ path: freshAlias, env: context.environment });
@@ -270,7 +268,6 @@ poolIt("lets a sibling callback await lease release before retiring a failed act
   const peer = track(
     runOperation(peerContext, async () => {
       await peerGate.wait();
-      // Observe the real actor-wide close without making a regressed test wait on itself.
       return Promise.race([
         lease.release().then(() => "lease released"),
         actorRetirement.promise.then(() => "actor retirement began inside the peer callback"),
@@ -432,7 +429,6 @@ poolIt.each([undefined, "agent-resources", "shared-handles"] as const)(
     gate.resume();
     await expect(accepted).resolves.toBe("accepted callback completed");
     await closing;
-    // Observe the old client directly: a fresh shared-owner call could retire it itself.
     await expect(peer.store.execute(read)).rejects.toMatchObject({ code: "closed" });
   },
 );
@@ -487,7 +483,6 @@ poolIt("joins adopted actor custody instead of its earlier per-client failure", 
   );
   await Promise.race([gate.entered, accepted]);
 
-  // Exercise the broker's Worker-error boundary, keeping real native exit separately gated.
   const original = new Error("Synthetic actor failure before native exit");
   worker.emit("error", original);
   await exit.entered;
@@ -497,13 +492,11 @@ poolIt("joins adopted actor custody instead of its earlier per-client failure", 
   });
   expect(worker.threadId).not.toBe(-1);
 
-  // This first close releases its reference, then waits for the failed Worker's native exit.
   const firstClosing = track(firstScope.close());
   const firstOutcome = Promise.allSettled([firstClosing]);
   await expect(first.store.execute(read)).rejects.toMatchObject({ code: "closed" });
   await nextTurn();
 
-  // The last tracked co-user starts actor retirement and adopts the pending first close.
   gate.resume();
   await expect(accepted).resolves.toBe("accepted callback completed");
   await expect(peer.store.execute(read)).rejects.toMatchObject({ code: "closed" });
@@ -520,6 +513,5 @@ poolIt("joins adopted actor custody instead of its earlier per-client failure", 
   await firstOutcome;
   await canonicalOutcome;
   expect(worker.threadId).toBe(-1);
-  // Canonical close joins discharged custody without replaying the prior operation failure.
   await expect(canonicalClosing).resolves.toBeTypeOf("boolean");
 });

@@ -72,7 +72,6 @@ export function gatewayExposureFindings(
       fixHint: "Disable remote gateway mode/config or update policy after review.",
     },
   ] satisfies readonly (PolicyEvidenceRule<PolicyGatewayExposureEvidence> & { enabled: boolean })[];
-  // Preserve the diagnostic order used by policy attestations.
   return [
     ...policyEvidenceRuleFindings(
       evidence.gatewayExposure ?? [],

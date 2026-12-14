@@ -1,8 +1,3 @@
-/**
- * Proxy stream function for apps that route LLM calls through a server.
- * The server manages auth and proxies requests to LLM providers.
- */
-
 import {
   createToolArgumentPreviewSchedule,
   parseStreamingJson,
@@ -29,9 +24,6 @@ const PROXY_ERROR_BODY_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_SSE_PENDING_BUFFER_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_SSE_READ_IDLE_TIMEOUT_MS = 120_000;
 
-/**
- * Proxy event types - server sends these with partial field stripped to reduce bandwidth.
- */
 export type ProxyAssistantMessageEvent =
   | { type: "start" }
   | { type: "text_start"; contentIndex: number; contentSignature?: string }
@@ -72,33 +64,11 @@ type ProxySerializableStreamOptions = Pick<
 >;
 
 export interface ProxyStreamOptions extends ProxySerializableStreamOptions {
-  /** Local abort signal for the proxy request */
   signal?: AbortSignal;
-  /** Auth token for the proxy server */
   authToken: string;
-  /** Proxy server URL (e.g., "https://genai.example.com") */
   proxyUrl: string;
 }
 
-/**
- * Stream function that proxies through a server instead of calling LLM providers directly.
- * The server strips the partial field from delta events to reduce bandwidth.
- * We reconstruct the partial message client-side.
- *
- * Use this as the `streamFn` option when creating an Agent that needs to go through a proxy.
- *
- * @example
- * ```typescript
- * const agent = new Agent({
- *   streamFn: (model, context, options) =>
- *     streamProxy(model, context, {
- *       ...options,
- *       authToken: await getAuthToken(),
- *       proxyUrl: "https://genai.example.com",
- *     }),
- * });
- * ```
- */
 function buildProxyRequestOptions(options: ProxyStreamOptions): ProxySerializableStreamOptions {
   return {
     temperature: options.temperature,
@@ -239,8 +209,6 @@ export function streamProxy(
       const toolArgumentPreviewSchedules = new Map<number, ToolArgumentPreviewSchedule>();
 
       const processSseLine = (line: string): boolean => {
-        // The SSE spec makes the space after "data:" optional; accept both
-        // `data:{...}` and `data: {...}`, mirroring provider-transport-fetch.
         if (!line.startsWith("data:")) {
           return false;
         }
@@ -280,7 +248,6 @@ export function streamProxy(
         for (let offset = 0; offset < value.byteLength && !terminalEventSeen;) {
           const newline = value.indexOf(10, offset);
           const end = newline === -1 ? value.byteLength : newline;
-          // Charge only the outstanding line, before decoding or retaining it.
           pendingBytes += end - offset;
           if (pendingBytes > PROXY_SSE_PENDING_BUFFER_MAX_BYTES) {
             throw new Error(
@@ -329,14 +296,10 @@ export function streamProxy(
     } finally {
       try {
         if (reader && !readerReachedEof) {
-          // Upstream cancellation may never settle; it must not prevent reader release.
           void cancelReader(cleanupReason);
         }
         reader?.releaseLock();
-      } catch {
-        // Stream handling above already pushed the terminal proxy event;
-        // cleanup failures must not replace it with a secondary release error.
-      }
+      } catch {}
       options.signal?.removeEventListener("abort", abortHandler);
     }
   })();
@@ -390,7 +353,7 @@ function processProxyEvent(
         if (previewSchedule(partialJson.length)) {
           content.arguments = parseStreamingJson(partialJson);
         }
-        partial.content[proxyEvent.contentIndex] = { ...content }; // Trigger reactivity
+        partial.content[proxyEvent.contentIndex] = { ...content };
       }
       return {
         type: proxyEvent.type,

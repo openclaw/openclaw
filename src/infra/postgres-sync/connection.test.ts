@@ -58,7 +58,6 @@ function transportFixture(
   const control = new Int32Array(new SharedArrayBuffer(8));
   control.set([1, 1]);
   const service = new Int32Array(new SharedArrayBuffer(8));
-  // Exercise the connection over real ports; live tests cover worker startup and admission.
   const db = harness.connection();
   Object.assign(db, {
     bridge: { port: port1, control, service, requestId: 1 },
@@ -138,9 +137,7 @@ function transportFixture(
     mode = "normal";
     try {
       db.close();
-    } catch {
-      // The pre-fix implementation can also fail while retiring a poisoned fixture.
-    }
+    } catch {}
     port1.close();
     port2.close();
   });

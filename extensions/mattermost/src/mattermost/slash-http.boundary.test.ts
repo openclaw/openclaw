@@ -408,7 +408,6 @@ describe("Mattermost slash HTTP boundary", () => {
       await until(() => boundary.dispatch.mock.calls.length, 1);
       const ctxPayload = boundary.dispatch.mock.calls[0]?.[0].ctxPayload ?? {};
       expect(ctxPayload).toMatchObject({ SenderId: "user-1", CommandSource: "native" });
-      // The host attaches a linked sender's profile and role only through this handoff.
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(ctxPayload)),
       ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });
@@ -418,7 +417,6 @@ describe("Mattermost slash HTTP boundary", () => {
     await withBoundary(async (boundary) => {
       const { command, commandB, currentCommands, dispatch } = boundary;
       currentCommands.delete(command.id);
-      // Upstream changes leave the activation token snapshot intact until restart.
       expect((await boundary.post()).statusCode).toBe(401);
       const held = await fillCredentialPool(boundary);
       expectProcessing(await boundary.post(commandB));
@@ -439,14 +437,12 @@ describe("Mattermost slash HTTP boundary", () => {
         await until(() => boundary.channelRequests.mock.calls.length, 2);
         const oldRuns = [...boundary.routeRuns];
         expect(oldRuns).toHaveLength(2);
-        // Both old handlers have authenticated but are still awaiting channel work.
         const held = await fillCredentialPool(boundary);
         gate.resolve();
         const completed = await Promise.all(pending);
         expect(completed.map((response) => response.statusCode)).toEqual([500, 500]);
         await Promise.all(oldRuns);
         expect(boundary.errors).toHaveLength(2);
-        // Old finally blocks must not release any of the eight newer admissions.
         expect((await boundary.post()).statusCode).toBe(429);
         await drainCredentialPool(held);
         await drainCredentialPool(await fillCredentialPool(boundary));

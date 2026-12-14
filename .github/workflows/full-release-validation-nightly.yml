@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Full release validation or a managed runner scheduling check
+        description: Full release validation or a small Boat runner qualification
         type: choice
         default: full-release-validation
         options:
@@ -59,6 +59,8 @@ jobs:
       - name: Provision nightly runner
         id: nightly
         uses: ./.github/actions/boat-release-runner
+        env:
+          BOAT_NIGHTLY_SMALL: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' }}
         with:
           operation: provision
           role: nightly
@@ -84,6 +86,37 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = self-hosted
           printf 'Managed nightly runner accepted run %s attempt %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - &nightly_checkout
+        name: Checkout scheduled main SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - &nightly_node
+        name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Verify small runner capacity and frozen mock exports
+        shell: bash
+        run: |
+          node --import ./scripts/tsx.mjs --input-type=module <<'NODE'
+          import { availableParallelism } from "node:os";
+          import { checkFrozenMockExports } from "./scripts/check-test-mock-exports.mts";
+          import { readProcessMemoryCapacity } from "./scripts/lib/process-memory.mts";
+
+          const cpus = availableParallelism();
+          const { capacityBytes } = readProcessMemoryCapacity({});
+          console.log(JSON.stringify({ cpus, capacityBytes }));
+          const gib = 1024 ** 3;
+          if (cpus !== 2 || capacityBytes === null || capacityBytes < 3 * gib || capacityBytes > 4 * gib) {
+            throw new Error("Expected the small Boat runner with two CPUs and 3–4 GiB usable memory.");
+          }
+          process.exitCode = checkFrozenMockExports(process.cwd(), process.env.GITHUB_SHA);
+          NODE
 
   validate:
     needs: [boat_nightly_runner]
@@ -101,19 +134,8 @@ jobs:
       # Create and delete the helper's immutable release-ci/* workflow ref.
       contents: write
     steps:
-      - name: Checkout scheduled main SHA
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          install-bun: "false"
+      - *nightly_checkout
+      - *nightly_node
 
       # Full Release Validation dispatches its children from its own workflow ref and
       # refuses when that ref moved. Mutable main moves on a busy day, so the helper

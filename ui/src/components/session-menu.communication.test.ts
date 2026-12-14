@@ -209,7 +209,6 @@ describe("session communication menu", () => {
     });
     await selectMenuValue(menu, "compact:open-advanced");
     expect(pressed(menu, "receive", "ask")).toBe("true");
-    // jsdom has no layout; the communication controls in this fixture are visible.
     for (const control of menu.querySelectorAll<HTMLElement>(
       ".session-menu__communication-choice",
     )) {

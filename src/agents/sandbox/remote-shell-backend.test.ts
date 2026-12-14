@@ -204,7 +204,6 @@ describe("remote skills refresh", () => {
     const following = await createCommandCancellationFixture(workspaceDir);
     const upload = createEnteredGate();
     active.session.uploadDirectory.mockImplementationOnce(upload.wait);
-    // Hold any premature clear so it cannot finish before the abort assertion.
     waiting.session.runCommand.mockImplementationOnce(async () => {
       await upload.wait();
       return emptyResult();

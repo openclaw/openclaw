@@ -190,7 +190,6 @@ describe("role catalog", () => {
       readRoleCatalog({ gateway: { roles: { definitions } } });
     expect(planAdminRole(catalog({ ops: admin, admin }))).toEqual({ name: "admin", create: false });
     expect(planAdminRole(catalog({ ops: admin }))).toEqual({ name: "ops", create: false });
-    // A role named admin without operator.admin does not count, and its name is taken.
     const blank = presetDefinition("blank");
     expect(planAdminRole(catalog({ admin: blank }))).toEqual({
       name: "administrator",

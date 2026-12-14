@@ -105,12 +105,8 @@ test("HTTP Visitor publications are privately readable by their initial publishe
       });
     },
   });
-  // The real loader captures the operation module source together with its instance.
-  // A direct registration fixture has a lifetime, but no admitted operation-code owner.
   const registry = await loadOpenClawPluginsAsync({
     config: fixture.config,
-    // The minimal Gateway fixture deliberately disables bundled discovery. Load only
-    // Beam from this checkout without changing the Gateway's isolation environment.
     env: {
       ...process.env,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
@@ -159,7 +155,6 @@ test("HTTP Visitor publications are privately readable by their initial publishe
     const profileCatalog = await prepareUserProfileCatalog();
     onTestFinished(profileCatalog.release);
     const ids = ["a".repeat(32), "b".repeat(32), "c".repeat(32), "d".repeat(32)];
-    // A retained pre-ownership snapshot is not claimable through matching uploader attribution.
     await createPluginStateKeyedStoreV2ForTests(
       "beam",
       {
@@ -244,7 +239,6 @@ test("HTTP Visitor publications are privately readable by their initial publishe
       expect(
         (await fetch(`http://127.0.0.1:${port}/api/v1/beam/sessions`, { method: "POST" })).status,
       ).toBe(401);
-      // This is the original failure: shared catalog admission remains forbidden, not broadened.
       expect(
         await rpcReq(alice, "sessions.catalog.list", { search: "aaaaaaaaaaaa" }),
       ).toMatchObject({ ok: false, error: { message: "missing scope: operator.read" } });
@@ -409,7 +403,6 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
     contextWindow: 8192,
     maxTokens: 1024,
   }));
-  // Dependency catalog DATA only: the maintained availability and role owners still run.
   agentDiscoveryMock.enabled = true;
   agentDiscoveryMock.models = models.map((model) => ({ provider: "fixture", ...model }));
   testState.agentConfig = { model: { primary: modelB }, models: { [modelA]: {}, [modelB]: {} } };
@@ -493,7 +486,6 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
     projectPluginContributions(access.registry, record, registry);
   }
   setTestPluginRegistry(registry);
-  // Observe, without replacing, the real availability projection used by adoption.
   const assessment = vi.spyOn(
     await import("./server-methods/models-list-result.js"),
     "buildModelsListResult",

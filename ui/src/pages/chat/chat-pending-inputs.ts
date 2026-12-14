@@ -55,8 +55,6 @@ export function reconcileQueuedInputs(
       current.delete(input.id);
     }
   }
-  // Ordinary consumption deletes custody. An exact queried absence retires its
-  // queue projection even when the transcript has advanced beyond that message.
   return [...current.values()].filter((input) => {
     const receipt = input.runId ? observed.get(input.runId) : undefined;
     return receipt
@@ -107,7 +105,6 @@ export function rotateInputReceipts(
   queriedRunIds: readonly string[] = [],
 ): void {
   const observed = new Set(queriedRunIds);
-  // Rotate across server, transcript, and browser custody without starving any source.
   view.receiptRunIds = collectChatInputRunIds(state).toSorted(
     (left, right) => Number(observed.has(left)) - Number(observed.has(right)),
   );
@@ -128,7 +125,6 @@ export function reconcilePendingInputPage(
       .map((receipt) => receipt.runId),
     ...displayPage.items.filter((input) => input.state === "cancelled").map((input) => input.runId),
   ]);
-  // Any positive custody receipt transfers retry ownership to the Gateway.
   for (const item of state.chatQueue) {
     const canonical = findChatSubmissionMessage(state.chatMessages, item.sendRunId, true);
     if (
@@ -202,7 +198,6 @@ export function applyChatPendingInputs(
       view.page = displayPage;
       view.error = undefined;
     }
-    // Latest custody updates ownership immediately, but cannot take over browsing.
     if (view.before !== undefined && !view.request) {
       void requestPendingInputPage(state, view.before, "refresh");
     }
@@ -275,7 +270,6 @@ export async function mutateChatPendingInput(
   }
   const connectionIsCurrent = captureChatConnectionOwner(state, false);
   const current = () => connectionIsCurrent() && getChatPendingInputs(state) === view;
-  // Keep dismissal immediate while its mutation implementation loads on demand.
   if (action.kind === "dismiss") {
     (view.dismissing ??= new Map()).set(action.inputId, current);
     view.error = undefined;
@@ -298,8 +292,6 @@ export async function mutateChatPendingInput(
       return;
     }
     if (action.kind === "steer") {
-      // A refused Send now is not a user-facing error: the steer stays queued and
-      // still reaches the next model turn. Refresh so its row shows current state.
       void requestPendingInputPage(state, view.before, "refresh");
     } else {
       view.error =
@@ -317,8 +309,6 @@ export async function mutateChatPendingInput(
   }
 }
 
-/** Membership loss cannot take away the author’s own unsent text. */
-/** Admins read every session; only a non-admin may lose history yet keep its revoked inputs. */
 export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
   return (
     !hasOperatorAdminAccess(state.hello?.auth ?? null) &&
@@ -348,7 +338,5 @@ export async function loadOwnCancelledInputs(
     if (current()) {
       await restoreOwnCancelledInputs(state, current);
     }
-  } catch {
-    // The caller still publishes its history failure; restoration is best effort.
-  }
+  } catch {}
 }

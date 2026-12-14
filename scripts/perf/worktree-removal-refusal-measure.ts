@@ -1,11 +1,3 @@
-/**
- * Run from the source checkout being measured:
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-removal-refusal-measure.ts --root /task/proof
- * The script may live outside that checkout for a baseline run.
- * Separate first calls from retries. Pending integration must do zero manifest/snapshot
- * jobs and reduce elapsed time and main-thread active time. Oversized files must still
- * be refused and preserved, with no extra manifest/snapshot jobs.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";

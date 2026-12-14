@@ -396,22 +396,18 @@ describe("worker placement startup cleanup ownership", () => {
           executionMode: "remote-exec",
         });
         failed = await failPlacement(placements, requested);
-        // Current dispatch binds environments only after its local turn drains; preserve a
-        // crash-era terminal environment reference in SQLite without fabricating record shapes.
         testState.stateDb.db
           .prepare("UPDATE worker_session_placements SET environment_id = ? WHERE session_id = ?")
           .run(environmentId, failed.sessionId);
       } else {
         const starting = await seedStartingPlacement(placements, environmentId, "remote-exec");
         failed = await failPlacement(placements, starting);
-        // Preserve crash-era ownership; current activation rejects this destroying allocation.
         testState.stateDb.db
           .prepare(
             "UPDATE worker_session_placements SET active_owner_epoch = 1 WHERE session_id = ?",
           )
           .run(failed.sessionId);
       }
-      // These crash-era fixtures bypass receipts; reload the durable row explicitly.
       failed = (await placements.getWithMoveAsync(failed.sessionId)).placement;
       expect(failed).toMatchObject({
         state: "failed",

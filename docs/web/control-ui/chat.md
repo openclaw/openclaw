@@ -607,7 +607,8 @@ file links also support spaces, emoji, and punctuation in filenames; for example
 filenames in authored links, such as `[Read inventory](inventory.csv)`, and code
 spans also open the file preview. Local `file:` and `sandbox:/` URLs, such as
 `[Open](file:///Users/me/workspace/hello.html)`, open the file they name; file URLs on
-another host stay plain text. When the attachment policy rejects a linked file's type,
+another host stay plain text. A `file:` or `sandbox:/` link inside a sentence stays a
+link; such links on a line that holds nothing else become attachments. When the attachment policy rejects a linked file's type,
 such as an HTML page the agent wrote in its workspace, the reply keeps the link instead
 of showing a failed attachment. Plain-text and inline-code file detection stays
 conservative to avoid turning prose into links. Unprefixed paths such as
@@ -1661,6 +1662,9 @@ When the pane becomes too narrow, automatically opened Details collapses. Select
 **Details** to open it as an overlay on narrower screens. Closing it explicitly
 keeps it closed while that conversation remains open, including through progress
 updates, resizing, and temporarily hiding its pane. Selecting **Details** reopens it.
+Interacting with a tool panel in the same chat pane, including closing its tab,
+leaves Details open. Clicking the conversation or another chat pane still dismisses
+undocked Details.
 
 Details groups the available environment, context, people, pull requests,
 subagents, automations, outputs, and task progress. Expandable sections keep

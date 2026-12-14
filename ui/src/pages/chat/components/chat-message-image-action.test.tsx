@@ -10,7 +10,6 @@ import { imageResponse, managedSource, stubObjectUrls } from "./chat-message-med
 
 beforeEach(() => {
   vi.stubGlobal("Blob", NodeBlob);
-  // Catalog rows below the fold are never admitted by the viewport.
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -49,7 +48,6 @@ function mountAction(source: string) {
 it("opens a catalog image tapped before its preview arrives from that preview, without Retry while loading", async () => {
   stubObjectUrls(() => "blob:release-diagram");
   const served = createDeferred();
-  // Only the row's preview is served; a separate larger rendition would fail.
   const fetch = vi.fn(async () => {
     await served.promise;
     return fetch.mock.calls.length === 1 ? imageResponse() : new Response("busy", { status: 503 });
@@ -59,7 +57,6 @@ it("opens a catalog image tapped before its preview arrives from that preview, w
   try {
     expect(action()).toMatchObject({ pending: true });
     expect(action().onRetry).toBeUndefined();
-    // Zooming after mount must not make the tap select a different rendition than the row shows.
     vi.stubGlobal("devicePixelRatio", 1.25);
     action().onOpen?.();
     await waitForSolid(() => expect(fetch).toHaveBeenCalled());

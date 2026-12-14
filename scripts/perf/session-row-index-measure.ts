@@ -1,13 +1,3 @@
-/**
- * Session-row index owner benchmark; no Gateway/socket/model-turn claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-index-measure.ts
- * Save the baseline identities module and repeat with --base-file <saved.ts>.
- * Alternate arms; run --allocation separately from untraced timing. Defaults:
- * 10,800 rows, 40 agents/stores, five update/read passes, unique and colliding aliases.
- * Compare source hashes, fixture digests and iterations. Acceptance: identical readers,
- * lower retained bytes/allocation, and no consistent CPU regression across matched arms.
- * Retention is a post-GC process delta after fixture creation, not additive V8 field sizes.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -153,7 +143,6 @@ try {
       rows.set(records.identity(row), row);
     }
     const indexes = emptyIndexes();
-    // Warm the exact update path; only the empty maps and fixed fixture survive the checkpoint.
     for (let pass = 0; pass < 2; pass++) {
       for (const row of inventory) {
         indexSessionRow(row, indexes);
@@ -188,7 +177,6 @@ try {
         kind === 1 ? "id" : "key",
       );
     };
-    // Expected identities come directly from fixture facts, independently of all indexes.
     for (let index = 0; index < 40; index++) {
       const target = inventory[index]!;
       for (let kind = 0; kind < 4; kind++) {

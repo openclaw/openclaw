@@ -341,7 +341,6 @@ describe("Code Mode agent-loop error recovery", () => {
     });
     try {
       await read.started.promise;
-      // Only the host deadline moves; the real worker has already dispatched the audited read.
       await vi.advanceTimersByTimeAsync(10_000);
       expect(await parked.promise).toMatchObject({
         status: "waiting",
@@ -501,7 +500,6 @@ describe("Code Mode agent-loop error recovery", () => {
         timeout: 15000,
       });
       if (waitKind === "process poll") {
-        // Deliver only once the background command is being observed, not during exec startup.
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
@@ -632,7 +630,6 @@ describe("Code Mode agent-loop error recovery", () => {
         onTestFinished,
         withWarning ? storeEnv : {},
       );
-      // Noninteractive exec closes stdin; a parent-owned file releases this same child.
       const releasePath = join(state.workspaceDir, "release-held-process");
       const command = nodeCommand(
         `const fs = require("node:fs"); const release = ${JSON.stringify(releasePath)};

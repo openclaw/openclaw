@@ -73,7 +73,6 @@ it("registers synchronously and loads only the invoked migration operations", as
     return finishPlans.promise;
   });
   const firstPlan = provider.plan(ctx);
-  // Keep both plans pending without concurrent Vitest manual-mock imports.
   await firstPlanStarted.promise;
   const secondPlan = provider.plan(ctx);
   await secondPlanStarted.promise;

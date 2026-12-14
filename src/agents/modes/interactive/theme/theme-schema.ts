@@ -1,9 +1,6 @@
 import { type Static, Type } from "typebox";
 
-const ColorValueSchema = Type.Union([
-  Type.String(), // hex "#ff0000", var ref "primary", or empty ""
-  Type.Integer({ minimum: 0, maximum: 255 }), // 256-color index
-]);
+const ColorValueSchema = Type.Union([Type.String(), Type.Integer({ minimum: 0, maximum: 255 })]);
 
 export type ColorValue = Static<typeof ColorValueSchema>;
 

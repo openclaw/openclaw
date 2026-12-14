@@ -632,7 +632,6 @@ describe("Usage query failure ownership", () => {
       const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
       await preloadUsage(page);
       expect(page.textContent).toContain("Original query row");
-      // Provider plans load on the page after the route data applies.
       await vi.waitFor(() => expect(page.textContent).toContain("QA Provider Plan"));
       const originalRange = page.querySelector(".daily-chart-range")?.textContent?.trim();
       const originalValue = page
@@ -673,7 +672,6 @@ describe("Usage query failure ownership", () => {
         expect(failedRange).toBe(originalRange);
         expect(failedValue).toBe(originalValue);
       } else if (failedValue && /\d/.test(failedValue)) {
-        // Hiding unavailable totals is valid; retained numeric totals still belong to A.
         expect.soft(failedRange).toBe(originalRange);
         expect.soft(failedValue).toBe(originalValue);
       }

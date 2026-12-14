@@ -1,13 +1,3 @@
-/**
- * Compare decoding a complete patch-preparation reply with the existing retained-facts owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-entry-patch-prepare-measure.ts
- *   --reply-file <synthetic-patch-prepare.bin>
- * The input is a synthetic V8 reply from sqlite-reply-census-preload.mjs. A temporary
- * database publishes its entry through the real reader before measurement. Five
- * counterbalanced 5,000-operation timing passes are separate from heap sampling.
- * This measures main-isolate preparation only: it excludes worker SQL/transport and
- * the unchanged updater clone and commit CAS. No Gateway latency claim is implied.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -24,7 +14,6 @@ import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.
 
 const { values } = parseArgs({ options: { "reply-file": { type: "string" } } });
 assert(values["reply-file"], "--reply-file must name a synthetic patch-preparation reply");
-// The census captures this private typed reply from the generated fixture's worker.
 const captured = deserialize(readFileSync(values["reply-file"])) as SqliteLifecycleTargetSnapshot;
 assert(captured.length === 1 && captured[0]?.entry.sessionId, "Expected one synthetic entry");
 const gc = global.gc;

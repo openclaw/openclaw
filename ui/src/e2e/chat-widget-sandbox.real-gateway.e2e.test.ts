@@ -159,7 +159,6 @@ suite.define(() => {
         await page.addInitScript(installWarmConnectSocketTrace);
         await page.addInitScript(installWarmConnectIdentityGate);
         await page.goto(url);
-        // The entry probe reveals login or redirects into the app asynchronously.
         const login = page.getByRole("link", { name: "Log in", exact: true });
         await login.or(page.locator("openclaw-app")).first().waitFor();
         if (await login.isVisible()) {
@@ -280,7 +279,6 @@ suite.define(() => {
         });
       expect(await isOpaque()).toBe(true);
 
-      // Reload the outer document, not the chat or the iframe element.
       const retained = await outer.evaluateHandle((frame) => frame);
       await outer.evaluate(
         (frame: HTMLIFrameElement) =>

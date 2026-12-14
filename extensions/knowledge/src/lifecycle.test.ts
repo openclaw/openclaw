@@ -85,7 +85,6 @@ it("recent groups exact lifecycle publications before paging, suppresses inactiv
   const withdrawn = await f.service.withdraw(withdrawal(corrected), f.owner);
   const all = await f.service.recent({ limit: 50 }, f.owner);
   expect(Check(contract.operations.recent.output, all)).toBeTruthy();
-  // A withdrawal names the withdrawn record; a correction names the original.
   expect(all.items.slice(0, 2)).toMatchObject([
     { change: "withdrawn", id: corrected.id, at: withdrawn.at, title: "Corrected option C" },
     { change: "corrected", id: original.id, at: corrected.at, title: "Option B decision" },
@@ -211,7 +210,6 @@ it("correction is one logical batch preserving originals, evidence, provenance, 
   expect((await f.service.lookup({ query: receipt.id }, f.owner)).total).toBe(0);
   expect((await f.service.lookup({ query: next.id }, f.owner)).total).toBe(1);
   expect((await read(f, receipt.id))!.metadata!.superseded_by).toBe(next.id);
-  // Restore stale active bytes; durable guards survive recreation of the service and keyword projections.
   await writeFile(
     path.join(f.root, "private", old!.path),
     (

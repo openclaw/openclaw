@@ -13,8 +13,6 @@ assert.ok(process.versions.bun, "this regression must execute in Bun");
 const home = process.argv[2];
 assert.ok(home, "the fixture requires its private home directory");
 
-// Bun defers close_v2 while statements remain, so a snapshot lock that only
-// close released blocked this process's own writer until its busy timeout.
 const file = path.join(home, "store.sqlite");
 const seed = openNodeSqliteDatabase(file);
 seed.exec("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);");
@@ -36,7 +34,6 @@ write(3);
   );
 }
 
-// The real update executor admits, retains its reader, and releases its lease.
 const installRoot = path.join(home, "install");
 fs.mkdirSync(installRoot);
 fs.writeFileSync(path.join(installRoot, "package.json"), '{"name":"openclaw","version":"0.0.0"}');

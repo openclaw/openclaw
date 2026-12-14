@@ -1,4 +1,3 @@
-// Share settled failures as well, so multiple leaves do not start retry storms.
 let runtime: ReturnType<typeof loadMath> | undefined;
 const renderedSources = new WeakMap<Node, { source: string; literal: string }>();
 
@@ -55,7 +54,6 @@ export function selectedMathHtml(range: Range, text: string) {
   return html.innerHTML;
 }
 
-/** Read prose and original equation literals in alternating parts. */
 export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
   const parts: string[] = [];
   const part = range.cloneRange();
@@ -73,14 +71,12 @@ export function selectedMathParts(range: Range, readText = (part: Range) => part
   if (parts.length) {
     part.setEnd(range.endContainer, range.endOffset);
     const text = readText(part);
-    // An isolated trailing range omits the display equation's block separator.
     parts.push(previousDisplay && text && !text.startsWith("\n") ? `\n${text}` : text);
     return parts;
   }
   return undefined;
 }
 
-/** Read prose with the browser's rendered spacing and leave the selection in place. */
 export function selectedRenderedMathParts(selection: Selection) {
   if (selection.rangeCount !== 1) {
     return undefined;
@@ -104,9 +100,6 @@ export function rememberRenderedMarkdownMathSource(
   renderedSources.set(node, source);
 }
 
-// Markdown parsing also runs without a DOM (Node tests, non-browser callers); the
-// leaf element exists only where custom elements do, and parsed output stays
-// readable source text until a connected leaf upgrades it.
 function defineMarkdownMathElement(): void {
   if (typeof customElements === "undefined" || customElements.get("openclaw-markdown-math")) {
     return;
@@ -120,7 +113,6 @@ function defineMarkdownMathElement(): void {
         return;
       }
       const generation = ++this.generation;
-      // Parser/DOM insertion can connect a leaf before its text children arrive.
       queueMicrotask(() => {
         if (!this.isConnected || generation !== this.generation) {
           return;

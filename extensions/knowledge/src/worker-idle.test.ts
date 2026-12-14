@@ -259,7 +259,6 @@ it("registry retirement preserves facts, excludes pending RPCs and joins exit be
   await vi.advanceTimersByTimeAsync(59_999);
   expect(workerOf(registry)).toBe(worker);
   const pending = registry.call("maintenance", { nextRunAt: 123 });
-  // Synchronous advancement cannot deliver the real worker's pending reply.
   vi.advanceTimersByTime(60_001);
   expect(workerOf(registry)).toBe(worker);
   await pending;

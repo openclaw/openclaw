@@ -1,7 +1,3 @@
-// Build each revision in its own clean checkout with `pnpm build sourcePerformance`.
-// Run the same startup harness in each checkout, alternating cold boots:
-// node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts --case fleetHistory \
-//   --entry dist/entry.js --runs 1 --warmup 0 --timeout-ms 600000
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
@@ -39,7 +35,6 @@ export function writeFleetHistoryConfig(root: string) {
       },
       gateway: {
         ...BASE_GATEWAY_BENCH_CONFIG.gateway,
-        // The probe receives only its scoped device token. The Gateway keeps its bootstrap secret.
         auth: { mode: "token", token: randomBytes(32).toString("hex") },
       },
     },

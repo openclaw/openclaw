@@ -1,10 +1,8 @@
 import { MemoryRecallEmbeddingError, runWithTimeout } from "./embeddings.js";
 import type { MemorySearchResult } from "./lancedb-store.js";
 
-/** Run embedding and search under one deadline; callers retain cooldown and result policy. */
 export function startMemoryRecall(params: {
   timeoutMs: number;
-  /** Read the remaining budget after caller-side query preparation, just before dispatch. */
   embed: (timeoutMs: () => number) => Promise<number[]>;
   search: (vector: number[], timeoutMs: number) => Promise<MemorySearchResult[]>;
   beforeSearch?: () => void;
@@ -31,7 +29,6 @@ export function startMemoryRecall(params: {
   });
   return {
     result,
-    // Read the live phase after the caller's post-await authority check.
     get phase(): "embedding" | "search" {
       return phase;
     },

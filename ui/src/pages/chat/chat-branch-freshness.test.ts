@@ -173,7 +173,6 @@ describe("chat branch freshness", () => {
         request.mockReturnValueOnce(history.promise);
         pending = loadChatHistory(state);
       } else {
-        // Ordinary history reads and streamed text do not change the persisted graph.
         await loadChatHistory(state);
         chatEvent(state, {
           state: "delta",
@@ -216,7 +215,6 @@ describe("chat branch freshness", () => {
     expect(listBranches).toHaveBeenCalledOnce();
     expect(state.chatBranches).toEqual([original]);
     expect(state.chatBranchesConnectionEpoch).toBeNull();
-    // Retained-pane presentation reloads summaries with an invalidated epoch.
     await loadChatBranches(state);
     expect(state.chatBranches).toEqual([replacement, original]);
     expect(listBranches).toHaveBeenCalledTimes(2);
