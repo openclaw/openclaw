@@ -42,6 +42,14 @@ type CronOperatorSourceRestoreParams = {
   sourceGuard?: () => void;
 };
 
+function requiredStartScope(job: CronStoredJob): "operator.write" | undefined {
+  return job.payload.kind === "command" ||
+    job.schedule.kind === "on-exit" ||
+    job.schedule.kind === "stream"
+    ? "operator.write"
+    : undefined;
+}
+
 export async function restoreCronOperatorSource(params: CronOperatorSourceRestoreParams) {
   return restoreCronOperatorSourceForOperation(params, "run");
 }
@@ -64,12 +72,7 @@ export async function assertCronOperatorSourceCanResume(
         agentId: params.renewedSource.agentId,
         source: { kind: "gateway", snapshot: params.renewedSource.snapshot },
         context,
-        requiredStartScope:
-          params.job.payload.kind === "command" ||
-          params.job.schedule.kind === "on-exit" ||
-          params.job.schedule.kind === "stream"
-            ? "operator.write"
-            : undefined,
+        requiredStartScope: requiredStartScope(params.job),
         assertCurrent: () => {
           params.signal?.throwIfAborted();
           if (context.resolveGatewayContext?.() !== context) {
@@ -176,12 +179,7 @@ async function restoreCronOperatorSourceForOperation(
     assertCurrent();
     operator = await restoreScheduledAutomationOperator({
       executionHost: params.executionHost,
-      requiredStartScope:
-        params.job.payload.kind === "command" ||
-        params.job.schedule.kind === "on-exit" ||
-        params.job.schedule.kind === "stream"
-          ? "operator.write"
-          : undefined,
+      requiredStartScope: requiredStartScope(params.job),
       agentId: target?.agentId ?? source.agentId,
       source: { kind: "gateway", snapshot: source.snapshot },
       context,
@@ -282,8 +280,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (sameRequester && !controlOnly) {
     return params.capture;
   }
-  if (fresh && sameRequester && sameDevice) {
-    const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
+  const scopes =
+    fresh && sameRequester && sameDevice
+      ? intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes)
+      : undefined;
+  const required = requiredStartScope(params.nextJob);
+  if (fresh && scopes && (!required || operatorScopeSatisfied(required, scopes))) {
     const participationCeiling = intersectParticipationCeilings(
       previous.source.snapshot.participationCeiling,
       fresh.snapshot.participationCeiling,

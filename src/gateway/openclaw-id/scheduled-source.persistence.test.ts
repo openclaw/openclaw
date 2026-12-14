@@ -16,7 +16,7 @@ import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
-import type { CronJobPatch, CronSchedule } from "../../cron/types.js";
+import type { CronJobPatch, CronPayload, CronSchedule } from "../../cron/types.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
@@ -658,7 +658,7 @@ it.each(["member", "owner"] as const)(
   },
 );
 
-it("rejects active rescheduling after the original ordinary pairing is revoked", async () => {
+it("preserves command access on metadata edits and rejects revoked rescheduling", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});
     const context = createContext();
@@ -668,11 +668,18 @@ it("rejects active rescheduling after the original ordinary pairing is revoked",
     const secondDevice = { ...pairedOperator(), deviceId: "reschedule-editor" };
     const first = await recoveryFixture(stateDir, profile.id, { context, device: firstDevice });
     const second = await recoveryFixture(stateDir, profile.id, { context, device: secondDevice });
-    second.client.internal = {
-      ...second.client.internal,
-      authenticatedControlUi: true,
-      operatorAccessAuthority: null,
-    };
+    const limited = await recoveryFixture(stateDir, profile.id, {
+      context,
+      device: secondDevice,
+      scopes: ["operator.cron"],
+    });
+    for (const { client } of [second, limited]) {
+      client.internal = {
+        ...client.internal,
+        authenticatedControlUi: true,
+        operatorAccessAuthority: null,
+      };
+    }
     persistDevices(stateDir, [firstDevice, secondDevice], "both");
     const scheduler = createTestGatewayScheduler();
     const storePath = path.join(stateDir, "cron", "jobs.json");
@@ -697,15 +704,15 @@ it("rejects active rescheduling after the original ordinary pairing is revoked",
         context,
         hasCurrentClientAuthority: capture.isCurrent,
       });
-    try {
-      const job = await cron.add(
+    const add = (payload: CronPayload, source: typeof first, enabled: boolean) =>
+      cron.add(
         {
-          name: "Active paired work",
-          enabled: true,
+          name: "Paired work",
+          enabled,
           schedule: { kind: "every", everyMs: 3_600_000 },
           sessionTarget: "isolated",
           wakeMode: "now",
-          payload: { kind: "agentTurn", message: "Original", toolsAllow: [] },
+          payload,
           delivery: { mode: "none" },
         },
         {
@@ -714,10 +721,43 @@ it("rejects active rescheduling after the original ordinary pairing is revoked",
             version: 1,
             kind: "gateway",
             agentId: "main",
-            sourceRunId: "first-pairing",
-            snapshot: first.snapshot,
+            sourceRunId: "paired-work",
+            snapshot: source.snapshot,
           },
         },
+      );
+    try {
+      const command = await add({ kind: "command", argv: ["fixture-command"] }, second, false);
+      const commandEdit = (patch: CronJobPatch) =>
+        dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: command.id, patch },
+          { client: limited.client, context, hasCurrentClientAuthority: capture.isCurrent },
+        );
+      await expect(commandEdit({ enabled: true, name: command.name })).rejects.toThrow(
+        /requires operator.write/i,
+      );
+      await commandEdit({ description: "Notes only" });
+      const noted = expectDefined(await cron.readJob(command.id), "command after notes");
+      expect(noted.operatorSource).toEqual(command.operatorSource);
+      await rpc("cron.update", {
+        id: command.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(noted),
+        patch: { name: command.name, enabled: true, sessionTarget: "isolated", wakeMode: "now" },
+      });
+      const resumed = expectDefined(await cron.readJob(command.id), "resumed command");
+      expect(resumed.enabled).toBe(true);
+      const restored = await restoreCronOperatorSource({
+        job: resumed,
+        context,
+        deliveryAttemptFence: null,
+        sourceGuard() {},
+      });
+      expectDefined(restored, "resumed command authority").release();
+      const job = await add(
+        { kind: "agentTurn", message: "Original", toolsAllow: [] },
+        first,
+        true,
       );
       const update = (patch: unknown) => rpc("cron.update", { id: job.id, patch });
       const schedule = { kind: "every", everyMs: 7_200_000 };
