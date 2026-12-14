@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
-import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
+import type { AgentsListResult } from "../api/types.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
 import { polledAttribute, polledCount, polledVisible } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
@@ -22,7 +23,7 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, locale: "en-US" },
       async ({ page }) => {
-        const sessions: GatewaySessionRow[] = [
+        const sessions: ControlUiSessionFixture[] = [
           {
             key: "agent:main:release",
             kind: "direct",

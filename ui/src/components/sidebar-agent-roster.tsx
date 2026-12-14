@@ -364,8 +364,8 @@ export function SidebarAgentRoster(props: {
     </openclaw-sidebar-agent-roster>
   );
 
-  function AgentGroup(props: { card: ReturnType<typeof cards>[number] }) {
-    const card = () => props.card;
+  function AgentGroup(groupProps: { card: ReturnType<typeof cards>[number] }) {
+    const card = () => groupProps.card;
     const linkRef = createAgentLinkRef(card);
     const mainKey = () => host().selectedAgentMainSessionKey(card().id);
     const section = createMemo(() => sessionSection(card().id));
