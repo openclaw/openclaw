@@ -3,11 +3,7 @@ import {
   getReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
-import {
-  hasAskUserPayload,
-  hasExecApprovalPayload,
-  hasExecApprovalUnavailablePayload,
-} from "../../auto-reply/reply/dispatch-from-config.payloads.js";
+import { isToolResultPrompt } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import type {
   QueuedFollowupReplyBatch,
   QueuedFollowupReplyDelivery,
@@ -91,9 +87,7 @@ export function createChatSendLateFollowupDisposition(params: {
         if (batch.completion.kind === "progress") {
           const payloads = batch.completion.toolResult
             ? batch.payloads.flatMap((payload) =>
-                hasAskUserPayload(payload) ||
-                hasExecApprovalPayload(payload) ||
-                hasExecApprovalUnavailablePayload(payload)
+                isToolResultPrompt(payload)
                   ? [payload]
                   : isMediaBearingPayload(payload)
                     ? [copyReplyPayloadMetadata(payload, { ...payload, text: undefined })]
