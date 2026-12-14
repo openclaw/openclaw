@@ -8,6 +8,7 @@ vi.mock("../gateway-rpc.js", async () => {
   return { ...actual, callGatewayFromCli };
 });
 const { registerCronAddCommand } = await import("./register.cron-add.js");
+const { registerCronCli } = await import("./register.js");
 
 const stored = {
   id: "job-1",
@@ -162,6 +163,84 @@ describe("automations add with an existing declaration key", () => {
     await add(["--agent", "main", "--name", "second"]);
 
     expect(defaultRuntime.error).not.toHaveBeenCalled();
+  });
+
+  const bare = { id: "job-1", name: "first", sessionTarget: "isolated", wakeMode: "now" };
+
+  it("reports options the job has no stored value for", async () => {
+    reply({ created: false, updated: false, job: bare });
+
+    await add([
+      "--declaration-key",
+      "report",
+      "--name",
+      "first",
+      "--agent",
+      "main",
+      "--description",
+      "new text",
+      "--session-key",
+      "agent:main:two",
+    ]);
+
+    expect(warnings()).toContain("job-1: --description, --session-key, --agent.");
+  });
+
+  it.each([
+    ["--description=", "--description"],
+    ["--session-key=", "--clear-session-key"],
+    ["--agent=", "--clear-agent"],
+    ["--wake=", "--wake now"],
+  ])("reports %s as %s when it would change the job", async (option, hint) => {
+    reply({ created: false, updated: false, job: { ...stored, wakeMode: "next-heartbeat" } });
+
+    await add(["--declaration-key", "report", "--name", "first", option]);
+
+    expect(warnings()).toContain(`job-1: ${hint}.`);
+  });
+
+  it.each(["--description=", "--session-key=", "--agent=", "--wake="])(
+    "stays quiet for %s when there is nothing to clear",
+    async (option) => {
+      reply({ created: false, updated: false, job: bare });
+
+      await add(["--declaration-key", "report", "--name", "first", option]);
+
+      expect(warnings()).not.toContain("Not applied");
+    },
+  );
+
+  it("asks for the same Gateway flags without printing their values", async () => {
+    reply({ created: false, updated: false, job: stored });
+
+    await add([...keyed, "--name", "second", "--port", "19001", "--token", "fixture-secret"]);
+
+    expect(warnings()).toContain("and the same --port, --token you used here to: openclaw");
+    expect(warnings()).not.toContain("19001");
+    expect(warnings()).not.toContain("fixture-secret");
+  });
+
+  it("includes Gateway flags passed before the add subcommand", async () => {
+    reply({ created: false, updated: false, job: stored });
+    const program = new Command().exitOverride();
+    registerCronCli(program);
+
+    await program.parseAsync(
+      [
+        "automations",
+        "--url",
+        "ws://127.0.0.1:19001",
+        "add",
+        "--every",
+        "1m",
+        "--message",
+        "hi",
+      ].concat(keyed, ["--name", "second"]),
+      { from: "user" },
+    );
+
+    expect(warnings()).toContain("and the same --url you used here to: openclaw");
+    expect(warnings()).not.toContain("19001");
   });
 
   it("stays quiet when the job is new", async () => {

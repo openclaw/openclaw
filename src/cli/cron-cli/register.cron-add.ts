@@ -4,15 +4,13 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import { resolveCronCurrentSessionTarget } from "../../cron/session-target.js";
-import type { CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
-import { formatCliCommand } from "../command-format.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
+import { warnUnappliedDeclarationOptions } from "./declaration-notice.js";
 import { parseCronCommandArgv } from "./input-options.js";
 import { listCronJobsFromGateway } from "./list-jobs.js";
 import { createCronOutputCommand } from "./output-mode.js";
@@ -41,34 +39,6 @@ import {
 } from "./shared.js";
 import { normalizeCronSessionTargetOption, parseCronThreadIdOption } from "./thread-id-shared.js";
 import { readCronPayloadScript, readCronTriggerScript } from "./trigger-options.js";
-
-function warnUnappliedDeclarationOptions(
-  result: unknown,
-  requested: ReadonlyArray<
-    readonly [flag: string, field: keyof CronJob, value: unknown, alsoStoredAs?: unknown]
-  >,
-) {
-  const { created, job } = (result ?? {}) as { created?: boolean; job?: CronJob };
-  if (created !== false || !job) {
-    return;
-  }
-  const flags = requested
-    .filter(([, field, value, alsoStoredAs]) => {
-      const stored = field === "deleteAfterRun" ? Boolean(job.deleteAfterRun) : job[field];
-      return value !== undefined && stored !== value && stored !== alsoStoredAs;
-    })
-    .map(([flag]) => flag);
-  if (flags.length === 0) {
-    return;
-  }
-  const editCommand = formatCliCommand(`openclaw automations edit ${job.id}`);
-  defaultRuntime.error(
-    theme.warn(
-      `Not applied to the existing automation ${job.id}: ${flags.join(", ")}. ` +
-        `To change them, pass those options to: ${editCommand}`,
-    ),
-  );
-}
 
 export function registerCronStatusCommand(cron: Command) {
   addGatewayClientOptions(
@@ -442,30 +412,15 @@ export function registerCronAddCommand(cron: Command) {
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
             if (declarationKey) {
-              warnUnappliedDeclarationOptions(res, [
-                ["--name", "name", name],
-                ["--description", "description", description],
-                [
-                  "--wake",
-                  "wakeMode",
-                  cmd.getOptionValueSource("wake") === "cli" ? wakeMode : undefined,
-                ],
-                [
-                  "--session",
-                  "sessionTarget",
-                  sessionSource === "cli"
-                    ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
-                    : undefined,
-                  sessionTarget,
-                ],
-                ["--session-key", "sessionKey", sessionKey],
-                ["--agent", "agentId", agentId],
-                [
-                  opts.deleteAfterRun ? "--delete-after-run" : "--keep-after-run",
-                  "deleteAfterRun",
-                  params.deleteAfterRun,
-                ],
-              ]);
+              warnUnappliedDeclarationOptions(res, cmd, {
+                name,
+                description,
+                wakeMode,
+                sessionTarget: sessionSource === "cli" ? sessionTarget : undefined,
+                sessionKey,
+                agentId,
+                deleteAfterRun: params.deleteAfterRun,
+              });
             }
             await warnIfCronSchedulerDisabled(opts);
           } catch (err) {
