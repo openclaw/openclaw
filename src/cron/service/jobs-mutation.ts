@@ -120,8 +120,13 @@ export function finalizeUpdatedJob(params: {
     !schedulingInputsChanged &&
     job.state.runningAtMs === undefined &&
     job.state.restartRetryConsumed &&
-    (nextJob.restartRetry === "none" ||
-      resolveCronJobConfigRevision(job) !== resolveCronJobConfigRevision(nextJob))
+    resolveCronJobConfigRevision(job) !==
+      resolveCronJobConfigRevision({
+        ...nextJob,
+        name: job.name,
+        displayName: job.displayName,
+        description: job.description,
+      })
   ) {
     delete nextJob.state.restartRetryConsumed;
     delete nextJob.state.startupCatchupAtMs;

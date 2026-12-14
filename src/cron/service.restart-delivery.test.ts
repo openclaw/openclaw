@@ -294,24 +294,21 @@ it.for([
 );
 
 it.for([
-  ["omitted", undefined, 0, 2],
-  ["settled", "once", 0, 2],
-  ["cold original", "once", 1, 2],
-  ["cold replacement", "once", 2, 2],
-  ["settled none", "none", 0, 1],
-  ["cold none", "none", 1, 1],
-  ["explicit cancel", "once", 0, 1],
-  ["unattributed abort", "once", 0, 1],
-  ["settled in-flight edit", "once", 0, 1],
-  ["cold in-flight edit", "once", 1, 1],
-  ["changed definition", "once", 0, 1],
-  ["patch to none", "once", 0, 1],
-  ["manual before retry", "once", 0, 3],
-  ["provider backoff", "once", 0, 3],
-  ["cold provider backoff", "once", 3, 3],
+  ["settled", 0, 2],
+  ["cold original", 1, 2],
+  ["cold replacement", 2, 2],
+  ["explicit cancel", 0, 1],
+  ["unattributed abort", 0, 1],
+  ["settled in-flight edit", 0, 1],
+  ["cold in-flight edit", 1, 1],
+  ["changed definition", 0, 1],
+  ["metadata edit", 0, 2],
+  ["manual before retry", 0, 3],
+  ["provider backoff", 0, 3],
+  ["cold provider backoff", 3, 3],
 ] as const)(
   "bounds one-shot restart recovery: %s",
-  async ([scenario, restartRetry, coldAt, expectedRuns], { signal }) => {
+  async ([scenario, coldAt, expectedRuns], { signal }) => {
     const { storePath } = await makeStorePath();
     const clock = createGatewaySchedulerClock(Date.now());
     const entered = createDeferred();
@@ -354,7 +351,6 @@ it.for([
       await first.cron.start();
       const job = await first.cron.add(
         cronTestInput({
-          ...(restartRetry && { restartRetry }),
           schedule: { kind: "at", at: new Date(clock.clock.now() + 1000).toISOString() },
           delivery: { mode: "none" },
         }),
@@ -397,6 +393,21 @@ it.for([
               payload: { kind: "agentTurn", message: "new task" },
             });
           }
+          if (attempt === 0 && scenario === "metadata edit") {
+            const pending = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
+            expect(pending).toBeGreaterThan(clock.clock.now());
+            const metadata = {
+              name: "renamed job",
+              displayName: "new display name",
+              description: "updated description",
+            };
+            await current.cron.update(job.id, metadata);
+            expect(await current.cron.readJob(job.id)).toMatchObject({
+              ...metadata,
+              enabled: true,
+              state: { nextRunAtMs: pending },
+            });
+          }
           if (attempt === 0 && scenario === "manual before retry") {
             const pending = await current.cron.readJob(job.id);
             expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
@@ -405,9 +416,6 @@ it.for([
               enabled: true,
               state: { nextRunAtMs: pending?.state.nextRunAtMs },
             });
-          }
-          if (attempt === 0 && scenario === "patch to none") {
-            await current.cron.update(job.id, { restartRetry: "none" });
           }
           current.cron.stop();
           await current.cron.waitForIdle();

@@ -378,7 +378,7 @@ export function applyJobResult(
     } else if (
       opts.scheduleMode !== "preserve" &&
       result.interruptedByRestart &&
-      (job.state.restartRetryConsumed || job.restartRetry === "none") &&
+      job.state.restartRetryConsumed &&
       isJobEnabled(job)
     ) {
       if (job.schedule.kind === "at") {

@@ -40,7 +40,6 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     description?: string;
     enabled: boolean;
     deleteAfterRun?: boolean;
-    restartRetry?: CronJob["restartRetry"];
     createdAtMs: number;
     updatedAtMs: number;
     schedule: TSchedule;
