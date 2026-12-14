@@ -49,7 +49,7 @@ import { prepareNativeLockedAppend } from "./session-accessor.sqlite-transcript-
 import type { SessionTranscriptWriteLockAccessorContext } from "./session-accessor.types.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
-import { invalidateSessionColdCleanupMarkInTransaction } from "./session-cold-storage-records.js";
+import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readTranscriptAppendPostimage } from "./session-transcript-append-postimage.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
@@ -85,7 +85,7 @@ export async function rewriteTranscriptEventRowsExact(
             if (currentGeneration !== params.expectedGeneration) {
               return null;
             }
-            invalidateSessionColdCleanupMarkInTransaction(database, resolved.sessionId);
+            assertSessionTranscriptHot(database.db, resolved.sessionId);
             rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, params.rows, {
               previousGeneration: currentGeneration,
             });

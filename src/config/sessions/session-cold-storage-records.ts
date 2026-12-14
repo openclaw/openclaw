@@ -90,7 +90,7 @@ function createColdEventInserter(
   };
 }
 
-export function invalidateSessionColdCleanupMarkInTransaction(
+function invalidateSessionColdCleanupMarkInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   session_id: string,
 ): void {

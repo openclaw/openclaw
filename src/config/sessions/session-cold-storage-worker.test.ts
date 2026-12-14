@@ -37,6 +37,7 @@ import {
   currentId,
   historicalId,
 } from "./session-cold-storage.test-support.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import * as payloads from "./transcript-payload.js";
@@ -775,13 +776,12 @@ it("bumps the mark epoch in the restore rows phase and drops it with the session
     ]);
     const archive = readSessionColdTranscript(fixture.database(), historicalId);
     assert(archive);
-    const { archive_blob: _blob, ...metadata } = archive;
     const restored = mutateSessionColdTranscriptInWorker(
       {
         kind: "cold-restore",
         databaseOptions: fixture.options,
         sessionId: historicalId,
-        archive: metadata,
+        archive,
       },
       { phase: "rows", records: [] },
       () => {},
@@ -794,7 +794,7 @@ it("bumps the mark epoch in the restore rows phase and drops it with the session
     expect(readMark(fixture)).toBeUndefined();
   }));
 
-it("invalidates the mark when an exact rewrite lands on a file-archived session", () =>
+it("refuses an exact rewrite that lands on a file-archived session", () =>
   withFixture(async (fixture) => {
     const { hash, maxSeq } = seedFileArchive(fixture);
     writeVerdicts(fixture, [
@@ -819,14 +819,14 @@ it("invalidates the mark when an exact rewrite lands on a file-archived session"
           },
         ],
       }),
-    ).resolves.not.toBeNull();
-    expect(readMark(fixture)).toMatchObject({
-      archive_sha256: hash,
-      epoch: 1,
-      verified_rule: null,
-      verified_max_seq: null,
-      verified: 0,
-    });
+    ).rejects.toBeInstanceOf(SessionTranscriptColdError);
+    expect(
+      fixture
+        .database()
+        .prepare("SELECT event_json FROM transcript_events WHERE session_id = ? AND seq = ?")
+        .get(historicalId, maxSeq),
+    ).toEqual({ event_json: JSON.stringify(header) });
+    expect(readMark(fixture)).toMatchObject({ archive_sha256: hash, epoch: 0, verified: 1 });
   }));
 
 it("leaves an absent mark table absent when a cold archive is written", () =>

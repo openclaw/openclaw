@@ -101,8 +101,8 @@ installs it with idempotent `CREATE TABLE IF NOT EXISTS`. The upgrade performs n
 work. Admission accepts a store without the table, and discovery rescans every archive
 until the table exists. Deleting a session or completing a restoration deletes the
 archive row, and the foreign key cascade removes its mark. Writing transcript rows back
-into a cold session (a restoration's row phase, the cold navigation migration or an exact
-transcript rewrite) clears the mark's verification in the same transaction.
+into a cold session (a restoration's row phase or the cold navigation migration) clears
+the mark's verification in the same transaction. Other transcript writers refuse cold sessions.
 
 Older same-version builds accept the extra table and ignore it. They do not clear a mark
 when their own partial restoration writes rows back. A mark verified before such a
