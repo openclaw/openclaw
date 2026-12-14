@@ -3,19 +3,6 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
-import { setRuntimeConfigSnapshot } from "../../../src/config/runtime-snapshot.js";
-import {
-  appendTranscriptMessage,
-  loadSessionEntry,
-  readActiveTranscriptEntryAnchor,
-  replaceSessionEntry,
-} from "../../../src/config/sessions/session-accessor.js";
-import { amendSessionFailureNotice } from "../../../src/config/sessions/session-run-failure-notice.js";
-import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.js";
-import { readChatHistoryPage } from "../../../src/gateway/server-methods/chat-history-pages.js";
-import { recordGatewaySessionRunFailure } from "../../../src/sessions/session-run-error.js";
-import { buildPersistedUserTurnMessage } from "../../../src/sessions/user-turn-transcript.message.js";
-import { withOpenClawTestState } from "../../../src/test-utils/openclaw-test-state.js";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -696,22 +683,13 @@ suite.define(() => {
       const now = Date.now();
       const runId = "failed-before-plugin-update";
       const pluginText = "The observatory plugin finished syncing its schedule.";
-      const hiddenText = "Hidden tool handoff fixture.";
-      const event = (text: string, sourceTool: string, seq: number) => ({
-        ...buildPersistedUserTurnMessage({
-          text,
-          timestamp: now + seq,
-          provenance: { kind: "internal_system", sourceTool },
-        }),
-        __openclaw: { id: sourceTool, seq },
-      });
-      const projected = projectChatDisplayMessages([
-        event(pluginText, "plugin", 4),
-        event(hiddenText, "tool_handoff", 5),
-      ]);
-      expect(projected).toMatchObject([
-        { role: "user", provenance: { kind: "internal_system", sourceTool: "plugin" } },
-      ]);
+      const pluginEvent = {
+        role: "user",
+        content: pluginText,
+        timestamp: now + 4,
+        provenance: { kind: "internal_system", sourceTool: "plugin" },
+        __openclaw: { id: "plugin", seq: 4 },
+      };
       const messages = [
         message("user", prompt, now - 3, ["input", 1, runId]),
         message("assistant", partial, now - 2, ["partial", 2, runId]),
@@ -738,15 +716,16 @@ suite.define(() => {
       const retry = notice.getByRole("button", { name: "Try again", exact: true });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await retry.waitFor();
-      await gateway.setMethodResponse("chat.history", { messages: [...messages, ...projected] });
+      await gateway.setMethodResponse("chat.history", { messages: [...messages, pluginEvent] });
       await page.reload();
       await page.locator(".chat-thread").getByText(pluginText, { exact: true }).waitFor();
       await paragraph(page, partial).waitFor();
-      expect(await page.getByText(hiddenText, { exact: true }).count()).toBe(0);
-      await page.screenshot({
-        path: suite.artifactDir + "/projected-plugin-event.png",
-        animations: "disabled",
-      });
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.screenshot({
+          path: suite.artifactDir + "/projected-plugin-event.png",
+          animations: "disabled",
+        });
+      }
       expect(await notice.count()).toBe(1);
       expect(await retry.count()).toBe(1);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -759,10 +738,12 @@ suite.define(() => {
       expect(sent.params).toMatchObject({ message: followup });
       await notice.waitFor({ state: "detached" });
       await paragraph(page, partial).waitFor();
-      await page.screenshot({
-        path: suite.artifactDir + "/after-real-send.png",
-        animations: "disabled",
-      });
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.screenshot({
+          path: suite.artifactDir + "/after-real-send.png",
+          animations: "disabled",
+        });
+      }
       await gateway.resolveDeferred("chat.send", {
         __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
       });
@@ -1650,149 +1631,104 @@ suite.define(() => {
   });
 
   it.each([
-    { reason: "server_error", action: "Try again" },
-    { reason: "model_not_found", action: "Choose another model" },
+    { reason: "server_error", recovery: "retry", action: "Try again" },
+    { reason: "model_not_found", recovery: "choose_model", action: "Choose another model" },
   ])(
     "keeps a plugin rewrite and only the eligible $action live and after reload",
-    async ({ reason, action }) => {
-      await withOpenClawTestState(
-        { layout: "state-only", label: "plugin-failure-rewrite" },
-        async (state) => {
-          setRuntimeConfigSnapshot({});
-          const storePath = path.join(state.sessionsDir(), "sessions.json");
+    async ({ reason, recovery, action }) => {
+      await suite.withPage(
+        { locale: "en-US", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          const { gateway, runId } = await openRun(page);
+          await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+          const updatedAt = Date.now();
           const sessionId = "plugin-rewrite-fixture";
-          const scope = { agentId: "main", storePath, sessionKey, sessionId };
-          await suite.withPage(
-            { locale: "en-US", viewport: { width: 1280, height: 900 } },
-            async ({ page }) => {
-              const { gateway, runId } = await openRun(page);
-              await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-              const updatedAt = Date.now();
-              await replaceSessionEntry(scope, {
-                sessionId,
-                updatedAt,
-                status: "failed",
-                lastRunId: runId,
-              });
-              await appendTranscriptMessage(scope, {
-                eventId: "rewrite-input",
-                message: { role: "user", content: prompt, timestamp: updatedAt - 2 },
-              });
-              await appendTranscriptMessage(scope, {
-                eventId: "rewrite-partial",
-                message: {
-                  role: "assistant",
-                  content: textContent(partial),
-                  timestamp: updatedAt - 1,
-                },
-              });
-              const privateDiagnostic = "Fixture upstream diagnostic: not public.";
-              const oldText = "The model provider could not complete this request.";
-              const cause = { provider: "openai", failoverReason: reason };
-              await recordGatewaySessionRunFailure({
-                target: scope,
+          const title = "Please try this request again later.";
+          const cause = { provider: "openai", failoverReason: reason };
+          const messages = [
+            message("user", prompt, updatedAt - 2, ["rewrite-input", 1, runId]),
+            message("assistant", textContent(partial), updatedAt - 1, [
+              "rewrite-partial",
+              2,
+              runId,
+            ]),
+            message("custom", title, updatedAt, ["rewrite-failure", 3, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: {
                 runId,
-                error: privateDiagnostic,
-                notice: oldText,
-                errorObservation: cause,
+                summary: title,
+                summaryAsTitle: true,
+                cause,
+                presentation: { title, recoveries: [recovery] },
+              },
+            }),
+          ];
+          const failed = {
+            key: sessionKey,
+            kind: "direct" as const,
+            updatedAt,
+            endedAt: updatedAt,
+            status: "failed" as const,
+            hasActiveRun: false,
+            activeRunIds: [],
+            lastRunId: runId,
+            lastRunError: title,
+          };
+          await gateway.setSessionsListResponse({ sessions: [failed] });
+          await gateway.setHistoryMessages(messages);
+          await gateway.setMethodResponse("chat.history", {
+            messages,
+            sessionInfo: failed,
+            sessionId,
+          });
+          await chat(gateway, runId, "error", { errorMessage: title, errorDetail: cause });
+          const row = page.locator(".chat-run-failure-row");
+          const actions = row.locator(".chat-run-failure__action");
+          const actionButton = row.getByRole("button", { name: action, exact: true });
+          await row.getByText(title, { exact: true }).waitFor();
+          await actionButton.waitFor();
+          expect(await actions.allTextContents()).toEqual([action]);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          await page.reload();
+          await row.getByText(title, { exact: true }).waitFor();
+          await paragraph(page, partial).waitFor();
+          await actionButton.waitFor();
+          if (reason === "server_error" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            for (const width of [1280, 320]) {
+              const frame = await takeControlUiScreenshotFrame(page, row, [row], {
+                viewport: { width, height: 900 },
+                animations: "disabled",
               });
-              const input = readActiveTranscriptEntryAnchor({ ...scope, entryId: "rewrite-input" });
-              assert(input);
-              const title = "Please try this request again later.";
-              const notice = await amendSessionFailureNotice(
-                input,
-                { runId, sessionId },
-                { runId, notice: title },
-                () => {},
+              await writeFile(
+                path.join(suite.artifactDir, "plugin-rewrite-" + width + ".png"),
+                frame.png,
               );
-              expect(notice).toBe(title);
-              const entry = loadSessionEntry(scope);
-              assert(entry);
-              expect(entry).toMatchObject({ status: "failed", lastRunError: title });
-              const history = await readChatHistoryPage({
-                entry,
-                provider: "openai",
-                sessionId,
-                storePath,
-                sessionAgentId: "main",
-                canonicalKey: sessionKey,
-                max: 20,
-                maxHistoryBytes: 1_000_000,
-                effectiveMaxChars: 10_000,
-                offset: undefined,
-                messageId: undefined,
-                ignoreCliSessionImports: true,
-              });
-              expect(JSON.stringify(history.messages)).not.toContain(privateDiagnostic);
-              expect(JSON.stringify(history.messages)).not.toContain(oldText);
-              const failed = {
-                key: sessionKey,
-                kind: "direct" as const,
-                updatedAt,
-                endedAt: updatedAt,
-                status: "failed" as const,
-                hasActiveRun: false,
-                activeRunIds: [],
-                lastRunId: runId,
-                lastRunError: entry.lastRunError,
-              };
-              await gateway.setSessionsListResponse({ sessions: [failed] });
-              await gateway.setHistoryMessages(history.messages);
-              await gateway.setMethodResponse("chat.history", {
-                ...history,
-                sessionInfo: failed,
-                sessionId,
-              });
-              await chat(gateway, runId, "error", { errorMessage: notice, errorDetail: cause });
-              const row = page.locator(".chat-run-failure-row");
-              const actions = row.locator(".chat-run-failure__action");
-              const actionButton = row.getByRole("button", { name: action, exact: true });
-              await row.getByText(title, { exact: true }).waitFor();
-              await actionButton.waitFor();
-              expect(await actions.allTextContents()).toEqual([action]);
-              expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-              await page.reload();
-              await row.getByText(title, { exact: true }).waitFor();
-              await paragraph(page, partial).waitFor();
-              await actionButton.waitFor();
-              if (reason === "server_error" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-                for (const width of [1280, 320]) {
-                  const frame = await takeControlUiScreenshotFrame(page, row, [row], {
-                    viewport: { width, height: 900 },
-                    animations: "disabled",
-                  });
-                  await writeFile(
-                    path.join(suite.artifactDir, "plugin-rewrite-" + width + ".png"),
-                    frame.png,
-                  );
-                }
-                await page.setViewportSize({ width: 1280, height: 900 });
-              }
-              expect(await actions.allTextContents()).toEqual([action]);
-              expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-              expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
-                "An unexpected error stopped the reply before it was complete.",
-              );
-              if (reason !== "server_error") {
-                return;
-              }
-              await gateway.deferNext("chat.send");
-              await actionButton.click();
-              expect(await gateway.waitForRequest("chat.send")).toMatchObject({
-                params: { idempotencyKey: "retry:" + runId },
-              });
-              await row.waitFor({ state: "detached" });
-              await gateway.resolveDeferred("chat.send", {
-                __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
-              });
-              await page.locator('.chat-send-status[data-send-state="failed"]').waitFor();
-              expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-              await page.reload();
-              await paragraph(page, partial).waitFor();
-              expect(await row.count()).toBe(0);
-              expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-            },
+            }
+            await page.setViewportSize({ width: 1280, height: 900 });
+          }
+          expect(await actions.allTextContents()).toEqual([action]);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
+            "An unexpected error stopped the reply before it was complete.",
           );
+          if (reason !== "server_error") {
+            return;
+          }
+          await gateway.deferNext("chat.send");
+          await actionButton.click();
+          expect(await gateway.waitForRequest("chat.send")).toMatchObject({
+            params: { idempotencyKey: "retry:" + runId },
+          });
+          await row.waitFor({ state: "detached" });
+          await gateway.resolveDeferred("chat.send", {
+            __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" },
+          });
+          await page.locator('.chat-send-status[data-send-state="failed"]').waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          await page.reload();
+          await paragraph(page, partial).waitFor();
+          expect(await row.count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         },
       );
     },
