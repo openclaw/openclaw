@@ -84,18 +84,16 @@ function resolveNextCooldownModel(
 function combineModelCooldowns(existing: ProfileUsageStats, now: number, incoming: ModelCooldown) {
   if (
     !isActiveUnusableWindow(existing.cooldownUntil, now) ||
-    (!existing.otherModelCooldowns && existing.cooldownModel === incoming.model)
+    (!existing.otherModelCooldowns &&
+      (existing.cooldownModel === incoming.model ||
+        (incoming.reason === "model_not_found" &&
+          existing.cooldownReason === "model_not_found" &&
+          !existing.rateLimitReset)))
   ) {
     return undefined;
   }
   const active = readModelCooldowns(existing).filter((entry) => entry.at > now);
   if (!active.length) {
-    return undefined;
-  }
-  if (
-    incoming.reason === "model_not_found" &&
-    active.every((entry) => entry.reason === "model_not_found")
-  ) {
     return undefined;
   }
   const previous = active.find((entry) => entry.model === incoming.model);
