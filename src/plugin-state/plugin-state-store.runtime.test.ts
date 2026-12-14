@@ -354,11 +354,12 @@ describe("plugin-state-store.authority", () => {
         overflowPolicy: "reject-new" as const,
         env: state.env,
       };
-      const store = createPluginStateKeyedStore<{ expiresAt: number }>(
-        "visitor-access",
-        options,
-        authority === "plugin" ? assertInvocationCurrent : undefined,
-      );
+      const store =
+        authority === "plugin"
+          ? createPluginStateRuntimeStores("visitor-access", assertInvocationCurrent).openKeyedStore<{
+              expiresAt: number;
+            }>(options)
+          : createPluginStateKeyedStore<{ expiresAt: number }>("visitor-access", options);
       const inspector = createPluginStateKeyedStore<{ expiresAt: number }>(
         "visitor-access",
         options,
@@ -366,7 +367,7 @@ describe("plugin-state-store.authority", () => {
       const email = "visitor@example.test";
       const previous = { expiresAt: Date.now() + 60_000 };
       const renewed = { expiresAt: previous.expiresAt + 60_000 };
-      const action = store.withCurrent({
+      const action = store.withCurrent!({
         assertCurrent: authority === "manager" ? assertInvocationCurrent : () => {},
       });
       await (authority === "plugin" ? action : store).register(email, previous);
@@ -448,6 +449,107 @@ describe("plugin-state-store.authority", () => {
       await expect(reading).rejects.toThrow();
       expect(current).toBe(false);
       expect(await store.lookup("key")).toBe("private current value");
+    },
+  );
+});
+
+describe("plugin-state-store.published-caller", () => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeOpenClawStateDatabaseAsync();
+  });
+
+  it.for([
+    ["direct", "transaction", "caller"],
+    ["direct", "commit", "caller"],
+    ["withCurrent", "transaction", "caller"],
+    ["withCurrent", "commit", "caller"],
+    ["withCurrent", "commit", "action"],
+    ["native", "commit", "caller"],
+  ] as const)(
+    "preserves the published %s caller guard at %s when %s authority expires",
+    async ([entrypoint, revocation, revoked], { state }) => {
+      let callerCurrent = true;
+      const assertCallerCurrent = () => {
+        if (!callerCurrent) {
+          throw new Error("Caller authority expired");
+        }
+      };
+      const action = {
+        current: true,
+        assertCurrent() {
+          if (!this.current) {
+            throw new Error("Action authority expired");
+          }
+        },
+      };
+      const options = { namespace: "published-caller", maxEntries: 10, env: state.env };
+      const runtime = createPluginStateRuntimeStores("caller-owner", () => {});
+      const inspector = runtime.openKeyedStore<string>(options);
+      await inspector.register("key", "before");
+      const published = createPluginStateKeyedStore<string>(
+        "caller-owner",
+        options,
+        assertCallerCurrent,
+      );
+      const store = entrypoint === "withCurrent" ? published.withCurrent(action) : published;
+      const facts = await preparePluginStateRead(store, "key");
+      expect(facts?.read()).toBe("before");
+      const stages: string[] = [];
+      probe.admission(mutationAdmission, (request, grant, admit) => {
+        stages.push(request.stage);
+        if (request.stage === revocation) {
+          if (revoked === "caller") {
+            callerCurrent = false;
+          } else {
+            action.current = false;
+          }
+        }
+        admit(request, grant);
+      });
+      const writing =
+        entrypoint === "native"
+          ? store.deleteKeys!(["key"])
+          : store.register("key", "denied");
+      try {
+        await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
+        expect(stages).toEqual(
+          revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
+        );
+        await expect(store.lookup("key")).rejects.toThrow(/authority expired/u);
+        expect(() => facts?.read()).toThrow(/authority expired/u);
+        expect(await inspector.lookup("key")).toBe("before");
+      } finally {
+        facts?.release();
+      }
+    },
+  );
+
+  it.for(["update", "deleteIf"] as const)(
+    "rechecks the published caller guard after a legacy %s callback",
+    async (operation, { state }) => {
+      let current = true;
+      const options = { namespace: "legacy-caller", maxEntries: 10, env: state.env };
+      const inspector = createPluginStateKeyedStore<string>("caller-owner", options);
+      await inspector.register("key", "before");
+      const store = createPluginStateKeyedStore<string>("caller-owner", options, () => {
+        if (!current) {
+          throw new Error("Caller authority expired");
+        }
+      });
+      const writing =
+        operation === "update"
+          ? store.update("key", () => {
+              current = false;
+              return "denied";
+            })
+          : store.deleteIf("key", () => {
+              current = false;
+              return true;
+            });
+      await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
+      expect(current).toBe(false);
+      expect(await inspector.lookup("key")).toBe("before");
     },
   );
 });

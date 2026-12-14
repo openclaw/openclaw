@@ -140,31 +140,40 @@ function createKeyedStoreForPluginId<T>(
   assertActive?: () => void,
   moduleSource?: PluginStateOperationModuleSource,
   warningPluginId?: string,
+  assertPluginActive?: () => void,
 ): Required<PluginStateKeyedStore<T>> {
-  assertActive?.();
+  const assertStoreActive = () => {
+    assertPluginActive?.();
+    assertActive?.();
+  };
+  assertStoreActive();
   const prepared = prepareKeyedStoreOptions(pluginId, options);
   let legacyStore: Required<PluginStateSyncKeyedStore<T>> | undefined;
   const getLegacyStore = () =>
     (legacyStore ??= createSyncKeyedStore<T>(
       prepared,
-      assertActive,
+      assertStoreActive,
       "PluginStateKeyedStore",
       warningPluginId,
+      assertActive,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(prepared, undefined, undefined, moduleSource, assertActive),
+    ...createAsyncKeyedStore<T>(prepared, assertActive, undefined, moduleSource, assertPluginActive),
     withCurrent: (authority) => {
       if (typeof authority.assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
       }
-      assertActive?.();
+      assertStoreActive();
       authority.assertCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
-        () => authority.assertCurrent(),
+        () => {
+          assertActive?.();
+          authority.assertCurrent();
+        },
         authority.sessionEntryCurrent,
         moduleSource,
-        assertActive,
+        assertPluginActive,
       );
     },
     /** @deprecated Use observe and compareAndApply; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -175,11 +184,11 @@ function createKeyedStoreForPluginId<T>(
   return bindPluginStateNativeBindingStore(
     asyncStore,
     prepared,
-    createReadAvailabilityAssertion(prepared, assertActive),
-    undefined,
+    createReadAvailabilityAssertion(prepared, assertStoreActive),
+    assertActive,
     undefined,
     moduleSource,
-    assertActive,
+    assertPluginActive,
   );
 }
 
@@ -467,9 +476,10 @@ export function createPluginStateRuntimeStores(
       return createKeyedStoreForPluginId<T>(
         pluginId,
         options,
-        assertRuntimeCurrent,
+        undefined,
         captureModuleSource?.(),
         pluginId,
+        assertRuntimeCurrent,
       );
     },
     openKeyedStoreV2: <T>(

@@ -54,6 +54,7 @@ export function createSyncKeyedStore<T>(
   assertActive?: () => void,
   legacyContract?: "PluginStateKeyedStore" | "PluginStateSyncKeyedStore",
   warningPluginId?: string,
+  assertCurrent?: () => void,
 ): Required<PluginStateSyncKeyedStore<T>> {
   const scope = { pluginId, namespace, env };
   const writeScope = { ...scope, maxEntries, overflowPolicy };
@@ -101,9 +102,12 @@ export function createSyncKeyedStore<T>(
         updateValueJson: (current) => {
           // SAFETY: This namespace stores the updater's caller-selected JSON type.
           const next = updateValue(current as T | undefined);
-          return next === undefined
-            ? undefined
-            : prepareRegisterParams(normalizedKey, next, defaultTtlMs, opts, namespace);
+          const prepared =
+            next === undefined
+              ? undefined
+              : prepareRegisterParams(normalizedKey, next, defaultTtlMs, opts, namespace);
+          assertCurrent?.();
+          return prepared;
         },
       });
     },
@@ -116,7 +120,9 @@ export function createSyncKeyedStore<T>(
         key: validateKey(key, "delete"),
         predicate: (current) => {
           // SAFETY: The predicate receives this namespace's caller-selected JSON type.
-          return predicate(current as T);
+          const shouldDelete = predicate(current as T);
+          assertCurrent?.();
+          return shouldDelete;
         },
       });
     },
