@@ -492,7 +492,16 @@ async function updateCronJobDefinition(
       return false;
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
-    if (details?.code === "automation-edit-sign-in" && (operation === "toggle" || ownsEditor())) {
+    const canReport = operation === "toggle" || ownsEditor();
+    if (details?.code === "automation-host-sandbox-required" && canReport) {
+      reportFeedback(
+        t("cron.hostSandboxRequired"),
+        "cronError",
+        "https://docs.openclaw.ai/automation/cron-jobs/payloads#command-payloads",
+      );
+      return false;
+    }
+    if (details?.code === "automation-edit-sign-in" && canReport) {
       reportFeedback(
         t(
           operation === "toggle" && patch.enabled === true
@@ -513,7 +522,7 @@ async function updateCronJobDefinition(
       return false;
     }
     if (details?.code !== "CRON_JOB_CHANGED" || selectedJob !== job) {
-      if (operation === "toggle" || ownsEditor()) {
+      if (canReport) {
         throw error;
       }
       return false;
