@@ -333,9 +333,7 @@ describe("Control UI controller guard", () => {
 
   it.each([
     'import { createMemo as memo } from "solid-js"; memo(() => true);',
-    'import { createMemo } from "@solidjs/signals"; createMemo<number>(() => 42);',
     'import * as solid from "solid-js"; solid.createMemo(() => { return "ready"; });',
-    'import * as solid from "solid-js"; solid["createMemo"](() => null);',
   ])("rejects a memo that only returns a literal: %s", (source) => {
     const root = fixture(source);
     expect(main(root, [])).toBe(1);

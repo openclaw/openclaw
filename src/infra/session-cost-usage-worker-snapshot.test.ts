@@ -56,6 +56,7 @@ vi.mock("./session-cost-usage-refresh-inputs.worker.js", () => ({
         mtimeMs: file.mtimeMs,
         generation: file.generation ?? null,
       })),
+    readLiveForks: async (markers: readonly unknown[]) => markers.map(() => false),
   }),
   usageRefreshInputs: vi.fn(),
 }));

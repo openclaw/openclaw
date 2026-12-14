@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
+import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
   assertNoReadOnlyDescendant,
   assertResolvedFsSandboxAccess,
@@ -431,6 +432,16 @@ export class CodexSandboxExecSession {
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
       ...readPolicy,
     });
+    const { sandbox } = this.execServer;
+    const reads = sandboxExecServerRegistry.instructionReads.get(sandbox);
+    if (
+      reads &&
+      (filePath === pathPosix.join(sandbox.containerWorkdir, "AGENTS.md") ||
+        filePath === pathPosix.join(sandbox.containerWorkdir, "AGENTS.override.md"))
+    ) {
+      const startsWithContent = /^\P{White_Space}/u.test(data.toString("utf8", 0, 4));
+      reads.add(startsWithContent ? filePath : null);
+    }
     return { dataBase64: data.toString("base64") };
   }
 
