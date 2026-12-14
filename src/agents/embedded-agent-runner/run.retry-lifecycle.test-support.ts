@@ -83,6 +83,7 @@ describe("direct embedded retry lifecycle", () => {
     mockedRunEmbeddedAttempt
       .mockImplementationOnce(async () =>
         session.makeAttemptResult({
+          assistantTexts: [],
           lastAssistant: stopped,
           currentAttemptAssistant: stopped,
           messagesSnapshot: messages,
