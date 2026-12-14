@@ -159,7 +159,12 @@ extension OpenClawChatViewModel {
             guard self.streamingPriorMessageIDs.isEmpty || boundary != nil else { return text }
             let start = boundary.map { self.messages.index(after: $0) } ?? self.messages.startIndex
             let recorded = self.messages[start...].contains { message in
-                message.isCompletedReply && message.rawText.hasPrefix(live) &&
+                #if os(iOS)
+                let settled = message.isCompletedReply || message.isInterruptedReply
+                #else
+                let settled = message.isCompletedReply
+                #endif
+                return settled && message.rawText.hasPrefix(live) &&
                     (message.workRunID == runID || self.provisionalFinalMessagesByID[message.id]?.runId == runID)
             }
             return recorded ? nil : text

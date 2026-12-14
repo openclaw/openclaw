@@ -801,6 +801,15 @@ extension OpenClawChatViewModel {
             }
             return
         }
+        if let index = self.messages.lastIndex(where: {
+            Self.isAssistantMessage($0) && $0.workRunID == run &&
+                ["aborted", "canceled", "cancelled"].contains($0.stopReason?.lowercased() ?? "")
+        }) {
+            var updated = self.messages
+            updated[index].isOwnerAborted = true
+            self.replaceMessages(updated)
+            return
+        }
         self.appendTerminalReply(message, runId: run)
     }
     #endif

@@ -100,6 +100,41 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.transcriptMessages.first).isInterruptedReply)
     }
 
+    func testStopAfterTheSavedReplyMarksItInPlace() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        let saved = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","content":"Partial","stopReason":"aborted",
+         "__openclaw":{"runId":"r"}}}
+        """#.utf8))
+        await model.handleTransportEvent(.sessionMessage(saved))?.value
+        XCTAssertFalse(try XCTUnwrap(model.transcriptMessages.first).isInterruptedReply)
+        let abort = OpenClawChatEventPayload(
+            runId: "r", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
+        await model.handleTransportEvent(.chat(abort))?.value
+        XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["Partial"])
+        XCTAssertTrue(try XCTUnwrap(model.transcriptMessages.first).isInterruptedReply)
+    }
+
+    func testStopWithNewerTextReplacesTheLiveBubble() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"delta","message":{"role":"assistant","content":"First part"}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(delta))
+        XCTAssertEqual(model.streamingAssistantText, "First part")
+        let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"aborted",
+         "message":{"role":"assistant","content":"First part, as saved"}}
+        """#.utf8))
+        let refresh = model.handleTransportEvent(.chat(abort))
+        XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["First part, as saved"])
+        XCTAssertNil(model.liveText(model.streamingAssistantText))
+        await refresh?.value
+    }
+
     func testUnsavedInterruptionStaysOutOfTheTranscriptCache() async throws {
         let cache = RecordingCache()
         let transport = Transport(history: #"""
