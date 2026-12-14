@@ -322,6 +322,12 @@ if [ "$agent_ok" != true ]; then
 fi`;
 }
 
+// Foreground Gateways keep their command line on Linux and macOS, unless they were started
+// with inline credentials. Only match a runtime at the start of the command line, so that a
+// shell which merely mentions `gateway run` isn't killed along with them.
+export const POSIX_GATEWAY_PROCESS_PATTERN =
+  "^openclaw-gateway([[:space:]]|$)|^([^[:space:]]*/)?(node|bun)([[:space:]]+--[^[:space:]]+)*[[:space:]]+([^;&|]*/)?(openclaw(\\.mjs)?|dist/(index|entry)\\.js)[[:space:]]+gateway([[:space:]]+run)?([[:space:]]+--|[[:space:]]*$)";
+
 export function posixStopGatewayScript(managedCommand?: string): string {
   const stop = managedCommand
     ? `gateway_stop_args=(gateway stop)
@@ -329,10 +335,10 @@ if ${managedCommand} gateway stop --help | grep -Eq '^[[:space:]]+--force([[:spa
   gateway_stop_args+=(--force)
 fi
 ${managedCommand} "\${gateway_stop_args[@]}"`
-    : "pkill -f '^openclaw-gateway([[:space:]]|$)' || [ \"$?\" -eq 1 ]";
+    : `pkill -f '${POSIX_GATEWAY_PROCESS_PATTERN}' || [ "$?" -eq 1 ]`;
   return `${stop}
 gateway_stop_deadline=$((SECONDS + 30))
-while pgrep -f '^openclaw-gateway([[:space:]]|$)' >/dev/null; do
+while pgrep -f '${POSIX_GATEWAY_PROCESS_PATTERN}' >/dev/null; do
   if [ "$SECONDS" -ge "$gateway_stop_deadline" ]; then
     echo "gateway did not release state ownership before the local agent turn" >&2
     exit 1
