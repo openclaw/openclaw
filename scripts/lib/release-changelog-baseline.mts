@@ -8,9 +8,16 @@ import { loadChangelogCollection } from "./release-changelog.mjs";
 import { analyzeReleaseReverts, RELEASE_REVERT_LOG_FILTERS } from "./release-revert-history.mts";
 import { compareReleaseVersions, parseReleaseVersion } from "./release-version.mjs";
 
+const frozenGitEnv = {
+  ...process.env,
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+};
+
 function git(rootDir: string, args: string[]) {
   return execFileSync("git", args, {
     cwd: rootDir,
+    env: frozenGitEnv,
     encoding: "utf8",
     maxBuffer: 1024 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
@@ -85,7 +92,7 @@ const SOURCE_PR_TRAILER =
 const ASTRA_STABLE_CARRIER = "c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3";
 const ASTRA_PR_HEAD = "c0812fdcb58f49cab7e9074911672491e8aa361f";
 
-function commitTreeDelta(rootDir: string, hash: string) {
+function commitTreeDelta(rootDir: string, ...revisions: string[]) {
   return execFileSync(
     "git",
     [
@@ -99,11 +106,62 @@ function commitTreeDelta(rootDir: string, hash: string) {
       "--ignore-submodules=none",
       "-r",
       "-z",
-      hash,
+      ...revisions,
       "--",
     ],
-    { cwd: rootDir, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
+    {
+      cwd: rootDir,
+      env: frozenGitEnv,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
   );
+}
+
+function treeDeltaByPath(delta: Buffer) {
+  // NUL-delimited raw records preserve exact paths, modes and object IDs.
+  const fields = delta.toString("latin1").split("\x00");
+  const paths = new Map<string, string>();
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    paths.set(fields[index + 1]!, fields[index]!);
+  }
+  return paths;
+}
+
+function mergedCarrierProof(
+  rootDir: string,
+  carrier: string,
+  shippedCommit: string,
+  delta: Buffer,
+  isFirstParent: (hash: string) => boolean,
+) {
+  const firstMerge = git(rootDir, [
+    "rev-list",
+    "--ancestry-path",
+    "--topo-order",
+    "--reverse",
+    "--min-parents=2",
+    "--parents",
+    carrier + ".." + shippedCommit,
+  ])
+    .split("\n")
+    .map((line) => line.split(" "))
+    .find(([hash]) => hash && isFirstParent(hash));
+  const [merge, mainParent, sideParent, ...otherParents] = firstMerge ?? [];
+  if (!merge || !mainParent || !sideParent || otherParents.length) {
+    return undefined;
+  }
+  // Reachability alone also includes ours merges and changes dropped in conflicts.
+  // Only accept exact transitions from the first parent, present on the side tip.
+  const carrierPaths = treeDeltaByPath(delta);
+  const integratedPaths = treeDeltaByPath(commitTreeDelta(rootDir, mainParent, merge));
+  const resolvedPaths = treeDeltaByPath(commitTreeDelta(rootDir, sideParent, merge));
+  for (const [path, transition] of carrierPaths) {
+    if (integratedPaths.get(path) !== transition || resolvedPaths.has(path)) {
+      return undefined;
+    }
+  }
+  return { merge, carrierPaths };
 }
 
 function verifiedStableCarrierPullRequests(
@@ -135,12 +193,18 @@ function verifiedStableCarrierPullRequests(
           .split("\x1f");
         return { hash, parents, subject, body: bodyParts.join("\x1f") };
       });
-  const firstParentCarriers = history([
-    "--first-parent",
+  const reachableCarriers = history([
     "--grep=^Source PR: https://github[.]com/openclaw/openclaw/pull/",
   ]);
+  let firstParents: Set<string> | undefined;
+  const isFirstParent = (hash: string) => {
+    firstParents ??= new Set(
+      git(rootDir, ["rev-list", "--first-parent", shippedCommit]).split("\n"),
+    );
+    return firstParents.has(hash);
+  };
   const verifiedCarriers = [];
-  for (const carrier of firstParentCarriers) {
+  for (const carrier of reachableCarriers) {
     const { hash, parents, body } = carrier;
     if (!parents || parents.includes(" ")) {
       continue;
@@ -158,7 +222,9 @@ function verifiedStableCarrierPullRequests(
       continue;
     }
     if (number === 218671 && hash === ASTRA_STABLE_CARRIER && origin === ASTRA_PR_HEAD) {
-      verifiedCarriers.push({ ...carrier, number });
+      if (isFirstParent(hash)) {
+        verifiedCarriers.push({ ...carrier, number, mergeProof: undefined });
+      }
       continue;
     }
     const sources = sourceCommits(number);
@@ -167,7 +233,13 @@ function verifiedStableCarrierPullRequests(
     }
     const delta = commitTreeDelta(rootDir, hash);
     if (delta.length > 0 && delta.equals(commitTreeDelta(rootDir, origin))) {
-      verifiedCarriers.push({ ...carrier, number });
+      const firstParent = isFirstParent(hash);
+      const mergeProof = firstParent
+        ? undefined
+        : mergedCarrierProof(rootDir, hash, shippedCommit, delta, isFirstParent);
+      if (firstParent || mergeProof) {
+        verifiedCarriers.push({ ...carrier, number, mergeProof });
+      }
     }
   }
   if (verifiedCarriers.length === 0) {
@@ -178,10 +250,19 @@ function verifiedStableCarrierPullRequests(
     rootDir,
     verifyAllBatches: false,
   });
-  for (const { hash, number } of verifiedCarriers) {
-    if (isActive(hash) && !commits.get(hash)?.isRevert) {
-      pullRequests.add(number);
+  for (const { hash, number, mergeProof } of verifiedCarriers) {
+    if (!isActive(hash) || commits.get(hash)?.isRevert) {
+      continue;
     }
+    if (mergeProof) {
+      const laterChanges = treeDeltaByPath(
+        commitTreeDelta(rootDir, mergeProof.merge, shippedCommit),
+      );
+      if ([...mergeProof.carrierPaths.keys()].some((path) => laterChanges.has(path))) {
+        continue;
+      }
+    }
+    pullRequests.add(number);
   }
   return pullRequests;
 }

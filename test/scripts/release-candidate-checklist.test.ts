@@ -768,6 +768,75 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     );
   });
 
+  it.each(["clean", "ours", "conflict"])("checks carrier shipment in a %s merge", (strategy) => {
+    const { root, git } = candidateGitFixture({
+      "CHANGELOG.md": "# Changelog\n",
+      "feature.txt": "before\n",
+    });
+    const common = git("rev-parse", "HEAD");
+    const record = (file: string, value: string, subject: string, body?: string) => {
+      writeFileSync(join(root, file), value);
+      git("add", file);
+      git("commit", "-m", subject, ...(body ? ["-m", body] : []));
+    };
+    git("switch", "-c", "canonical-main");
+    record("feature.txt", "shipped\n", "feat: add feature (#201)");
+    const target = git("rev-parse", "HEAD");
+    git("switch", "-c", "side", common);
+    record(
+      "feature.txt",
+      "shipped\n",
+      "feat: stable carrier",
+      `(cherry picked from commit ${target})\nSource PR: https://github.com/openclaw/openclaw/pull/201`,
+    );
+    const carrier = git("rev-parse", "HEAD");
+    record("side.txt", "side note\n", "docs: side note");
+    git("switch", "-c", "stable", common);
+    if (strategy === "conflict") {
+      record("feature.txt", "release version\n", "fix: keep release version");
+    } else {
+      record("stable.txt", "stable note\n", "docs: stable note");
+    }
+    git(
+      "merge",
+      "--no-ff",
+      "--no-edit",
+      ...(strategy === "ours" ? ["-s", "ours"] : strategy === "conflict" ? ["-Xours"] : []),
+      "side",
+    );
+    const baseline = "v2026.6.11";
+    git("tag", baseline);
+    expect(git("merge-base", carrier, baseline)).toBe(carrier);
+    expect(loadChangelogShippedBaseline(baseline, root, target).pullRequests).toEqual(
+      new Set(strategy === "clean" ? [201] : []),
+    );
+    const validate = () =>
+      checkProvenance(
+        candidateChangelog(
+          `This audited record covers the complete ${baseline}..${target} history: 1 merged PR.\nCanonical main history: ${target}.`,
+          ["- **PR #999** fix: retain new work."],
+          `Shipped baseline exclusions: ${baseline} (1 PRs: #201).`,
+        ),
+        { rootDir: root, targetSha: target, isAncestor: undefined },
+      );
+    if (strategy !== "clean") {
+      expect(() => validate()).toThrow(`lists PRs absent from shipped baseline ${baseline}: #201`);
+      return;
+    }
+    expect(validate().status).toBe("passed");
+    git("revert", "--no-edit", carrier);
+    git("tag", "v2026.6.12");
+    expect(loadChangelogShippedBaseline("v2026.6.12", root, target).pullRequests.size).toBe(0);
+    git("revert", "--no-edit", "HEAD");
+    git("tag", "v2026.6.13");
+    expect(loadChangelogShippedBaseline("v2026.6.13", root, target).pullRequests).toEqual(
+      new Set([201]),
+    );
+    record("feature.txt", "rewritten\n", "fix: replace feature");
+    git("tag", "v2026.6.14");
+    expect(loadChangelogShippedBaseline("v2026.6.14", root, target).pullRequests.size).toBe(0);
+  });
+
   type QualificationCase = {
     tag?: string;
     pin?: string | null;
