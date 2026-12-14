@@ -952,8 +952,14 @@ extension OpenClawSnapshotUITests {
         let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
         XCTAssertTrue(open.waitForExistence(timeout: 8))
         open.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Hide"].waitForExistence(timeout: 5))
+        let hide = app.buttons["Hide"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Hide merged and closed"].exists)
+        let copy = app.buttons["Copy link"]
+        let github = app.buttons["Open on GitHub"]
+        XCTAssertTrue(copy.exists && github.exists)
+        XCTAssertLessThan(hide.frame.maxY, copy.frame.minY)
+        XCTAssertLessThan(copy.frame.midY, github.frame.midY)
     }
 
     func testPullRequestPillsOpenTheirSheet() throws {

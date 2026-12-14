@@ -1434,10 +1434,21 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public var phase: String?
     public var retry: Retry?
     public var seq: Int?
+    /// With `state == "error"`: the Gateway's kind for the failure, such as `state_contention`.
+    public var errorKind: String?
+    /// With `state == "error"`: what the provider reported about the failure.
+    public var errorDetail: ErrorDetail?
 
     public struct Retry: Codable, Sendable {
         public let attempt: Int
         public let maxAttempts: Int
+    }
+
+    /// The provider facts of a failed run that the chat acts on; the Gateway sends more.
+    public struct ErrorDetail: Codable, Sendable {
+        public let provider: String?
+        public let httpStatus: Int?
+        public let providerErrorCode: String?
     }
 
     // periphery:ignore - package tests construct transport events; app consumers decode them.
