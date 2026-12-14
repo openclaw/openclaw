@@ -193,7 +193,7 @@ export async function dispatchCapturedChatSlashCommand(
         runId: pendingRunId,
         steerTargetRunId,
         pendingSteer: !steerTargetRunId && (busy || Boolean(pending?.steerNow)),
-        pending: { state: pending?.steerNow ? undefined : "sending" },
+        pending: { state: "sending" },
         createdAt: Date.now(),
       },
       "available",

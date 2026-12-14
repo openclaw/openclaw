@@ -21,7 +21,7 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it.each(["local", "history first", "unknown target", "idle"])(
+it.each(["local", "history first", "unknown target", "late steer", "idle"])(
   "hands off a %s correction to its Gateway message",
   async (mode) => {
     const runId = "steer-input";
@@ -32,9 +32,13 @@ it.each(["local", "history first", "unknown target", "idle"])(
       state: "queued" as const,
       message: { role: "user", content: "correction" },
     };
+    const steer = {
+      items: [{ ...input, steerNow: { status: "blocked" as const, tools: [] } }],
+      total: 1,
+    };
     const host = makeChatHost({
       chatMessage: "/steer correction",
-      chatRunId: mode === "unknown target" || mode === "idle" ? null : "original",
+      chatRunId: mode === "local" || mode === "history first" ? "original" : null,
       sessionsResult:
         mode === "unknown target"
           ? {
@@ -45,21 +49,20 @@ it.each(["local", "history first", "unknown target", "idle"])(
       requestHandlers: {
         "chat.send": () => {
           if (mode === "history first") {
-            applyChatPendingInputs(host, {
-              items: [{ ...input, steerNow: { status: "blocked", tools: [] } }],
-              total: 1,
-            });
+            applyChatPendingInputs(host, steer);
           }
           return { runId, status: "started" };
         },
       },
     });
     await handleSendChat(host);
-    const reopened = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
-    reduceChatSessionProjection(reopened, {
-      type: "snapshotLoaded",
-      messages: host.chatMessages,
-    });
+    const cached = host.chatMessages;
+    const reopen = () => {
+      const pane = makeChatHost({ client: host.client, chatSubmissions: host.chatSubmissions });
+      reduceChatSessionProjection(pane, { type: "snapshotLoaded", messages: cached });
+      return pane;
+    };
+    const reopened = reopen();
     if (mode === "idle") {
       reconcileChatInputCustody(reopened, { items: [input], total: 1 });
       expect(reopened.chatMessages).toEqual([]);
@@ -74,14 +77,17 @@ it.each(["local", "history first", "unknown target", "idle"])(
       reduceChatSessionProjection(host, { type: "messagePersisted", message: original });
       expect(host.chatMessages).toEqual([original, ...reopened.chatMessages]);
     }
-    expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe(
-      mode === "history first" ? undefined : "sending",
-    );
+    if (mode === "late steer") {
+      applyChatPendingInputs(reopened, steer);
+    }
+    reconcileChatInputCustody(reopened, undefined, [{ runId, state: "pending" }]);
+    expect(readPendingSendStatus(reopened.chatMessages[0])?.state).toBe("sending");
     reconcileChatInputCustody(reopened, undefined, [
       { runId, state: "consumed", consumedByEventId: "saved" },
     ]);
     expect(reopened.chatMessages).toHaveLength(1);
     expect(readPendingSendStatus(reopened.chatMessages[0])).toBeNull();
+    expect(reopen().chatMessages).toEqual(reopened.chatMessages);
     const saved = {
       role: "user",
       content: "correction",

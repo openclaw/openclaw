@@ -124,6 +124,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
   return {
     initial: handoff,
+    deliveredInScope,
     accept: (runIds: ReadonlySet<string>, awaitTranscriptReceipt = false) => {
       runIds.forEach((runId) => retire(runId, awaitTranscriptReceipt));
       if (handoff && runIds.has(handoff.pendingRunId)) {
@@ -158,8 +159,8 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         retire(runId);
       }
       const delivered = deliveredInScope(runId);
-      if (!receipt && !identity.isImported && delivered && !delivered.pending) {
-        return undefined;
+      if (!receipt && !identity.isImported && delivered) {
+        return delivered.pending ? delivered.message : undefined;
       }
       if (!handoff || identity.isImported || runId !== handoff.pendingRunId) {
         return message;
@@ -499,7 +500,11 @@ export function reconcileChatInputCustody(
       .map((item) => item.runId)
       .filter((runId) => typeof runId === "string"),
   );
-  retireChatSubmissionDisplay(owner, acceptedRunIds, { awaitTranscriptReceipt: true });
+  retireChatSubmissionDisplay(owner, acceptedRunIds, {
+    awaitTranscriptReceipt: true,
+    inputs: page?.items,
+    receipts,
+  });
   const retiredDisplayRunIds = new Set(
     [
       ...(page?.items ?? [])
@@ -520,12 +525,38 @@ export function reconcileChatInputCustody(
 export function retireChatSubmissionDisplay(
   owner: ChatSessionProjectionOwner,
   acceptedRunIds: ReadonlySet<string>,
-  options: { awaitTranscriptReceipt?: boolean } = {},
+  options: {
+    awaitTranscriptReceipt?: boolean;
+    inputs?: ChatPendingInputsPage["items"];
+    receipts?: ChatInputReceipts;
+  } = {},
 ): void {
   const scope = readChatSessionProjectionScope(owner, {
     agentId: resolveUiSelectedSessionAgentId(owner),
   });
   const submissions = readChatSubmissionBatch(owner, scope);
+  for (const input of options.inputs ?? []) {
+    if (input.steerNow && input.runId && !input.queued) {
+      const submission = submissions?.deliveredInScope(input.runId);
+      if (submission?.pending && !awaitsSteerTranscript(submission.message)) {
+        const message = submission.message;
+        submission.message = {
+          ...message,
+          __openclaw: { ...message["__openclaw"], pendingSteer: true },
+        };
+      }
+    }
+  }
+  for (const receipt of options.receipts ?? []) {
+    if (receipt.state === "consumed") {
+      const submission = submissions?.deliveredInScope(receipt.runId);
+      const pending = submission?.message["__openclaw"];
+      if (submission?.pending && pending?.kind === "pending-send" && pending.state) {
+        const { state: _state, ...metadata } = pending;
+        submission.message = { ...submission.message, __openclaw: metadata };
+      }
+    }
+  }
   submissions?.accept(acceptedRunIds, options.awaitTranscriptReceipt);
   if (acceptedRunIds.size) {
     const projection = getChatSessionProjection(owner, scope);
@@ -533,6 +564,7 @@ export function retireChatSubmissionDisplay(
       projection,
       acceptedRunIds,
       options.awaitTranscriptReceipt,
+      submissions?.deliveredInScope,
     );
     if (retired !== projection) {
       publishChatSessionProjection(owner, retired);
@@ -544,6 +576,7 @@ function retirePendingUserEntries(
   projection: SessionProjectionState,
   acceptedRunIds: ReadonlySet<string>,
   awaitTranscriptReceipt = false,
+  deliveredInScope?: NonNullable<ReturnType<typeof readChatSubmissionBatch>>["deliveredInScope"],
 ): SessionProjectionState {
   let changed = false;
   const entries = projection.entries.flatMap((entry) => {
@@ -556,15 +589,15 @@ function retirePendingUserEntries(
     ) {
       return entry;
     }
-    if (awaitTranscriptReceipt && awaitsSteerTranscript(entry.message)) {
-      const message = asNullableRecord(entry.message);
-      const pending = asNullableRecord(message?.["__openclaw"]);
-      if (pending?.kind !== "pending-send" || !pending.state) {
+    if (awaitTranscriptReceipt) {
+      const submission = entry.pendingRunId && deliveredInScope?.(entry.pendingRunId);
+      if (submission && submission.pending && submission.message !== entry.message) {
+        changed = true;
+        return { ...entry, message: submission.message };
+      }
+      if (awaitsSteerTranscript(entry.message)) {
         return entry;
       }
-      const { state: _state, ...metadata } = pending;
-      changed = true;
-      return { ...entry, message: { ...message, __openclaw: metadata } };
     }
     changed = true;
     return [];
