@@ -307,6 +307,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     // Late shutdown imports fail only after an in-place update; the preload sees them first.
     testFile: "test/scripts/gateway-shutdown-late-imports.built-cli.e2e.test.ts",
     watchGlobs: [
+      "src/acp/{turn-approvals,control-plane/manager}.ts",
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
