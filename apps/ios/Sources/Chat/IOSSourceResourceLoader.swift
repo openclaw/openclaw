@@ -26,6 +26,10 @@ actor IOSSourceResourceLoader {
         await self.loader(ifCurrentRoute: route)?.loadContext()
     }
 
+    func loadEmbedScriptsPermission(ifCurrentRoute route: GatewayNodeSessionRoute) async -> Bool {
+        await self.loader(ifCurrentRoute: route)?.loadEmbedScriptsPermission() ?? false
+    }
+
     func loadFavicon(host: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> CGImage? {
         await self.loader(ifCurrentRoute: route)?.loadFavicon(host: host)
     }

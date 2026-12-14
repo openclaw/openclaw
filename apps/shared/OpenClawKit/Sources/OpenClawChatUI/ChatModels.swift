@@ -510,6 +510,7 @@ public struct OpenClawChatCanvasPreview: Codable, Hashable, Sendable {
     public let url: String?
     public let viewId: String?
     public let sandbox: String?
+    var mcpApp: AnyCodable?
 
     public var inlineWidgetPath: String? {
         guard self.kind == "canvas",
@@ -628,6 +629,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let truncated: Bool?
         let tokensBefore: Double?
         let tokensAfter: Double?
+        var catalogSource: Bool?
         var importedFrom: String?
         var senderIdentity: AnyCodable?
         var senderId: String?
@@ -1134,6 +1136,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
+        self.catalogSource = try? container.decodeIfPresent(Bool.self, forKey: .catalogSource)
         self.importedFrom = try? container.decodeIfPresent(String.self, forKey: .importedFrom)
         self.senderIdentity = try container.decodeIfPresent(AnyCodable.self, forKey: .senderIdentity)
         // Optional attribution must not make an otherwise readable history or cache row fail decoding.
