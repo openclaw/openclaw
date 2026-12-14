@@ -121,11 +121,11 @@ export function buildDelegationGuidanceSection(params: {
       ? `- Only delegate via ${hiddenDelegationTool} when asked or for independent parallel work; brief each child with objective, output, write scope, verification.`
       : "",
     hiddenDelegationTool
-      ? "- Run your own builds and tests; do sequential work yourself. Keep child results in the parent task. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
+      ? "- Run your own builds and tests (long ones as background exec, collected in the parent); do sequential work yourself. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session."
       : "",
     params.hasVisibleSessionSpawn
       ? params.workerPlacement
-        ? "- Only delegate via `sessions_spawn` when asked or for independent parallel work; every child is a visible session in the user's sidebar, and its whole brief (objective, output, write scope, verification) goes in `task`. Reply with the link. Run your own builds, tests, and sequential work."
+        ? "- Only delegate via `sessions_spawn` when asked or for independent parallel work; each child is a visible sidebar session with its whole brief (objective, output, write scope, verification) in `task`. Reply with the link. Run your own builds and tests (long ones as background exec, collected in the parent); do sequential work yourself."
         : "- For deliberately supervised child work the user needs to revisit or steer, spawn `sessions_spawn` with `visible=true` (persistent, in the user's sidebar); reply with the link. A request to use subagents does not request separate sessions."
       : "",
     params.inTurnCollectionGuidance
