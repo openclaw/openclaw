@@ -10,7 +10,10 @@ import { runFsSafeFilesystemTask } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { retryAsync } from "../infra/retry.js";
-import { decodeNativeWorkerFailure } from "../infra/worker-native-error.js";
+import {
+  decodeNativeWorkerFailure,
+  encodeNativeWorkerFailure,
+} from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { readWorkspaceEntryNames } from "../memory/root-memory-files.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
@@ -31,6 +34,7 @@ import {
 import type {
   WorkspaceFileSourceIdentity,
   WorkspaceFilesystemReadCommand,
+  WorkspaceFilesystemReadReply,
   WorkspaceGuardedReadResult,
 } from "./workspace-filesystem.types.js";
 
@@ -86,8 +90,14 @@ export function workspaceFilesShareSourceIdentity(left: object, right: object): 
   );
 }
 
+type WorkspaceFileRead = {
+  filePath: string;
+  workspaceDir: string;
+  rejectAliases?: boolean;
+};
+
 export async function readWorkspaceFileWithGuards(
-  params: WorkspaceFilesystemReadCommand["input"],
+  params: WorkspaceFileRead,
 ): Promise<WorkspaceGuardedReadResult> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
@@ -128,47 +138,90 @@ export async function readWorkspaceFileWithGuards(
       return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
     }
   }
-  return isMainThread
-    ? await runWorkspaceFilesystemRead(params)
-    : await readLocalWorkspaceFileWithGuards(params);
+  if (!isMainThread) {
+    return readLocalWorkspaceFileWithGuards(params);
+  }
+  const [result] = await runWorkspaceFilesystemReads(
+    params.workspaceDir,
+    [params.filePath],
+    params.rejectAliases,
+  );
+  return result!;
 }
 
-async function runWorkspaceFilesystemRead(
-  input: WorkspaceFilesystemReadCommand["input"],
-  nativeMode = getFsSafeNativeConfig().mode,
-): Promise<WorkspaceGuardedReadResult> {
+async function runWorkspaceFilesystemReads(
+  workspaceDir: string,
+  filePaths: string[],
+  rejectAliases?: boolean,
+): Promise<WorkspaceGuardedReadResult[]> {
+  if (!filePaths.length) {
+    return [];
+  }
   try {
-    const { result } = await runFsSafeFilesystemTask({
+    const { results } = await runFsSafeFilesystemTask({
       type: "workspace-read",
-      nativeMode,
-      input: {
-        filePath: input.filePath,
-        workspaceDir: input.workspaceDir,
-        rejectAliases: input.rejectAliases,
-      },
+      nativeMode: getFsSafeNativeConfig().mode,
+      workspaceDir,
+      filePaths,
+      rejectAliases,
     });
-    if (result.ok) {
-      return result;
-    }
-    const error = result.error === undefined ? undefined : decodeNativeWorkerFailure(result.error);
-    return {
-      ok: false,
-      reason: result.reason,
-      error:
-        result.fsCode && error instanceof Error
-          ? new FsSafeError(result.fsCode, error.message, {
-              cause: error.cause,
-              details: result.details,
-            })
-          : error,
-    };
+    return results.map((result): WorkspaceGuardedReadResult => {
+      if (result.ok) {
+        return result;
+      }
+      const error =
+        result.error === undefined ? undefined : decodeNativeWorkerFailure(result.error);
+      return {
+        ok: false,
+        reason: result.reason,
+        error:
+          result.fsCode && error instanceof Error
+            ? new FsSafeError(result.fsCode, error.message, {
+                cause: error.cause,
+                details: result.details,
+              })
+            : error,
+      };
+    });
   } catch (error) {
-    return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
+    return filePaths.map((): WorkspaceGuardedReadResult => ({
+      ok: false,
+      reason: error instanceof RangeError ? "validation" : "io",
+      error,
+    }));
   }
 }
 
+export async function executeWorkspaceFilesystemRead(
+  command: WorkspaceFilesystemReadCommand,
+): Promise<WorkspaceFilesystemReadReply> {
+  const results = await settleCurrentReadPreparations(
+    command.filePaths.map(
+      async (filePath): Promise<WorkspaceFilesystemReadReply["results"][number]> => {
+        const result = await readLocalWorkspaceFileWithGuards({
+          workspaceDir: command.workspaceDir,
+          filePath,
+          rejectAliases: command.rejectAliases,
+        });
+        if (result.ok) {
+          return result;
+        }
+        return {
+          ok: false,
+          reason: result.reason,
+          ...(result.error === undefined ? {} : { error: encodeNativeWorkerFailure(result.error) }),
+          ...(result.error instanceof FsSafeError
+            ? { fsCode: result.error.code, details: result.error.details }
+            : {}),
+        };
+      },
+    ),
+  );
+  return { type: "workspace-read", results };
+}
+
 export async function readLocalWorkspaceFileWithGuards(
-  params: WorkspaceFilesystemReadCommand["input"],
+  params: WorkspaceFileRead,
 ): Promise<WorkspaceGuardedReadResult> {
   try {
     return await retryWorkspaceRead(async () => {
@@ -234,36 +287,42 @@ export async function loadWorkspaceBootstrapFiles(
     (name) => names === undefined || names.includes(name),
   ).map((name) => ({ name, filePath: path.join(resolvedDir, name) }));
 
-  let rootNames: Promise<string[] | undefined> | undefined;
-  const loadedFiles = await settleCurrentReadPreparations(
-    entries.map(async (entry) => {
-      if (
-        !access &&
-        (entry.name === DEFAULT_MEMORY_FILENAME || entry.name === DEFAULT_USER_FILENAME)
-      ) {
-        rootNames ??= readWorkspaceEntryNames(resolvedDir).catch(() => undefined);
-        const namesOnDisk = await rootNames;
-        if (namesOnDisk && !namesOnDisk.includes(entry.name)) {
-          return undefined;
-        }
-      }
-      const loaded = await readWorkspaceFileWithGuards({
-        filePath: entry.filePath,
-        workspaceDir: resolvedDir,
-      });
-      return { entry, loaded };
-    }),
-  );
-  const result: WorkspaceBootstrapFile[] = [];
-  for (const file of loadedFiles) {
-    if (!file) {
-      continue;
+  const exactName = (name: WorkspaceBootstrapFileName) =>
+    name === DEFAULT_MEMORY_FILENAME || name === DEFAULT_USER_FILENAME;
+  const rootNames =
+    !access && entries.some(({ name }) => exactName(name))
+      ? await readWorkspaceEntryNames(resolvedDir).catch(() => undefined)
+      : undefined;
+  let foldedNames: Set<string> | undefined;
+  const requested = entries.filter(({ name }) => {
+    if (!rootNames || rootNames.includes(name)) {
+      return true;
     }
-    const { entry, loaded } = file;
-    if (loaded.ok) {
+    if (exactName(name)) {
+      return false;
+    }
+    foldedNames ??= new Set(rootNames.map((file) => file.toUpperCase()));
+    return foldedNames.has(name.toUpperCase());
+  });
+  const reads =
+    isMainThread && !access && !getAgentWorkspaceAccess(resolvedDir)
+      ? await runWorkspaceFilesystemReads(
+          resolvedDir,
+          requested.map((entry) => entry.filePath),
+        )
+      : await settleCurrentReadPreparations(
+          requested.map(({ filePath }) =>
+            readWorkspaceFileWithGuards({ filePath, workspaceDir: resolvedDir }),
+          ),
+        );
+  const result: WorkspaceBootstrapFile[] = [];
+  let nextRead = 0;
+  for (const entry of entries) {
+    const loaded = requested[nextRead] === entry ? reads[nextRead++] : undefined;
+    if (loaded?.ok) {
       result.push(createLoadedWorkspaceBootstrapFile(entry.name, entry.filePath, loaded));
-    } else if (isRootFileMissingFailure(loaded)) {
-      if (entry.name === DEFAULT_MEMORY_FILENAME || entry.name === DEFAULT_USER_FILENAME) {
+    } else if (!loaded || isRootFileMissingFailure(loaded)) {
+      if (exactName(entry.name)) {
         continue;
       }
       result.push({ name: entry.name, path: entry.filePath, missing: true });
