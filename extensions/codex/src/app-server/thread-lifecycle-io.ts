@@ -285,6 +285,26 @@ export async function resumeExistingCodexThread(
       managedCollaboration,
     });
     if (resumeBinding.threadPolicyFingerprint !== threadPolicyFingerprint) {
+      if (resumeBinding.threadPolicyFingerprint !== undefined) {
+        const invalidated = await lifecycleTiming.measure("thread-resume-invalidate-policy", () =>
+          params.bindingStore.mutate(
+            bindingIdentity,
+            {
+              kind: "patch",
+              threadId: resumeBinding.threadId,
+              patch: { threadPolicyFingerprint: undefined },
+            },
+            assertHandoffCurrent,
+            params.authority,
+          ),
+        );
+        if (!invalidated) {
+          throw new CodexThreadBindingConflictError(
+            resumeBinding.threadId,
+            "changing a resumed thread policy",
+          );
+        }
+      }
       await refreshCodexThreadPolicy({
         client: params.client,
         threadId: resumeBinding.threadId,

@@ -637,6 +637,27 @@ export async function tryReuseCodexLiveThread(
     const refreshesInstructions =
       ephemeralPolicy !== undefined &&
       ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions;
+    if (refreshesInstructions && !incognito && binding.threadPolicyFingerprint !== undefined) {
+      const invalidated = await lifecycleTiming.measure("warm-thread-invalidate-policy", () =>
+        params.bindingStore.mutate(
+          bindingIdentity,
+          {
+            kind: "patch",
+            threadId: binding.threadId,
+            patch: { threadPolicyFingerprint: undefined },
+          },
+          assertWarmOwner,
+          params.authority,
+        ),
+      );
+      if (!invalidated) {
+        throw new CodexThreadBindingConflictError(
+          binding.threadId,
+          "refreshing reused thread instructions",
+        );
+      }
+      assertWarmOwner();
+    }
     if (refreshesInstructions) {
       try {
         await refreshCodexThreadInstructions({

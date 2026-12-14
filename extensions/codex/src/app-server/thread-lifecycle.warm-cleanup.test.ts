@@ -6,6 +6,7 @@ import {
   protectCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { CodexAppServerClient } from "./client.js";
 import {
   createAgentLifecycleHarness,
   createParams as createRunAttemptParams,
@@ -13,7 +14,11 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
-import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
+import {
+  readCodexAppServerBinding,
+  testCodexAppServerBindingStore,
+} from "./session-binding.test-helpers.js";
+import { clearSharedCodexAppServerClientIfCurrentAndWait } from "./shared-client.js";
 import {
   createAppServerOptions,
   createLifecycleRequest,
@@ -52,6 +57,68 @@ function expectNoLifecycleRequests(fixture: Awaited<ReturnType<typeof createFixt
       ["thread/start", "thread/resume", "thread/unsubscribe"].includes(method),
     ),
   ).toBe(false);
+}
+
+type Interruption = "cancelled" | "lost";
+
+async function createInterruptibleFixture(
+  threadId: string,
+  previous?: { client: CodexAppServerClient },
+) {
+  if (previous) {
+    await clearSharedCodexAppServerClientIfCurrentAndWait(previous.client);
+  }
+  const fixture = await createFixture(async (method) => {
+    if (method === "thread/start" || method === "thread/resume") {
+      return threadStartResult(threadId);
+    }
+    throw new Error(`unexpected method: ${method}`);
+  });
+  if (previous) {
+    fixture.seed(threadStartResult(threadId));
+  }
+  const controller = new AbortController();
+  let pending: Interruption | undefined;
+  const nativeRequest = CodexAppServerClient.prototype.request.bind(fixture.client);
+  fixture.request.mockImplementation(async (method, requestParams, options) => {
+    const result = await nativeRequest(method, requestParams, options);
+    const interruption = method === "thread/inject_items" ? pending : undefined;
+    if (interruption) {
+      pending = undefined;
+      if (interruption === "cancelled") {
+        controller.abort(new Error("turn cancelled after native acceptance"));
+      } else {
+        throw new Error("response lost after native acceptance");
+      }
+    }
+    return result;
+  });
+  return {
+    ...fixture,
+    signal: controller.signal,
+    interruptNextInjection: (interruption: Interruption) => {
+      pending = interruption;
+    },
+    injectedTexts: () =>
+      fixture.request.mock.calls
+        .filter(([method]) => method === "thread/inject_items")
+        .map(([, requestParams]) => JSON.stringify(requestParams)),
+  };
+}
+
+function loseNextPolicyInvalidation() {
+  const mutate = testCodexAppServerBindingStore.mutate.bind(testCodexAppServerBindingStore);
+  return vi
+    .spyOn(testCodexAppServerBindingStore, "mutate")
+    .mockImplementation(async (identity, mutation, ...rest) => {
+      if (
+        mutation.kind === "patch" &&
+        Object.keys(mutation.patch).join(",") === "threadPolicyFingerprint"
+      ) {
+        return false;
+      }
+      return await mutate(identity, mutation, ...rest);
+    });
 }
 
 setupRunAttemptTestHooks({ isolateNativeSkillHome: true });
@@ -248,6 +315,206 @@ describe("Codex warm subscription cleanup", () => {
     }
     expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
       heldFingerprint,
+    );
+  });
+
+  it.for(["cancelled", "lost"] as const)(
+    "restores the held thread policy on cold resume after an interrupted policy change: %s",
+    async (scenario) => {
+      const name = `interrupted-cold-policy-${scenario}.jsonl`;
+      const sessionFile = path.join(tempDir, name);
+      const params = fixtureParams(name);
+      const threadId = `interrupted-cold-policy-${scenario}`;
+      const common = { params, userMcpServersEnabled: false };
+      const first = await createInterruptibleFixture(threadId);
+      await startOrResumeThread({
+        ...common,
+        client: first.client,
+        developerInstructions: "policy A",
+      });
+      const heldFingerprint = (await readCodexAppServerBinding(sessionFile))
+        ?.threadPolicyFingerprint;
+      expect(heldFingerprint).toMatch(/^sha256:/);
+
+      const interrupted = await createInterruptibleFixture(threadId, first);
+      interrupted.interruptNextInjection(scenario);
+      await expect(
+        startOrResumeThread({
+          ...common,
+          client: interrupted.client,
+          developerInstructions: "policy B",
+          signal: interrupted.signal,
+        }),
+      ).rejects.toMatchObject({
+        name: "CodexThreadPolicyHandoffError",
+        outcome: scenario === "cancelled" ? "acknowledged" : "unknown",
+      });
+      expect(interrupted.injectedTexts()).toEqual([expect.stringContaining("policy B")]);
+      expect(
+        (await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint,
+      ).toBeUndefined();
+
+      const restored = await createInterruptibleFixture(threadId, interrupted);
+      await expect(
+        startOrResumeThread({
+          ...common,
+          client: restored.client,
+          developerInstructions: "policy A",
+        }),
+      ).resolves.toMatchObject({ threadId, lifecycle: { action: "resumed" } });
+      expect(restored.injectedTexts()).toEqual([
+        expect.stringContaining("The following thread_policy block replaces earlier OpenClaw"),
+      ]);
+      expect(restored.injectedTexts()[0]).toContain("policy A");
+      expect(restored.injectedTexts()[0]).not.toContain("policy B");
+      expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
+        heldFingerprint,
+      );
+    },
+  );
+
+  it.for(["cancelled", "lost"] as const)(
+    "restores the held thread policy on cold resume after an interrupted warm instructions refresh: %s",
+    async (scenario) => {
+      const name = `interrupted-warm-refresh-${scenario}.jsonl`;
+      const sessionFile = path.join(tempDir, name);
+      const params = fixtureParams(name);
+      const threadId = `interrupted-warm-refresh-${scenario}`;
+      const firstSkills = "## OpenClaw Skills\n\nweather";
+      const secondSkills = "## OpenClaw Skills\n\nweather\ncalendar";
+      const common = { params, userMcpServersEnabled: false, developerInstructions: "policy A" };
+      const warm = await createInterruptibleFixture(threadId);
+      const started = await startOrResumeThread({
+        ...common,
+        client: warm.client,
+        refreshableInstructions: firstSkills,
+      });
+      const heldFingerprint = (await readCodexAppServerBinding(sessionFile))
+        ?.threadPolicyFingerprint;
+      expect(heldFingerprint).toMatch(/^sha256:/);
+      expect(
+        await retainCodexAppServerLiveThread(
+          warm.client,
+          threadId,
+          undefined,
+          started.liveThreadConfigFingerprint,
+          null,
+          started.liveThreadEphemeralPolicy,
+        ),
+      ).toBe(true);
+      const releaseProtection = protectCodexAppServerLiveThread(warm.client, threadId);
+      warm.request.mockClear();
+      warm.interruptNextInjection(scenario);
+      try {
+        await expect(
+          startOrResumeThread({
+            ...common,
+            client: warm.client,
+            refreshableInstructions: secondSkills,
+            signal: warm.signal,
+          }),
+        ).rejects.toMatchObject({ name: "CodexThreadPolicyHandoffError" });
+        expect(warm.request.mock.calls.map(([method]) => method)).not.toContain("thread/resume");
+        expect(warm.injectedTexts()).toEqual([expect.stringContaining("calendar")]);
+      } finally {
+        releaseProtection();
+      }
+      expect(
+        (await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint,
+      ).toBeUndefined();
+
+      const cold = await createInterruptibleFixture(threadId, warm);
+      await expect(
+        startOrResumeThread({
+          ...common,
+          client: cold.client,
+          refreshableInstructions: firstSkills,
+        }),
+      ).resolves.toMatchObject({ threadId, lifecycle: { action: "resumed" } });
+      expect(cold.request.mock.calls.map(([method]) => method)).toContain("thread/resume");
+      expect(cold.injectedTexts()).toEqual([
+        expect.stringContaining("The following thread_policy block replaces earlier OpenClaw"),
+      ]);
+      expect(cold.injectedTexts()[0]).toContain("weather");
+      expect(cold.injectedTexts()[0]).not.toContain("calendar");
+      expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
+        heldFingerprint,
+      );
+    },
+  );
+
+  it("sends no changed policy when the held fingerprint cannot be cleared on cold resume", async () => {
+    const name = "uncleared-cold-policy.jsonl";
+    const sessionFile = path.join(tempDir, name);
+    const params = fixtureParams(name);
+    const threadId = "uncleared-cold-policy";
+    const common = { params, userMcpServersEnabled: false };
+    const first = await createInterruptibleFixture(threadId);
+    await startOrResumeThread({
+      ...common,
+      client: first.client,
+      developerInstructions: "policy A",
+    });
+    const held = await readCodexAppServerBinding(sessionFile);
+    expect(held?.threadPolicyFingerprint).toMatch(/^sha256:/);
+
+    const next = await createInterruptibleFixture(threadId, first);
+    const lost = loseNextPolicyInvalidation();
+    try {
+      await expect(
+        startOrResumeThread({ ...common, client: next.client, developerInstructions: "policy B" }),
+      ).rejects.toMatchObject({ name: "CodexThreadPolicyHandoffError", outcome: "not-written" });
+    } finally {
+      lost.mockRestore();
+    }
+    expect(next.injectedTexts()).toEqual([]);
+    expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
+      held?.threadPolicyFingerprint,
+    );
+  });
+
+  it("sends no instructions refresh when the held fingerprint cannot be cleared on warm reuse", async () => {
+    const name = "uncleared-warm-refresh.jsonl";
+    const sessionFile = path.join(tempDir, name);
+    const params = fixtureParams(name);
+    const threadId = "uncleared-warm-refresh";
+    const common = { params, userMcpServersEnabled: false, developerInstructions: "policy A" };
+    const warm = await createInterruptibleFixture(threadId);
+    const started = await startOrResumeThread({
+      ...common,
+      client: warm.client,
+      refreshableInstructions: "## OpenClaw Skills\n\nweather",
+    });
+    const held = await readCodexAppServerBinding(sessionFile);
+    expect(held?.threadPolicyFingerprint).toMatch(/^sha256:/);
+    expect(
+      await retainCodexAppServerLiveThread(
+        warm.client,
+        threadId,
+        undefined,
+        started.liveThreadConfigFingerprint,
+        null,
+        started.liveThreadEphemeralPolicy,
+      ),
+    ).toBe(true);
+    const releaseProtection = protectCodexAppServerLiveThread(warm.client, threadId);
+    warm.request.mockClear();
+    const lost = loseNextPolicyInvalidation();
+    try {
+      await expect(
+        startOrResumeThread({
+          ...common,
+          client: warm.client,
+          refreshableInstructions: "## OpenClaw Skills\n\nweather\ncalendar",
+        }),
+      ).rejects.toMatchObject({ name: "CodexThreadBindingConflictError" });
+    } finally {
+      lost.mockRestore();
+      releaseProtection();
+    }
+    expect(warm.injectedTexts()).toEqual([]);
+    expect((await readCodexAppServerBinding(sessionFile))?.threadPolicyFingerprint).toBe(
+      held?.threadPolicyFingerprint,
     );
   });
 });
