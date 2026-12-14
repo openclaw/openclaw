@@ -4,6 +4,7 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtraGatewayService, GatewayServiceInventory } from "../daemon/inspect.js";
 import type { LaunchctlResult } from "../daemon/launchd-exec.js";
+import { LegacySystemdCleanupError } from "../daemon/systemd.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import {
@@ -291,6 +292,43 @@ it.each(["recognized", "backup", "both", "unsupported", "external", "unverified"
         );
       }
     }
+    expectNoInstall(runtime);
+  },
+);
+
+it.each(["backup-unlink", "reload"])(
+  "reports completed Linux removals alongside a later %s failure",
+  async (stage) => {
+    mockProcessPlatform("linux");
+    const label = "clawdbot-gateway.service";
+    const service = fileService("linux", label, "user", true);
+    const unitPath = service.sourcePath!;
+    inventory([service]);
+    mocks.uninstallLegacySystemdUnits.mockRejectedValueOnce(
+      new LegacySystemdCleanupError(new Error(stage), [
+        { kind: "unit", name: "clawdbot-gateway", unitPath },
+        ...(stage === "reload"
+          ? [
+              {
+                kind: "backup" as const,
+                name: "clawdbot-gateway",
+                unitPath,
+                backupPath: `${unitPath}.bak`,
+              },
+            ]
+          : []),
+      ]),
+    );
+    const runtime = makeDoctorIo();
+    await scan(false, runtime);
+    expectNoteContaining(`${label} -> ${unitPath}`, "Legacy gateway removed");
+    if (stage === "reload") {
+      expectNoteContaining(`${label}.bak -> ${unitPath}.bak`, "Legacy gateway removed");
+    } else {
+      expectNoNoteContaining(`${label}.bak ->`, "Legacy gateway removed");
+    }
+    expectNoteContaining(`${label} (linux cleanup failed)`, "Legacy gateway cleanup skipped");
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(stage));
     expectNoInstall(runtime);
   },
 );

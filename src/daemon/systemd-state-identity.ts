@@ -3,6 +3,29 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { execFileUtf8 } from "./exec-file.js";
 import { parseSystemdManagerVersion, type SystemdBusQuery } from "./systemd-bus-query.js";
 
+export function isSystemdHostStateDirectiveSafe(directive: string, value: string): boolean {
+  if (!value) {
+    return true;
+  }
+  if (directive === "PrivateTmp") {
+    return /^(?:no|false|off|0)$/i.test(value);
+  }
+  if (directive === "ProtectHome") {
+    return /^(?:no|false|off|0|read-only)$/i.test(value);
+  }
+  return ![
+    "PAMName",
+    "RootDirectory",
+    "RootImage",
+    "BindPaths",
+    "BindReadOnlyPaths",
+    "TemporaryFileSystem",
+    "MountImages",
+    "ExtensionImages",
+    "ExtensionDirectories",
+  ].includes(directive);
+}
+
 export async function readSystemdAccountHome(user: string): Promise<string | undefined> {
   try {
     const key = user || "0";

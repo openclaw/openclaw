@@ -1,6 +1,10 @@
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "../daemon/constants.js";
 import type { ExtraGatewayService } from "../daemon/inspect.js";
-import { uninstallLegacySystemdUnits } from "../daemon/systemd.js";
+import {
+  LegacySystemdCleanupError,
+  type LegacySystemdRemoval,
+  uninstallLegacySystemdUnits,
+} from "../daemon/systemd.js";
 import type { RuntimeEnv } from "../runtime.js";
 
 export function classifyLegacyServices(legacyServices: ExtraGatewayService[]): {
@@ -42,30 +46,34 @@ export async function cleanupLegacyLinuxUserServices(
 ): Promise<{ removed: string[]; failed: string[] }> {
   const removed: string[] = [];
   const failed: string[] = [];
+  let removedUnits: LegacySystemdRemoval[] = [];
+  let cleanupFailed = false;
 
   try {
-    const removedUnits = await uninstallLegacySystemdUnits({
+    removedUnits = await uninstallLegacySystemdUnits({
       env: process.env,
       stdout: process.stdout,
     });
-    for (const label of new Set(services.map((svc) => svc.label))) {
-      const artifacts = removedUnits.filter((unit) => `${unit.name}.service` === label);
-      if (artifacts.length === 0) {
-        failed.push(`${label} (legacy Gateway ownership could not be verified)`);
-        continue;
-      }
-      for (const artifact of artifacts) {
-        removed.push(
-          artifact.kind === "backup"
-            ? `${label}.bak -> ${artifact.backupPath}`
-            : `${label} -> ${artifact.unitPath}`,
-        );
-      }
-    }
   } catch (err) {
+    cleanupFailed = true;
+    if (err instanceof LegacySystemdCleanupError) {
+      removedUnits = err.removedUnits;
+    }
     runtime.error(`Legacy Linux gateway cleanup failed: ${String(err)}`);
-    for (const svc of services) {
-      failed.push(`${svc.label} (linux cleanup failed)`);
+  }
+  for (const label of new Set(services.map((svc) => svc.label))) {
+    const artifacts = removedUnits.filter((unit) => `${unit.name}.service` === label);
+    if (cleanupFailed) {
+      failed.push(`${label} (linux cleanup failed)`);
+    } else if (artifacts.length === 0) {
+      failed.push(`${label} (legacy Gateway ownership could not be verified)`);
+    }
+    for (const artifact of artifacts) {
+      removed.push(
+        artifact.kind === "backup"
+          ? `${label}.bak -> ${artifact.backupPath}`
+          : `${label} -> ${artifact.unitPath}`,
+      );
     }
   }
 

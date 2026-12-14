@@ -179,8 +179,18 @@ type LegacySystemdUnit = {
   unitPath: string;
 };
 
-type LegacySystemdRemoval = LegacySystemdUnit &
+export type LegacySystemdRemoval = LegacySystemdUnit &
   ({ kind: "unit" } | { kind: "backup"; backupPath: string });
+
+export class LegacySystemdCleanupError extends Error {
+  readonly removedUnits: LegacySystemdRemoval[];
+
+  constructor(cause: unknown, removedUnits: LegacySystemdRemoval[]) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "LegacySystemdCleanupError";
+    this.removedUnits = removedUnits;
+  }
+}
 
 type LegacySystemdCandidate = LegacySystemdUnit & {
   definition: string | undefined;
@@ -486,6 +496,7 @@ async function assertLegacySystemdMutationScope(
   unit: LegacySystemdCandidate,
   command: GatewayServiceCommandConfig,
 ): Promise<void> {
+  let hasUnverifiedUpholds = false;
   for (const file of command.definitionPaths ?? [unit.unitPath]) {
     const contents = file === unit.unitPath ? unit.definition : await fs.readFile(file, "utf8");
     let section = "";
@@ -493,6 +504,8 @@ async function assertLegacySystemdMutationScope(
       const trimmed = line.trim();
       if (trimmed.startsWith("[")) {
         section = trimmed;
+      } else if (section === "[Unit]" && /^Upholds\s*=\s*\S/.test(trimmed)) {
+        hasUnverifiedUpholds = true;
       } else if (
         (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) ||
         (section === "[Service]" && /^UnsetEnvironment\s*=\s*\S/.test(trimmed))
@@ -527,12 +540,17 @@ async function assertLegacySystemdMutationScope(
     if (!major) {
       throw unavailable();
     }
+    if (major >= 249 && major < 251 && hasUnverifiedUpholds) {
+      throw unavailable();
+    }
     const relationshipNames = [
       "RequiredBy",
       "RequisiteOf",
       "BoundBy",
       "ConsistsOf",
       ...(major >= 249 ? ["PropagatesStopTo"] : []),
+      "OnFailure",
+      ...(major >= 249 ? ["OnSuccess"] : []),
     ];
     const forwardNames = [
       "Requires",
@@ -631,6 +649,22 @@ export async function uninstallLegacySystemdUnits({
   env,
   stdout,
 }: GatewayServiceManageArgs): Promise<LegacySystemdRemoval[]> {
+  const removedUnits: LegacySystemdRemoval[] = [];
+  try {
+    await removeLegacySystemdUnits({ env, stdout }, removedUnits);
+  } catch (error) {
+    if (removedUnits.length > 0) {
+      throw new LegacySystemdCleanupError(error, removedUnits);
+    }
+    throw error;
+  }
+  return removedUnits;
+}
+
+async function removeLegacySystemdUnits(
+  { env, stdout }: GatewayServiceManageArgs,
+  removedUnits: LegacySystemdRemoval[],
+): Promise<void> {
   const units = await findLegacySystemdUnits(env);
   const existing = units.find((unit) => unit.definition !== undefined);
   if (existing && !(await isSystemctlAvailable(env))) {
@@ -641,7 +675,6 @@ export async function uninstallLegacySystemdUnits({
     USERPROFILE: env.USERPROFILE,
     ...(existing ? await readLegacySystemdManagerEnvironment(env, `${existing.name}.service`) : {}),
   };
-  const removedUnits: LegacySystemdRemoval[] = [];
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
@@ -747,8 +780,6 @@ export async function uninstallLegacySystemdUnits({
   if (removedAny) {
     await reloadSystemdUserManager(env);
   }
-
-  return removedUnits;
 }
 
 type UninstallUserSystemdGatewayUnitResult = {

@@ -42,6 +42,7 @@ import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveServiceCommandProfile, type ServiceCommandProfile } from "./service-env-merge.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 import { expandSystemdSpecifier } from "./systemd-environment-files.js";
+import { isSystemdHostStateDirectiveSafe } from "./systemd-state-identity.js";
 import {
   parseSystemdExecStart,
   parseSystemdInlineEnvironment,
@@ -150,6 +151,7 @@ function readSystemdExecutionDefinition(contents: string) {
   const commands: string[][] = [];
   let hasEnvironmentFiles = false;
   let hasUnsetEnvironment = false;
+  let hasUnverifiedStateIdentity = false;
   let workingDirectory = "";
   let section = "";
   for (const line of splitSystemdLogicalLines(contents)) {
@@ -167,6 +169,7 @@ function readSystemdExecutionDefinition(contents: string) {
     }
     const directive = trimmed.slice(0, assignment).trim();
     const value = trimmed.slice(assignment + 1).trim();
+    hasUnverifiedStateIdentity ||= !isSystemdHostStateDirectiveSafe(directive, value);
     if (directive === "WorkingDirectory") {
       workingDirectory = value.replace(/^-/, "");
     } else if (directive === "EnvironmentFile") {
@@ -181,7 +184,13 @@ function readSystemdExecutionDefinition(contents: string) {
       }
     }
   }
-  return { commands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory };
+  return {
+    commands,
+    hasEnvironmentFiles,
+    hasUnsetEnvironment,
+    hasUnverifiedStateIdentity,
+    workingDirectory,
+  };
 }
 
 export function detectMarkerLineWithGateway(contents: string): Marker | null {
@@ -237,12 +246,16 @@ export async function detectSelectedSystemdGatewayServiceMarker(
     commands: rawCommands,
     hasEnvironmentFiles,
     hasUnsetEnvironment,
+    hasUnverifiedStateIdentity,
     workingDirectory,
   } = readSystemdExecutionDefinition(contents);
   const commands = rawCommands.map((command) =>
     command.map((argument) => expandSystemdSpecifier(argument, inheritedEnvironment)),
   );
-  if (!options.allowUnresolvedEnvironment && (hasEnvironmentFiles || hasUnsetEnvironment)) {
+  if (
+    !options.allowUnresolvedEnvironment &&
+    (hasEnvironmentFiles || hasUnsetEnvironment || hasUnverifiedStateIdentity)
+  ) {
     return null;
   }
   const markers = await Promise.all(

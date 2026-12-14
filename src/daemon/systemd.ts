@@ -12,6 +12,8 @@ export {
   uninstallSystemdService,
 } from "./systemd-install.js";
 export {
+  LegacySystemdCleanupError,
+  type LegacySystemdRemoval,
   restartSystemdService,
   startSystemdService,
   stopSystemdService,
