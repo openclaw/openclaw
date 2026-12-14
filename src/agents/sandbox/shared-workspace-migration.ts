@@ -369,14 +369,20 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         ownerConfig && layoutOwner?.kind === "browser"
           ? resolveSandboxBrowserDockerCreateConfig(ownerConfig)
           : ownerConfig?.docker;
-      const intentionalSources = (dockerConfig?.binds ?? []).flatMap((spec) => {
+      const intentionalSources: Array<{
+        source: string | undefined;
+        destination: string;
+        readOnly: boolean;
+      }> = (dockerConfig?.binds ?? []).flatMap((spec) => {
         const bind = splitSandboxBindSpec(spec);
         if (!bind) {
           return [];
         }
         return [
           {
-            source: resolveSandboxHostPathViaExistingAncestor(bind.host),
+            source: getSandboxHostPathPolicyKey(
+              namespaced ? bind.host : resolveSandboxHostPathViaExistingAncestor(bind.host),
+            ),
             destination: path.posix.normalize(bind.container),
             readOnly: bind.options.split(",").includes("ro"),
           },
@@ -393,7 +399,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           const configuredWorkspace = resolveAgentWorkspaceDir(params.config, agentId);
           if (ownerConfig.workspaceAccess === "ro") {
             intentionalSources.push({
-              source: resolveSandboxHostPathViaExistingAncestor(configuredWorkspace),
+              source: daemonSource(resolveSandboxHostPathViaExistingAncestor(configuredWorkspace)),
               destination: SANDBOX_AGENT_WORKSPACE_MOUNT,
               readOnly: true,
             });
@@ -402,7 +408,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
             resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir)
           ) {
             intentionalSources.push({
-              source: resolveSandboxHostPathViaExistingAncestor(configuredWorkspace),
+              source: daemonSource(resolveSandboxHostPathViaExistingAncestor(configuredWorkspace)),
               destination: path.posix.normalize(dockerConfig.workdir),
               readOnly: false,
             });
@@ -436,7 +442,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           if (
             intentionalSources.some(
               (intentional) =>
-                daemonSource(intentional.source) === sourceKey &&
+                intentional.source === sourceKey &&
                 intentional.destination === path.posix.normalize(mount.destination) &&
                 (!intentional.readOnly || !mount.writable),
             )

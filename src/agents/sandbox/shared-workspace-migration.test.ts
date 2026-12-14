@@ -269,7 +269,7 @@ it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
   owner.assertCurrent();
   const other = path.join(state.root, "other");
   await fs.mkdir(other);
-  config.agents!.defaults!.sandbox!.docker = { binds: [`${other}:/explicit:ro`] };
+  config.agents!.defaults!.sandbox!.docker = { binds: ["/daemon-data/other:/explicit:ro"] };
   mounts[0] = {
     Type: "bind",
     Source: "/daemon-data/other",
@@ -282,6 +282,8 @@ it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
   ]);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(true);
+  config.agents!.defaults!.sandbox!.docker = { binds: [`${other}:/explicit:ro`] };
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
 });
 
 it("does not require Docker bind translation without a legacy Docker runtime", async () => {
