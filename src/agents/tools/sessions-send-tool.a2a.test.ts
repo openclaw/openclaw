@@ -134,6 +134,42 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       );
     },
   );
+  it.each(["one delivered", "both owed", "first vetoed"])(
+    "keeps repeated stream occurrences independent (%s)",
+    async (mode) => {
+      const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+      const digest = sha256Hex("Same");
+      const veto = mode === "first vetoed";
+      const files = veto ? [] : [file];
+      const rejected = { status: "rejected" as const };
+      await runFlow({
+        ...topic,
+        reply: {
+          ...(veto
+            ? visibleReply("Same")
+            : { status: "ok" as const, terminalReply: { disposition: "empty" as const } }),
+          streamedParts: [
+            {
+              sourceText: veto ? { length: 4, digest } : "",
+              mediaUrls: files,
+              delivery: veto ? rejected : mode === "one delivered" ? sent : undefined,
+            },
+            { sourceText: veto ? "Same" : "", mediaUrls: files },
+          ],
+          finalParts: veto
+            ? [{ text: "", delivery: rejected, rejectedTextDigest: digest }, { text: "Same" }]
+            : [],
+        },
+      });
+      const sends = gatewayCalls.filter((c) => c.method === "send").map((c) => c.params);
+      expect(sends).toMatchObject(
+        veto
+          ? [{ message: "Same" }]
+          : Array.from({ length: mode === "both owed" ? 2 : 1 }, () => ({ mediaUrls: [file] })),
+      );
+    },
+  );
+
   it("passes threadId through to gateway send for Telegram forum topics", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),

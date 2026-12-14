@@ -82,6 +82,9 @@ function createRetainedAnswer() {
           delete part.approvedText;
           part.sourceText = suppressedText(part.sourceText);
         } else if ("text" in part) {
+          if (part.text) {
+            part.rejectedTextDigest = suppressedText(part.text).digest;
+          }
           part.text = "";
         }
       }

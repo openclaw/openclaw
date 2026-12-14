@@ -138,13 +138,13 @@ function remainingStreamText(
 }
 
 function resolveSelfReplyParts(
-  text: string,
+  answer: string,
   retained: FollowupReply | undefined,
   target: SourceDeliveryTarget,
 ): readonly FollowupReplyPart[] {
   const finals = retained?.finalParts ?? [];
   const blocks = retained?.streamedParts ?? [];
-  const reply = splitMediaFromOutput(text.trim());
+  const reply = splitMediaFromOutput(answer.trim());
   if (!blocks.length && !finals.length) {
     return [reply];
   }
@@ -166,64 +166,77 @@ function resolveSelfReplyParts(
     blocks.length > 0 &&
     finals.length > 0 &&
     !finals.some((part) => part.text || part.delivery?.status === "rejected");
+  const rejectedFinals = parts.flatMap((part) =>
+    part.rejectedTextDigest ? [part.rejectedTextDigest] : [],
+  );
+  const textBlocks = rejectedFinals.length
+    ? blocks.filter((block) => {
+        if (block.delivery?.status !== "rejected" || typeof block.sourceText === "string") {
+          return true;
+        }
+        const index = rejectedFinals.indexOf(block.sourceText.digest);
+        if (index < 0) {
+          return true;
+        }
+        rejectedFinals.splice(index, 1);
+        return false;
+      })
+    : blocks;
   const { missing, matched } = remainingStreamText(
     streamedOnly ? [reply.text] : parts.map((part) => part.text),
-    blocks,
+    textBlocks,
     target,
     streamedOnly,
     !finals.length || streamedOnly,
   );
-  const covered = new Set<string>();
-  for (const block of blocks) {
-    for (const [index, url] of block.mediaUrls.entries()) {
-      if (replyPartOutcome(block.delivery, target, index) === "covered") {
-        covered.add(normalizeMediaReferenceForComparison(url));
+  const listed = new Map<string, { url: string; covered: boolean }[]>();
+  const finalFiles = parts.map((part) =>
+    part.mediaUrls?.map((url, index) => {
+      const outcome = replyPartOutcome(part.delivery, target, index);
+      if (outcome === "rejected") {
+        return undefined;
       }
-    }
-  }
-  const outstanding: FollowupReplyPart[] = parts.map(
-    ({ text: caption, mediaUrls, audioAsVoice, delivery }, index) => ({
-      text:
-        replyPartOutcome(delivery, target) || !caption
-          ? ""
-          : ((delivery?.status === "pending" ? delivery.captionRemainder : undefined) ??
-            missing[index] ??
-            ""),
-      mediaUrls: mediaUrls?.filter(
-        (url, i) =>
-          !replyPartOutcome(delivery, target, i) &&
-          !covered.has(normalizeMediaReferenceForComparison(url)),
-      ),
-      audioAsVoice,
+      const key = normalizeMediaReferenceForComparison(url);
+      const files = listed.get(key) ?? [];
+      const occurrence = { url, covered: outcome === "covered" };
+      files.push(occurrence);
+      listed.set(key, files);
+      return occurrence;
     }),
   );
-  const listed = new Set(
-    parts
-      .flatMap(
-        (part) =>
-          part.mediaUrls?.filter(
-            (_, i) => replyPartOutcome(part.delivery, target, i) !== "rejected",
-          ) ?? [],
-      )
-      .map(normalizeMediaReferenceForComparison),
-  );
+  const extra: FollowupReplyPart[] = [];
   for (const block of blocks) {
     const mediaUrls = block.mediaUrls.filter((url, index) => {
-      const key = normalizeMediaReferenceForComparison(url);
-      if (replyPartOutcome(block.delivery, target, index) || covered.has(key) || listed.has(key)) {
+      const outcome = replyPartOutcome(block.delivery, target, index);
+      if (outcome === "rejected") {
         return false;
       }
-      listed.add(key);
-      return true;
+      const occurrence = listed.get(normalizeMediaReferenceForComparison(url))?.shift();
+      if (occurrence) {
+        occurrence.covered ||= outcome === "covered";
+        return false;
+      }
+      return outcome !== "covered";
     });
     const caption =
       block.mediaUrls.length && !matched.has(block) && !replyPartOutcome(block.delivery, target)
         ? (approvedCaption(block) ?? "")
         : "";
     if (mediaUrls.length || caption) {
-      outstanding.push({ text: caption, mediaUrls, audioAsVoice: block.audioAsVoice });
+      extra.push({ text: caption, mediaUrls, audioAsVoice: block.audioAsVoice });
     }
   }
+  const outstanding: FollowupReplyPart[] = parts.map(({ text, delivery, audioAsVoice }, index) => ({
+    text:
+      replyPartOutcome(delivery, target) || !text
+        ? ""
+        : ((delivery?.status === "pending" ? delivery.captionRemainder : undefined) ??
+          missing[index] ??
+          ""),
+    mediaUrls: finalFiles[index]?.flatMap((item) => (item && !item.covered ? [item.url] : [])),
+    audioAsVoice,
+  }));
+  outstanding.push(...extra);
   if (streamedOnly && missing[0]) {
     outstanding.unshift({ text: missing[0] });
   }

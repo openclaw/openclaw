@@ -7,6 +7,7 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export type FollowupReplyPart = {
   text: string;
+  rejectedTextDigest?: string;
   mediaUrls?: string[];
   audioAsVoice?: boolean;
   delivery?: FinalDelivery;
