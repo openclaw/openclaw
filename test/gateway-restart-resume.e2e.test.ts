@@ -514,7 +514,7 @@ it
           const input = JSON.stringify(body.input);
           const tools = restartToolNames(body);
           const id = ++ordinal;
-          const text = (text: string) =>
+          const writeText = (text: string) =>
             body.stream === false
               ? writeRestartJsonText(response, text, String(id))
               : writeOpenAiResponsesText(response, {
@@ -538,12 +538,12 @@ it
             items.filter((item) => asRecord(item).type === "function_call_output"),
           );
           if (!tools.length) {
-            text("Synthetic settle restart chat");
+            writeText("Synthetic settle restart chat");
           } else if (input.includes(SETTLE_RESTART_ROOT)) {
             expect(hasNewResumeInput(body)).toBe(false);
             if (restarting && input.includes("SECOND_HELPER_DONE")) {
               resumed++;
-              text(SETTLE_RESTART_REPLY);
+              writeText(SETTLE_RESTART_REPLY);
             } else if (input.includes(SETTLE_RESTART_RESULT) && !restarting) {
               wakeStarted.resolve();
               if (!endedAccess) {
@@ -563,11 +563,11 @@ it
           } else if (input.includes(SETTLE_RESTART_LEAF)) {
             leafStarted.resolve();
             await releaseLeaf.promise;
-            text(SETTLE_RESTART_RESULT);
+            writeText(SETTLE_RESTART_RESULT);
           } else if (input.includes(SETTLE_RESTART_SECOND_LEAF)) {
             secondLeafStarted.resolve();
             if (restarting) {
-              text("SECOND_HELPER_DONE");
+              writeText("SECOND_HELPER_DONE");
             }
           } else {
             throw new Error(`Unexpected synthetic model request: ${currentInput(body)}`);
