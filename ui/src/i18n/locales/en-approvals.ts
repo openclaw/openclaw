@@ -45,7 +45,7 @@ const enApprovals = {
       node: "Device",
       session: "Session",
       directory: "Directory",
-      envOverrides: "Env overrides",
+      envOverrides: "Environment overrides",
       resolved: "Resolved",
       security: "Security",
       scope: "Scope",

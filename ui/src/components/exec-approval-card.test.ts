@@ -117,7 +117,7 @@ function renderCard(
 
 describe("exec approval card", () => {
   it.each(["inline", "modal", "mobile"] as const)(
-    "shows override names on the %s surface",
+    "keeps override names inside request details on the %s surface",
     (surface) => {
       const parsed = parseApprovalRequestedEvent("exec.approval.requested", {
         id: "env-review",
@@ -134,12 +134,19 @@ describe("exec approval card", () => {
         undefined,
         surface === "mobile" ? "mobile" : undefined,
       );
-      expect(container.textContent).toContain("Env overrides: GIT_SSH_COMMAND, NODE_OPTIONS");
+      const details = container.querySelector(
+        surface === "mobile" ? "details .exec-approval-meta" : ".exec-approval-details",
+      );
+      expect(details?.textContent).toContain("GIT_SSH_COMMAND, NODE_OPTIONS");
+      expect(container.textContent?.match(/GIT_SSH_COMMAND/g)).toHaveLength(1);
       view.unmount();
-      renderSurface({ ...parsed, request: { command: "pwd" } });
-      expect(container.textContent).not.toContain("Env overrides:");
     },
   );
+
+  it("omits the info button when there are no details", () => {
+    renderCard(approval({ kind: "exec", request: { command: "pwd", envKeys: [] } }), "inline");
+    expect(container.querySelector(".exec-approval-info")).toBeNull();
+  });
 
   beforeEach(async () => {
     await i18n.setLocale("en");

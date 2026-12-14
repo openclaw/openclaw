@@ -7,7 +7,6 @@ import {
   recordDiagnosticToolExecutionDeadline,
 } from "../infra/diagnostic-tool-execution-liveness.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import { formatExecApprovalEnvOverrides } from "../infra/exec-approval-command-display.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -139,7 +138,6 @@ export function createApprovalSlug(id: string) {
 }
 
 export function buildApprovalPendingMessage(params: {
-  envKeys?: readonly string[];
   warningText?: string;
   approvalSlug: string;
   approvalId: string;
@@ -164,10 +162,6 @@ export function buildApprovalPendingMessage(params: {
     lines.push(`Node: ${params.nodeId}`);
   }
   lines.push(`CWD: ${params.cwd ?? "(node default)"}`);
-  const overrides = formatExecApprovalEnvOverrides(params.envKeys);
-  if (overrides) {
-    lines.push(overrides);
-  }
   lines.push("Command:");
   lines.push(commandBlock);
   lines.push("Mode: foreground (interactive approvals available).");

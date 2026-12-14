@@ -1149,7 +1149,6 @@ export async function processGatewayAllowlist(
     return {
       pendingResult: buildExecApprovalPendingToolResult({
         host: "gateway",
-        envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
         command: params.command,
         cwd: params.workdir,
         warningText,

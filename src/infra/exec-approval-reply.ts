@@ -17,7 +17,6 @@ import { formatApprovalDisplayPath } from "./approval-display-paths.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
 import type { ExecApprovalActionDescriptor } from "./exec-approval-action.types.js";
-import { formatExecApprovalEnvOverrides } from "./exec-approval-command-display.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
@@ -60,7 +59,6 @@ export type ExecApprovalPendingReplyParams = {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   command: string;
   cwd?: string;
-  envKeys?: readonly string[];
   host: ExecHost;
   nodeId?: string;
   scope?: ApprovalScope | null;
@@ -333,10 +331,6 @@ export function buildExecApprovalPendingReplyPayload(
   }
   if (params.cwd) {
     info.push(`CWD: ${formatApprovalDisplayPath(params.cwd)}`);
-  }
-  const overrides = formatExecApprovalEnvOverrides(params.envKeys);
-  if (overrides) {
-    info.push(overrides);
   }
   if (params.scope) {
     info.push(`Scope: ${summarizeApprovalScope(params.scope)}`);

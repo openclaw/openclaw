@@ -338,15 +338,9 @@ describe("buildExecApprovalPendingToolResult", () => {
     });
 
   it("keeps a local /approve prompt when the initiating Discord surface is disabled", () => {
-    const result = buildResult({
-      allowedDecisions: ["allow-once", "deny"],
-      envKeys: ["NODE_OPTIONS"],
-    });
-    expect(result.details).toMatchObject({ envKeys: ["NODE_OPTIONS"] });
-    expect(buildResult().details).not.toHaveProperty("envKeys");
+    const result = buildResult({ allowedDecisions: ["allow-once", "deny"] });
     expect(result.details.status).toBe("approval-pending");
     const text = result.content.find((part) => part.type === "text")?.text ?? "";
-    expect(text).toContain("Env overrides: NODE_OPTIONS");
     expect(text).toContain("/approve approval-slug allow-once");
     expect(text).not.toContain("native chat exec approvals are not configured on Discord");
   });
