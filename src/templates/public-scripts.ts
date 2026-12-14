@@ -14,6 +14,10 @@ import type { TemplateReadResult } from "./types.js";
 
 const scriptPath =
   /\.(?:[cm]?[jt]sx?|sh|bash|zsh|fish|ksh|csh|tcsh|awk|tcl|applescript|groovy|psm1|ps1|bat|cmd|pyw?|rb|pl|php|lua|swift|r|vbs)$/i;
+function excludedScriptDestination(key: string) {
+  return key.split("/").some((segment) => segment.startsWith(".") || segment === "node_modules");
+}
+
 function executableScript(path: string, mode: number) {
   return (
     (mode & 0o111) !== 0 &&
@@ -131,6 +135,12 @@ export async function separatePublicTemplateScripts(
     }
     const parts = target.split("/");
     if (purpose === "publish") {
+      if (excludedScriptDestination(portableTemplatePathKey(target))) {
+        throw new TemplateProjectError(
+          "project_invalid",
+          `Move ${target} to a visible folder outside node_modules so it can be included in the Template.`,
+        );
+      }
       if (parts.length > MAX_TEMPLATE_DIRECTORY_DEPTH) {
         throw new TemplateProjectError(
           "project_invalid",
@@ -266,7 +276,7 @@ export async function separatePublicTemplateScripts(
     }
     const key = portableTemplatePathKey(path);
     if (
-      key.split("/").some((segment) => segment.startsWith(".") || segment === "node_modules") ||
+      (purpose === "import" && excludedScriptDestination(key)) ||
       conflictsWithTemplatePath(targets, key)
     ) {
       if (purpose === "publish") {

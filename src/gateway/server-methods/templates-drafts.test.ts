@@ -408,6 +408,11 @@ describe("Template draft reviewed publication", () => {
 
   it.each([
     ["tools/run", "Keep the script extension in the destination name for tools/run"],
+    [
+      "node_modules/brief.js",
+      "Move node_modules/brief.js to a visible folder outside node_modules",
+    ],
+    ["tools/.git/run.py", "Move tools/.git/run.py to a visible folder outside node_modules"],
     ["x/".repeat(16) + "run.py", "Shorten the path to x/"],
   ])("explains how to fix a script destination during draft review: %s", async (target, remedy) => {
     const { workspaceDir, draft } = await publicationFixture();
