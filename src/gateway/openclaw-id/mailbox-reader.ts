@@ -112,8 +112,25 @@ export function startMailboxReader(params: {
   const loop = async () => {
     let backoff = BACKOFF_INITIAL_MS;
     let connected = false;
+    type EmailRefusal = { id: string; expiresAt: number };
+    let pendingAck: { cursor: string; incorrectEmail: EmailRefusal[] } | undefined;
     while (!controller.signal.aborted) {
       try {
+        if (pendingAck) {
+          const now = Date.now() / 1000;
+          const ids = pendingAck.incorrectEmail.flatMap(({ id, expiresAt }) =>
+            expiresAt > now ? [id] : [],
+          );
+          await params.client.ackMail(params.clawId, pendingAck.cursor, ids);
+          cursor = pendingAck.cursor;
+          pendingAck = undefined;
+          if (controller.signal.aborted) {
+            return;
+          }
+          await params.sink.saveCursor(cursor);
+          backoff = BACKOFF_INITIAL_MS;
+          continue;
+        }
         const batch = await params.client.receiveMail(
           params.clawId,
           cursor,
@@ -127,7 +144,7 @@ export function startMailboxReader(params: {
           connected = true;
           params.onConnected?.();
         }
-        const incorrectEmail: string[] = [];
+        const incorrectEmail: EmailRefusal[] = [];
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
@@ -141,7 +158,7 @@ export function startMailboxReader(params: {
                   message.payload.kind === "invite_redemption" &&
                   result.code === "incorrect_email"
                 ) {
-                  incorrectEmail.push(message.message_id);
+                  incorrectEmail.push({ id: message.message_id, expiresAt: message.expires_at });
                 }
                 const detail =
                   message.payload.kind === "invite_redemption" && result.code === "invite_used"
@@ -165,12 +182,12 @@ export function startMailboxReader(params: {
             controller.signal,
           );
         }
-        if (batch.messages.length > 0 && !controller.signal.aborted) {
-          await params.client.ackMail(params.clawId, batch.cursor, incorrectEmail);
-          await params.sink.saveCursor(batch.cursor);
+        if (batch.messages.length > 0) {
+          pendingAck = { cursor: batch.cursor, incorrectEmail };
+        } else {
+          cursor = batch.cursor;
+          backoff = BACKOFF_INITIAL_MS;
         }
-        cursor = batch.cursor;
-        backoff = BACKOFF_INITIAL_MS;
       } catch (error) {
         if (controller.signal.aborted) {
           return;

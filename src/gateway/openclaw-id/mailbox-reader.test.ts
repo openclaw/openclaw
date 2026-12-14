@@ -4,6 +4,7 @@ import {
   formatEd25519PublicKey,
   formatIrohEndpointKey,
   generateEd25519Signer,
+  MAILBOX_TTL_SECONDS,
   OWNER_CAPABILITIES,
   randomBytes,
   ROOT_EPOCH,
@@ -50,7 +51,8 @@ describe("mailbox reader callbacks", () => {
     vi.useRealTimers();
   });
 
-  it("acknowledges the wrong email even after the invited person submits", async () => {
+  it("keeps the wrong-email receipt across a failed ACK and expiry after the invited person submits", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();
     const invite = await ownerInvite(claw, { email: "invited@example.test" });
     await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
@@ -67,13 +69,31 @@ describe("mailbox reader callbacks", () => {
     const reservation = structuredClone(
       claw.authority.current()?.authority?.invites[invite.inviteId],
     );
-    const { message } = await redemptionMail({
+    const other = await redemptionMail({
       ...invite,
       clawId: claw.clawId,
       accountId: "other",
       email: "other@example.test",
     });
+    const older: MailboxMessage = {
+      ...other.message,
+      message_id: crypto.randomUUID().replaceAll("-", ""),
+      expires_at: other.message.received_at + MAILBOX_TTL_SECONDS,
+      from: {
+        ...other.message.from,
+        device_fp: await fingerprint(formatEd25519PublicKey(other.signer.publicKey)),
+      },
+    };
+    const message = {
+      ...older,
+      message_id: crypto.randomUUID().replaceAll("-", ""),
+      received_at: older.received_at + 60,
+      expires_at: older.expires_at + 60,
+    };
+    vi.setSystemTime((invite.cap.body.expires_at - 2) * 1000);
     const signer = await generateEd25519Signer();
+    const first = Promise.withResolvers<Request>();
+    let available = false;
     const ack = Promise.withResolvers<Request>();
     reader = startMailboxReader({
       clawId: claw.clawId,
@@ -86,22 +106,38 @@ describe("mailbox reader callbacks", () => {
           const request = new Request(input, init);
           const url = new URL(request.url);
           if (url.pathname.endsWith("/ack")) {
+            if (!available) {
+              first.resolve(request);
+              return new Response(null, { status: 503 });
+            }
             ack.resolve(request);
             return new Response(null, { status: 204 });
           }
           return url.searchParams.has("after")
             ? new Promise<Response>(() => {})
-            : Response.json({ messages: [message], cursor: "1" });
+            : Response.json({
+                messages: [older, message].filter((mail) => mail.expires_at > Date.now() / 1000),
+                cursor: "2",
+              });
         },
       }),
       onEffects: vi.fn(),
       log: { info: vi.fn(), warn: vi.fn() },
     });
+    const original = await first.promise;
+    expect(new URL(original.url).searchParams.getAll("incorrect_email")).toEqual([
+      older.message_id,
+      message.message_id,
+    ]);
+    available = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(Date.now() / 1000).toBeGreaterThanOrEqual(invite.cap.body.expires_at);
+    expect(Date.now() / 1000).toBeLessThan(message.expires_at);
     const acknowledgment = await ack.promise;
     const url = new URL(acknowledgment.url);
     expect(url.searchParams.getAll("incorrect_email")).toEqual([message.message_id]);
     const body = new Uint8Array(await acknowledgment.arrayBuffer());
-    expect(JSON.parse(new TextDecoder().decode(body))).toEqual({ cursor: "1" });
+    expect(JSON.parse(new TextDecoder().decode(body))).toEqual({ cursor: "2" });
     expect(
       await verifyDiscoveryRequest(
         { method: "POST", path: url.pathname + url.search, body },
