@@ -135,7 +135,7 @@ it.each(["INVALID_REQUEST", "FORBIDDEN"] as const)(
     vi.useFakeTimers();
     const key = "agent:main:unavailable";
     const describe = vi.fn(() => {
-      throw new GatewayRequestError({ code, retryable: true });
+      throw new GatewayRequestError({ code, message: "Session read denied", retryable: true });
     });
     const mounted = await mountRoster(
       lineageRequest(() => sessionsResult([], 1), describe),
