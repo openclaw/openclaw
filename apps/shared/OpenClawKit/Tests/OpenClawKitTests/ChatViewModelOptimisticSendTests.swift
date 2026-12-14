@@ -62,7 +62,9 @@ struct ChatViewModelOptimisticSendTests {
         try #require(vm.recallPreviousInput(caretOnFirstLine: true))
         await vm.persistComposerDraft()
 
-        let send = try #require(vm.send())
+        let send = try #require(vm.send(queueMode: nil) {
+            Issue.record("Sending a recalled message must not dismiss the restored draft")
+        })
         await send.value
         await settleComposerDraft(vm)
 

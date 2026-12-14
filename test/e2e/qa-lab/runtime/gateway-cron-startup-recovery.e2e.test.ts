@@ -120,8 +120,6 @@ describe("Gateway cron startup recovery", () => {
         clientDisplayName: "vitest-gateway-cron-startup-recovery",
       });
       await gateway.server.startupSettled;
-      // Cron recovery runs in post-ready maintenance. Observe retirement of
-      // every seeded running marker before inspecting its finalized schedule.
       const response = await vi.waitUntil(
         async () => {
           const snapshot = await gateway!.client.request<{

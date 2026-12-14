@@ -119,8 +119,6 @@ it("opens New Agent through the real Gateway and runner using a protected provid
         },
       );
 
-      // The UI's New Agent action starts this setup conversation. No runner,
-      // credential resolver, config reader, or Gateway handler is replaced.
       const sessionId = randomUUID();
       const result = await client.request(
         "openclaw.chat",
@@ -148,8 +146,6 @@ it("opens New Agent through the real Gateway and runner using a protected provid
       expect(requests).toHaveLength(2);
       expect(requests[1]?.authorization).toBe(`Bearer ${key}`);
 
-      // Rotate through the real store/reload owner. A previously verified session
-      // must not silently switch credentials; a fresh session must verify the new key.
       acceptedKey = rotatedKey;
       const rotation = await client.request("secrets.store.set", {
         name: secretRef.id,
