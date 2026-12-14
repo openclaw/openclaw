@@ -215,6 +215,7 @@ export function createDormantSessionObserverRun(
 }
 
 export type SessionObserverDeps = {
+  onChanged?: (target: { key: string; agentId: string; storePath: string }) => void;
   getConfig: () => OpenClawConfig;
   subscribers: SessionMessageSubscriberRegistry;
   sessionEventSubscribers?: SessionEventSubscriberRegistry;

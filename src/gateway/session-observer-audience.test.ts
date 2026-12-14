@@ -23,9 +23,9 @@ describe("session observer audience", () => {
       subscribe: false,
       broadSubscribe: true,
     });
-    const send = (phase: string, progressText: string) =>
+    const send = (phase: string, progressText: string, itemId = "note") =>
       observer.handleEventAsync(
-        event({ stream: "item", data: { kind: "preamble", itemId: "note", phase, progressText } }),
+        event({ stream: "item", data: { kind: "preamble", itemId, phase, progressText } }),
       );
     try {
       await startAndAddToolNotes(observer, { count: 0 });
@@ -40,6 +40,13 @@ describe("session observer audience", () => {
       expect(broadcastToConnIds).toHaveBeenCalledTimes(2);
       expect(persistDigest).toHaveBeenCalledTimes(1);
       expect(persistDigest.mock.calls[0]?.[0].digest.headline).toBe(headline);
+      await send("update", "The", "next");
+      await send("end", "The build passed.", "next");
+      await flushObserver();
+      expect(persistDigest.mock.calls.map(([input]) => input.digest.headline)).toEqual([
+        headline,
+        "The build passed.",
+      ]);
     } finally {
       await observer.disposeAsync();
     }

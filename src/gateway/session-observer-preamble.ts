@@ -9,7 +9,7 @@ const PREAMBLE_HEADLINE_MAX_CHARS = 120;
 const PREAMBLE_PUBLISH_INTERVAL_MS = 2_000;
 
 type PreambleEntry = {
-  complete: boolean;
+  pendingSave: boolean;
   headline: string;
   lastPublishedAt: number;
   published: boolean;
@@ -42,7 +42,7 @@ export function createSessionObserverPreamblePublisher(params: {
     }
     const previous = state.previousDigest;
     if (previous?.runId === state.runId && previous.headline === entry.headline) {
-      if (entry.complete) {
+      if (entry.pendingSave) {
         params.persist(state, previous);
         clear(state);
       }
@@ -71,7 +71,8 @@ export function createSessionObserverPreamblePublisher(params: {
     entry.lastPublishedAt = Date.now();
     entry.published = true;
     params.broadcast(state, digest);
-    if (entry.complete) {
+    if (entry.pendingSave) {
+      entry.pendingSave = false;
       params.persist(state, digest);
     }
   };
@@ -111,26 +112,22 @@ export function createSessionObserverPreamblePublisher(params: {
         state.lastPublishedPreambleHeadline = headline;
         return true;
       }
-      const complete = event.data.phase === "end" || event.data.phase === undefined;
+      const ending = event.data.phase === "end";
       const entry = existing ?? {
-        complete,
+        pendingSave: false,
         headline: "",
         lastPublishedAt: 0,
         published: false,
         updatedAt: event.ts,
       };
       state.lastPreambleHeadline = headline;
-      entry.complete = complete;
+      entry.pendingSave = ending || event.data.phase === undefined;
       entry.headline = headline;
       entry.updatedAt = event.ts;
       entries.set(state, entry);
 
       const elapsed = Date.now() - entry.lastPublishedAt;
-      if (
-        event.data.phase === "end" ||
-        !entry.published ||
-        elapsed >= PREAMBLE_PUBLISH_INTERVAL_MS
-      ) {
+      if (ending || !entry.published || elapsed >= PREAMBLE_PUBLISH_INTERVAL_MS) {
         clearTimeout(entry.timer);
         const pending = publish(state, entry);
         if (pending) {
