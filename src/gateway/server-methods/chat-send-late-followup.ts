@@ -1,9 +1,15 @@
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
+import { isToolResultPrompt } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import type {
   QueuedFollowupReplyBatch,
   QueuedFollowupReplyDelivery,
 } from "../../auto-reply/reply/queue/types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { isMediaBearingPayload } from "./chat-assistant-content.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type TerminalDisposition = "pending" | "deliver" | "delivering" | "drop" | "settled";
@@ -79,13 +85,26 @@ export function createChatSendLateFollowupDisposition(params: {
           return recordDrop(batch, "origin-mismatch");
         }
         if (batch.completion.kind === "progress") {
+          const payloads = batch.completion.toolResult
+            ? batch.payloads.flatMap((payload) =>
+                isToolResultPrompt(payload)
+                  ? [payload]
+                  : isMediaBearingPayload(payload)
+                    ? [copyReplyPayloadMetadata(payload, { ...payload, text: undefined })]
+                    : [],
+              )
+            : batch.payloads;
+          if (payloads.length === 0) {
+            return;
+          }
           progressPayloads.push(
-            ...batch.payloads.filter(
+            ...payloads.filter(
               (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
             ),
           );
           await params.deliver({
             ...batch,
+            payloads,
             clientRunId: params.retainSourceIdentity === false ? batch.runId : params.runId,
             isCurrent: () => terminal === "deliver",
           });

@@ -469,6 +469,32 @@ generated: another reply, compaction, reset or model change, a different
 route, or kept history that is no longer on the branch. This applies to every
 return, including a background result or other automation wake.
 
+One exception: when a request on another model finds a summary held for the
+previous model, it keeps that summary instead of discarding it. A direct API
+model that took over the conversation reads it, read-only, as the prefix of its
+[switch view](/concepts/model-failover#history-after-a-switch), even after its
+own replies. Only the model that the summary was written for can commit it,
+under the checks above, so a reply or model change after the summary still
+means it is never committed. A Gateway restart loses it as usual, and
+turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
+discards it for every model.
+
+A session whose next request on its current model carries a bounded switch view
+(after a switch or a fallback) gets keep-warm pings but no idle summary: the
+pings warm that view, while a summary has to read the whole history. A history
+that fits the switch cap, or that the model returned to while its cache was
+warm, is replayed whole and keeps its idle summary. Keep-warm judges this from
+the same history window the next request reads, with silent and failed replies
+dropped as replay drops them, heartbeat rows filtered, the channel's history
+limit applied and the
+`agents.defaults.compaction.maxActiveTranscriptBytes` cut, if set. When either
+leaves out earlier messages, an interactive session gets pings but no idle
+summary, and an automation-driven session gets neither: the summary request
+reads only the window, while its cut would replace the earlier messages too. A summary
+still held for the previous model is then read by no view, so keep-warm discards
+it and the current model gets its own summary slot. A summary held for the
+selected model stays while a fallback answers, because the fallback's view reads it.
+
 If applying a held summary fails, the Gateway keeps it for the next eligible
 request. It reloads the transcript before allowing the current request to
 continue, and checks it again before another application. A checkpoint that
