@@ -76,6 +76,38 @@ describe("session roster refresh", () => {
     expect(listRows(query)?.map((row) => row.key)).toEqual([worker.key]);
   });
 
+  it("refreshes foreground membership on a Gateway without the worker filter", async () => {
+    vi.useFakeTimers();
+    const parent = {
+      key: "agent:main:parent",
+      sessionId: "parent",
+      kind: "direct" as const,
+      updatedAt: 1,
+    };
+    const worker = {
+      ...parent,
+      key: "agent:main:subagent:recent",
+      sessionId: "worker",
+      spawnedBy: parent.key,
+      updatedAt: 10,
+    };
+    const request = vi.fn().mockResolvedValue(rosterPage([parent], 2, 1));
+    const { sessions, emitEvent } = rosterFixture(request);
+    await sessions.refresh({ agentId: "main", limit: 1, excludeSubagentKeys: true, force: true });
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+    request.mockResolvedValue(rosterPage([worker], 2, 1));
+    emitEvent(
+      changed({
+        reason: "patch",
+        sessionKey: worker.key,
+        session: worker,
+        ancestorSessions: [{ ...parent, updatedAt: 2 }],
+      }),
+    );
+    await advance(5000);
+    expect(sessions.state.result?.sessions.map((row) => row.key)).toEqual([worker.key]);
+  });
+
   it("retains the shared cursor depth without counting owner-first bonus rows", async () => {
     const page = rosterPage(
       ["owned", "shared"].map((key) => ({ key: "agent:main:" + key, kind: "direct" })),

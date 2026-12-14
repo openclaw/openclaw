@@ -135,6 +135,7 @@ suite.define(() => {
         await page.waitForURL("**/settings/about", { waitUntil: "commit" });
         await page.locator("openclaw-about-page").waitFor();
         await stream.waitFor({ state: "detached" });
+        await page.requestGC();
         await page.goBack({ waitUntil: "commit" });
         await page.waitForURL("**/logs", { waitUntil: "commit" });
         await expectReader(beforeBack);
@@ -149,6 +150,7 @@ suite.define(() => {
         await page.waitForURL("**/settings/about", { waitUntil: "commit" });
         await page.locator("openclaw-about-page").waitFor();
         await stream.waitFor({ state: "detached" });
+        await page.requestGC();
         await page.goForward({ waitUntil: "commit" });
         await page.waitForURL("**/logs", { waitUntil: "commit" });
         await expectReader(beforeForward);
