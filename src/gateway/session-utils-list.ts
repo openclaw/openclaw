@@ -49,6 +49,7 @@ import { bindSessionListRowRead } from "./session-list-read-result.js";
 import {
   mergeSessionListOwnerCounts,
   retainCurrentSessionListPartitions,
+  type SessionListPartitionStore,
 } from "./session-list-view-cache.js";
 import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
 import {
@@ -118,7 +119,7 @@ export function selectSessionEntries(
     yieldProfileFacets?: boolean;
     invited?: boolean;
     partitions?: ReturnType<ReturnType<typeof createSessionRowSelection>["read"]>["partitions"];
-    retained?: Map<object, SessionListFilteredEntries>;
+    retained?: SessionListPartitionStore;
   },
 ): SessionEntrySelection {
   const facetDeadline = params.yieldProfileFacets
@@ -805,7 +806,7 @@ export async function listProjectedSessions(params: {
           },
         );
         diagnostics?.mark("filterSetup");
-        const select = (retained?: Map<object, SessionListFilteredEntries>, invited?: boolean) =>
+        const select = (retained?: SessionListPartitionStore, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
             selectSessionEntries({
               ...filters,
