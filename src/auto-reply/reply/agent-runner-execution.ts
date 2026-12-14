@@ -160,7 +160,10 @@ async function executeAgentTurnInternalLoop(
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
-      ...internalTurnRunProjection(params.followupRun.run.inputProvenance),
+      ...internalTurnRunProjection(
+        params.followupRun.run.inputProvenance,
+        shouldSurfaceToControlUi,
+      ),
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
         preserveSessionActivity: true,
       }),

@@ -68,9 +68,14 @@ export function isInternalPluginEvent(provenance: InputProvenance | undefined): 
   );
 }
 
-export function internalTurnRunProjection(provenance: InputProvenance | undefined) {
-  return isProgressCardRefreshInputProvenance(provenance) || isInternalPluginEvent(provenance)
+export function internalTurnRunProjection(
+  provenance: InputProvenance | undefined,
+  controlUiVisible = true,
+) {
+  const plugin = isInternalPluginEvent(provenance);
+  return isProgressCardRefreshInputProvenance(provenance) || plugin
     ? {
+        projectNodePermissionNotices: plugin && controlUiVisible,
         isControlUiVisible: false,
         projectSessionMessages: false,
         projectSessionActive: false,
