@@ -115,9 +115,9 @@ sha256sum < "$1"
       if (index(lines, "\\n" quote "\\n") || (consumed <= bytes && index(lines, "\\n" quote "\\r\\n"))) {
         first = last = 1; exit
       }
-      if (index(quote, "\\n")) {
+      if (!first && !last && index(quote, "\\n")) {
         if (index(lines, "\\n" quote)) first = 1
-        if (index(window, quote "\\n") || (consumed <= bytes && index(window, quote "\\r\\n"))) last = 1
+        else if (index(window, quote "\\n") || (consumed <= bytes && index(window, quote "\\r\\n"))) last = 1
       }
     }
     tail = substr(window, length(window) - length(quote)) }
@@ -171,16 +171,16 @@ sha256sum < "$1"
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let matched = !needle;
-  const lines = { start: false, end: false };
+  let lines = { start: false, end: false };
   const multiline = excerpt?.includes("\n");
-  let atEnd = false;
+  let atEnd: VerifiedLines | undefined;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
     if (!needle || (lines.start && lines.end)) {
       continue;
     }
     const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-    atEnd = false;
+    atEnd = undefined;
     for (let i = window.indexOf(needle); i >= 0; i = window.indexOf(needle, i + 1)) {
       matched = true;
       const start = i === 0 ? !tail.length : window[i - 1] === 10;
@@ -190,21 +190,20 @@ sha256sum < "$1"
         window[after] === 10 ||
         (window[after] === 13 && window[after + 1] === 10);
       if (start && end) {
-        lines.start = true;
-        lines.end = true;
+        lines = { start, end };
         break;
       }
-      if (multiline) {
-        lines.start ||= start;
-        lines.end ||= end;
+      if (multiline && !lines.start && !lines.end) {
+        lines = { start, end };
       }
-      atEnd = after === window.length && (start || Boolean(multiline));
+      if (after === window.length && (start || multiline)) {
+        atEnd = { start, end: true };
+      }
     }
     tail = window.subarray(-needle.length - 2);
   }
-  if (atEnd) {
-    lines.end = true;
-    lines.start ||= !multiline;
+  if (atEnd && (atEnd.start || !lines.start)) {
+    lines = atEnd;
   }
   if (!matched) {
     throw new Error(

@@ -163,9 +163,13 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const year = "The museum opened in 2025.";
   const wrapped = "The café opened on\n2025-04-01.";
   const imprecise = "The library opened in Mar 2025.";
+  const written = "The store opened on April 1, 2025.";
+  const reduced = "The pier opened on 1 April 2025.";
   const due = "The annual report is due on 2026-12-16.";
   const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
   const expiry = "The pass expires on 2035-01-01T00:00:00Z.";
+  const numeric = "Repairs ended on 31/12/2025.";
+  const ordinal = "The studio opened on April 1st, 2025.";
   const clock = "The committee meets at noon.";
   const items = [
     { kind: "event", text: closed, occurred_at: "2025-04-01" },
@@ -174,9 +178,13 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     { kind: "event", text: wrapped, occurred_at: "2025-04-01" },
     { kind: "event", text: year, occurred_at: "2025" },
     { kind: "event", text: imprecise, occurred_at: "2025" },
+    { kind: "event", text: written, occurred_at: "2025-04-01" },
+    { kind: "event", text: reduced, occurred_at: "2025-04" },
     { kind: "commitment", text: due, due_at: "2026-12-16" },
     { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
     { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00Z" },
+    { kind: "event", text: numeric, occurred_at: "2025" },
+    { kind: "event", text: ordinal, occurred_at: "2025" },
     { kind: "event", text: clock, occurred_at: "12:00" },
   ];
   const excerpt = items
@@ -189,7 +197,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     saved: items.length,
     unresolvedDate: true,
   });
-  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  const hits = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
     details.map((r) => [
@@ -209,16 +217,27 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     [wrapped]: { event: "2025-04-01" },
     [year]: { event: "2025" },
     [imprecise]: {},
+    [written]: { event: "2025-04-01" },
+    [reduced]: {},
     [due]: { due: "2026-12-16" },
     [start]: { start: "2025-01-01T00:00:00Z" },
     [expiry]: { expiry: "2035-01-01T00:00:00Z" },
+    [numeric]: {},
+    [ordinal]: {},
     [clock]: {},
   });
 });
 
 it("keeps the date on the exact gallery entry only", async () => {
   const text = "Alice and Bob opened the gallery.";
-  const excerpt = "text\n- 2025-04-01 — " + text + "\n- 2025-04-02 — " + text + "\nClosing";
+  const excerpt =
+    "text\n" +
+    text +
+    " Alice smiled.\n- 2025-04-01 — " +
+    text +
+    "\n- 2025-04-02 — " +
+    text +
+    "\nClosing";
   const { f, file } = await openImport("Preface " + excerpt + " words");
   const save = (items: { kind: string; text: string; occurred_at?: string }[]) =>
     f.tool(progress, { operation: "save", file, result: { excerpt, items } });
@@ -259,6 +278,12 @@ it.each([
     "unrelated permit date",
     "April 1: We welcomed our first visitors at the gallery.\n" + may,
     may,
+    true,
+  ],
+  [
+    "repeated text",
+    "- 2025-04-01 — " + opening + "\n" + opening + " It rained.",
+    "- 2025-04-01 — " + opening + "\n" + opening + " It rained.",
     true,
   ],
   ["clipped", april, april, true],
@@ -412,13 +437,15 @@ it.each([true, false])(
   },
 );
 
+const clippedEntry = "- 2025-04-01 — The gallery opened.";
+const wrappedQuote = "The gallery opened on\n2025-04-01";
+const mixedEdges = wrappedQuote + "T09:00:00Z.\nCorrection: " + wrappedQuote;
 it.each([
-  ["Correction: ", ""],
-  ["", "\rCorrection follows."],
-])("does not accept a clipped dated entry (%#)", async (before, after) => {
-  const text = "The gallery opened.";
-  const excerpt = "- 2025-04-01 — " + text;
-  const { f, file } = await openImport(before + excerpt + after);
+  [clippedEntry, "Correction: " + clippedEntry, "The gallery opened."],
+  [clippedEntry, clippedEntry + "\rCorrection follows.", "The gallery opened."],
+  [wrappedQuote, mixedEdges, wrappedQuote],
+])("does not accept a clipped dated entry (%#)", async (excerpt, source, text) => {
+  const { f, file } = await openImport(source);
   const result = { excerpt, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] };
   expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({
     saved: 1,
@@ -525,7 +552,7 @@ it.each([false, true])(
     const line = "- 2025-04-01 — " + fact;
     const first = "The museum opened.";
     const excerpt = `- 2025-04-02 — ${first}\nThe café reopened.`;
-    const source = `${excerpt}\nSummary: ${line}\r\n${line}\r\n`;
+    const source = `${excerpt}\nSummary: ${line}\r\n${line}\r\n${mixedEdges}\n`;
     const file = { path: note, sha256: createHash("sha256").update(source).digest("hex") };
     await mkdir(path.join(guest, "memory"), { recursive: true });
     await writeFile(path.join(guest, note), source);
@@ -665,6 +692,15 @@ it.each([false, true])(
       },
     });
     expect(clipped.error).toBeDefined();
+    const mixed = await progressCall({
+      operation: "save",
+      file,
+      result: {
+        excerpt: wrappedQuote,
+        items: [{ kind: "event", text: wrappedQuote, occurred_at: "2025-04-01" }],
+      },
+    });
+    expect(mixed.unresolvedDate).toBe(true);
     const partial = await progressCall({
       operation: "save",
       file,

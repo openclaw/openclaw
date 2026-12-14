@@ -280,7 +280,7 @@ function sameImportPassage(
     return false;
   }
   const current = matchingEntries(source.lines, text);
-  if (date && current.length > 1) {
+  if (date && source.lines.join("\n").split(text, 3).length > 2) {
     return false;
   }
   if (original.sha256 === source.hash && (!date || !source.clipped)) {
@@ -358,7 +358,7 @@ export function planRemember(
         r.metadata.attribution === input.attribution &&
         r.body.trim() === item.text.trim() &&
         occurrenceEvidence(r.metadata)?.sha256 === input.importSource.hash &&
-        matchingEntries(input.importSource.lines, item.text).length <= 1
+        excerpt?.split(item.text, 3).length === 2
       ) {
         retained = retained === undefined ? r : null;
         continue;
