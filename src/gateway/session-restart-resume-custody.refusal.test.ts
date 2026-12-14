@@ -599,6 +599,15 @@ it.for([
     liveRevision: "orig-rev",
     liveChainId: "different-chain",
   },
+  {
+    name: "missing recorded chain against live named chain at same session id and revision",
+    recordedSessionId: "live-sess",
+    recordedRevision: "orig-rev",
+    recordedChainId: undefined,
+    liveSessionId: "live-sess",
+    liveRevision: "orig-rev",
+    liveChainId: "live-named-chain",
+  },
 ])(
   "refuses/holds visibly without debiting or notifying on $name through complete recovery",
   ({
@@ -635,7 +644,7 @@ it.for([
       child.childSessionIdentity = {
         sessionId: `child-sess-${slug}`,
         lifecycleRevision: "child-rev",
-        continuationChainId: recordedChainId,
+        ...(recordedChainId !== undefined ? { continuationChainId: recordedChainId } : {}),
       };
       child.completion = {
         ...child.completion,
@@ -648,7 +657,7 @@ it.for([
           sessionId: `child-sess-${slug}`,
           lifecycleRevision: "child-rev",
           updatedAt: 1,
-          continuationChainId: recordedChainId,
+          ...(recordedChainId !== undefined ? { continuationChainId: recordedChainId } : {}),
           continuationChainCount: 1,
           continuationChainTokens: 0,
           inputTokens: 400,
@@ -661,31 +670,64 @@ it.for([
 
       await restartRecovery();
 
-      const liveAfter = loadSessionEntry({
-        sessionKey: chat.sessionKey,
-        storePath: target().storePath,
-        readConsistency: "latest",
-        hydrateSkillPromptRefs: false,
-      });
-      expect(liveAfter?.continuationChainTokens).toBe(200);
-      expect(liveAfter?.continuationChainFoldReceipts ?? []).toEqual([]);
+      // Fresh-process SQLite readback confirms no debit, no receipt, and visibly held cohort.
+      const freshReadRaw = execFileSync(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+           const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+           const { loadSessionEntry } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+           const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+           const entry = loadSessionEntry({ sessionKey: ${JSON.stringify(chat.sessionKey)}, storePath, readConsistency: "latest", hydrateSkillPromptRefs: false });
+           const db = new DatabaseSync(path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"), { readOnly: true });
+           const cohorts = db.prepare("SELECT state, target_session_id FROM continuation_fold_cohorts WHERE owner_session_key = ?").all(${JSON.stringify(chat.sessionKey)});
+           db.close();
+           console.log("FRESH_BIND_READ=" + JSON.stringify({ tokens: entry?.continuationChainTokens, receipts: entry?.continuationChainFoldReceipts ?? [], cohorts }));
+           process.exit(0);`,
+        ],
+        { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+      );
+      const freshLine = freshReadRaw.split("\n").find((l) => l.startsWith("FRESH_BIND_READ="));
+      expect(freshLine).toBeDefined();
+      const fresh = JSON.parse(freshLine!.slice("FRESH_BIND_READ=".length)) as {
+        tokens: number;
+        receipts: string[];
+        cohorts: Array<{ state: string; target_session_id: string | null }>;
+      };
+      expect(fresh.tokens).toBe(200);
+      expect(fresh.receipts).toEqual([]);
       expect(await notices(liveChat)).toEqual([]);
-
-      const stateDbPath = join(process.env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite");
-      const db = new DatabaseSync(stateDbPath, { readOnly: true });
-      try {
-        const reqCohorts = db
-          .prepare(
-            "SELECT state, target_session_id FROM continuation_fold_cohorts WHERE owner_session_key = ?",
-          )
-          .all(chat.sessionKey) as Array<{ state: string; target_session_id: string | null }>;
-        expect(reqCohorts).toHaveLength(1);
-        expect(reqCohorts[0]?.state).toBe("held");
-      } finally {
-        db.close();
-      }
+      expect(fresh.cohorts).toHaveLength(1);
+      expect(fresh.cohorts[0]?.state).toBe("held");
     }),
 );
+
+it("matches an unnamed-root requester when both recorded and live chains are absent on matching session id and revision", () =>
+  withState(async () => {
+    const chat = openChat("unnamed-root-positive");
+    replaceSessionEntrySync(
+      { ...target(), sessionKey: chat.sessionKey },
+      {
+        sessionId: chat.sessionId,
+        lifecycleRevision: chat.lifecycleRevision,
+        updatedAt: 1,
+        continuationChainTokens: 100,
+      },
+    );
+    const child = owedChild(chat, "unnamed-root-child", Date.now() - DAY_MS);
+    child.completionRequesterSessionId = chat.sessionId;
+    child.completionRequesterLifecycleRevision = chat.lifecycleRevision;
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+    restore.mockRejectedValue(refusal("grant-revoked"));
+
+    await restartRecovery();
+
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
+    expect(await notices(chat)).toHaveLength(1);
+  }));
 
 it("never debits an unnamed root replacement or posts old refusal notices to a replacement across cold starts", () =>
   withState(async () => {

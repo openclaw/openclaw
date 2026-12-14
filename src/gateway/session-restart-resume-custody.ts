@@ -737,7 +737,11 @@ function matchesOriginalRequesterIncarnation(
     return false;
   }
   const recordedChainId = child.childSessionIdentity?.continuationChainId;
-  if (recordedChainId !== undefined && recordedChainId !== entry.chainId) {
+  if (entry.chainId !== undefined) {
+    if (!recordedChainId || recordedChainId !== entry.chainId) {
+      return false;
+    }
+  } else if (recordedChainId !== undefined) {
     return false;
   }
   return true;
