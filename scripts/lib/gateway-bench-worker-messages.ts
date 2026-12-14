@@ -425,8 +425,9 @@ ${instrumented}`;
     );
   } else if (file === "worker-task-pool-core.ts") {
     replace(
-      "task.diagnosticLabel = this.host.describeTask?.(this.options.workerUrl, input);",
-      "task.diagnosticLabel = benchmarkTaskOperation(input, this.host.describeTask?.(this.options.workerUrl, input));",
+      "            sendWorkerTaskInput({",
+      `            task.diagnosticLabel = benchmarkTaskOperation(input, task.diagnosticLabel);
+            sendWorkerTaskInput({`,
     );
     replace(
       "    const reply = message as WorkerReply<Output>;",
