@@ -5,7 +5,6 @@ import { isSessionRunStateActive, isUnfinishedSubagent } from "../../lib/session
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { isShallowEqualSessionRow } from "../../lib/sessions/session-row-equality.ts";
-import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 
 type ChildQuery = ReturnType<typeof childSessionListQuery> & { agentId?: string };
 export type ChildView = "working" | "finished";
@@ -556,7 +555,7 @@ export class SubagentsPanelChildren {
       }
       conflictingRows ||= branch.conflictingRows === true;
       for (const session of children.rows) {
-        if (!isSubagentsPanelSession(session) || seen.has(session.key)) {
+        if (seen.has(session.key)) {
           continue;
         }
         seen.add(session.key);

@@ -7,6 +7,7 @@ import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
 import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -645,7 +646,14 @@ export function prepareProjectedSessionList(params: {
       ? (key, includeDisplayDeadline) => {
           const target = prepared.getTarget(key)!;
           if (!isSubagentSessionKey(target.key)) {
-            return undefined;
+            const moved = target.entry.$backgroundTurn;
+            if (!moved || !opts.spawnedBy || target.entry.spawnedBy !== opts.spawnedBy) {
+              return undefined;
+            }
+            const ids = presentation.active(target)?.runIds;
+            if (!ids?.some((id) => matchesPersistedClientRunId(moved.runId, id))) {
+              return undefined;
+            }
           }
           const { fields, directActive } = projectGatewaySessionRunState({
             visibleDescendantActivity: false,

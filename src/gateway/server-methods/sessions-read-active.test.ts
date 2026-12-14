@@ -250,6 +250,34 @@ it("selects current work before pagination and represents an isolated cron run o
   });
 });
 
+it("lists only the moved run in its continuation’s working panel", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const parent = "agent:main:dashboard:copy";
+    const source = "agent:main:dashboard:source";
+    const { list } = sessionReader(config);
+    for (const [sessionKey, runId] of [
+      [source, "moved"],
+      ["agent:main:dashboard:reused", "later"],
+    ] as const) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: sessionKey,
+          updatedAt: Date.now(),
+          spawnedBy: parent,
+          visibility: "shared",
+          $backgroundTurn: { runId: "moved" },
+        },
+      );
+      await sourceRegistrar(config)(runId, sessionKey, sessionKey);
+    }
+    const working = await list({ spawnedBy: parent, subagentView: "working" });
+    expect(working.sessions).toMatchObject([{ key: source, activeRunIds: ["moved"] }]);
+  });
+});
+
 it("pages working child agents ahead of newer finished sessions within the parent scope", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
