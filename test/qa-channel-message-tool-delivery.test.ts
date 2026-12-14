@@ -57,8 +57,6 @@ async function withQaMessageTool(
     const bus = await startQaBusServer({ state: busState });
     const controller = new AbortController();
     let capability: string | undefined;
-    // Reuse the real plugin's metadata instead of source-JIT loading another
-    // copy; bootstrap loading is not part of this delivery boundary.
     vi.spyOn(bootstrapRegistry, "getBootstrapChannelPlugin").mockImplementation((id) => {
       expect(id).toBe("qa-channel");
       return qaChannelPlugin;
@@ -72,8 +70,6 @@ async function withQaMessageTool(
         },
       } satisfies OpenClawConfig;
       setRuntimeConfigSnapshot(config);
-      // External-plugin canonicalization would hide a kind lost by the QA
-      // producer. Match the bundled runtime's authorization path.
       setActivePluginRegistry(
         createTestRegistry([
           { pluginId: "qa-channel", source: "test", origin: "bundled", plugin: qaChannelPlugin },
@@ -93,8 +89,6 @@ async function withQaMessageTool(
       let dispatched = 0;
       let dispatchError: Error | undefined;
       const channelRuntime = createRuntimeChannel({
-        // Replace only the model dispatcher; ingress, session recording, tool
-        // normalization, authorization, QA parsing, and HTTP bus delivery stay real.
         dispatchReplyFromConfig: async ({ ctx }) => {
           try {
             dispatched++;
@@ -292,7 +286,6 @@ describe("QA message-tool current conversation delivery", () => {
             { target: root },
             { to: root },
             { channelId: root },
-            // Read-capable actions use the host-owned root plus explicit thread identity.
             ...(threadId ? [{ threadId }] : []),
           ]) {
             const result = await tool.execute(`own-${args.action}`, {
