@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -60,6 +61,20 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("stops comparing installation paths after the account lookup expires", async () => {
+  const resolve = vi.spyOn(fsSync.realpathSync, "native");
+  const checkDeadline = () => {
+    if (resolve.mock.calls.length) {
+      throw new Error("expired");
+    }
+    return 100;
+  };
+  await expect(findInstalledSystemdGatewayScope({ HOME }, { checkDeadline })).rejects.toThrow(
+    "expired",
+  );
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
 
 it("stops unit discovery after an expired user probe", async () => {
   const checkDeadline = () => {

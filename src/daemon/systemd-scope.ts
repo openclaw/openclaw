@@ -430,8 +430,10 @@ async function findMarkerOwnedSystemSystemdUnit(
   const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
   const matchesIdentity = (label: string) =>
     systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
-  const allowCustom =
-    discoverCustom && !explicitUnit && !isNamedProfile(env) && isDefaultInstallIdentity(env);
+  const matchesDefault = (candidate: GatewayServiceEnv) =>
+    !isNamedProfile(candidate) &&
+    isDefaultInstallIdentity(candidate, undefined, undefined, options?.checkDeadline);
+  const allowCustom = discoverCustom && !explicitUnit && matchesDefault(env);
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
@@ -476,11 +478,7 @@ async function findMarkerOwnedSystemSystemdUnit(
       ...options,
       timeoutMs: remaining ?? options?.timeoutMs,
     });
-    if (
-      !command ||
-      isNamedProfile(command.environment) ||
-      !isDefaultInstallIdentity(command.environment)
-    ) {
+    if (!command || !matchesDefault(command.environment)) {
       continue;
     }
     options?.checkDeadline?.();
