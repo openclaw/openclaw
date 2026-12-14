@@ -207,14 +207,14 @@ it("keepOpenMs reuses one verified connection, closes on replacement/hardlink, a
   try {
     const first = store.withDatabase((db) => db);
     const second = store.withDatabase((db) => db);
-    expect(second).toBe(first);
+    expect(second === first).toBe(true);
     expect(first.isOpen).toBe(true);
 
     // Replacing the physical file invalidates the cached handle and opens the new inode.
     await copyFile(file, `${file}.replacement`);
     await rename(`${file}.replacement`, file);
     const third = store.withDatabase((db) => db);
-    expect(third).not.toBe(first);
+    expect(third === first).toBe(false);
     expect(first.isOpen).toBe(false);
     expect(third.isOpen).toBe(true);
 
