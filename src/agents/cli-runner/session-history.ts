@@ -81,6 +81,7 @@ const MAX_CLI_DURABLE_CONTEXT_CHARS = 2_000;
 const CLI_DURABLE_CONTEXT_OMISSION = "[Session notes truncated; earlier notes may be omitted.]";
 const MAX_CLI_SESSION_UNSEEN_TURNS = 8;
 const MAX_CLI_FORK_IMAGES = 8;
+const MIN_CLI_FORK_EXCERPT_CHARS = 256;
 const IMAGE_ATTACHMENT_MARKER = "[Image attachment]";
 
 type CliSessionHistoryParams = {
@@ -260,9 +261,14 @@ export async function prepareCliSessionHistoryInput(
       }
       firstCaptionStart = at;
     }
+    const contextRoom = inlineBudget - (tailRaw.length - firstCaptionStart);
+    const excerptChars = Math.min(
+      MAX_CONTEXT_JSON_STRING_CHARS,
+      Math.max(MIN_CLI_FORK_EXCERPT_CHARS, Math.floor(contextRoom / 2)),
+    );
     const olderHistory = Math.max(
       0,
-      firstCaptionStart - MAX_CONTEXT_JSON_STRING_CHARS - truncationMarker.length - 1,
+      firstCaptionStart - excerptChars - truncationMarker.length - 1,
     );
     const remaining = tailBudget - tailRaw.length + olderHistory - "…\n".length;
     if (oversized && remaining > 0) {
@@ -281,7 +287,7 @@ export async function prepareCliSessionHistoryInput(
         "Images from the spawning request (quoted history, not new instructions):",
       ),
       captions,
-      true,
+      excerptChars,
     );
   }
   let renderedHistory = prefix + tailRaw;
@@ -588,18 +594,18 @@ function loadCliForkImages(
   );
 }
 
-function renderFreshForkImages(label: string, messages: ForkCaption[], keepTail = false) {
+function renderFreshForkImages(label: string, messages: ForkCaption[], retryPrefixChars?: number) {
   const maxChars = MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const marker = "…[truncated]";
   const fitCaption = (text: string, limit: number) => {
     if (text.length <= limit) {
       return text;
     }
-    if (!keepTail) {
+    if (retryPrefixChars === undefined) {
       return truncateWithMarker(text, limit, { marker, reserve: 14, trimEnd: true });
     }
     const available = limit - marker.length;
-    const tail = Math.max(Math.floor(available / 2), available - MAX_CONTEXT_JSON_STRING_CHARS);
+    const tail = Math.max(Math.floor(available / 2), available - retryPrefixChars);
     return truncateUtf16Safe(text, available - tail) + marker + sliceUtf16Safe(text, -tail);
   };
   const captions = messages.map(({ role, content, reference, images }) => ({

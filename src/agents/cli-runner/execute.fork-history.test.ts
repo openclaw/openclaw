@@ -291,12 +291,13 @@ it.for([
   { opener: 61_000, tool: 0, fromEnd: 15_000 },
   { opener: 30_000, tool: 0, fromEnd: 45_000 },
   { opener: 8, tool: 0, fromEnd: 55_000, earlier: 24_000 },
+  { opener: 8, tool: 0, fromEnd: 60_000, earlier: 15_000, split: true },
   { opener: 7_000, tool: 0, fromEnd: 5_800, compacted: true },
   { opener: 8, tool: 60_000, fromEnd: 15_000 },
   { opener: 3_000, tool: 30_000, fromEnd: 40_000 },
 ])(
-  "keeps the latest correction on retry with $opener opener and $tool tool characters",
-  async ({ opener, tool, fromEnd, compacted, earlier }) => {
+  "keeps the latest correction on retry ($opener opener, $tool tool, $fromEnd from end)",
+  async ({ opener, tool, fromEnd, compacted, earlier, split }) => {
     const tail = "Use row 42.".padEnd(fromEnd, "y");
     const retryCaptions = [
       "Original".padEnd(opener, "a"),
@@ -321,6 +322,12 @@ it.for([
       workspaceDir: ".",
       maxHistoryChars: compacted ? 12_288 : 64_000,
     });
+    if (split) {
+      expect(history?.openClawHistoryPrompt).toContain(retryCaptions[1]!.caption.content);
+      expect(history?.freshForkImageContext).toContain("Use row 42.");
+      expect(history?.openClawHistoryPrompt).toContain(tail.slice(-40_000) + "\n[Image message 3]");
+      return;
+    }
     expect(history?.openClawHistoryPrompt).toContain(
       tail + "\n" + retryCaptions.at(-1)!.caption.reference,
     );
