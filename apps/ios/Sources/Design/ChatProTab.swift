@@ -320,7 +320,7 @@ struct ChatProTab: View {
                     // Over the identity's frame, so the main chat's agent stays centered.
                     .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
                 if !self.isMainChat { self.peoplePill }
-                self.chatActionsMenu
+                if self.offersChatActions { self.chatActionsMenu }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
             .padding(.vertical, 4)
@@ -344,11 +344,13 @@ struct ChatProTab: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            self.chatActionsMenu
+        if self.offersChatActions {
+            ToolbarItem(placement: .topBarTrailing) {
+                self.chatActionsMenu
+            }
+            .axisBehavior(.verticalPreferred)
+            .sharedBackgroundVisibility(.hidden)
         }
-        .axisBehavior(.verticalPreferred)
-        .sharedBackgroundVisibility(.hidden)
     }
 
     @ViewBuilder
@@ -755,6 +757,10 @@ struct ChatProTab: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(Text("Shows everyone in this chat"))
         }
+    }
+
+    private var offersChatActions: Bool {
+        self.viewModel?.isNewChatDraft != true
     }
 
     private var chatActionsMenu: some View {
