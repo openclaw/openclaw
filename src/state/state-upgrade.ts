@@ -26,12 +26,12 @@ import {
   discoverDatabases,
   expectedVersion,
   floorRaisingDatabases,
-  hasLegacyStateSources,
   isUpgradeRestorePath,
   outdatedDatabases,
   stateUpgradeRefusal,
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
+import { hasStartupLegacyStateSources } from "./state-upgrade-legacy.js";
 import {
   beginStateUpgradeRestore,
   pruneGenerations,
@@ -351,10 +351,10 @@ export async function upgradeStateDirectory(params: {
         const restampConfig =
           futureConfig && !configWritePending && !includeRepair && !heartbeatMigration;
         legacySources =
-          mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
-            ? inventory.legacySources
+          mandatoryConfig === snapshot.config && inventory.legacySources === true
+            ? true
             : await measureStateUpgradeStep("legacy-sources", () =>
-                hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory),
+                hasStartupLegacyStateSources(stateDir, mandatoryConfig, env, inventory),
               );
         bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources && !futureConfig;
         const skipMigration =

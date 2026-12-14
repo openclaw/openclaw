@@ -40,7 +40,6 @@ import {
   detectLegacyDeviceIdentity,
   hasLegacyDeviceIdentityPath,
 } from "../infra/state-migrations.device-identity-repair.js";
-import { detectManagedWorktreeStateMigration } from "../infra/state-migrations.doctor-discovery.js";
 import { detectLegacyExecApprovals } from "../infra/state-migrations.exec-approvals.js";
 import { resolveLegacyStateMigrationOwner } from "../infra/state-migrations.legacy-owner.js";
 import { inspectLegacyAgentDir } from "../infra/state-migrations.legacy-sessions.js";
@@ -284,7 +283,7 @@ export async function hasLegacyStateSources(
       detectLegacyTuiLastSessions(doctorSources).hasLegacy ||
       detectLegacyApnsRegistrations(doctorSources).hasLegacy ||
       detectLegacyDeviceAuth(doctorSources).hasLegacy ||
-      detectLegacyDeviceIdentity({ stateDir, env }).sources.some(hasLegacyDeviceIdentityPath) ||
+      detectLegacyDeviceIdentity({ stateDir }).sources.some(hasLegacyDeviceIdentityPath) ||
       detectLegacyExecApprovals(doctorSources).hasLegacy ||
       detectLegacyMcpOAuthStores(doctorSources).hasLegacy ||
       detectLegacyManagedOutgoingImages(doctorSources).hasLegacy ||
@@ -321,19 +320,6 @@ export async function hasLegacyStateSources(
     }
     throw error;
   });
-
-  if (
-    !hasLegacySource &&
-    targets.some(
-      (target) => target.kind === "state" && target.version === OPENCLAW_STATE_SCHEMA_VERSION,
-    )
-  ) {
-    const worktrees = await detectManagedWorktreeStateMigration({
-      ...doctorSources,
-      artifactPreservingReadOnly: true,
-    });
-    hasLegacySource = worktrees.hasLegacy || worktrees.pathRewrites.length > 0;
-  }
 
   if (!hasLegacySource) {
     const sessionStores = [
@@ -406,7 +392,7 @@ export async function hasLegacyStateSources(
         { agentDatabases: true },
       );
       if (inspection.status === "failed") {
-        return true;
+        throw new Error(inspection.warning);
       }
       if (inspection.status === "payload") {
         hasLegacySource = true;

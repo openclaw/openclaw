@@ -6,7 +6,6 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Compilable, Kysely } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { hasLegacyStateSources } from "../state/state-upgrade-databases.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
   readClientCredentialReceipt,
@@ -497,10 +496,6 @@ describe("legacy device identity Doctor migration", () => {
     );
   }
 
-  function bootGateSeesWork(): boolean {
-    return detect(false).sources.some(hasLegacyDeviceIdentityPath);
-  }
-
   it.each([
     ["primary", "device.json"],
     ["node", "node-device.json"],
@@ -511,7 +506,6 @@ describe("legacy device identity Doctor migration", () => {
       const sourcePath = await writeLegacy({ filename });
       const bytes = await fsp.readFile(sourcePath);
       expect(detect().hasLegacy).toBe(true);
-      expect(bootGateSeesWork()).toBe(true);
       expect((await migrate()).warnings).toEqual([]);
       expect(receipt(identityKey)?.sha256).toMatch(/^[a-f0-9]{64}$/);
       const before = {
@@ -520,7 +514,7 @@ describe("legacy device identity Doctor migration", () => {
       };
 
       expect(detect().hasLegacy).toBe(false);
-      expect(bootGateSeesWork()).toBe(false);
+      expect(detect(false).sources.some(hasLegacyDeviceIdentityPath)).toBe(true);
       expect({
         client: snapshotFiles(path.dirname(resolveClientCredentialStorePath(env))),
         state: snapshotFiles(path.join(stateDir, "state")),
@@ -537,7 +531,7 @@ describe("legacy device identity Doctor migration", () => {
     expect((await migrate()).warnings).toEqual([]);
     const opened = vi.mocked(nodeSqlite.openNodeSqliteDatabase);
     opened.mockClear();
-    expect(bootGateSeesWork()).toBe(false);
+    expect(detect().hasLegacy).toBe(false);
     const storePath = resolveClientCredentialStorePath(env);
     const credentialOpens = opened.mock.calls.filter(([target]) => target.includes(storePath));
     expect(credentialOpens).toHaveLength(1);
@@ -551,7 +545,6 @@ describe("legacy device identity Doctor migration", () => {
     expect((await migrate()).warnings).toEqual([]);
     await fsp.copyFile(sourcePath, `${sourcePath}${suffix}`);
     expect(detect().hasLegacy).toBe(true);
-    expect(bootGateSeesWork()).toBe(true);
   });
 
   it("keeps retained JSON pending when the credential store cannot be read", async () => {
@@ -560,7 +553,6 @@ describe("legacy device identity Doctor migration", () => {
     await fsp.writeFile(resolveClientCredentialStorePath(env), "not a database");
     expect(() => detect()).not.toThrow();
     expect(detect()).toMatchObject({ hasLegacy: true, hasInvalidCanonical: false });
-    expect(bootGateSeesWork()).toBe(true);
     expect(fs.existsSync(sourcePath)).toBe(true);
   });
 
@@ -571,7 +563,6 @@ describe("legacy device identity Doctor migration", () => {
     await fsp.writeFile(journalPath, "");
     const before = snapshotFiles(path.dirname(journalPath));
     expect(detect().hasLegacy).toBe(true);
-    expect(bootGateSeesWork()).toBe(true);
     expect(snapshotFiles(path.dirname(journalPath))).toEqual(before);
     expect(fs.existsSync(sourcePath)).toBe(true);
   });
@@ -579,9 +570,8 @@ describe("legacy device identity Doctor migration", () => {
   it("keeps a recorded node JSON pending while another canonical identity row is invalid", async () => {
     await writeLegacy({ filename: "node-device.json" });
     expect((await migrate()).warnings).toEqual([]);
-    expect(bootGateSeesWork()).toBe(false);
+    expect(detect().hasLegacy).toBe(false);
     seedInvalidCanonical();
-    expect(bootGateSeesWork()).toBe(true);
     expect(detect()).toMatchObject({ hasLegacy: true, hasInvalidCanonical: true });
   });
 
@@ -615,7 +605,7 @@ describe("legacy device identity Doctor migration", () => {
       stateDir = tempDirs.make("openclaw-device-identity-parity-");
       env = { ...process.env, HOME: stateDir, OPENCLAW_STATE_DIR: stateDir };
       await arrange();
-      const settled = !detect().hasLegacy && !bootGateSeesWork();
+      const settled = !detect().hasLegacy;
       const forced = detect();
       forced.hasLegacy = true;
       for (const source of forced.sources) {
@@ -640,21 +630,6 @@ describe("legacy device identity Doctor migration", () => {
         });
       }
     }
-  });
-
-  it("routes an orphan legacy agent WAL to the migration owner once the JSON is settled", async () => {
-    await writeLegacy();
-    expect((await migrate()).warnings).toEqual([]);
-    const agentDir = path.join(stateDir, "agent");
-    await fsp.mkdir(agentDir, { recursive: true });
-    await fsp.writeFile(path.join(agentDir, "openclaw-agent.sqlite-wal"), "");
-    const inventory = { targets: [], metadataRows: [], registeredAgents: [] };
-    await expect(hasLegacyStateSources(stateDir, {}, env, inventory)).resolves.toBe(true);
-    expect(await fsp.readFile(path.join(agentDir, "openclaw-agent.sqlite-wal"))).toEqual(
-      Buffer.alloc(0),
-    );
-    await fsp.rm(path.join(agentDir, "openclaw-agent.sqlite-wal"));
-    await expect(hasLegacyStateSources(stateDir, {}, env, inventory)).resolves.toBe(false);
   });
 
   it("requires exclusive state ownership", async () => {

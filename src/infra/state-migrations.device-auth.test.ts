@@ -21,6 +21,7 @@ import {
 import * as sqliteReadOnlyWorker from "./sqlite-readonly-worker.js";
 import {
   detectLegacyDeviceAuth,
+  detectPendingLegacyDeviceAuth,
   migrateLegacyDeviceAuth,
   prepareLegacyDeviceAuth,
 } from "./state-migrations.device-auth.js";
@@ -73,7 +74,7 @@ function writeClaim(suffix: string, token = "legacy-token") {
 }
 const migrate = () =>
   migrateLegacyDeviceAuth({
-    detected: detectLegacyDeviceAuth({ stateDir, doctorOnlyStateMigrations: true }),
+    detected: detectPendingLegacyDeviceAuth({ stateDir, env, doctorOnlyStateMigrations: true }),
     stateDir,
     env,
   });
@@ -289,7 +290,7 @@ describe("legacy device-auth Doctor migration", () => {
   const CONSUMED_NOTICE =
     "Retained legacy device-auth JSON is already consumed; local credentials remain authoritative.";
   const detectForDoctor = () =>
-    detectLegacyDeviceAuth({ stateDir, doctorOnlyStateMigrations: true });
+    detectPendingLegacyDeviceAuth({ stateDir, env, doctorOnlyStateMigrations: true });
 
   it.each(profiles)(
     "treats retained %s auth whose import is recorded as settled, not pending",
@@ -306,6 +307,9 @@ describe("legacy device-auth Doctor migration", () => {
       const before = listing();
 
       expect(detectForDoctor()).toMatchObject({ sourcePresent: true, hasLegacy: false });
+      expect(
+        detectLegacyDeviceAuth({ stateDir, env, doctorOnlyStateMigrations: true }).hasLegacy,
+      ).toBe(true);
       expect(listing()).toEqual(before);
       expect(await migrate()).toEqual({ changes: [], warnings: [], notices: [CONSUMED_NOTICE] });
       expect((await readToken())?.token).toBe("legacy-token");

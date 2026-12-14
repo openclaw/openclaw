@@ -110,8 +110,7 @@ export function detectLegacyDeviceIdentity(params: {
       !pathMayExistSync(source.claimPath) &&
       !pathMayExistSync(source.nativeClaimPath),
   );
-  const facts =
-    doctorAuthorized || retained.some(Boolean) ? readClientCredentialFacts(env) : undefined;
+  const facts = doctorAuthorized ? readClientCredentialFacts(env) : undefined;
   const claimed = located.map(
     (source, index) =>
       retained[index] && Boolean(facts?.legacyImports[`identity:${source.identityKey}`]),
@@ -123,7 +122,7 @@ export function detectLegacyDeviceIdentity(params: {
       hasLegacy: false,
       hasInvalidCanonical: doctorAuthorized && facts?.canonical[entry.identityKey] === "invalid",
     });
-    source.hasLegacy = doctorAuthorized && hasLegacyDeviceIdentityPath(source);
+    source.hasLegacy = doctorAuthorized && !source.consumed && hasLegacyDeviceIdentityPath(source);
     return source;
   });
   return {
@@ -137,7 +136,7 @@ export function hasLegacyDeviceIdentityPath(detected: LegacyDeviceIdentitySource
   return (
     pathMayExistSync(detected.claimPath) ||
     pathMayExistSync(detected.nativeClaimPath) ||
-    (!detected.consumed && pathMayExistSync(detected.sourcePath))
+    pathMayExistSync(detected.sourcePath)
   );
 }
 

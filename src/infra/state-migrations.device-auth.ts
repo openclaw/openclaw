@@ -74,20 +74,28 @@ export function detectLegacyDeviceAuth(params: {
   const sourcePath =
     existingSourcePath ?? path.join(params.stateDir, LEGACY_SOURCES[0].relativePath);
   const sourcePresent = existingSourcePath !== undefined;
-  const consumed =
-    params.doctorOnlyStateMigrations === true && sourcePresent
-      ? consumedProfiles(params.stateDir, params.env)
-      : [];
   return {
     sourcePath,
     sourcePresent,
-    hasLegacy:
-      params.doctorOnlyStateMigrations === true &&
-      LEGACY_SOURCES.some(
-        (source) =>
-          !consumed.includes(source.profile) &&
-          sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate)),
-      ),
+    hasLegacy: params.doctorOnlyStateMigrations === true && sourcePresent,
+  };
+}
+
+export function detectPendingLegacyDeviceAuth(
+  params: Parameters<typeof detectLegacyDeviceAuth>[0],
+): LegacyStateDetection["deviceAuth"] {
+  const detected = detectLegacyDeviceAuth(params);
+  if (!detected.hasLegacy) {
+    return detected;
+  }
+  const consumed = consumedProfiles(params.stateDir, params.env);
+  return {
+    ...detected,
+    hasLegacy: LEGACY_SOURCES.some(
+      (source) =>
+        !consumed.includes(source.profile) &&
+        sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate)),
+    ),
   };
 }
 
