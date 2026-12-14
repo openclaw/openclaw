@@ -79,7 +79,7 @@ function collectReadPathVariants(filePath: string, includeNfd: boolean): string[
   return [...variants];
 }
 
-export function getReadPathVariants(filePath: string): string[] {
+function getReadPathVariants(filePath: string): string[] {
   return collectReadPathVariants(filePath, process.platform !== "darwin");
 }
 
