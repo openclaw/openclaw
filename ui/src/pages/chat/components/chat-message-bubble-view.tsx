@@ -256,34 +256,36 @@ export function GroupedMessage(props: {
 
 function MessageText(props: ContentProps) {
   const OrderedMedia = (media: { item: PositionedMedia }) => (
-    <Switch>
-      <Match when={media.item.type === "image" && media.item.image}>
-        {(image) => <MessageImages images={[image()]} options={props.state().imageRenderOptions} />}
-      </Match>
-      <Match when={media.item.type === "clawhub" && media.item}>
-        {(card) => (
-          <ChatClawHubCard
-            recommendation={card()}
-            agentId={props.options.agentId}
-            sessionKey={props.options.sessionKey}
-          />
-        )}
-      </Match>
-      <Match
-        when={
-          (media.item.type === "attachment" || media.item.type === "attachment_error") && media.item
-        }
-      >
-        {(attachment) => (
-          <AssistantAttachments
-            attachments={[attachment()]}
-            options={props.state().imageRenderOptions}
-            onOpenSidebar={props.onOpenSidebar}
-            onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
-          />
-        )}
-      </Match>
-    </Switch>
+    <Show
+      when={media.item.type === "clawhub" ? media.item : undefined}
+      fallback={
+        <Show
+          when={media.item.type === "image" ? media.item.image : undefined}
+          fallback={
+            <AssistantAttachments
+              attachments={
+                media.item.type === "image" || media.item.type === "clawhub" ? [] : [media.item]
+              }
+              options={props.state().imageRenderOptions}
+              onOpenSidebar={props.onOpenSidebar}
+              onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
+            />
+          }
+        >
+          {(image) => (
+            <MessageImages images={[image()]} options={props.state().imageRenderOptions} />
+          )}
+        </Show>
+      }
+    >
+      {(card) => (
+        <ChatClawHubCard
+          recommendation={card()}
+          agentId={props.options.agentId}
+          sessionKey={props.options.sessionKey}
+        />
+      )}
+    </Show>
   );
   const prepared = createMemo(() => {
     const state = props.state();

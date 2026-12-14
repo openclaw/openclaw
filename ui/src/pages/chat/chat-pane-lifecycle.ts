@@ -652,16 +652,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);
   }
 
-  private startPresentedWelcome(): void {
+  private async startPresentedWelcome(): Promise<void> {
     const state = this.state;
-    if (
-      this.conversationPresented &&
-      !this.routeResolutionPending &&
-      state?.sessionKey.endsWith(":dashboard:welcome") &&
-      !state.chatMessages.length
-    ) {
-      void import("./chat-welcome-start.ts").then((welcome) =>
-        welcome.startPresentedWelcome(state, () => this.isConnected && this.state === state),
+    if (state?.sessionKey.endsWith(":dashboard:welcome")) {
+      const { startPresentedWelcome } = await import("./chat-welcome-start.ts");
+      startPresentedWelcome(
+        state,
+        () => this.isConnected && this.state === state,
+        () => this.conversationPresented && !this.routeResolutionPending,
       );
     }
   }
@@ -713,7 +711,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         ),
       ),
     );
-    this.startPresentedWelcome();
+    void this.startPresentedWelcome();
   }
 
   override dispose() {

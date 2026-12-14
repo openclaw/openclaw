@@ -11,10 +11,16 @@ type WelcomeState = Parameters<typeof loadChatHistory>[0] &
 
 const targets = new WeakMap<object, () => boolean>();
 
-export function startPresentedWelcome(state: WelcomeState, attached: () => boolean): void {
+export function startPresentedWelcome(
+  state: WelcomeState,
+  attached: () => boolean,
+  presented: () => boolean,
+): void {
   const client = state.client;
   if (
     !client ||
+    !attached() ||
+    !presented() ||
     document.visibilityState === "hidden" ||
     state.chatMessages.length ||
     targets.get(state)?.()
