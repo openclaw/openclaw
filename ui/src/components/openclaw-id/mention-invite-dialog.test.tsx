@@ -28,6 +28,7 @@ afterEach(() => {
   cleanupSolid();
   endFeature();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("creates an administrator invite after confirmation and resolves the invitee", async () => {
@@ -73,6 +74,8 @@ it("creates an administrator invite after confirmation and resolves the invitee"
     client.gatewayUrl,
   );
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
+  expect(document.querySelector(".ocid-access__url")).toBeNull();
+  expect(document.body.textContent).toContain("This invitation expired");
   button("Mention them")!.click();
   await expect(done).resolves.toEqual(dana);
 });
@@ -180,26 +183,28 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
   };
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (method === "openclawId.people") {
+      return { link };
+    }
+    authority.push(params);
+    if (params.action === "register_invite") {
+      throw Object.assign(new Error("Publication pending"), {
+        details: { code: "invite_publication_pending" },
+      });
+    }
+    return ++retries === 1
+      ? { status: "pending" }
+      : { status: "ready", profileId: "placeholder-dana" };
+  });
   const client = {
     gatewayUrl: "wss://gateway.example.test",
-    request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-      if (method === "openclawId.people") {
-        return { link };
-      }
-      authority.push(params);
-      if (params.action === "register_invite") {
-        throw Object.assign(new Error("Publication pending"), {
-          details: { code: "invite_publication_pending" },
-        });
-      }
-      return ++retries === 1
-        ? { status: "pending" }
-        : { status: "ready", profileId: "placeholder-dana" };
-    }),
+    request,
   } as unknown as GatewayBrowserClient;
   const real = await vi.importActual<typeof import("../../pages/access/invites.ts")>(
     "../../pages/access/invites.ts",
   );
+  const clock = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 1, 12).getTime());
   let savedUrl = "";
   createInvite.mockReset();
   createInvite.mockImplementation(async (...args: Parameters<typeof real.createInvite>) => {
@@ -224,7 +229,7 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
   expect(resolvePerson).not.toHaveBeenCalled();
   const message = () => document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
   expect(message()).toContain("same link");
-  vi.mocked(client.request).mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
+  request.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
   button("Retry")!.click();
   await vi.waitFor(() => expect(message()).toMatch(/saved.*this page.*select Retry.*same link/i));
   expect(message()).not.toMatch(/refresh|reconnect/i);
@@ -234,6 +239,7 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
   expect(document.activeElement).toBe(button("Retry"));
   expect(resolvePerson).not.toHaveBeenCalled();
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
+  clock.mockReturnValue(new Date(2026, 11, 7, 12).getTime());
   button("Retry")!.click();
   if (action === "Close") {
     button("Close")!.focus();
@@ -254,6 +260,17 @@ it.each(["Mention them", "Close"])("recovers the same pending invite: %s", async
     "secretHash",
   ]);
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
+  expect(document.body.textContent).not.toContain("expires in 7 days");
+  expect(document.body.textContent).toContain("expires Dec 8");
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  clock.mockReturnValue(new Date(2026, 11, 8, 12).getTime());
+  document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]')!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("This invitation expired"));
+  expect(writeText).not.toHaveBeenCalled();
+  expect(button("Close")).toBeDefined();
+  expect(button("Mention them")).toBeDefined();
+  expect(document.querySelector(".ocid-access__url")).toBeNull();
   button(action)!.click();
   await expect(done).resolves.toEqual(action === "Close" ? undefined : dana);
 });

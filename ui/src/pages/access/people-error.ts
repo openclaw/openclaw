@@ -3,7 +3,12 @@ import type { InvitePublication } from "./types.ts";
 
 export type PeopleErrorAction = "load" | "update" | "approve" | { retryInvite: InvitePublication };
 
-export type PeopleError = { message: string; diagnostic: string; approvalUncertain?: boolean };
+export type PeopleError = {
+  message: string;
+  diagnostic: string;
+  approvalUncertain?: boolean;
+  inviteEnded?: boolean;
+};
 
 export type PeopleOperationError = PeopleError & {
   target: "invite" | "nodes" | `request:${string}` | `member:${string}`;
@@ -12,6 +17,9 @@ export type PeopleOperationError = PeopleError & {
 const OWNER_BROWSER =
   "This browser cannot manage access to this claw. Use an approved owner browser.";
 const RETRY_INVITE = "Stay on this page and select Retry to recover the same link.";
+export const INVITE_EXPIRED =
+  "This invitation expired. Create a new invitation if you still want to share access.";
+export const INVITE_USED = "This invitation is already in use or has been used.";
 const MESSAGES: Readonly<Record<string, string>> = {
   no_owner_key: OWNER_BROWSER,
   not_owner:
@@ -37,8 +45,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invite_publication_pending:
     "Your invitation was saved, but the link isn’t ready yet. Select Retry to finish setting up the same link.",
   invite_registration_unconfirmed: `Could not confirm whether the invitation was saved. ${RETRY_INVITE}`,
-  invite_used:
-    "This invitation is already in use or has been used. Refresh this page to see its status.",
+  invite_used: `${INVITE_USED} Refresh this page to see its status.`,
   target_mismatch:
     "This update does not match the current access or invitation. Refresh this page and review the request and its allowed access before making changes.",
   expired:
@@ -112,6 +119,16 @@ export function peopleError(
 ): PeopleError {
   const code = peopleErrorCode(error);
   const diagnostic = diagnosticText(error, code, redact);
+  if (
+    typeof action === "object" &&
+    (code === "expired" || code === "invite_used" || code === "invite_unknown")
+  ) {
+    return {
+      message: code === "expired" ? INVITE_EXPIRED : MESSAGES[code]!,
+      diagnostic,
+      inviteEnded: true,
+    };
+  }
   if (typeof action === "object" && isUnconfirmedInviteError(code)) {
     return {
       message:

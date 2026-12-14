@@ -286,6 +286,13 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/invite-form.tsx",
+      "text": "· expires"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/invite-form.tsx",
       "text": "(optional)"
     },
     {
@@ -293,7 +300,7 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/invite-form.tsx",
-      "text": "Choose their access, then send them the link. You approve their request here. The link expires in 7 days."
+      "text": "Choose their access, then send them the link. You approve their request here."
     },
     {
       "count": 1,
@@ -335,7 +342,7 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/invite-form.tsx",
-      "text": "invite · expires"
+      "text": "invite"
     },
     {
       "count": 2,
@@ -364,6 +371,13 @@
       "name": "text",
       "path": "ui/src/pages/access/invite-form.tsx",
       "text": "Send this link privately. Anyone with it can request access, but only you can approve them."
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/invite-form.tsx",
+      "text": "The link expires in 7 days."
     },
     {
       "count": 1,

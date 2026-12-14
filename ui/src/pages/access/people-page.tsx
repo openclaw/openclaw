@@ -357,6 +357,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
                       motion={motion}
                       roles={current().link.roles ?? []}
+                      invites={current().link.invites}
                       disabled={!canManage() || latest(creatingInvite)}
                       busy={latest(creatingInvite)}
                       error={latest(error)?.target === "invite" ? latest(error) : null}

@@ -6,6 +6,8 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { nativeListener } from "../../lib/solid-native-listener.ts";
+import { createInviteLinkState } from "../../pages/access/invite-link.ts";
 import {
   createInvite,
   retryInvitePublication,
@@ -14,6 +16,7 @@ import {
 } from "../../pages/access/invites.ts";
 import { thisOwnerDevice } from "../../pages/access/owner-signing.ts";
 import { peopleError, type PeopleError } from "../../pages/access/people-error.ts";
+import { formatDay } from "../../pages/access/people-format.ts";
 import { OperationError } from "../../pages/access/people-operation-error.tsx";
 import { administratorWarning, grantableRoles } from "../../pages/access/people-roles.ts";
 import { RolePicker } from "../../pages/access/role-picker.tsx";
@@ -54,6 +57,21 @@ export function showMentionInviteDialog(params: {
       let closeButton: HTMLButtonElement | undefined;
       let retryButton: HTMLButtonElement | undefined;
       let completionButton: HTMLButtonElement | undefined;
+      const inviteLink = createInviteLinkState(
+        () => created()?.invite,
+        error,
+        () => completionButton ?? closeButton,
+        () => link()?.invites,
+      );
+      const guardCopy = nativeListener(
+        "click",
+        (event) => {
+          if (!inviteLink.canUse()) {
+            event.stopImmediatePropagation();
+          }
+        },
+        true,
+      );
       const roles = () => sessionRoles(link()?.roles ?? []);
       const role = () =>
         roles().find((entry) => entry.name === selected()) ??
@@ -75,12 +93,12 @@ export function showMentionInviteDialog(params: {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
-      const retainInvite = async (invite: CreatedInvite) => {
+      const retainInvite = async (invite: CreatedInvite, current: Link) => {
         if (modal.settled) {
           return;
         }
+        let person: MentionPerson | undefined;
         if (invite.publication !== "ready") {
-          setCreated({ invite, person: undefined });
           setError(
             peopleError(
               {
@@ -93,15 +111,16 @@ export function showMentionInviteDialog(params: {
               (text) => text,
             ),
           );
-          return;
+        } else {
+          if (!invite.profileId) {
+            throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
+          }
+          person = await params
+            .resolvePerson(invite.email, invite.profileId)
+            .catch(() => undefined);
         }
-        if (!invite.profileId) {
-          throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
-        }
-        const person = await params
-          .resolvePerson(invite.email, invite.profileId)
-          .catch(() => undefined);
         if (!modal.settled) {
+          setLink(current);
           setCreated({ invite, person });
         }
       };
@@ -112,12 +131,12 @@ export function showMentionInviteDialog(params: {
         setBusy(false);
         onSettled(() => {
           if (retryButton && document.activeElement === document.body) {
-            (completionButton ?? retryButton).focus();
+            (completionButton ?? (retryButton.isConnected ? retryButton : closeButton))?.focus();
           }
         });
       };
       const retry = async (invite: CreatedInvite) => {
-        if (busy() || modal.settled) {
+        if (busy() || modal.settled || !inviteLink.canUse()) {
           return;
         }
         setBusy(true);
@@ -126,6 +145,7 @@ export function showMentionInviteDialog(params: {
           const { link: current } = await request<{ link: Link }>("openclawId.people");
           await retainInvite(
             await retryInvitePublication(request, current, params.client.gatewayUrl, invite),
+            current,
           );
         } catch (failure) {
           if (!modal.settled) {
@@ -163,6 +183,7 @@ export function showMentionInviteDialog(params: {
               { placeholder: true },
               params.client.gatewayUrl,
             ),
+            current,
           );
         } catch (failure) {
           if (failure instanceof RoleClassificationChangedError) {
@@ -265,29 +286,33 @@ export function showMentionInviteDialog(params: {
                   <p class="ocid-access__hint" role="status">
                     {t("chat.mentions.inviteCreated", { email: made().invite.email })}
                   </p>
-                  <Show when={made().invite.publication === "ready"}>
+                  <Show when={made().invite.publication === "ready" && !inviteLink.ended()}>
                     <div class="ocid-access__link-copy">
                       <code class="ocid-access__url" title={made().invite.url}>
                         {made().invite.url}
                       </code>
                       <CopyButton
+                        ref={guardCopy}
                         text={made().invite.url}
                         idleLabel={t("chat.mentions.inviteCopy")}
                       />
                     </div>
-                    <p class="ocid-access__hint">{t("chat.mentions.inviteShare")}</p>
+                    <p class="ocid-access__hint">
+                      {t("chat.mentions.inviteShare", { date: formatDay(made().invite.expiresAt) })}
+                    </p>
                     <Show when={!made().person}>
                       <p class="ocid-access__role-notice" role="alert">
                         {t("chat.mentions.inviteNotMentionable")}
                       </p>
                     </Show>
                   </Show>
-                  <OperationError error={error()} />
+                  <OperationError error={inviteLink.ended() ?? error()} />
                   <openclaw-modal-actions>
                     <Show
                       when={
                         made().invite.publication !== "ready" ||
-                        (made().person && document.activeElement === closeButton)
+                        (made().person &&
+                          (inviteLink.ended() || document.activeElement === closeButton))
                       }
                     >
                       <button
@@ -299,7 +324,7 @@ export function showMentionInviteDialog(params: {
                         {t("common.close")}
                       </button>
                     </Show>
-                    <Show when={made().invite.publication !== "ready"}>
+                    <Show when={made().invite.publication !== "ready" && !inviteLink.ended()}>
                       <button
                         type="button"
                         class="btn primary"

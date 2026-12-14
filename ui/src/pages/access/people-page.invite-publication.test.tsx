@@ -8,7 +8,13 @@ import {
   parseInviteFragment,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { createInvite, retryInvitePublication } from "./invites.ts";
-import { button, disposers, linked, mountPage } from "./people-page.test-support.tsx";
+import {
+  button,
+  disposers,
+  linked,
+  mountPage,
+  pendingInvite,
+} from "./people-page.test-support.tsx";
 
 // mock-isolation: the picker uses the same selection contract without its popup host.
 vi.mock("../../components/solid/select-picker.tsx", async () => ({
@@ -248,37 +254,61 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   expect(authority).toHaveLength(4);
 });
 
-it("keeps a terminal saved-invitation refusal visible without creating or revealing another link", async () => {
-  const { container, request } = await mountPage([linked()]);
-  const original = request.getMockImplementation()!;
-  const actions: unknown[] = [];
-  request.mockImplementation(async (method, params) => {
-    if (method !== "openclawId.authority") {
-      return original(method, params);
-    }
-    actions.push(params?.action);
-    if (params?.action === "register_invite") {
-      throw pending();
-    }
-    throw Object.assign(new Error("Expired"), { details: { code: "expired" } });
-  });
-  await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
-  const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
-  input.value = "friend@example.test";
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-  button(container, "Create invite link")!.click();
-  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
-  button(container, "Retry")!.click();
-  button(container, "Retry")!.blur();
-  await vi.waitFor(() => expect(container.textContent).toContain("This access approval expired"));
-  expect(document.activeElement).toBe(button(container, "Retry"));
-  expect(container.querySelector(".ocid-access__url")).toBeNull();
-  expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
-  await vi.waitFor(() => expect(button(container, "Invite someone")?.disabled).toBe(false));
-  button(container, "Invite someone")!.click();
-  flush();
-  expect(button(container, "Create invite link")).toBeDefined();
-  expect(container.querySelector(".ocid-access__invite-card [role=alert]")).toBeNull();
-  expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
-});
+it.each(["refused", "expired during refresh", "reserved"])(
+  "ends Retry without revealing another link when %s",
+  async (reason) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 1));
+    const status = linked({ invites: [] });
+    const { container, request } = await mountPage([status]);
+    const original = request.getMockImplementation()!;
+    const actions: unknown[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (
+        method === "openclawId.people" &&
+        actions.length === 2 &&
+        reason === "expired during refresh"
+      ) {
+        clock.mockReturnValue(Date.UTC(2026, 11, 8));
+      }
+      if (method !== "openclawId.authority") {
+        return original(method, params);
+      }
+      actions.push(params?.action);
+      if (params?.action === "register_invite") {
+        throw pending();
+      }
+      if (reason === "refused") {
+        throw Object.assign(new Error("Expired"), { details: { code: "expired" } });
+      }
+      if (reason === "reserved") {
+        status.link.invites = [{ ...pendingInvite, inviteId: String(params?.inviteId) }];
+      }
+      return { status: "ready" };
+    });
+    await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
+    const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+    input.value = "friend@example.test";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    button(container, "Create invite link")!.click();
+    await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+    button(container, "Retry")!.click();
+    button(container, "Retry")!.blur();
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector(".ocid-access__invite-card [role=alert] p")?.textContent,
+      ).toContain(reason === "reserved" ? "already in use" : "This invitation expired"),
+    );
+    expect(button(container, "Retry")).toBeUndefined();
+    expect(button(container, "Copy link")).toBeUndefined();
+    expect(document.activeElement).toBe(button(container, "Invite someone"));
+    expect(container.querySelector(".ocid-access__url")).toBeNull();
+    expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
+    await vi.waitFor(() => expect(button(container, "Invite someone")?.disabled).toBe(false));
+    button(container, "Invite someone")!.click();
+    flush();
+    expect(button(container, "Create invite link")).toBeDefined();
+    expect(container.querySelector(".ocid-access__invite-card [role=alert]")).toBeNull();
+    expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
+  },
+);

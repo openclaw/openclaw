@@ -1,6 +1,7 @@
 import { createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { roleText } from "./access-text.ts";
+import { createInviteLinkState } from "./invite-link.ts";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
 import { Avatar } from "./people-avatar.tsx";
 import type { PeopleError } from "./people-error.ts";
@@ -10,7 +11,7 @@ import { OperationError } from "./people-operation-error.tsx";
 import { administratorWarning, definedRoles, grantableRoles } from "./people-roles.ts";
 import { RolePicker } from "./role-picker.tsx";
 import { SandboxRoleNotice, type SandboxSetup } from "./sandbox-role-notice.tsx";
-import type { ExistingProfile, Role } from "./types.ts";
+import type { ExistingProfile, Invite, Role } from "./types.ts";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -20,6 +21,7 @@ export function InviteForm(props: {
   disabled: boolean;
   busy?: boolean;
   roles: Role[];
+  invites?: Invite[];
   error?: PeopleError | null;
   existingProfiles?: ExistingProfile[];
   isCurrent: (invite: CreatedInvite) => boolean;
@@ -45,6 +47,12 @@ export function InviteForm(props: {
   let emailInput!: HTMLInputElement;
   let inviteAgain!: HTMLButtonElement;
   let inviteAction!: HTMLButtonElement;
+  const link = createInviteLinkState(
+    created,
+    () => props.error,
+    () => inviteAgain,
+    () => props.invites,
+  );
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
     if (!invitedRole || !canInvite() || props.disabled || !EMAIL.test(email().trim())) {
@@ -72,19 +80,24 @@ export function InviteForm(props: {
         setEmail("");
         setExistingProfileId("");
       });
-      onSettled(() => (made.publication === "ready" ? inviteAgain : inviteAction).focus());
+      onSettled(() =>
+        (made.publication === "ready" || link.ended() ? inviteAgain : inviteAction).focus(),
+      );
     }
   };
-  const copy = async (url: string) => {
+  const copy = async (invite: CreatedInvite) => {
+    if (!link.canUse() || !props.isCurrent(invite)) {
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(invite.url);
       setCopied(true);
     } catch {
       setCopied(false);
     }
   };
   const retry = async (invite: CreatedInvite & { role: MemberRole }) => {
-    if (props.disabled) {
+    if (props.disabled || !link.canUse()) {
       return;
     }
     try {
@@ -98,8 +111,8 @@ export function InviteForm(props: {
       }
     } finally {
       onSettled(() => {
-        if (inviteAction.isConnected && document.activeElement === document.body) {
-          inviteAction.focus();
+        if (document.activeElement === document.body) {
+          (link.ended() ? inviteAgain : inviteAction)?.focus();
         }
       });
     }
@@ -108,8 +121,8 @@ export function InviteForm(props: {
     <section class="ocid-access__section" aria-labelledby="ocid-access-invite">
       <h3 id="ocid-access-invite">Invite someone</h3>
       <p class="ocid-access__hint">
-        Choose their access, then send them the link. You approve their request here. The link
-        expires in 7 days.
+        Choose their access, then send them the link. You approve their request here.
+        <Show when={!created()}> The link expires in 7 days.</Show>
       </p>
       <div class="ocid-access__invite-card" ref={props.motion.group({ watchContent: true })}>
         <Show
@@ -231,7 +244,8 @@ export function InviteForm(props: {
               <div class="ocid-access__person" role="status">
                 <div class="ocid-access__title">{made.email}</div>
                 <p class="ocid-access__hint">
-                  {roleName(made.role)} invite · expires {formatDay(made.expiresAt)}
+                  {roleName(made.role)} invite
+                  <Show when={!link.ended()}> · expires {formatDay(made.expiresAt)}</Show>
                 </p>
               </div>
               <button
@@ -251,46 +265,48 @@ export function InviteForm(props: {
               >
                 Invite someone
               </button>
-              <Show
-                when={made.publication === "ready" && props.isCurrent(made)}
-                fallback={
+              <Show when={!link.ended()}>
+                <Show
+                  when={made.publication === "ready" && props.isCurrent(made)}
+                  fallback={
+                    <div class="ocid-access__link">
+                      <div class="ocid-access__actions">
+                        <button
+                          ref={(element) => (inviteAction = element)}
+                          type="button"
+                          class="btn primary btn--sm"
+                          aria-label={`Retry invitation for ${made.email}`}
+                          disabled={props.disabled}
+                          aria-busy={props.busy ? "true" : undefined}
+                          onClick={() => void retry(made)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    </div>
+                  }
+                >
                   <div class="ocid-access__link">
-                    <div class="ocid-access__actions">
+                    <div class="ocid-access__link-copy">
+                      <code class="ocid-access__url" title={made.url}>
+                        {made.url}
+                      </code>
                       <button
-                        ref={(element) => (inviteAction = element)}
                         type="button"
                         class="btn primary btn--sm"
-                        aria-label={`Retry invitation for ${made.email}`}
-                        disabled={props.disabled}
-                        aria-busy={props.busy ? "true" : undefined}
-                        onClick={() => void retry(made)}
+                        ref={(element) => (inviteAction = element)}
+                        aria-label={latest(copied) ? "Copied" : "Copy link"}
+                        onClick={() => void copy(made)}
                       >
-                        Retry
+                        <span role="status">{latest(copied) ? "Copied" : "Copy link"}</span>
                       </button>
                     </div>
+                    <p class="ocid-access__hint">
+                      Send this link privately. Anyone with it can request access, but only you can
+                      approve them.
+                    </p>
                   </div>
-                }
-              >
-                <div class="ocid-access__link">
-                  <div class="ocid-access__link-copy">
-                    <code class="ocid-access__url" title={made.url}>
-                      {made.url}
-                    </code>
-                    <button
-                      type="button"
-                      class="btn primary btn--sm"
-                      ref={(element) => (inviteAction = element)}
-                      aria-label={latest(copied) ? "Copied" : "Copy link"}
-                      onClick={() => void copy(made.url)}
-                    >
-                      <span role="status">{latest(copied) ? "Copied" : "Copy link"}</span>
-                    </button>
-                  </div>
-                  <p class="ocid-access__hint">
-                    Send this link privately. Anyone with it can request access, but only you can
-                    approve them.
-                  </p>
-                </div>
+                </Show>
               </Show>
             </div>
           )}
@@ -298,7 +314,7 @@ export function InviteForm(props: {
         <Show when={!created()}>
           <SandboxRoleNotice roles={props.roles} setup={props.sandboxSetup} />
         </Show>
-        <OperationError error={props.error} />
+        <OperationError error={link.ended() ?? props.error} />
       </div>
       <p class="ocid-access__hint" id="ocid-access-role-hint">
         Invites cannot grant owner access. Connected services keep their own permissions.

@@ -55,7 +55,7 @@ describe("Access page", () => {
     const onCreate = vi.fn(async () => ({
       email: "friend@example.test",
       url: "https://example.test/#synthetic-invite",
-      expiresAt: 1_800_600_000,
+      expiresAt: Math.floor(Date.now() / 1000) + 86_400,
       publication: "ready" as const,
       registration: {
         gatewayUrl: "wss://gateway.example.test",
@@ -103,6 +103,7 @@ describe("Access page", () => {
     expect(onCreate).toHaveBeenCalledWith("friend@example.test", "viewer", false, undefined);
     expect(container.querySelector("form")).toBeNull();
     expect(container.textContent).toContain("Viewer invite · expires");
+    expect(container.textContent).not.toContain("expires in 7 days");
     button(container, "Invite someone")!.click();
     flush();
     expect(container.querySelector("input")?.value).toBe("");
