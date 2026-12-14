@@ -9,7 +9,7 @@ import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-id
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import { buildMessageItems } from "./chat-thread-item-identity.ts";
+import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import type { PendingInputStatus } from "./system-notice-kinds.ts";
 
 type PendingInputPreparation = {
@@ -192,8 +192,9 @@ export function createPendingSteerLookup(inputs: ChatPendingInputsPage["items"] 
   }
   return (message: unknown) => {
     const identity = readChatThreadMessageIdentity(message);
-    return identity?.role === "user"
-      ? pendingSteers.get(identity.sendId ?? identity.id ?? "")
-      : undefined;
+    if (identity?.role !== "user" || identity.sequence !== null || isPendingSendMessage(message)) {
+      return undefined;
+    }
+    return pendingSteers.get(identity.id ?? identity.sendId ?? "");
   };
 }

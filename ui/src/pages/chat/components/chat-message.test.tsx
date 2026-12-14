@@ -124,7 +124,11 @@ describe("grouped chat rendering", () => {
     expectAbsent(".chat-steer-now [role=status]");
   });
   it("keeps the delivered user footer", () => {
-    renderGroupedMessage(createUserMessage("Use the shorter approach."), "user", {
+    const delivered = createUserMessage("Use the shorter approach.", {
+      __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
+    });
+    renderGroupedMessage(delivered, "user", {
+      pendingSteer: createPendingSteerLookup([steerInput({ status: "blocked", tools: [] })]),
       onRewind: vi.fn(),
     });
     expectPresent(".chat-group-footer .chat-group-footer-actions");

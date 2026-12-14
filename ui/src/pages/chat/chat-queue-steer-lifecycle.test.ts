@@ -287,6 +287,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         ];
         prefixPersisted = true;
         history.inFlightRun!.text = "";
+        applySessionMessagePayload(
+          host,
+          { message: history.messages[1], runId: "active-run" },
+          true,
+          { kind: "live", activeRunId: "active-run" },
+        );
+        expect(snapshot(), "live reply saved before history refresh").toEqual(expected());
         await loadChatHistory(host);
         const cached = readChatSessionSnapshot(host.chatMessagesBySession!, host, { sessionKey });
         expect(cached).not.toBeNull();
