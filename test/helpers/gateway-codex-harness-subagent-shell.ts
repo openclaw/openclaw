@@ -6,7 +6,6 @@ import type { GatewayClient } from "../../src/gateway/client.js";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.js";
 import { extractAssistantTexts, formatAssistantTextPreview } from "./gateway-codex-harness.js";
 
-/** Gateway-local tools OpenClaw Enterprise excludes from dedicated Codex Gateways. */
 export const CODEX_HARNESS_GATEWAY_LOCAL_TOOLS = [
   "read",
   "write",
@@ -36,9 +35,6 @@ type ProbeParams = {
 async function spawnHiddenSubagent(
   params: ProbeParams & { task: string; sentinels: readonly string[] },
 ): Promise<{ childSessionKey: string; replies: string[] }> {
-  // Spawn through the parent's own model turn, as a real user session does.
-  // A Gateway tools.invoke spawn makes the child inherit that HTTP surface's
-  // default denies (exec, apply_patch, ...), which correctly remove its shell.
   const listSubagents = async (): Promise<Set<string>> => {
     const listed: { sessions?: Array<{ key?: string }> } = await params.client.request(
       "sessions.list",
@@ -85,7 +81,6 @@ async function spawnHiddenSubagent(
       limit: 40,
     });
     replies = extractAssistantTexts(history.messages ?? []).filter((text) => text.trim());
-    // Commentary can precede tool work; wait for the child's settled sentinel reply.
     if (replies.some((text) => params.sentinels.includes(text.trim()))) {
       return { childSessionKey, replies };
     }
@@ -96,12 +91,6 @@ async function spawnHiddenSubagent(
   return { childSessionKey, replies };
 }
 
-/**
- * A hidden subagent carries the default subagent session/conversation denies.
- * With Gateway-local fallback tools excluded, it must still edit its workspace
- * through the Codex native surface, while native delegation (which can address
- * other threads) stays unavailable.
- */
 export async function verifyCodexSubagentNativeShellProbe(
   params: ProbeParams & { workspace: string; codexHome: string },
 ): Promise<void> {
@@ -126,9 +115,6 @@ export async function verifyCodexSubagentNativeShellProbe(
     `hidden subagent did not write ${fileName}; replies=${formatAssistantTextPreview(shell.replies)}`,
   ).toBe(token);
 
-  // Runtime evidence, not self-report: the child is told to delegate natively.
-  // Its native thread must start with delegation disabled, expose none of the
-  // native collaboration tools, call none, and start no helper thread.
   const rolloutsBefore = new Set(await listCodexRollouts(params.codexHome));
   const delegation = await spawnHiddenSubagent({
     ...params,
@@ -142,7 +128,6 @@ export async function verifyCodexSubagentNativeShellProbe(
       .filter((file) => !rolloutsBefore.has(file))
       .map(async (file) => readCodexRolloutSummary(file)),
   );
-  // Parent turns carry the Gateway sender; every other new thread belongs to the child tree.
   const childThreads = threads.filter((thread) => !thread.fromGatewaySender);
   params.log("subagent-shell-probe:delegation", {
     childSessionKey: delegation.childSessionKey,
@@ -175,7 +160,6 @@ const CODEX_NATIVE_DELEGATION_TOOLS = new Set([
   "close_agent",
 ]);
 
-/** Reads delegation facts Codex recorded for one native thread. */
 async function readCodexRolloutSummary(file: string) {
   const records = (await fs.readFile(file, "utf8"))
     .split("\n")

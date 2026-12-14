@@ -413,7 +413,6 @@ describe("gateway cron stop-and-drain automation ownership", () => {
     try {
       original.cron.stop();
       exitWatcherDrain.reject(error);
-      // cron.stop has no returned promise; its owner must observe rejection itself.
       await nextTurn();
       expect(sessionHasAutomation("agent:main:main", original.cfg)).toBe(false);
       await expect(original.cron.stopAndDrain?.()).rejects.toBe(error);

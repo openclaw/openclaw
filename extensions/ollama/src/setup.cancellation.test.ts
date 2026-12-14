@@ -1,6 +1,3 @@
-// This suite owns wizard-to-discovery cancellation. Context-enrichment
-// cancellation stays in setup-model-selection.test.ts: the default enrichment
-// path is separate from the wizard's tool inspection.
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { requestUrl } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";

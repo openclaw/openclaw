@@ -23,6 +23,21 @@ function appendQuery(url: string, query?: GoogleApiQuery): string {
   return parsed.toString();
 }
 
+export async function forEachGooglePage(
+  prefix: string,
+  fetchPage: (pageToken: string | undefined) => Promise<unknown>,
+): Promise<void> {
+  const seenPageTokens = new Set<string>();
+  let pageToken = await fetchPage(undefined);
+  while (typeof pageToken === "string" && pageToken) {
+    if (seenPageTokens.has(pageToken)) {
+      throw new Error(`${prefix} repeated nextPageToken; retry later.`);
+    }
+    seenPageTokens.add(pageToken);
+    pageToken = await fetchPage(pageToken);
+  }
+}
+
 export async function requestGoogleApi<T>(
   params: {
     url: string;

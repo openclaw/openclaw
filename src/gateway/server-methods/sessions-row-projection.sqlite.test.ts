@@ -222,7 +222,6 @@ describe("resident session rows", () => {
       vi.spyOn(sessionUtils, "listProjectedSessions").mockImplementationOnce(async (params) => {
         const result = await list(params);
         expect(respond).toHaveBeenCalledWith(true, result);
-        // The reply must precede a later microtask's access revocation.
         const row = getSessionRowProjection(context)!.describe({
           key: "agent:main:active",
           agentId: "main",
@@ -258,7 +257,6 @@ describe("resident session rows", () => {
       const queries = vi.spyOn(sqlite, "executeSqliteQuerySync");
       const firstRows = vi.spyOn(sqlite, "executeSqliteQueryTakeFirstSync");
       const iterators = vi.spyOn(sqlite, "iterateSqliteQuerySync");
-      // Native calls also cover prepared compiled queries and direct PRAGMA probes.
       const prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
       const reads = observeMainThreadReads();
       const person = await listSessions({
@@ -314,7 +312,6 @@ describe("resident session rows", () => {
         { agentId: "main", sessionKey: key },
         { ...current.entry, label: "Committed label" },
       );
-      // Complete commit receipts reuse their facts; missing facts require the keyed fallback.
       sessionChanges.invalidate({
         agentId: "main",
         sessionKey: key,

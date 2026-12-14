@@ -65,16 +65,13 @@ describe("agent harness scheduled tool projection", () => {
       execTarget: { host: "gateway" },
     });
 
-    // A shallow same-name copy is a different object: no projection identity.
     expect(readCronScheduledToolProjection({ ...alias })).toBeUndefined();
 
-    // Swapping the alias executable after host creation is a tamper signal.
     const renamedAlias = { ...alias };
     Object.assign(alias, { execute: async () => ({ content: [], details: {} }) });
     expect(() => readCronScheduledToolProjection(alias)).toThrow("changed after host creation");
     Object.assign(alias, { execute: renamedAlias.execute });
 
-    // A source whose executable was swapped is not the host-created shell tool.
     const forgedExecute = async () => ({ content: [], details: {} });
     const sourceExecute = execTool.execute;
     execTool.execute = forgedExecute;
@@ -83,14 +80,12 @@ describe("agent harness scheduled tool projection", () => {
     );
     execTool.execute = sourceExecute;
 
-    // A plugin-bound copy of exec is not the host-created source object.
     const pluginExec = { ...execTool, name: "exec" };
     const [boundPluginExec] = host.hostCapabilities.bindToolSurface([pluginExec]);
     expect(() => createProjection(boundPluginExec!, projection)).toThrow(
       "was not created by this host capability",
     );
 
-    // A non-shell host tool renamed to exec never gains shell projection rights.
     const nonShellTool = sourceTools.find(
       (tool) => tool.name !== "exec" && tool.name !== "process",
     );

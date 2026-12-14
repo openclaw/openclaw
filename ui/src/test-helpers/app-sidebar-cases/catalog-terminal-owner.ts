@@ -305,7 +305,9 @@ describe("AppSidebar catalog deletion", () => {
   });
 
   it("restores a failed delete without bringing back another deleted row", async () => {
-    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const shell = document.body.appendChild(document.createElement("div"));
+    shell.className = "shell";
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
     await toast.updateComplete;
     try {
       const result = catalogList([
@@ -339,6 +341,7 @@ describe("AppSidebar catalog deletion", () => {
       expect(toast.textContent).toContain("Delete unavailable");
     } finally {
       toast.remove();
+      shell.remove();
     }
   });
 });

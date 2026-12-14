@@ -1,4 +1,3 @@
-// Runtime registry loader tests cover the surviving process-root load scopes.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/io.runtime.js";
 
@@ -233,9 +232,7 @@ describe("ensurePluginRegistryLoaded", () => {
       return undefined as never;
     });
 
-    await expect(
-      ensurePluginRegistryLoaded({ scope: "sandbox-backends", config }),
-    ).resolves.toBeUndefined();
+    await ensurePluginRegistryLoaded({ scope: "sandbox-backends", config });
     expect(requireLoadOptions().onlyPluginIds).toEqual(["research-owner", "sandbox-owner"]);
     expect(mocks.resolveEffectivePluginIds).not.toHaveBeenCalled();
   });

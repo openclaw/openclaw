@@ -1,4 +1,3 @@
-// Owner-only People projection; no proof keys or service lifecycle state is owned here.
 import {
   isAdmitted,
   type IrohEndpointKey,
@@ -17,7 +16,6 @@ import type { OpenClawIdEffects } from "./service.js";
 
 export async function readOwnerLinkStatus(params: {
   enabled: boolean;
-  /** Probe whether roles that require a sandbox can start one (People page only). */
   includeSandboxReadiness?: true;
   getAuthority: () => Promise<OpenClawIdAuthority>;
   getEffects: () => Promise<OpenClawIdEffects> | undefined;
@@ -28,9 +26,6 @@ export async function readOwnerLinkStatus(params: {
   >;
 }) {
   const { enabled, getAuthority, getEffects, lastPublish, publicationRetry } = params;
-  // Members for the owner's People page: role, the name and email OpenClaw ID
-  // reported when they joined by invite (display only), when the owner approved
-  // them (seconds), and each device key's live activity read from this Gateway.
   const describeMembers = async (
     members: Record<string, MemberRecord>,
     approvedAt: StoredClaw["member_approved_at"],
@@ -124,7 +119,6 @@ export async function readOwnerLinkStatus(params: {
     hostname: record?.hostname ?? undefined,
     rootPub: state?.anchor.root_pub,
     seq: state?.seq,
-    // The machine keys the stored binding names, and how far Discovery has caught up.
     binding: record?.binding
       ? {
           bindingSeq: record.binding.body.binding_seq,
@@ -156,7 +150,6 @@ export async function readOwnerLinkStatus(params: {
         ownerDevice: node.owner_device,
       })),
     nodeInvites: await listNodeInviteViews(record, Math.floor(Date.now() / 1000)),
-    // After a restart, the last publication recorded with the claw stands in.
     publication:
       (lastPublish?.state === "failed"
         ? { ...lastPublish, retryAt: publicationRetry.nextRetryAt() }

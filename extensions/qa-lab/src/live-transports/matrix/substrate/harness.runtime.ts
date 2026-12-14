@@ -30,9 +30,7 @@ export async function startMatrixQaHarness(params: { outputDir: string; repoRoot
 
   try {
     await compose("down", "--remove-orphans");
-  } catch {
-    // First run or already stopped.
-  }
+  } catch {}
 
   try {
     await compose("up", "-d");

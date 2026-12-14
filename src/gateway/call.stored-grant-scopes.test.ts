@@ -1,5 +1,3 @@
-// A CLI device paired with only session scopes (a team guest) must request a
-// scope its grant covers; asking for operator.read files a scope upgrade.
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import type { GatewayClientOptions } from "./client.js";
@@ -123,7 +121,6 @@ function scopeUpgradeRefusal(approvedScopes: string[]) {
 }
 
 it("retries a refused request with the session grant the Gateway reports", async () => {
-  // The stored token predates the admin narrowing this device to session scopes.
   state.grant = {
     token: "device-token",
     role: "operator",
@@ -135,7 +132,6 @@ it("retries a refused request with the session grant the Gateway reports", async
   await callGatewayCli({ method: "sessions.list", sharedStateMode: "read-only" });
 
   expect(state.requestedScopes).toEqual([["operator.read"], ["operator.sessions.write"]]);
-  // A read-only call stays read-only: the retry stores no device token.
   expect(state.sharedStateModes).toEqual(["read-only", "read-only"]);
 });
 

@@ -37,7 +37,6 @@ type Boundary = Extract<CodexUpstreamForkBoundaryResult, { ok: true }> & {
   canonical: NonNullable<Extract<CodexUpstreamForkBoundaryResult, { ok: true }>["canonical"]>;
 };
 
-/** Resolves once the connection closes the thread or exits; both drop its writer lock. */
 function waitForCodexForkUnload(client: CodexAppServerClient, threadId: string): Promise<boolean> {
   return new Promise((resolve) => {
     const finish = (unloaded: boolean) => {
@@ -63,7 +62,6 @@ function waitForCodexForkUnload(client: CodexAppServerClient, threadId: string):
   });
 }
 
-/** Native history stays native; only the verified local display prefix is copied. */
 export async function forkCanonicalCodexSession(params: {
   fork: Parameters<NonNullable<AgentHarnessV2["sessionForkV2"]>["fork"]>[0];
   resolved: Boundary;
@@ -119,8 +117,6 @@ export async function forkCanonicalCodexSession(params: {
               config,
             }),
             assertCleanupAllowed: () => {
-              // Unsubscribe/archive ACK cannot prove an in-flight injection stopped.
-              // Keep the host's existing non-ready cleanup outcome for inspection.
               if (policyWriteUncertain) {
                 throw new Error(
                   "Fresh Codex policy delivery is uncertain; cleanup could not be verified. Inspect the retained thread before retrying.",
@@ -155,7 +151,6 @@ export async function forkCanonicalCodexSession(params: {
                     { cause },
                   );
                 }
-                // Archive completed; its later notification owns local claim removal.
                 subscriptionReleased = true;
                 assertCurrent();
               });
@@ -202,7 +197,6 @@ export async function forkCanonicalCodexSession(params: {
             raw = await control.forkThread(
               {
                 ...prepared.request,
-                // Lets readiness unload the child so its turn connection can take the writer.
                 config: { ...prepared.request.config, thread_unload_delay_secs: 0 },
                 threadId: sourceBinding.threadId,
                 beforeTurnId: resolved.boundary.beforeTurnId,
@@ -214,7 +208,6 @@ export async function forkCanonicalCodexSession(params: {
               assertCurrent,
             );
           } catch (error) {
-            // Rejected ownership never entered the wire; an unknown native outcome must retire it.
             if (!(error instanceof CodexAppServerScopedRequestRejectedError)) {
               control.retireConnection?.();
             }
@@ -243,7 +236,6 @@ export async function forkCanonicalCodexSession(params: {
             throw new Error("Codex fork subscription ownership could not be acquired");
           }
           assertCurrent();
-          // The initial selection and the child's current live settings must both match.
           if (
             response.model !== model ||
             response.thread.model !== model ||
@@ -341,12 +333,7 @@ export async function forkCanonicalCodexSession(params: {
             historyCoveredThrough: new Date().toISOString(),
           });
           assertCurrent();
-          // Codex holds one writer lock per home while a thread is loaded, and the child's
-          // turns run on the supervision turn connection, another process. Release this
-          // catalog connection's writer before readiness; the fork's zero unload delay makes
-          // unsubscribe close it. A missed close stays visible as the child's resume error.
           const unloaded = waitForCodexForkUnload(context.client, freshThreadId);
-          // The close notification may invalidate the released claim before its ACK settles.
           await ownership.release(freshThreadId, () => {
             fork.assertCurrent();
             initialization.assertCurrent();
@@ -362,8 +349,6 @@ export async function forkCanonicalCodexSession(params: {
         },
       })
       .finally(() => {
-        // Host rollback may lose archive authority. Retire the captured subscription separately;
-        // archive notifications already clear ordinary cleanup, and sibling leases still drain.
         if (
           freshThreadId &&
           !subscriptionReleased &&

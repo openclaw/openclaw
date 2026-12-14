@@ -1,10 +1,5 @@
-// Synthetic loopback sessions.list traffic; the child owns only its fixture.
-// Cold restart burst (65 clients, one cold + one warm full sidebar page, no preconditioning):
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-measure.ts --cold-burst \
-//   --state-dir <synthetic-fixture> --entry <already-built-revision>/dist/entry.js
-// Repeat against each revision with the same fixture; result.json records selection equality,
-// startup/connect timings, client samples, raw handler phases/work, and host load.
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { loadavg } from "node:os";
@@ -21,6 +16,7 @@ import {
   measureGatewayCpuUsage,
   readGatewayCpuProfile,
   readGatewayCpuUsage,
+  readGatewayHeapProfile,
 } from "../lib/gateway-bench-profile.ts";
 import { buildGatewayBenchChildArgs, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
@@ -33,6 +29,7 @@ const { values } = parseArgs({
     limit: { type: "string", default: "100" },
     clients: { type: "string" },
     "cold-burst": { type: "boolean", default: false },
+    "search-allocation": { type: "boolean", default: false },
     "poll-ms": { type: "string", default: "5000" },
     "state-dir": { type: "string" },
     entry: { type: "string", default: "dist/entry.js" },
@@ -50,6 +47,7 @@ if (port > 65535) {
 const samples = integer(values.samples, "--samples");
 const limit = integer(values.limit, "--limit");
 const coldBurst = values["cold-burst"];
+const searchAllocation = values["search-allocation"];
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
 const mutationMs = integer(values["mutation-ms"], "--mutation-ms", 0);
@@ -58,9 +56,10 @@ if (
   (path.basename(values.entry) !== "entry.js" ||
     path.basename(path.dirname(path.resolve(values.entry))) !== "dist" ||
     values["start-at"] ||
+    searchAllocation ||
     mutationMs)
 ) {
-  throw new Error("--cold-burst requires a built dist/entry.js and no --start-at or mutations");
+  throw new Error("--cold-burst requires a built dist/entry.js and no other workload options");
 }
 if (!values["state-dir"]) {
   throw new Error("--state-dir is required (offline team-shape fixture)");
@@ -120,7 +119,6 @@ async function connect() {
   return client;
 }
 async function connectCohort() {
-  // 32 is the server's per-IP preauthentication budget.
   for (let offset = 0; offset < clientCount; offset += 30) {
     await Promise.all(Array.from({ length: Math.min(30, clientCount - offset) }, connect));
   }
@@ -184,6 +182,9 @@ async function measure() {
     const log = createWriteStream(path.join(output, "gateway.log"));
     const config = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
     config.diagnostics = { ...config.diagnostics, enabled: true };
+    if (searchAllocation) {
+      config.models = { ...config.models, catalogRefresh: { enabled: false } };
+    }
     const configPath = path.join(output, "openclaw.json");
     writeFileSync(configPath, JSON.stringify(config));
     const preload = path.join(output, "rpc-preload.mjs");
@@ -315,6 +316,90 @@ if (isMainThread) {
       await readGatewayCpuUsage(gateway);
       await delay(10_000);
     }
+  }
+  if (searchAllocation) {
+    const client = await connect();
+    const queries = [
+      "inv",
+      "inve",
+      "invest",
+      "agent:",
+      "assistant",
+      "openclaw",
+      "unmatched search",
+    ];
+    const round = async (
+      timings: number[],
+      digest: ReturnType<typeof createHash>,
+      rawReplies?: string[],
+    ) => {
+      for (const search of queries) {
+        const at = performance.now();
+        const result = await rpc(client, "sessions.list", {
+          search,
+          limit,
+          source: "sessions-page",
+        });
+        timings.push(performance.now() - at);
+        if (
+          !isRecord(result) ||
+          !Array.isArray(result.sessions) ||
+          typeof result.totalCount !== "number"
+        ) {
+          throw new Error("Expected full sessions.list results");
+        }
+        rawReplies?.push(JSON.stringify(result));
+        const { ts: _ts, ...page } = result;
+        page.sessions = result.sessions.map((row: unknown) => {
+          if (!isRecord(row)) {
+            throw new Error("Expected a sessions.list row");
+          }
+          const { snapshotAt: _snapshotAt, ...fields } = row;
+          return fields;
+        });
+        digest.update(JSON.stringify(page)).update("\n");
+      }
+    };
+    const warmReplies: string[] = [];
+    await round([], createHash("sha256"), warmReplies);
+    writeFileSync(path.join(output, "warm-replies.jsonl"), warmReplies.join("\n") + "\n");
+    const hostLoadAtSampling = loadavg();
+    const results = [];
+    for (let sample = 0; sample < samples; sample++) {
+      const timings: number[] = [];
+      const digest = createHash("sha256");
+      const profilePath = path.join(output, `search-${sample + 1}.heapprofile`);
+      const options = { includeCollectedObjects: true };
+      await controlGatewayProfile(gateway, "heap", "start", profilePath, options);
+      try {
+        for (let repeat = 0; repeat < 12; repeat++) {
+          await round(timings, digest);
+        }
+      } finally {
+        await controlGatewayProfile(gateway, "heap", "stop", profilePath, options);
+      }
+      const profile = readGatewayHeapProfile(profilePath, options);
+      results.push({
+        profilePath,
+        sampledBytesPerCall: profile.sampledAllocatedBytes / timings.length,
+        latencyMs: summarize(timings),
+        responseDigest: digest.digest("hex"),
+      });
+    }
+    const report = {
+      revision: values.revision,
+      fixture,
+      queries,
+      limit,
+      readyMs,
+      hostLoadBefore,
+      hostLoadAtSampling,
+      hostLoadAfter: loadavg(),
+      results,
+    };
+    writeFileSync(path.join(output, "result.json"), JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ output, results }));
+    return;
   }
   if (coldBurst) {
     await connectCohort();
@@ -468,7 +553,6 @@ if (isMainThread) {
       },
     },
   ];
-  // Pre-establish the same client count, then discard sockets before the reconnect cohort.
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
@@ -514,7 +598,6 @@ if (isMainThread) {
       await controlGatewayProfile(child, "cpu", "start", profilePath);
       const before = await readGatewayCpuUsage(child);
       let mutations = 0;
-      // Exclude the final cohort's tick so response speed cannot change the workload.
       const mutationTarget =
         mutationMs && phase === "steady"
           ? Math.max(0, Math.ceil(((count - 1) * pollMs) / mutationMs) - 1)

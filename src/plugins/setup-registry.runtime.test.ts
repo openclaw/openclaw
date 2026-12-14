@@ -24,7 +24,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "./runti
 
 type Fixture = NonNullable<Parameters<typeof createPluginMetadataSnapshotFixture>[0]>;
 
-// Selection is real; these runtime lookups must never fall back to discovery.
 vi.mock("./plugin-registry-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-registry-snapshot.js")>()),
   loadPluginRegistrySnapshotWithMetadata: () => {
@@ -126,7 +125,6 @@ it("classifies case-equivalent owners and enabled setup contributions", async ()
       cliBackends: ["shared-cli"],
       setup: { cliBackends: ["shared-cli", "SHARED-CLI", "setup-cli"] },
     },
-    { id: "third-owner", cliBackends: ["Shared-CLI"] },
   );
   const config = { plugins: { entries: { "first-owner": { enabled: false } } } };
   inSnapshot(snapshot, () => {

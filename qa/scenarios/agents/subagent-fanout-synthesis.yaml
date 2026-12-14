@@ -89,7 +89,7 @@ flow:
                               - sessionKey:
                                   ref: sessionKey
                                 message:
-                                  expr: "`${prompt}\nQA parent correlation: ${sessionKey}`"
+                                  ref: prompt
                                 timeoutMs:
                                   expr: liveTurnTimeoutMs(env, 30000)
                           - call: waitForAgentHistoryReply

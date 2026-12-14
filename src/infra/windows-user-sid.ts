@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 
-/** The launching token's account, independent of environment usernames or elevation. */
 export function readWindowsUserSid(): string | undefined {
   if (process.platform !== "win32") {
     return undefined;

@@ -84,6 +84,31 @@ async function withCommandInventory(
   }
 }
 
+it("keeps hosted timing changes out of native command partitions", async () => {
+  const owner = "agentic-commands-agent-channel";
+  const files = ["agent-one", "agent-two", "agent-three", "agent-four"].map(commandFile);
+  let nativeSeconds = 120;
+  let hostedSeconds = 120;
+  await withCommandInventory(
+    files,
+    [fixtureShard()],
+    (profile) => ({ [owner]: profile === "github" ? hostedSeconds : nativeSeconds }),
+    async ({ createNodeTestShardBundles: create }) => {
+      const native = () => create({ ...planOptions, runnerBackend: "blacksmith" });
+      const hybrid = () => create({ ...planOptions, runnerBackend: "hybrid" });
+      const groups = (jobs: ReturnType<typeof native>) => jobs.flatMap((job) => job.groups);
+      const original = native();
+      const hybridOriginal = hybrid();
+      hostedSeconds = 900;
+      expect(native()).toEqual(original);
+      expect(create(planOptions)).toEqual(original);
+      expect(groups(hybrid()).length).toBeGreaterThan(groups(hybridOriginal).length);
+      nativeSeconds = 900;
+      expect(groups(native()).length).toBeGreaterThan(groups(original).length);
+    },
+  );
+});
+
 it.each(["hybrid", "blacksmith", "github"])(
   "plans measured and fallback command allocations on %s",
   (runnerBackend) => {
@@ -246,7 +271,6 @@ it("projects serial timings once, retaining complete history and indivisible fil
       }
       observations = { ...priorObservations, [`${owner}#file-parallel-8`]: 250 };
       const commandJob = jobFor(create(), owner);
-      // Reserve the worker-specific sample before deciding whether rows can share.
       expect(commandJob.groups).toHaveLength(1);
       expect(commandJob.groups[0]?.includePatterns?.toSorted()).toEqual(files.toSorted());
       expect(commandJob.predictedTestSeconds).toBeLessThanOrEqual(300);
@@ -294,8 +318,6 @@ it("keeps Doctor session SQLite owners complete and isolated", () => {
     .filter((shard) => shard.projects.length > 0);
   fullSuiteVitestShards.splice(0, fullSuiteVitestShards.length, ...fixtureShards);
   try {
-    // Affordable descendants must also stay apart from their unsplit ancestors'
-    // siblings: an immediate-selector-only rule loses the Doctor/giant boundary.
     const fixtureTimings = Object.fromEntries(
       base
         .filter((shard) => shard.configs.some((config) => fixtureConfigs.has(config)))

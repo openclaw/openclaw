@@ -29,7 +29,6 @@ it.each([
     sourceInfo: { source, scope: "temporary", origin: "top-level", path: baseDir } as const,
     disableModelInvocation: false,
   });
-  // A remote-exec placement copies pinned skills into the worker workspace first.
   const library = skill(
     "release-guide",
     "openclaw-library",
@@ -45,7 +44,6 @@ it.each([
   setCodexTestModelSupportsTools(params, true);
   setCodexTestToolFactory(params, () => (read ? [createRuntimeDynamicTool("skills_read")] : []));
   params.skillsSnapshot = {
-    // Snapshots render home-compacted paths but keep canonical paths on the skill objects.
     prompt: formatSkillsForPrompt([{ ...library, filePath: shownLibraryPath }, workspace]),
     skills: [{ name: library.name }, { name: workspace.name }],
     resolvedSkills: [library, workspace],
@@ -63,10 +61,16 @@ it.each([
     harness.requests.find((request) => request.method === "thread/start")?.params,
   );
 
+  if (read) {
+    expect(developer).not.toContain(workspace.filePath);
+    expect(developer).not.toContain(shownLibraryPath);
+    expect(developer).toContain(`${library.name} instructions`);
+    expect(developer).not.toContain("Stored on the Gateway");
+    return;
+  }
   expect(developer).toContain(workspace.filePath);
   const rewritten = remote && !delivered;
   expect(developer.includes(shownLibraryPath)).toBe(!rewritten);
   expect(developer).toContain("<name>release-guide</name>");
-  expect(developer.includes("read it with skills_read by name")).toBe(rewritten && read);
-  expect(developer.includes("cannot be read on this machine")).toBe(rewritten && !read);
+  expect(developer.includes("cannot be read on this machine")).toBe(rewritten);
 });

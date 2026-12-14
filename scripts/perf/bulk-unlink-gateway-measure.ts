@@ -1,16 +1,3 @@
-/**
- * Real projection replacement alongside sessions.patch over Gateway WebSocket.
- * Compile bulk-unlink-delay.c, then run with --delay-library <absolute library>.
- * --baseline-module is the pinned parent's local-workspace-checkout.ts, saved
- * beside the candidate module so its relative imports retain their meaning.
- * --fixture-state and --fixture-tree reuse completed synthetic inputs only.
- * Each sample receives a fresh copy (reflink where supported) of the 62k-file tree.
- * A/A controls and five serial A/B pairs use fresh 62k-file/1.14GB trees.
- * Acceptance: candidate has zero Gateway unlink workers during the injected
- * one-second stall; concurrent patch/file-write tails stay below 250ms.
- * Normal owner CPU/allocation/latency regressions >20% require owner acceptance.
- * Fixture creation and Gateway startup are excluded. No external models or data.
- */
 import assert from "node:assert/strict";
 import { fork, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -208,8 +195,6 @@ if (values.child) {
   }
   const port = await getFreePort();
   const library = path.resolve(values["delay-library"]);
-  // Removable fixture volumes may have shared writable ancestors. Keep the
-  // runtime's private cache namespace under the OS-owned per-user temp root.
   const cacheRoot = fs.mkdtempSync(path.join(tmpdir(), "bulk-unlink-cache-"));
   const child = fork(
     fileURLToPath(import.meta.url),

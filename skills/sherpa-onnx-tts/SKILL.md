@@ -106,7 +106,7 @@ export PATH="{baseDir}/bin:$PATH"
 
 Notes:
 
-- Pick a different model from the sherpa-onnx `tts-models` release if you want another voice.
+- For another voice, choose a VITS model supported by this wrapper, including its tokens and data directory.
 - If the model dir has multiple `.onnx` files, set `SHERPA_ONNX_MODEL_FILE` or pass `--model-file`.
 - You can also pass `--tokens-file` or `--data-dir` to override the defaults.
 - Windows: run `node {baseDir}\\bin\\sherpa-onnx-tts -o tts.wav "Hello from local TTS."`
