@@ -372,6 +372,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <p id="hint">Code SECRET-OTP-123</p>
           <input aria-label="PIN" type="password" value="SECRET-PIN">
           <button><span>SECRET-</span><span>PIN</span></button>
+          <button><strong><em>SECRET-</em></strong><strong>PIN</strong></button>
+          <input type="password" value="ShortKey"><input type="password" value="ShortKeyLongTail">
+          <button><strong>ShortKey</strong><em>LongTail</em></button>
+          <div onclick="void 0"><strong>Alpha</strong><em>BetaGamma</em></div>
           <button><strong>SECRET-</strong><em>PIN</em></button>
           <select aria-label="Action"><option>Normal</option><option selected>Copy SECRET-PIN</option></select>
           <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
@@ -436,7 +440,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           for (const [state, snapshots] of Object.entries({ masked, revealed })) {
             for (const [format, snapshot] of Object.entries(snapshots)) {
               const output = JSON.stringify(snapshot);
-              expect(output, `${state} ${format}`).not.toMatch(/SECRET-|Alpha|Beta|Gamma/);
+              expect(output, `${state} ${format}`).not.toMatch(
+                /SECRET-|Alpha|Beta|Gamma|ShortKey|LongTail/,
+              );
               expect(output.replace(/[\u200b\u00ad]/g, ""), format).not.toContain("765432");
               expect(output, format).toContain("visible@example.test");
             }

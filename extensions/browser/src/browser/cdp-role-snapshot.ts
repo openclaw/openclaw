@@ -425,8 +425,6 @@ export async function snapshotRoleViaCdpSession(
     recurseIframes: opts.recurseIframes ?? true,
     nextRef: { value: 1 },
   });
-  // A parent or sibling can name a control using a value from a later frame.
-  // Resolve names only after collecting all included frames, before computing nth.
   for (const tree of built.trees) {
     redactAXLabels(
       tree.map((node) => {

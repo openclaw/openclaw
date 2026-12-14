@@ -327,7 +327,6 @@ async function withAriaTree<T>(
   );
 }
 
-// Doctor only needs a count. Do not inspect live controls or mark password inputs.
 export async function countAriaSnapshotNodes(opts: AriaSnapshotOptions): Promise<number> {
   return await withAriaTree(
     opts,

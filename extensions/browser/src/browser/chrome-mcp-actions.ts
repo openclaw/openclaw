@@ -48,8 +48,6 @@ async function redactChromeMcpSensitiveFieldValues(
   const { targetId, signal, timeoutMs } = params;
   const deadline =
     performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
-  // One stale handle in 1,024 controls takes at most 20 recovery calls.
-  // Stop if a changing document keeps invalidating entire batches.
   let retries = 32;
   const groups = new Map<string, Array<{ node: ChromeMcpSnapshotNode; uid: string }>>();
   for (const node of findSnapshotFields(root)) {
@@ -70,8 +68,6 @@ async function redactChromeMcpSensitiveFieldValues(
   }
 
   for (const [documentUid, group] of groups) {
-    // The target lease admitted the page. Child handles run in their own
-    // document, so admit it before any reads or markers, outside retries.
     if (documentUid !== target.capturedDocument?.uid) {
       await target.assertDocumentAllowed?.(documentUid, undefined, deadline);
     }
@@ -106,8 +102,6 @@ async function redactChromeMcpSensitiveFieldValues(
       if (uids.length === 1) {
         return [null];
       }
-      // MCP resolves all handles before invoking the callback. Bisect a
-      // failed batch so healthy siblings are inspected together.
       if (retries < 2) {
         throw new Error("Browser controls changed during inspection. Retry the snapshot.");
       }
@@ -246,7 +240,6 @@ export async function captureChromeMcpLabelRefs(targetId: string, target: Chrome
 
 export async function probeChromeMcpSnapshot(params: ChromeMcpTargetOperation): Promise<void> {
   await withChromeMcpTarget(params, async (target) => {
-    // Doctor discards the tree without inspecting live controls.
     await captureChromeMcpTree(params.targetId, target);
   });
 }

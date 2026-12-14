@@ -108,8 +108,6 @@ export async function snapshotRoleViaPlaywright(
         const sensitive = new SensitiveSnapshotValues();
         const raw = await page.ariaSnapshot({ mode: "ai", timeout: ariaSnapshotTimeout });
         assertCurrent();
-        // AI mode can omit refs for accessible zero-size fields or merge
-        // their value into a name. A name alone cannot identify a secret.
         const marker = SNAPSHOT_FIELD_POLICY.passwordMarker;
         const scopes = [
           page,
@@ -220,8 +218,6 @@ export async function snapshotRoleViaPlaywright(
       let result: Awaited<ReturnType<typeof snapshotRoleViaCdpSession>>;
       let captureOwnsRoot = false;
       try {
-        // A Playwright selector can enter another document independently
-        // of the frame option. Never mark a root outside the selected frame.
         if (
           selector &&
           (policy.ssrfPolicy || policy.browserProxyMode) &&

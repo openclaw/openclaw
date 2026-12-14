@@ -24,7 +24,6 @@ export type FieldDescriptor = {
   tagName: string;
   type?: string | null;
   autocomplete?: string | null;
-  // Only for matching copies during capture. Never store this descriptor in refs.
   value?: string;
 };
 
@@ -36,8 +35,6 @@ type SnapshotValueNode = {
   children?: SnapshotValueNode[];
 };
 
-// Serialized into the browser. AI capture scans the rendered inputs once
-// for live values, then classifies individual refs using metadata alone.
 export function describeSnapshotFields(
   input: Element | Element[],
   policy: typeof SNAPSHOT_FIELD_POLICY & { visibleOnly?: boolean; metadataOnly?: boolean },
@@ -60,8 +57,6 @@ export function describeSnapshotFields(
       const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
       if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
         field = { tagName: "INPUT", type: "password", autocomplete: null };
-        // An empty DOM marker is also visible to native CDP when the page
-        // runtime fails after reveal. Never put a field value in the marker.
         if (!marked && !policy.metadataOnly) {
           Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
         }
@@ -75,8 +70,6 @@ export function describeSnapshotFields(
       if (policy.metadataOnly) {
         return field;
       }
-      // Read only sensitive values. Input wrappers can shadow value and AX
-      // may supply only bullets or fold a value into an accessible name.
       if (element instanceof HTMLInputElement) {
         field.value = Reflect.get(HTMLInputElement.prototype, "value", element);
       } else if (element instanceof HTMLTextAreaElement) {
@@ -84,19 +77,15 @@ export function describeSnapshotFields(
       }
       return field;
     } catch {
-      // Keep known sensitivity if the optional value read fails. In MCP,
-      // isolate the failure to this control so sibling inspection continues.
       return field;
     }
   });
 }
 
 function normalizeSnapshotText(text: string): string {
-  // Playwright drops zero-width spaces and soft hyphens from accessible names.
   return text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ");
 }
 
-// CDP and Chrome MCP evaluate the same descriptor as Playwright in the page.
 export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotFields.toString()})(element, ${JSON.stringify(SNAPSHOT_FIELD_POLICY)})[0]`;
 
 export class SensitiveSnapshotValues {
@@ -112,14 +101,12 @@ export class SensitiveSnapshotValues {
       node.name &&
       !VALUE_FIELD_ROLES.has(node.role?.toLowerCase() ?? "")
     ) {
-      // An unresolved native control can carry a password solely in its caption.
       if (!field) {
         this.add(node.name);
       } else if (field.type === "password") {
         this.missingValue = true;
       }
     }
-    // Chromium's bullets cannot identify plaintext copies in other labels.
     if (!live && /^[•●]+$/u.test(String(rendered))) {
       this.missingValue = true;
     }
@@ -127,7 +114,6 @@ export class SensitiveSnapshotValues {
       this.add(live);
       this.add(rendered);
     } else if (rendered) {
-      // Unknown scalars are only evidence for this control's own labels.
       const local = new SensitiveSnapshotValues();
       local.add(rendered);
       if (node.name) {
@@ -152,14 +138,12 @@ export class SensitiveSnapshotValues {
   }
 
   add(value: SnapshotValueNode["value"]) {
-    const text = normalizeSnapshotText(String(value ?? "")).trim();
+    const text = normalizeSnapshotText(String(value ?? "")).replaceAll(" ", "");
     if (text) {
       this.values.add(text);
     }
   }
 
-  // Browser serializers can lose any subset of the spaces between spans.
-  // Compare compact text once and mark only the rows intersecting a match.
   redactFragments(parts: string[], mask: (index: number) => void) {
     if (parts.length < 2 || !this.values.size) {
       return;
@@ -167,8 +151,7 @@ export class SensitiveSnapshotValues {
     const compact = parts.map((part) => normalizeSnapshotText(part).replaceAll(" ", ""));
     const text = compact.join("");
     const matched = new Set<number>();
-    for (const value of this.values) {
-      const needle = value.replaceAll(" ", "");
+    for (const needle of this.values) {
       const numeric = /^\d+$/.test(needle);
       let first = 0;
       let offset = 0;
@@ -192,10 +175,8 @@ export class SensitiveSnapshotValues {
   }
 
   redactLabel(text: string, limit: number): string {
-    // Collectors keep one extra code unit. Check for a value cut at the boundary
-    // without sending unbounded page text across the browser connection.
     if (text.length > limit) {
-      const sample = normalizeSnapshotText(text.slice(0, limit + 1));
+      const sample = normalizeSnapshotText(text.slice(0, limit + 1)).replaceAll(" ", "");
       for (const value of this.values) {
         for (
           let start = Math.max(0, sample.length - value.length + 1);
@@ -211,8 +192,6 @@ export class SensitiveSnapshotValues {
     return truncateUtf16Safe(this.redact(text), limit);
   }
 
-  // MCP duplicates option labels in value. Both transports also expose
-  // the selected label as the parent control's value.
   redactSelection(role: string | undefined, value: string): string {
     return /^(?:option|combobox|listbox)$/i.test(role ?? "") ? this.redact(value) : value;
   }
@@ -225,11 +204,16 @@ export class SensitiveSnapshotValues {
       return REDACTED_FIELD_VALUE;
     }
     const normalized = normalizeSnapshotText(text);
+    const compact = normalized.replaceAll(" ", "");
     for (const value of this.values) {
-      if (!normalized.includes(value)) {
+      if (!compact.includes(value)) {
         continue;
       }
-      if (/^\d+$/.test(value) && !normalized.split(/\D+/).includes(value)) {
+      if (
+        /^\d+$/.test(value) &&
+        !normalized.split(/\D+/).includes(value) &&
+        !compact.split(/\D+/).includes(value)
+      ) {
         continue;
       }
       return REDACTED_FIELD_VALUE;
@@ -267,7 +251,6 @@ export function isSensitiveFieldDescriptor(field: FieldDescriptor): boolean {
   return SENSITIVE_AUTOCOMPLETE.test(field.autocomplete ?? "");
 }
 
-// A password changed to type=button exposes its value as a caption alone.
 function isFieldCandidate(role: string, value: SnapshotValueNode["value"]): boolean {
   return Boolean(value) || role === "button" || VALUE_FIELD_ROLES.has(role);
 }
@@ -278,8 +261,6 @@ export function findSnapshotFields<
   const fields: T[] = [];
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    // MCP omits AX name sources. A named element can be a marked input
-    // even if the page overrides its native role. Text nodes cannot be inputs.
     const role = node.role?.trim().toLowerCase() ?? "";
     const caption =
       node.name && role !== "statictext" && role !== "inlinetextbox" && role !== "rootwebarea";
@@ -423,8 +404,6 @@ export async function collectSensitiveAXFields(
           : null;
         if (!field || isSensitiveFieldDescriptor(field)) {
           const value = axValue(node.value);
-          // A button caption can originate from the input value even when
-          // its role or accessible name was overridden.
           const caption = node.name?.sources?.find((source) => source.attribute === "value");
           sensitive.add(axValue(caption?.value));
           const control = {
@@ -448,8 +427,6 @@ export async function collectSensitiveAXFields(
       }),
   );
   if (unmarkedPasswords.length) {
-    // Native CDP can mark a password even when the first runtime lookup fails.
-    // Detached inputs have no frontend node and cannot be marked.
     await send("DOM.getDocument", { depth: 0 }).catch(() => null);
     const pushed = asOptionalRecord(
       await send("DOM.pushNodesByBackendIdsToFrontend", {
@@ -477,8 +454,6 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-// CDP can separate a label into formatting nodes. MCP can drop the
-// wrappers entirely. Visit text in reading order on both transports.
 export function redactSnapshotLabels<T>(
   roots: T[],
   sensitive: SensitiveSnapshotValues,
@@ -513,13 +488,13 @@ export function redactSnapshotLabels<T>(
       (maskText && !independent) ||
       sensitive.redact(name) !== name ||
       name === REDACTED_FIELD_VALUE;
-    if (independent || (masked && role === "statictext")) {
+    if (independent) {
       flush();
+    } else if (role === "statictext" && name) {
+      fragments.push({ node, text: name });
     }
     if (masked && name) {
       setName(node, REDACTED_FIELD_VALUE);
-    } else if (role === "statictext" && name) {
-      fragments.push({ node, text: name });
     }
     for (let i = children.length - 1; i >= 0; i--) {
       pending.push({ node: children[i]!, maskText: masked });
@@ -553,7 +528,6 @@ export function redactAXLabels(nodes: RawAXNode[], sensitive: SensitiveSnapshotV
     },
     (node, value) => {
       node.name = { value };
-      // Inline text boxes repeat the StaticText node's fragments.
       for (const id of node.childIds ?? []) {
         const child = byId.get(id);
         if (child && axValue(child.role) === "InlineTextBox") {

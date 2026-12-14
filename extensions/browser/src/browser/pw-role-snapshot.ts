@@ -302,7 +302,6 @@ function parseAiSnapshotRef(ref: string | undefined): string | null {
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
 }
 
-// Only rendered iframe refs with snapshot children contributed a document.
 export function findAiSnapshotFrameRefs(raw: string): string[] {
   const frames: string[] = [];
   for (const line of raw.split("\n")) {
@@ -320,7 +319,6 @@ export function findAiSnapshotFrameRefs(raw: string): string[] {
   return frames;
 }
 
-// Playwright double-quotes YAML scalars with JSON escapes plus hex byte escapes.
 function decodeSnapshotScalar(value: string): string {
   return value.startsWith('"')
     ? JSON.parse(
@@ -370,7 +368,6 @@ export async function redactAiSnapshotFieldValues(
         }
       }
     }
-    // The document scan already observed empty fields and merged names.
     if (values.length) {
       fields.push({
         lineIndex: index,
@@ -386,7 +383,6 @@ export async function redactAiSnapshotFieldValues(
       if (field ? !isSensitiveFieldDescriptor(field) : !fieldRole) {
         return;
       }
-      // An unclassified scalar is evidence only for its own control's name.
       const matches = field ? sensitive : new SensitiveSnapshotValues();
       if (!field) {
         localNames.set(lineIndex, matches);
@@ -401,16 +397,15 @@ export async function redactAiSnapshotFieldValues(
   if (!sensitive.needsRedaction && !localNames.size) {
     return lines.join("\n");
   }
-  // AI can omit the joined label and emit adjacent inline text instead.
-  // Playwright drops the whitespace between those siblings.
-  const fragments: Array<{ index: number; text: string; length: number }> = [];
+  let labelIndent = -1;
+  const fragments: Array<{ index: number; text: string; head: string }> = [];
   const flushFragments = () => {
     if (fragments.length > 1) {
       sensitive.redactFragments(
         fragments.map(({ text }) => text),
         (part) => {
-          const { index, length } = fragments[part]!;
-          lines[index] = lines[index]!.slice(0, -length) + REDACTED_FIELD_VALUE;
+          const { index, head } = fragments[part]!;
+          lines[index] = head + REDACTED_FIELD_VALUE;
         },
       );
     }
@@ -418,15 +413,11 @@ export async function redactAiSnapshotFieldValues(
   };
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
-    const previous = fragments.at(-1);
-    const inline =
-      parsed &&
-      !parsed.nameToken &&
-      !INTERACTIVE_ROLES.has(parsed.role) &&
-      parsed.tail.startsWith(": ") &&
-      line.endsWith(parsed.tail);
-    if (previous && (!inline || getIndentLevel(lines[previous.index]!) !== getIndentLevel(line))) {
+    const indent = getIndentLevel(line);
+    const independent = !parsed || parsed.nameToken || INTERACTIVE_ROLES.has(parsed.role);
+    if (independent || indent <= labelIndent) {
       flushFragments();
+      labelIndent = parsed?.tail === ":" ? indent : -1;
     }
     if (!parsed) {
       const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
@@ -438,16 +429,16 @@ export async function redactAiSnapshotFieldValues(
       }
       continue;
     }
-    // Visible descriptions can be ordinary paragraph scalars or text children.
     if (!VALUE_FIELD_ROLES.has(parsed.role)) {
       const { tail } = parsed;
       if (tail.startsWith(": ") && line.endsWith(tail)) {
         const text = decodeSnapshotScalar(tail.slice(2));
+        const head = line.slice(0, line.length - tail.length + 2);
+        if (!independent) {
+          fragments.push({ index, text, head });
+        }
         if (sensitive.redact(text) !== text) {
-          flushFragments();
-          lines[index] = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
-        } else if (inline) {
-          fragments.push({ index, text, length: tail.length - 2 });
+          lines[index] = head + REDACTED_FIELD_VALUE;
         }
       }
     }
