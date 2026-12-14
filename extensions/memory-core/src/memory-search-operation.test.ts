@@ -49,7 +49,6 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
     register: plugin.register,
   });
   const previousRegistry = getActivePluginRegistry();
-  setActivePluginRegistry(registry.registry);
   resetMemoryCoreDreamingStateForTests();
   const runtime = registry.registry.memoryCapabilities[0]?.capability.runtime;
   assert(typeof runtime?.searchForCli === "function");
@@ -72,6 +71,7 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
     probeVectorAvailability: async () => false,
   };
   try {
+    setActivePluginRegistry(registry.registry);
     for (const query of ["nebula canary", "durable memory", "which canary"]) {
       const result = await runtime.searchForCli({
         manager,
