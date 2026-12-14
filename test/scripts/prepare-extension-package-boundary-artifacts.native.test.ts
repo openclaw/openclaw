@@ -46,7 +46,6 @@ function expectExit(result: ReturnType<typeof command>, status: number) {
 }
 
 function resolvePreparationSources() {
-  // Keep source-key hashing and git indexing scoped to this fixture's executable graph.
   return (preparationSources ??= collectRuntimeImportClosure(
     process.cwd(),
     [
@@ -58,7 +57,6 @@ function resolvePreparationSources() {
       "scripts/ci-sdk-declarations.mts",
       "scripts/check-extension-package-tsc-boundary.mts",
       "scripts/tsx.mjs",
-      // These launchers are selected by URL rather than module imports.
       "scripts/lib/managed-memory-launcher.mts",
       "scripts/lib/managed-windows-job-launcher.mts",
     ],
@@ -108,7 +106,6 @@ function createPreparationFixture(mode: "package-boundary" | "all", signal: Abor
   json(sdkConfig, {
     extends: "../../tsconfig.json",
     include: ["../../src/**/*.ts"],
-    // Runtime tools must be present without joining the synthetic SDK program.
     exclude: [
       "../../src/shared/deferred.ts",
       ...declarationSources
@@ -119,7 +116,6 @@ function createPreparationFixture(mode: "package-boundary" | "all", signal: Abor
   write(sdkCore, 'export { value } from "../nested.js";');
   write("src/nested.ts", "export const value = 1;");
   copyFixtureFiles(root, [
-    // Selected-consumer fixtures install their extra src/ tools with a narrowed SDK config.
     ...resolvePreparationSources().filter((file) => !file.startsWith("src/")),
     ...declarationSources,
     "src/shared/deferred.ts",
@@ -158,7 +154,6 @@ function createPreparationFixture(mode: "package-boundary" | "all", signal: Abor
   const output = sdkOutput;
   const step = async (label: string, args: string[], bin?: string, env?: NodeJS.ProcessEnv) => {
     signal.throwIfAborted();
-    // Expected compiler failures cancel only their own invocation, not later repair phases.
     const abortController = new AbortController();
     const abort = () => abortController.abort(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
@@ -331,8 +326,6 @@ describe("native declaration preparation", () => {
       );
       expect(f.has(`${boundaryRoot}/plugins/memory-core/api.d.ts`)).toBe(false);
 
-      // Only the full producer config reaches these dependencies; its packaged
-      // index stays independent. SDK discovery and producer ordering must expand.
       f.files({
         "src/plugin-sdk/extra.ts": "export const extra = 7;",
         "scripts/lib/plugin-sdk-entrypoints.json": ["core", "extra"],
@@ -689,11 +682,9 @@ fs.readFileSync = function (file, ...args) {
         expect(fs.realpathSync.native(link)).toBe(sdk);
       }
       return fixture.run(async () => {
-        // Relative CLI entry paths use Node's physical cwd while Go can retain shell PWD.
         const cold = await f
           .run(mode ? f.root : declared, declared)
           .catch((error: unknown) => error);
-        // Even the failing-before case must reach real native emit, not fail during setup.
         expect(f.read(`${f.output}/src/nested.d.ts`)).toContain("value = 1");
         const receipt: { inputs: string[] } = JSON.parse(f.read(`${f.output}/.inputs.json`));
         expect(receipt.inputs).toContain("src/nested.ts");
@@ -939,8 +930,6 @@ fs.readFileSync = function (file, ...args) {
           ),
         );
 
-        // A missing local type cannot fall through to the ancestor installation.
-        // Every batch member must seal before any obsolete declaration is pruned.
         await expect(f.run()).rejects.toThrow("failed with exit code 1");
         for (const unit of units) {
           expect(f.has(`${boundaryRoot}/${unit.id}.json`)).toBe(false);

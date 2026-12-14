@@ -119,7 +119,6 @@ const recordTool = (name: string, field: string, valueSchema: Record<string, unk
 describe("OpenCode stream adapter", () => {
   let cleanupHeldStream: (() => Promise<void>) | undefined;
   afterEach(async () => {
-    // Timeout teardown can start before the suspended body finishes its finally block.
     await cleanupHeldStream?.();
     cleanupHeldStream = undefined;
   });
@@ -151,7 +150,6 @@ describe("OpenCode stream adapter", () => {
     let cleanupPromise: Promise<void> | undefined;
     const cleanup = () =>
       (cleanupPromise ??= (async () => {
-        // Wake any pending next() before returning the iterator after failure or timeout.
         fixture.source.end(producerTerminal);
         await iterator.return?.();
         await settledResult;

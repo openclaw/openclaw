@@ -47,7 +47,6 @@ import { captureSessionMutationRouting } from "./session-sharing-preparation.js"
 import { withGatewaySessionEntryReadOnly } from "./session-utils-read-lifetime.js";
 import type { GatewaySessionEntryRead } from "./session-utils-store.js";
 
-/** The inspected PR base identifies the project; fork names alone never select local source. */
 export async function resolvePullRequestProjectSource(
   cfg: OpenClawConfig,
   source: { host: string; repository: string; requester: ProjectRequester },
@@ -95,13 +94,6 @@ export function selectSessionWorktreeProjectSource(
     : undefined;
 }
 
-/**
- * Advisory command discovery reads skills only from the direct project root that
- * session creation would admit for this agent, including sandbox containment.
- * The registry's source classification decides the file host: registered and cloned
- * checkouts are Gateway-owned; the agent-workspace pseudo-project keeps the
- * workspace's own host, exactly as the created session's resolver does.
- */
 export async function resolveSessionProjectSkillRoot(params: {
   cfg: OpenClawConfig;
   projectId: string;
@@ -141,7 +133,6 @@ export async function resolveSessionProjectSkillRoot(params: {
     : undefined;
 }
 
-/** Advisory discovery shares source custody classification with managed creation. */
 export async function resolveSessionProjectCheckoutOptions(params: {
   cfg: OpenClawConfig;
   projectId: string;
@@ -161,7 +152,6 @@ export async function resolveSessionProjectCheckoutOptions(params: {
   if (!project || !access) {
     return { current: false, worktree: false };
   }
-  // Session creation hands a project reached only through a role grant out as a worktree.
   if (project.source === "cloned" || access === "granted") {
     return { current: false, worktree: true };
   }
@@ -176,8 +166,6 @@ export async function resolveSessionProjectCheckoutOptions(params: {
   params.assertCurrent();
   const current = direct.ok;
   const root = direct.ok ? direct.value.sessionCwd : undefined;
-  // Registered projects already record a committed checkout. Creation validates it
-  // again; the picker only needs discovery for agent-workspace pseudo-projects.
   const repository =
     project.source === "workspace" && root
       ? await runGitReadOperation(
@@ -199,7 +187,6 @@ export async function resolveSessionProjectCheckoutOptions(params: {
 export type SpawnParentWorktreeSource = {
   kind: "worktree";
   workspace: string;
-  /** Registry project the parent was created from; absent for cwd-based worktrees. */
   projectId?: string;
   source?: NonNullable<PreparedGatewaySessionLifecycle["pendingWorktree"]>["source"];
   withCurrent: WorktreeSourceStage;
@@ -298,8 +285,6 @@ async function prepareSpawnParentWorktreeSource(
   }
   if (!parent.entry.worktree) {
     const { sessionRoot, spawnedCwd, execNode, deviceFolder } = parent.entry;
-    // Older direct-folder sessions did not record the project ID. Reuse only an
-    // exact registered local checkout, not an arbitrary cwd or a remote path.
     const projectId =
       normalizeOptionalString(parent.entry.projectId) ??
       (sessionRoot && sessionRoot === spawnedCwd && !execNode && !deviceFolder
@@ -384,8 +369,6 @@ async function prepareSpawnParentWorktreeSource(
       "Spawn parent managed worktree changed; retry from its current session",
     );
   }
-  // Validate the inherited source through the child creation commit. After that,
-  // persisted workspace intent belongs to the child and uses its admitted run.
   const assertCurrent = composeSessionSourceAssertion([parentSource], (assertSources) => {
     assertSources();
     assertWorktreeCurrent();

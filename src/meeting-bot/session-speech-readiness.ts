@@ -37,7 +37,6 @@ export function evaluateMeetingSpeechReadiness<TReason extends string>(params: {
   if (health?.inCall === true) {
     if (health.micMuted !== false) {
       const muted = health.micMuted === true;
-      // Unknown is transiently blocked: omitted mic controls cannot prove talk-back readiness.
       return {
         ready: false,
         reason: muted ? speech.microphoneMutedReason : speech.browserUnverifiedReason,

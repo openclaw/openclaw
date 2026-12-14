@@ -73,7 +73,7 @@ async function openApprovals(page: Page) {
 }
 
 const defaultsRow = (section: Locator) =>
-  section.locator("summary").getByText("Defaults", { exact: true });
+  section.locator("summary").getByText("Host defaults", { exact: true });
 
 suite.define(() => {
   it.each(["defaults", "inherited", "temporary-pattern"] as const)(
@@ -179,7 +179,9 @@ suite.define(() => {
         baseHash: "gateway-hash-1",
         file: { agents: { reviewer: { allowlist: [{ pattern: "/usr/bin/git*" }] } } },
       });
-      await section.getByText("Saved", { exact: true }).waitFor();
+      await section
+        .getByText("Host rules saved. Gateway default: Unknown.", { exact: true })
+        .waitFor();
       expect(await reviewer.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
     }));
 

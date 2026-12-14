@@ -52,7 +52,6 @@ beforeEach(async () => {
   resetGatewayWorkAdmission();
   scheduler = createTestGatewayScheduler();
   state = await createOpenClawTestState({ label: "gateway-update-check" });
-  // Keep cold partial-mock loading outside the factory-readiness assertion window.
   await import("../infra/update-startup-scheduler.js");
   defaultUpdateCheck = {
     initialize: vi.fn(async () => initialized),
@@ -211,6 +210,17 @@ it.each(["background", "early manual"])(
   },
 );
 
+it("contains a deferred factory failure and reports it without failing startup", async () => {
+  const warn = vi.fn();
+  mocks.createGatewayUpdateCheck.mockImplementationOnce(() => {
+    throw new Error("factory unavailable");
+  });
+  const owner = await startUpdateCheck({ log: { info: vi.fn(), warn } });
+  await waitForGatewayTestState(() => expect(warn).toHaveBeenCalled());
+  expect(warn.mock.calls[0]?.[0]).toContain("factory unavailable");
+  await expect(owner.stop()).resolves.toBeUndefined();
+});
+
 it("fences and joins a pending factory on close", async () => {
   const factory = createDeferred();
   const factoryEntered = createDeferred();
@@ -272,7 +282,6 @@ it("joins update notices before releasing the update-check shutdown owner", asyn
 });
 
 it("adopts scheduled remote catalogs inside the live Gateway registry scope", async () => {
-  // Rebuilds must borrow this registry's existing plugin instances.
   const gatewayRegistry = createEmptyPluginRegistry();
   let adoptedIn: unknown;
   vi.mocked(applyRemoteModelCatalogUpdate).mockImplementation(async () => {

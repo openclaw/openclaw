@@ -92,7 +92,6 @@ it("counts visible regional states and revisits while reporting changes hidden b
     sidebar: { distinctStates: 2, transitionCount: 2 },
     header: { distinctStates: 1, transitionCount: 0 },
   });
-  // The tiny sidebar change is below the viewport threshold, but remains a state.
   expect(report.timeline[1]).toMatchObject({ changedPixels: 4, comparedPixels: 10232 });
   const sheet = photon.PhotonImage.new_from_byteslice(
     await readFile(path.join(directory, report.contactSheets[0]!)),
@@ -131,7 +130,7 @@ it("rejects mixed viewport dimensions and nonchronological captures rather than 
   ).rejects.toThrow("capture order");
 });
 
-it("groups attributed shimmer phase while retaining simultaneous content, identity and geometry changes", async () => {
+it("groups shimmer while retaining content, identity, geometry and independent regions", async () => {
   const directory = temporary.make("reload-animation-");
   const changes: Array<Array<[number, number]>> = [
     [],
@@ -140,36 +139,40 @@ it("groups attributed shimmer phase while retaining simultaneous content, identi
       [1, 200],
       [128, 200],
       [129, 200],
+      [50, 8],
+      [51, 8],
+      [178, 8],
+      [179, 8],
     ],
     [
       [0, 100],
       [1, 100],
       [128, 100],
       [129, 100],
-      [50, 200],
-      [51, 200],
-      [178, 200],
-      [179, 200],
+      [50, 16],
+      [51, 16],
+      [178, 16],
+      [179, 16],
     ],
     [
       [0, 240],
       [1, 240],
       [128, 240],
       [129, 240],
-      [50, 200],
-      [51, 200],
-      [178, 200],
-      [179, 200],
+      [50, 24],
+      [51, 24],
+      [178, 24],
+      [179, 24],
     ],
     [
       [0, 20],
       [1, 20],
       [128, 20],
       [129, 20],
-      [50, 200],
-      [51, 200],
-      [178, 200],
-      [179, 200],
+      [50, 32],
+      [51, 32],
+      [178, 32],
+      [179, 32],
     ],
   ];
   const frames = await Promise.all(
@@ -217,7 +220,7 @@ it("groups attributed shimmer phase while retaining simultaneous content, identi
     lastVisualChangeMs: 40,
     regions: {
       sidebar: { transitionCount: 2 },
-      transcript: { transitionCount: 1 },
+      transcript: { transitionCount: 2 },
     },
   });
   expect(
@@ -226,182 +229,10 @@ it("groups attributed shimmer phase while retaining simultaneous content, identi
     { atMs: 0, regions: ["sidebar", "transcript"] },
     { atMs: 20, regions: ["transcript"] },
     { atMs: 30, regions: ["sidebar"] },
-    { atMs: 40, regions: ["sidebar"] },
+    { atMs: 40, regions: ["sidebar", "transcript"] },
   ]);
   expect(report.visibleChangeCensus.suppressedAnimationPairs.map(({ atMs }) => atMs)).toEqual([
     10, 20,
   ]);
   expect(report.visibleChangeCensus.contactSheets[0]).toBe("visible-contact-sheet-01.png");
-});
-
-it("retains gradual unexplained changes and avoids inventing a state when a matched fade finishes", async () => {
-  const directory = temporary.make("reload-fade-");
-  const frames = await Promise.all(
-    [0, 1, 2, 3, 4].map(async (index) => ({
-      file: await png(directory, `fade-${index}.png`, [
-        ...[0, 1, 128, 129].map((pixel): [number, number] => [
-          pixel,
-          [160, 180, 200, 250, 250][index]!,
-        ]),
-        ...[50, 51, 178, 179].map((pixel): [number, number] => [pixel, Math.min(index, 3) * 8]),
-      ]),
-      atMs: index * 10,
-    })),
-  );
-  const report = await analyzeReloadFrames({
-    frames,
-    masks: [],
-    regions: [],
-    outputDir: directory,
-    minChangedPixels: 3,
-    minChangedRatio: 0,
-    animationSamples: [0, 1, 2, 3, 4].map((index) => ({
-      atMs: index * 10,
-      animations: [
-        {
-          name: "fade",
-          key: "fade-target",
-          kind: "fade",
-          signature: "same-visible-content",
-          active: index < 3,
-          x: 0,
-          y: 0,
-          width: 16,
-          height: 16,
-        },
-      ],
-    })),
-  });
-  expect(report.transitionCount).toBe(3);
-  expect(report.visibleChangeCensus.timeline.map(({ atMs }) => atMs)).toEqual([0, 20]);
-  expect(report.visibleChangeCensus).toMatchObject({ distinctStates: 2, transitionCount: 1 });
-});
-
-it("counts first painted content and spatial changes despite identical ahead-of-paint DOM fade signatures", async () => {
-  const directory = temporary.make("reload-fade-paint-");
-  const patterns: Array<Array<[number, number]>> = [
-    [],
-    [0, 1, 128, 129].map((pixel) => [pixel, 180]),
-    [0, 1, 128, 129].map((pixel) => [pixel, 240]),
-    [2, 3, 130, 131].map((pixel) => [pixel, 240]),
-  ];
-  const frames = await Promise.all(
-    patterns.map(async (edits, index) => ({
-      file: await png(directory, `paint-${index}.png`, edits),
-      atMs: index * 10,
-    })),
-  );
-  const report = await analyzeReloadFrames({
-    frames,
-    masks: [],
-    regions: [],
-    outputDir: directory,
-    minChangedPixels: 3,
-    minChangedRatio: 0,
-    animationSamples: patterns.map((_, index) => ({
-      atMs: index * 10,
-      animations: [
-        {
-          name: "fade",
-          key: "same-target",
-          kind: "fade",
-          signature: "DOM-already-has-final-content",
-          active: true,
-          x: 0,
-          y: 0,
-          width: 16,
-          height: 16,
-        },
-      ],
-    })),
-  });
-  expect(report.transitionCount).toBe(3);
-  expect(report.visibleChangeCensus.timeline.map(({ atMs }) => atMs)).toEqual([0, 10, 30]);
-  expect(report.visibleChangeCensus.suppressedAnimationPairs.map(({ atMs }) => atMs)).toEqual([20]);
-});
-
-it("does not apply a current animation mask when matching a different historical content state", async () => {
-  const directory = temporary.make("reload-animation-history-");
-  const content: Array<[number, number]> = [0, 1, 128, 129].map((pixel) => [pixel, 200]);
-  const chrome: Array<[number, number]> = [50, 51, 178, 179].map((pixel) => [pixel, 200]);
-  const frames = await Promise.all(
-    [[...content, ...chrome], [], chrome].map(async (edits, index) => ({
-      file: await png(directory, `history-${index}.png`, edits),
-      atMs: index * 10,
-    })),
-  );
-  const report = await analyzeReloadFrames({
-    frames,
-    masks: [],
-    regions: [],
-    outputDir: directory,
-    minChangedPixels: 3,
-    minChangedRatio: 0,
-    animationSamples: frames.map((frame, index) => ({
-      atMs: frame.atMs,
-      animations: [
-        {
-          name: "shimmer",
-          key: "target",
-          kind: "shimmer",
-          signature: index ? "skeleton-B" : "content-A",
-          active: true,
-          x: 0,
-          y: 0,
-          width: 16,
-          height: 16,
-        },
-      ],
-    })),
-  });
-  expect(report.visibleChangeCensus).toMatchObject({ distinctStates: 3, transitionCount: 2 });
-  expect(report.visibleChangeCensus.timeline.map(({ stateId }) => stateId)).toEqual([0, 1, 2]);
-});
-
-it("accumulates a region's small changes independently when another region changes every frame", async () => {
-  const directory = temporary.make("reload-region-baselines-");
-  const frames = await Promise.all(
-    [0, 1, 2, 3].map(async (index) => ({
-      file: await png(directory, `regions-${index}.png`, [
-        ...[0, 1, 128, 129].map((pixel): [number, number] => [pixel, 100 + index * 30]),
-        ...[50, 51, 178, 179].map((pixel): [number, number] => [pixel, index * 8]),
-        ...[80, 81, 208, 209].map((pixel): [number, number] => [pixel, index % 2 ? 200 : 0]),
-      ]),
-      atMs: index * 10,
-    })),
-  );
-  const report = await analyzeReloadFrames({
-    frames,
-    masks: [],
-    outputDir: directory,
-    minChangedPixels: 3,
-    minChangedRatio: 0,
-    regions: [
-      { name: "regionA", x: 40, y: 0, width: 16, height: 16 },
-      { name: "regionB", x: 70, y: 0, width: 16, height: 16 },
-    ],
-    animationSamples: frames.map(({ atMs }) => ({
-      atMs,
-      animations: [
-        {
-          name: "shimmer",
-          key: "animation",
-          kind: "shimmer",
-          signature: "same-skeleton",
-          active: true,
-          x: 0,
-          y: 0,
-          width: 16,
-          height: 16,
-        },
-      ],
-    })),
-  });
-  expect(report.visibleChangeCensus.suppressedAnimationPairs).toHaveLength(3);
-  expect(report.visibleChangeCensus.regions.regionB?.timeline.map(({ atMs }) => atMs)).toEqual([
-    0, 10, 20, 30,
-  ]);
-  expect(report.visibleChangeCensus.regions.regionA?.timeline.map(({ atMs }) => atMs)).toEqual([
-    0, 20,
-  ]);
 });

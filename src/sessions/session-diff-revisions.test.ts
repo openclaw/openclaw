@@ -105,7 +105,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
       vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
         createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
       );
-      // Only the admission heuristic is synthetic; Git reads the real index and files.
       const lstat = fsSync.lstatSync;
       vi.spyOn(fsSync, "lstatSync").mockImplementation((file, options) => {
         const stat = lstat(file, options);
@@ -426,11 +425,11 @@ it.skipIf(process.platform === "win32")(
       const withheld = await read();
       expect(withheld.files[0]?.truncated).toBe(true);
       expect(withheld.files[0]?.patch).toBeUndefined();
-      await read(); // Admit the clean committed file's displayed path.
+      await read();
       await fs.unlink(linked);
       const full = await read();
       expect(full.files[0]?.patch).toContain("+after");
-      await read(); // Admit displayed paths' attribute dependencies.
+      await read();
       const commands = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
       expect(await read()).toEqual(full);
       expect(commands.mock.calls.length).toBe(0);
@@ -457,3 +456,57 @@ it.skipIf(process.platform === "win32")(
       expect(changed.files[0]?.patch).toBeUndefined();
     }),
 );
+
+it("overlaps base resolution with tracked and untracked collection for uncommitted summary diffs", () =>
+  withCheckout("openclaw-uncommitted-summary-diff-", async ({ git, root, write }) => {
+    await seedRepository(root, { "tracked.txt": "line1\n" });
+    await git("checkout", "-b", "feature");
+    await write("tracked.txt", "line1\nline2\n");
+    await write("new.txt", "alpha\nbeta\n");
+
+    const originalRun = execRunner.runCommandBuffersWithTimeout;
+    let activeBase = 0;
+    let activeInventory = 0;
+    let overlappedBaseAndInventory = false;
+    const classify = (argv: readonly string[]): "base" | "inventory" | undefined => {
+      if (argv.includes("symbolic-ref") || argv.includes("merge-base")) {
+        return "base";
+      }
+      if (argv.includes("diff") || argv.includes("ls-files")) {
+        return "inventory";
+      }
+      return undefined;
+    };
+    vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(async (argv, opts) => {
+      const kind = classify(argv);
+      if (kind === "base") {
+        activeBase++;
+      } else if (kind === "inventory") {
+        activeInventory++;
+      }
+      if (activeBase > 0 && activeInventory > 0) {
+        overlappedBaseAndInventory = true;
+      }
+      try {
+        return await originalRun(argv, opts);
+      } finally {
+        if (kind === "base") {
+          activeBase--;
+        } else if (kind === "inventory") {
+          activeInventory--;
+        }
+      }
+    });
+    const diff = await loadCheckoutDiff({
+      cwd: root,
+      sessionKey: "fixture",
+      scope: "uncommitted",
+      summaryOnly: true,
+    });
+    expect(diff.baseRef).toBe("main");
+    expect(diff.files).toEqual([
+      { path: "new.txt", status: "added", additions: 2, deletions: 0, untracked: true },
+      { path: "tracked.txt", status: "modified", additions: 1, deletions: 0 },
+    ]);
+    expect(overlappedBaseAndInventory).toBe(true);
+  }));

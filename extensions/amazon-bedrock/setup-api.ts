@@ -1,7 +1,3 @@
-/**
- * Lightweight Amazon Bedrock setup entry. It exposes auth detection and config
- * migration hooks without loading runtime streaming or AWS discovery code.
- */
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { migrateAmazonBedrockLegacyConfig } from "./config-api.js";

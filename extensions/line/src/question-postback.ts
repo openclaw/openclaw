@@ -3,13 +3,10 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 
 const QUESTION_ID_PARAM = "line.question";
 const OPTION_INDEX_PARAM = "line.option";
-// LINE rejects a postback whose data exceeds 300 bytes, and it is the only place a
-// question reference can ride back, so an oversized reference renders no button.
 const POSTBACK_DATA_MAX_BYTES = 300;
 
 export type LineQuestionPostback = { questionId: string; optionIndex: number };
 
-/** Encodes one ask_user choice into LINE postback data, or nothing when it cannot fit. */
 export function buildLineQuestionPostbackData(callback: LineQuestionPostback): string | undefined {
   const questionId = normalizeOptionalString(callback.questionId);
   if (!questionId) {
@@ -44,18 +41,10 @@ export function parseLineQuestionPostbackData(data: string): LineQuestionPostbac
   return { questionId, optionIndex };
 }
 
-/** Returns whether a postback claims to be a question callback, even if malformed. */
 export function isLineQuestionPostbackData(data: string): boolean {
   return new URLSearchParams(data).has(QUESTION_ID_PARAM);
 }
 
-/**
- * Submit an ask_user choice a LINE tap carried, and report only what the user needs.
- *
- * A successful answer needs no acknowledgement: the agent's own next reply is the
- * feedback, and LINE already echoes the chosen label through the action's
- * `displayText`. Only an answer that cannot land says so.
- */
 export async function resolveLineQuestionPostback(params: {
   cfg: OpenClawConfig;
   callback: LineQuestionPostback;
@@ -68,7 +57,8 @@ export async function resolveLineQuestionPostback(params: {
     const result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.callback.questionId,
-      senderId: params.senderId,
+      version: 2,
+      caller: { channelId: "line", accountId: params.accountId, senderId: params.senderId ?? null },
       clientDisplayName: `LINE question (${params.accountId})`,
       optionIndex: params.callback.optionIndex,
       authorize: params.authorize,
@@ -80,12 +70,8 @@ export async function resolveLineQuestionPostback(params: {
     ) {
       return { status: result.status };
     }
-    // The resolver reports custom-input only to a request that asked for one, and
-    // this path submits an option index, so anything else could not be recorded.
     return { status: "failed" };
   } catch {
-    // The tap is the user's only signal that anything happened; a swallowed failure
-    // would leave the question looking answered while the agent still waits.
     return { status: "failed" };
   }
 }

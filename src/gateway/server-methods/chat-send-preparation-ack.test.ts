@@ -256,7 +256,6 @@ it.for(["failure", "cancel"] as const)(
     );
     let acknowledged: { claim: unknown; userTurns: unknown[] } | undefined;
     const respond = vi.fn<RespondFn>(() => {
-      // Observe committed state at ACK emission, before any response-delivery await.
       acknowledged = {
         claim: readClaim.get(fixture.scope.sessionKey),
         userTurns: readUserTurn.all(fixture.scope.sessionId, `${runId}:user`),
@@ -270,7 +269,6 @@ it.for(["failure", "cancel"] as const)(
       expect(acknowledged).toEqual({
         claim: {
           sessionId: fixture.scope.sessionId,
-          // #165733: admission clears the prior outcome; the run registry owns liveness.
           status: null,
           lastInteractionAt: expect.any(Number),
           lifecycleRunId: runId,

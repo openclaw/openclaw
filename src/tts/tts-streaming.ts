@@ -54,7 +54,6 @@ export async function streamSpeech(
     const close = (reason?: unknown) =>
       (completion ??= Promise.resolve().then(async () => {
         const active = reader;
-        // Request release can abort a retained tee; start it before waiting for cancellation.
         const cancellation = invoke(() =>
           active ? active.cancel(reason) : source?.cancel(reason),
         );
@@ -123,7 +122,6 @@ export async function streamSpeech(
     let completion: Promise<PromiseSettledResult<void>> | undefined;
     const finish = (reason?: unknown) =>
       (completion ??= Promise.resolve().then(async () => {
-        // Start transport cancellation before joining a read it may need to unblock.
         const [closing, pulling] = await Promise.allSettled([
           transport.close(reason),
           waitForPulls(),
@@ -189,12 +187,10 @@ export async function streamSpeech(
               }
             },
           },
-          // Do not prefetch a returned but unopened stream.
           { highWaterMark: 0 },
         )
       : undefined;
     if (!transport.requiresRelease) {
-      // Observe termination after handoff; never put this finalizer in the pull it joins.
       void transport.closed?.then(async (ending) => {
         if (terminal) {
           return;

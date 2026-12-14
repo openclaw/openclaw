@@ -51,7 +51,6 @@ export function resolveConfigFieldMeta(
   const hint = localizedHintForPath(path, hints);
   const fallbackSegment = path.findLast((segment) => typeof segment === "string") ?? path.at(-1);
   const sourceLabel = hint?.label ?? schema.title ?? humanize(String(fallbackSegment));
-  // A translated hint already follows its own language's capitalization.
   const translated = hint?.label !== undefined && hint.label !== hintForPath(path, hints)?.label;
   const label = translated ? sourceLabel : sentenceCaseConfigLabel(sourceLabel);
   const help = hint?.help ?? schema.description;
@@ -195,15 +194,12 @@ export function matchesConfigSectionSearch(params: {
   schema: JsonSchema;
   value: unknown;
   hints: ConfigUiHints;
-  query: string;
+  criteria: ConfigSearchCriteria;
   label?: string;
   description?: string;
   textMatcher?: ConfigSearchTextMatcher;
 }): boolean {
-  if (!params.query) {
-    return true;
-  }
-  const criteria = parseConfigSearchQuery(params.query);
+  const { criteria } = params;
   const metadataMatches =
     criteria.tags.length === 0 &&
     criteria.text.length > 0 &&

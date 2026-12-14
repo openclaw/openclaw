@@ -38,7 +38,6 @@ async function snapshot(file: string): Promise<Snapshot> {
   return value;
 }
 
-/** Publish only over the exact inspected file, never through a replacement link or editor save. */
 async function publish(
   file: string,
   root: string,
@@ -51,9 +50,9 @@ async function publish(
   if (!isPathInside(physicalRoot, physical)) {
     throw new Error("terminal integration path is linked outside its configured directory");
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.mkdir(path.dirname(physical), { recursive: true });
   await replaceFileAtomic({
-    filePath: file,
+    filePath: physical,
     content,
     mode,
     dirMode: "preserve",
@@ -90,7 +89,6 @@ async function publish(
   });
 }
 
-/** Install only the verified package CLI, preserving an established terminal selection. */
 export async function installGatewayTerminalCli(params: {
   env: NodeJS.ProcessEnv;
   command: Pick<GatewayServiceInstallArgs, "programArguments" | "workingDirectory" | "environment">;
@@ -106,14 +104,19 @@ export async function installGatewayTerminalCli(params: {
     const entrypoint = layout?.entrypoint;
     const packageRoot = layout?.packageRoot;
     const runtime = command.programArguments[0] ?? "";
+    const releaseLauncher = index === undefined ? undefined : command.programArguments[index];
+    const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+    const usesReleaseLauncher =
+      releaseLauncher !== undefined && (await isManagedReleaseLauncher(releaseLauncher, env));
+    const packageEntrypoint = usesReleaseLauncher ? layout?.entrypointReal : entrypoint;
     const packaged =
       index !== undefined &&
       index > 0 &&
       (isNodeRuntime(runtime) || isBunRuntime(runtime)) &&
       packageRoot &&
-      entrypoint &&
+      packageEntrypoint &&
       ["openclaw.mjs", "dist/index.js", "dist/index.mjs", "dist/entry.js"].some(
-        (name) => path.join(packageRoot, name) === entrypoint,
+        (name) => path.join(packageRoot, name) === packageEntrypoint,
       );
     if (
       index === undefined ||
@@ -128,7 +131,10 @@ export async function installGatewayTerminalCli(params: {
     const home = resolveRequiredHomeDir(env);
     const profile = normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default";
     const state = resolveProfileStateDir(profile, env, () => home);
-    const prefix = [...command.programArguments.slice(0, index), entrypoint];
+    const prefix = [
+      ...command.programArguments.slice(0, index),
+      usesReleaseLauncher ? releaseLauncher : entrypoint,
+    ];
     const contextual = prefix.map(quoteCliArg).join(" ") + " --profile " + profile;
     if (
       path.resolve(resolveStateDir(env)) !== state ||
@@ -148,7 +154,6 @@ export async function installGatewayTerminalCli(params: {
       warn("Keeping existing terminal CLI at " + launcher + "; this Gateway: " + contextual);
       return;
     }
-    // One-off runners put their evictable copy on PATH only while they run.
     const searchPath: string[] = [];
     for (const dir of (env.PATH ?? "").split(path.delimiter)) {
       if (dir && isDisposableInstallPath(await fs.realpath(dir).catch(() => path.resolve(dir)))) {
@@ -177,7 +182,6 @@ export async function installGatewayTerminalCli(params: {
         }
       }
     }
-    // The canonical pathname alone is not proof of selection ownership.
     if (!previous && launcher === terminal && (selectedOther || otherConfigured)) {
       warn(
         "Terminal default unchanged" +
@@ -228,14 +232,11 @@ export async function installGatewayTerminalCli(params: {
   }
 }
 
-/** PATH-only bridge for the desktop's qualified launcher. Never creates config or a CLI. */
 export async function installDesktopTerminalPath(
   launcher: string,
   env: NodeJS.ProcessEnv,
 ): Promise<string> {
   const windows = process.platform === "win32";
-  // Match the Tauri owner: nonempty HOME, with USERPROFILE fallback only on Windows.
-  // The shared OS-home normalizer also trims and falls back to other host sources.
   const home =
     resolveEnvironmentValue(env, "HOME") ||
     (windows ? resolveEnvironmentValue(env, "USERPROFILE") : undefined);
@@ -391,7 +392,6 @@ async function installShellPath(params: {
     try {
       const previous = await snapshot(target.file);
       const current = previous ? decodeUtf8Input(previous.buffer, target.file) : "";
-      // Append after normal initialization, and never precede a deliberate command selection.
       const line =
         target.shell === "fish"
           ? "if not type -q openclaw; fish_add_path --path --append -- " + fishPath + "; end"

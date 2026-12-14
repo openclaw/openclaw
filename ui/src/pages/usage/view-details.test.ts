@@ -108,12 +108,14 @@ function mount(
   {
     start = null,
     end = null,
+    mode = "per-turn",
     breakdownMode = "total",
     filters = {},
     ...errors
   }: {
     start?: number | null;
     end?: number | null;
+    mode?: UsageProps["detail"]["timeSeriesMode"];
     breakdownMode?: "total" | "by-type";
     filters?: Partial<
       Pick<UsageProps["filters"], "startDate" | "endDate" | "selectedDays" | "timeZone">
@@ -148,7 +150,7 @@ function mount(
           ...defaults.detail,
           timeSeries: { points },
           timeSeriesStatus: status(errors.timeSeries),
-          timeSeriesMode: "per-turn",
+          timeSeriesMode: mode,
           timeSeriesBreakdownMode: breakdownMode,
           get timeSeriesCursorStart() {
             return cursor().start;
@@ -286,6 +288,7 @@ it("keeps interval header totals on the timeline's selected days", () => {
     {
       start,
       end,
+      mode: "cumulative",
       filters: {
         startDate: "2026-05-13",
         endDate: "2026-05-15",
@@ -302,8 +305,10 @@ it("keeps interval header totals on the timeline's selected days", () => {
     },
   );
 
-  expect(container.querySelectorAll(".ts-bar")).toHaveLength(2);
-  expectText(container, ".timeseries-summary", "$0.30");
+  expect(
+    [...container.querySelectorAll(".ts-bar")].map((bar) => bar.getAttribute("aria-label")),
+  ).toEqual([expect.stringContaining("100 tokens"), expect.stringContaining("300 tokens")]);
+  expectText(container, ".timeseries-summary", "300", "$0.30");
   expectText(container, ".session-detail-stats", "300 tokens", "$0.30");
   expect(summary(container)).toMatchObject([{ value: "2" }, { value: "2" }, {}, {}]);
   const reset = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -312,6 +317,7 @@ it("keeps interval header totals on the timeline's selected days", () => {
   reset?.click();
   flush();
   expect(container.querySelector(".session-summary-value")?.textContent).toBe("10");
+  expectText(container, ".timeseries-summary", "2 msgs", "300", "$0.30");
 });
 
 it("aggregates selected tokens while counting actual loaded message roles", () => {
@@ -520,60 +526,38 @@ it("keeps loaded details visible and marks them stale after refresh failures", a
   }
 });
 
-it("counts embedded context once with an unverified native file", () => {
+it("counts embedded context once and preserves sorted cards and focus through expansion", () => {
   const contextWeight: NonNullable<UsageSessionEntry["contextWeight"]> = {
     source: "run",
     generatedAt: 0,
     systemPrompt: { chars: 1000, projectContextChars: 200, nonProjectContextChars: 800 },
-    skills: { promptChars: 200, entries: [{ name: "synthetic-skill", blockChars: 200 }] },
-    tools: {
-      listChars: 100,
-      schemaChars: 300,
-      entries: [{ name: "synthetic-tool", summaryChars: 100, schemaChars: 300 }],
-    },
-    injectedWorkspaceFiles: [contextFile("known.md", 200), contextFile("AGENTS.md", 900, true)],
-  };
-  const container = mount([], { contextWeight });
-  expect(text(container, ".context-total")).toContain("325");
-  expect(
-    texts(container, ".context-legend .legend-item").map((value) => value?.replaceAll(/\s+/g, " ")),
-  ).toEqual(["Sys ~125", "Skills ~50", "Tools ~100", "Files ~50"]);
-  const fileRows = container.querySelectorAll(
-    ".context-breakdown-card:last-child .context-breakdown-item",
-  );
-  expect(fileRows).toHaveLength(2);
-  expect(fileRows[1]?.textContent).toContain("AGENTS.md");
-  expect(fileRows[1]?.querySelector(".muted")?.textContent).toBe("unknown");
-});
-
-it("preserves context-category order, sorted cards, expansion, and callbacks", () => {
-  const contextWeight: NonNullable<UsageSessionEntry["contextWeight"]> = {
-    source: "run",
-    generatedAt: 0,
-    systemPrompt: { chars: 80, projectContextChars: 20, nonProjectContextChars: 60 },
     skills: {
-      promptChars: 100,
+      promptChars: 200,
       entries: Array.from({ length: 5 }, (_, index) => ({
         name: `skill-${index}`,
-        blockChars: (index + 1) * 10,
+        blockChars: (index + 2) * 10,
       })),
     },
     tools: {
-      listChars: 20,
-      schemaChars: 30,
+      listChars: 100,
+      schemaChars: 300,
       entries: [
-        { name: "smaller-tool", summaryChars: 4, schemaChars: 6 },
-        { name: "larger-tool", summaryChars: 8, schemaChars: 12 },
+        { name: "smaller-tool", summaryChars: 40, schemaChars: 100 },
+        { name: "larger-tool", summaryChars: 60, schemaChars: 200 },
       ],
     },
     injectedWorkspaceFiles: [
-      contextFile("small.md", 10),
-      contextFile("large.md", 30),
-      contextFile("AGENTS.md", 100, true),
+      contextFile("small.md", 50),
+      contextFile("large.md", 150),
+      contextFile("AGENTS.md", 900, true),
     ],
   };
   const onToggleContextExpanded = vi.fn();
   const container = mount([], { contextWeight, onToggleContextExpanded });
+  expect(text(container, ".context-total")).toContain("325");
+  expect(
+    texts(container, ".context-legend .legend-item").map((value) => value?.replaceAll(/\s+/g, " ")),
+  ).toEqual(["Sys ~125", "Skills ~50", "Tools ~100", "Files ~50"]);
   const categories = ["system", "skills", "tools", "files"];
 
   expect(

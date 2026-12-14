@@ -1,10 +1,8 @@
 import { getSecretRedactionRegistryRevision } from "./secret-redaction-registry.js";
 
-/** Repeated schemas share field checks only within one support capture. */
 export function createSupportKeyChecker(redact: (key: string) => string) {
   const captures = new WeakMap<object, { revision: number; keys: Set<string> }>();
   return (key: string, context: object): boolean => {
-    // Exact secrets registered later must mask formerly ordinary field names.
     const revision = getSecretRedactionRegistryRevision();
     let checked = captures.get(context);
     if (checked?.revision !== revision) {

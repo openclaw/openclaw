@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type * as PackageWriteAccess from "../update/package-write-access.js";
 import type { prepareUpdate } from "../update/run.js";
 
 const {
@@ -77,6 +78,11 @@ vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: vi.fn() }));
 vi.mock("../update/run.js", async (original) => ({
   ...(await original<typeof import("../update/run.js")>()),
   prepareUpdate: prepareUpdateMock,
+}));
+
+vi.mock("../update/package-write-access.js", async (original) => ({
+  ...(await original<typeof PackageWriteAccess>()),
+  canWriteUpdatePackage: vi.fn(async () => true),
 }));
 
 export {

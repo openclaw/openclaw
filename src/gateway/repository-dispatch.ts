@@ -11,7 +11,6 @@ import { readAcceptedGatewayDeviceSourceAuthority } from "./device-revocation.js
 import { withRepositoryIdentity } from "./repository-integration-identity.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-/** Capture host-authenticated operator authority; no wire metadata can create this handle. */
 function captureRepositoryClientActor(input: {
   client: GatewayClient | null | undefined;
   claim: RepositoryOperation;
@@ -87,7 +86,6 @@ type ChatDispatchAdmission = {
 };
 const chatDispatchAdmission = new AsyncLocalStorage<ChatDispatchAdmission>();
 
-/** Carry the current authenticated input, never a broker proof, into worker preparation. */
 export async function withRepositoryChatDispatch<T>(
   admission: ChatDispatchAdmission,
   run: () => Promise<T>,
@@ -139,7 +137,6 @@ export function repositoryChatDispatchCredentialReader(
   });
 }
 
-/** Worker source access cannot replace required caller admission with stored credentials. */
 export function assertRepositoryDispatchAdmission(
   reader: GitHubCredentialReader | undefined,
   config?: OpenClawConfig,
@@ -150,7 +147,6 @@ export function assertRepositoryDispatchAdmission(
   reader?.assertCurrent?.();
 }
 
-/** A dispatch reader retains its original actor and exact request identity. */
 export function repositoryDispatchCredentialReader(params: {
   client: GatewayClient | null | undefined;
   agentId: string;

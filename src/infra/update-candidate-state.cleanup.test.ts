@@ -44,8 +44,6 @@ afterAll(async () => {
   await receipts.close();
 });
 
-// A worker can exit before its side-channel receipt arrives. Its marker is
-// published before the fault or reply that settles the operation.
 async function fixtureEventBeforeSettlement(
   file: string,
   operation: PromiseLike<void | { value: unknown } | { error: unknown }>,
@@ -71,8 +69,6 @@ beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "candidate-cleanup-")));
 });
 afterEach(async () => {
-  // Vitest starts teardown while a timed-out body is still unwinding.
-  // Keep the fixture directory and mocks until its owned worker cleanup finishes.
   await workerSettlement;
   workerSettlement = undefined;
   vi.restoreAllMocks();
@@ -145,7 +141,6 @@ it.each([
     const admitted =
       mode === "snapshot" ? await inventoryUpdateCandidateStateWorker(input) : undefined;
     if (scenario.readError && mode === "snapshot") {
-      // Inventory succeeds first; the instrumented snapshot owns the failed read and cleanup.
       await createDatabase(source, "CREATE TABLE agent_databases (not_path TEXT);");
     }
     const sentinel = path.join(cache, "unrelated.txt");
@@ -153,8 +148,6 @@ it.each([
     const sourceBytes = await fs.readFile(source);
     const sourceEntries = await fs.readdir(path.dirname(source));
     const preload = path.join(fixture, "deletion-fault.mjs");
-    // Successful publication consumes the payload; its staging directory still needs retirement.
-    // Versions and failed reads retain their payload-removal coverage.
     const removeDirectory = mode === "snapshot" && !scenario.readError;
     await fs.writeFile(
       preload,
@@ -199,7 +192,6 @@ it.each([
       };
     `,
     );
-    // The worker's file log goes to this fixture, not to a shared log.
     const log = path.join(fixture, "worker.log");
     const configPath = path.join(fixture, "openclaw.json");
     await fs.writeFile(configPath, JSON.stringify({ logging: { file: log, level: "warn" } }));
@@ -229,7 +221,6 @@ it.each([
     expect(attempts).toHaveLength(cleanup === "healthy" ? 1 : 2);
     expect(attempts.every((attempt) => attempt.before)).toBe(true);
     expect(attempts.at(-1)?.after).toBe(cleanup === "persistent");
-    // A copy that could not be removed waits for the Gateway sweep; it never fails the read.
     expect(retained).toHaveLength(cleanup === "persistent" ? 1 : 0);
     expect(result.code, result.stderr.toString()).toBe(scenario.readError ? 1 : 0);
     expect(result.stderr.toString()).not.toContain("snapshot cleanup failed");
@@ -428,7 +419,6 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
           throw new Error("Schema inspection completed before its held worker response");
         }),
       ]);
-      // Modern inspection needs the external WAL bytes; legacy also needs shared's startup floor.
       elapsed = legacy ? 4_700_000 : 4_500_000;
       expect(signal.aborted).toBe(false);
       if (expires) {
@@ -580,7 +570,6 @@ setInterval(() => {}, 60_000);
       const cancellation = new Error("test cancellation");
       controller.abort(cancellation);
       await expect(operation).rejects.toBe(cancellation);
-      // Inspection rejects only after its owned command has closed.
       expect(isProcessAlive(pid)).toBe(false);
       const stagingRoot = await fs.readFile(stagingPath, "utf8");
       await expect(fs.stat(stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
@@ -657,7 +646,6 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
         destination: string;
       };
       const scratch = path.dirname(path.dirname(child.destination));
-      // SQLite can publish an extended-length Windows path for the same scratch parent.
       expect(path.toNamespacedPath(path.dirname(scratch))).toBe(path.toNamespacedPath(root));
       expect(path.basename(scratch)).toMatch(/^openclaw-update-canary-/);
       if (failure === "cancel" || failure === "cooperative-cancel") {
@@ -677,9 +665,7 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
               : "synthetic destination full",
         );
       }
-      // Snapshot failure joins requireProcessTreeExtinction before removing scratch.
       expect(isProcessAlive(child.pid)).toBe(false);
-      // Both cooperative and forced termination confirm this owned process tree is gone.
       await expect(fs.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readdir(root)).not.toContain("unowned-cache");
       const db = openNodeSqliteDatabase(source, { readOnly: true });

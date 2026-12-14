@@ -107,7 +107,6 @@ describe("isResolvedDefaultLanding", () => {
       resolve = settle;
     });
     const landing = isResolvedDefaultLanding(resolved, { location: () => current }, "");
-    // The guest opens another session while startup is still resolving the landing.
     current = makeLocation("/chat/main/~key/other");
     resolve(restored);
     await expect(landing).resolves.toBe(false);

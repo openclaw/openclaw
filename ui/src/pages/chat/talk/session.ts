@@ -8,9 +8,11 @@ import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider
 import { normalizeTalkTransport } from "../../../../../src/talk/talk-session-controller.js";
 import { VOICE_TRANSCRIPT_QUEUE_POLICY } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import type { TalkChimes, TalkChimePreferences } from "./chimes.ts";
 import { RealtimeTalkInputOwner } from "./input.ts";
 import type {
   RealtimeTalkCallbacks,
@@ -39,6 +41,7 @@ type RealtimeTalkLocalOptions = {
   videoDeviceId?: string;
   split?: SplitTalkOptions;
   playback?: GatewaySpeechPlayback;
+  talkChimes?: TalkChimePreferences;
 };
 
 const activeRealtimeTalkSessions = new Set<RealtimeTalkSession>();
@@ -76,6 +79,8 @@ export class RealtimeTalkSession {
   private transcriptItems: ClientVoiceTranscriptQueue | undefined;
   private transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
   private clientVoiceSessionOwner: ClientVoiceSessionOwner | undefined;
+  private canPlayWake: (() => boolean) | undefined;
+  private chimes: TalkChimes | undefined;
   private readonly callbacks: RealtimeTalkCallbacks;
 
   constructor(
@@ -91,6 +96,9 @@ export class RealtimeTalkSession {
         if (status === "idle" || status === "error") {
           this.localOptions.playback?.stop();
         }
+        if (!this.closed) {
+          this.chimes?.status(status, this.canPlayWake?.() === true);
+        }
         callbacks.onStatus?.(status, detail);
       },
     };
@@ -101,14 +109,31 @@ export class RealtimeTalkSession {
     let ownerTransferred = false;
     let input: RealtimeTalkInputOwner | undefined;
     try {
-      // Each start owns a new call. Provider allocation can retire an earlier
-      // transport, so a failed start cannot restore that transport locally.
       void this.retireTransport();
       const lifecycleGeneration = this.lifecycleGeneration;
+      this.chimes?.end(false);
+      this.chimes = undefined;
+      this.canPlayWake = undefined;
       this.closed = false;
       this.callbacks.onStatus?.("connecting", t("chat.voice.preparing"));
+      if (this.localOptions.talkChimes) {
+        const { TalkChimes: Chimes } = await retryControlUiImport(
+          () => import("./chimes.ts"),
+        ).catch(() => ({
+          TalkChimes: undefined,
+        }));
+        if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
+          return;
+        }
+        if (Chimes) {
+          this.chimes = new Chimes(
+            this.localOptions.talkChimes,
+            Boolean(this.options.voiceChangeId),
+          );
+        }
+      }
       if (this.localOptions.split) {
-        const { SplitTalkTransport } = await import("./split.ts");
+        const { SplitTalkTransport } = await retryControlUiImport(() => import("./split.ts"));
         if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
           return;
         }
@@ -118,7 +143,9 @@ export class RealtimeTalkSession {
           this.callbacks,
           this.localOptions.split,
           this.localOptions.inputDeviceId,
+          (echoCancellation) => this.chimes?.resumedSplitCapture(echoCancellation),
         );
+        this.canPlayWake = () => transport.hasEchoCancellation();
         this.pendingStartup = transport;
         try {
           const result = await transport.start();
@@ -142,7 +169,7 @@ export class RealtimeTalkSession {
         return;
       }
       const [{ createRealtimeTalkTransport }, providerVideoCapable] = await Promise.all([
-        import("./transport.runtime.ts"),
+        retryControlUiImport(() => import("./transport.runtime.ts")),
         this.resolveVideoCapability(),
       ]);
       if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
@@ -152,10 +179,9 @@ export class RealtimeTalkSession {
         () => undefined,
         (detail) => this.callbacks.onStatus?.("connecting", detail),
       );
+      this.canPlayWake = () => input?.hasEchoCancellation() === true;
       this.pendingStartup = input;
       try {
-        // Browser permission can wait indefinitely; do not spend a provider's
-        // short activation window until the candidate owns its microphone.
         await input.open(this.localOptions.inputDeviceId);
       } catch (error) {
         if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
@@ -167,8 +193,6 @@ export class RealtimeTalkSession {
         return;
       }
       input.requireStream();
-      // Declaring voice-transcript arms the server-side spoken-confirmation gate;
-      // this client reports every finalized utterance, so the gate is completable.
       const capabilities: Array<"camera-frame" | "voice-transcript" | "voice-selection"> = [
         "voice-transcript",
         "voice-selection",
@@ -181,8 +205,6 @@ export class RealtimeTalkSession {
         lifecycleGeneration,
       );
       const { transport } = session;
-      // Managed-room stays unsupported here and carries no voice bookkeeping;
-      // reject it before the voice-session requirement produces a misleading error.
       if (transport === "managed-room") {
         throw new Error("Managed-room realtime Talk sessions are not available in this UI yet");
       }
@@ -198,8 +220,6 @@ export class RealtimeTalkSession {
         return;
       }
       if (transport !== "gateway-relay") {
-        // SDP setup can already deliver provider items. The logical allocation
-        // owns their queue before its still-provisional transport becomes ready.
         this.voiceSessionId = voiceSessionId;
         this.transportGeneration = lifecycleGeneration;
         this.clientVoiceSessionOwner = owner;
@@ -215,7 +235,6 @@ export class RealtimeTalkSession {
         void nextTransport?.stop({ emitClosed: false });
         if (transport === "gateway-relay") {
           if (nextTransport) {
-            // The relay transport owns server close once constructed.
             owner.release();
           } else {
             this.closeUnadoptedVoiceSession(voiceSessionId, transport, owner);
@@ -274,7 +293,6 @@ export class RealtimeTalkSession {
       }
       ownerTransferred = true;
       try {
-        // Publish before releasing bounded events buffered during startup.
         nextTransport.activate?.();
       } catch (error) {
         if (this.transport === nextTransport) {
@@ -387,10 +405,11 @@ export class RealtimeTalkSession {
     );
   }
 
-  stop(options: RealtimeVoiceCloseOptions = {}): Promise<void> {
+  stop(options: RealtimeVoiceCloseOptions = {}, playBye = false): Promise<void> {
     try {
       return this.retireTransport(options);
     } finally {
+      this.chimes?.end(playBye);
       this.callbacks.onStatus?.("idle");
     }
   }
@@ -440,8 +459,6 @@ export class RealtimeTalkSession {
     transport: string,
     owner: ClientVoiceSessionOwner,
   ): void {
-    // A stopped or superseded create still owns the allocation returned to it.
-    // Close at the provider boundary without installing a stale transport.
     if (transport === "gateway-relay") {
       void this.client
         .request(
@@ -523,8 +540,6 @@ export class RealtimeTalkSession {
           return;
         }
         try {
-          // A transport's terminal event owns cleanup, even while its error stays
-          // visible. Retired transports cannot close a newer call.
           if (event.type === "session.closed") {
             void this.retireTransport();
           }
@@ -539,8 +554,6 @@ export class RealtimeTalkSession {
         }
       },
       onTranscript: (entry) => {
-        // Persist before notifying: a consumer callback that stops or throws must
-        // not be able to drop an already-finalized utterance from the write tail.
         const published = applyTranscript(() => transcripts.publish(entry));
         if (published) {
           this.callbacks.onTranscript?.(published);
@@ -554,8 +567,6 @@ export class RealtimeTalkSession {
       return;
     }
     void this.retireTransport();
-    // Retire the overflowing transport before accepted-write and close failures
-    // settle so the first terminal persistence error keeps precedence.
     this.transportGeneration += 1;
     console.warn(detail);
     this.callbacks.onStatus?.("error", detail);
@@ -616,8 +627,6 @@ export class RealtimeTalkSession {
         return;
       }
       console.warn("Realtime Talk voice session close failed", error);
-      // Suppress if a newer transport has started: closing the old call is its own
-      // teardown and must not push the active replacement call into an error state.
       if (this.transportGeneration === detached.generation) {
         this.callbacks.onStatus?.("error", "Realtime Talk voice session close failed");
       }

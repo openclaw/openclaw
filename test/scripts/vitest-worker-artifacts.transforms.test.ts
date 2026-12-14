@@ -14,7 +14,6 @@ import { workerTransformProbe } from "./vitest-worker-artifacts.transforms.test-
 const root = process.cwd();
 const it = createWorkerArtifactTest();
 
-// Each sequence owns its cache and generations; keep their observations ordered.
 describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
   it.for((["single", "projects"] as const).map((layout) => ({ layout })))(
     "preserves filesystem transforms across generations, source mode, edits, and presets ($layout)",
@@ -44,7 +43,6 @@ describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
           let compiled = false;
           let owner = createVitestWorkerRun(controlled.env);
           let redirectedCompilers = 0;
-          // The second owner lives in this process; its child env cannot intercept its spawn.
           let compilerLaunch = controlled.intercept(owner.descriptor.directory, () => {
             redirectedCompilers += 1;
           });

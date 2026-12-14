@@ -64,7 +64,6 @@ it("reports an incompatible Gateway before opening state and preserves invocatio
       stateDir: "/unused-research-state",
       logger: api.logger,
     };
-    // Reproduce a runtime host older than the typed SDK contract.
     Reflect.deleteProperty(context, "sessionWork");
     await expect(service.start(context)).rejects.toThrow(incompatible);
     expect(runtime.state.openKeyedStoreV2).not.toHaveBeenCalled();
@@ -138,7 +137,7 @@ it("registers lazily and scans bounded recovery state without network, invokes w
     vi.mocked(runtime.gateway.request).mockRejectedValue(new Error("method unavailable"));
     const response = await tool.execute("capabilities", { action: "capabilities" });
     expect(response.details).toMatchObject({
-      portable: { nativeFunctionCallingRequired: false },
+      portable: { runtime: "isolated-agent-runtime", nativeFunctionCallingRequired: false },
       managed: { available: false },
     });
     expect(runtime.llm.complete).not.toHaveBeenCalled();

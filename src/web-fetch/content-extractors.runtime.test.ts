@@ -1,5 +1,4 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-/** Protects plugin-owned web extractor dispatch and best-effort fallbacks. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginWebContentExtractorEntry } from "../plugins/web-content-extractor-types.js";
 

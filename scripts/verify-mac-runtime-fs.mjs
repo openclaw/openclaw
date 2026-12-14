@@ -25,7 +25,6 @@ await scoped.create("native-create-proof", created);
 assert.deepEqual(fs.readFileSync(path.join(home, "native-write-proof")), Buffer.from(written));
 assert.deepEqual(fs.readFileSync(path.join(home, "native-create-proof")), Buffer.from(created));
 
-// Resolve from fs-safe's dependency scope, including pnpm's nested install layout.
 const requireFromPackage = createRequire(path.join(packageRoot, "package.json"));
 const requireFromFsSafe = createRequire(
   requireFromPackage.resolve("@openclaw/fs-safe/package.json"),

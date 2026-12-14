@@ -32,7 +32,6 @@ it.each(["operator.read", "operator.sessions.read"])(
         subscribeSessionMessageEvents: subscribers.subscribe,
         listSessionPendingApprovals: async (...args) => {
           const prepared = await runtime.replay(...args);
-          // A real committed write lands after admission and before the replay reply.
           duringReplay();
           return prepared;
         },

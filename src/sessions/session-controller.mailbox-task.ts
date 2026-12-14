@@ -1,5 +1,5 @@
-/** Native producer claims share the physical mailbox selector and source custody. */
 import { toErrorObject } from "../infra/errors.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type {
   SessionControllerInput,
@@ -10,7 +10,6 @@ import { releaseSessionControllerClaim } from "./session-controller.mailbox-clai
 import { settleSessionControllerSourceInjectionOrder } from "./session-controller.mailbox-source.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
-/** A prepared producer consumes its existing source, never submits another runnable input. */
 export function claimSessionControllerTask(
   input: SessionControllerInput,
   start: (claim: SessionControllerMailboxClaim) => void,
@@ -40,6 +39,7 @@ export function claimSessionControllerTask(
   };
   input.taskTurnKind = kind;
   input.task = (claim) => {
+    input.reject = undefined;
     try {
       input.abortSignal.throwIfAborted();
       start(claim);
@@ -51,8 +51,9 @@ export function claimSessionControllerTask(
     }
   };
   input.phase = "waiting";
-  // This source is committed to a separate turn, not an earlier steering opportunity.
-  // Keep its mailbox position while allowing later input to steer the incumbent.
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   settleSessionControllerSourceInjectionOrder(input, false);
   logSessionControllerSourceClaim(input, "waiting");
   input.mailbox.wake();
@@ -67,7 +68,6 @@ export function claimSessionControllerTask(
   return pending.promise;
 }
 
-/** Pre-dispatch may prepare a queued source, but cannot bypass the turn selector. */
 export function tryClaimSessionControllerTask(
   input: SessionControllerInput,
   kind: NonNullable<SessionControllerInput["taskTurnKind"]> = "direct",

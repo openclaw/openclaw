@@ -40,7 +40,6 @@ registerLinkReaderEnglish();
 
 export const LINK_READER_TAB_LIMIT = 10;
 
-/** Browser-style, memory-only tabs and connection-scoped document authority. */
 export function createLinkReaderPanel(
   host: HTMLElement & LinkReaderPanelProps,
   scheduleAfterRender: (callback: () => void) => void,
@@ -52,7 +51,6 @@ export function createLinkReaderPanel(
   const publish = lifecycle.publish;
   let hostedSignature = "";
 
-  // Request admission and tab identity are synchronous; the projection only observes them.
   const state: LinkReaderPanelState = {
     urlDraft: "",
     invalidUrl: false,
@@ -61,10 +59,12 @@ export function createLinkReaderPanel(
     activeId: null,
   };
   let refreshRequested = false;
+  let retryTrigger: HTMLButtonElement | undefined;
   let nextTabId = 0;
   let requestAbort: AbortController | null = null;
   let recoveryScope: string | undefined;
   let returnFocus: HTMLElement | null = null;
+  let entryTrigger: HTMLElement | undefined;
   let scrollContent = false;
   let focusAddress = false;
   const dockLayout = createDockLayout({
@@ -73,7 +73,6 @@ export function createLinkReaderPanel(
     layout: linkReaderPanelLayout,
     reservationPrefix: "link-reader",
     isAvailable: () => state.tabs.length > 0 && !props.suppressed && !props.embedded,
-    // Embedded geometry belongs to the region, never the standalone dock store.
     isFullscreen: () => props.embedded,
   });
 
@@ -127,6 +126,9 @@ export function createLinkReaderPanel(
     }
     if (props.embedded && !props.presented) {
       abortRequest();
+      if (props.mobile) {
+        returnFocus = null;
+      }
     }
     const previousReaders = changed.get("readers");
     const readersChanged =
@@ -152,7 +154,6 @@ export function createLinkReaderPanel(
     if (readersChanged && (props.available || recoveryRetired)) {
       abortRequest();
       const previousTarget = currentTarget();
-      // Disabled or replaced contributions cannot retain old data or request authority.
       state.tabs = state.tabs.flatMap((tab) => {
         const current = tabTarget(tab);
         if (!current) {
@@ -186,8 +187,6 @@ export function createLinkReaderPanel(
       dockLayout.restoreOpenState();
       dockLayout.syncReservation();
     }
-    // A menu-opened slot starts with an address draft. Closing its last tab
-    // lets the region remove the slot instead of recreating it on every update.
     if (
       props.embedded &&
       panelPresented() &&
@@ -253,6 +252,13 @@ export function createLinkReaderPanel(
     if (!panelPresented()) {
       return;
     }
+    if (entryTrigger && content) {
+      const trigger = entryTrigger;
+      entryTrigger = undefined;
+      if (trigger === host.ownerDocument.activeElement) {
+        content.focus({ preventScroll: true });
+      }
+    }
     if (focusAddress) {
       focusAddress = false;
       address?.focus();
@@ -271,11 +277,15 @@ export function createLinkReaderPanel(
   function abortRequest(): void {
     const active = activeTab();
     if (active?.view.status === "ready" && active.view.refreshing) {
-      // An interrupted silent refresh still owes this tab fresh data.
       active.reloadPending = true;
     }
     requestAbort?.abort();
     requestAbort = null;
+    entryTrigger = undefined;
+    retryTrigger = undefined;
+    if (active?.view.status === "error") {
+      delete active.view.retrying;
+    }
     if (active?.view.status === "loading") {
       active.view = { status: "idle" };
     }
@@ -434,6 +444,13 @@ export function createLinkReaderPanel(
       } else {
         createTab(target);
       }
+      if (
+        props.embedded &&
+        (detail?.activation === "touch" || (props.mobile && detail?.activation === "keyboard")) &&
+        detail.trigger instanceof HTMLElement
+      ) {
+        entryTrigger = detail.trigger;
+      }
     } else if (!activeTab()) {
       createTab();
     }
@@ -458,8 +475,13 @@ export function createLinkReaderPanel(
     }
     returnFocus = null;
   }
-  function refreshDocument(): void {
+  function refreshDocument(trigger?: HTMLButtonElement): void {
+    const view = activeTab()?.view;
+    if (refreshRequested || (view?.status === "error" && view.retrying)) {
+      return;
+    }
     abortRequest();
+    retryTrigger = trigger;
     refreshRequested = true;
     publish();
   }
@@ -508,6 +530,8 @@ export function createLinkReaderPanel(
     const generation = client.connectionGeneration;
     const requestRecoveryScope = client.recoveryScope;
     const previous = tab.view.status === "ready" ? tab.view : undefined;
+    const focusedRetry = retryTrigger;
+    retryTrigger = undefined;
     if (section && (!previous || previous.refreshing || previous.sections[section] !== "idle")) {
       return;
     }
@@ -520,6 +544,8 @@ export function createLinkReaderPanel(
       if (previous) {
         previous.refreshing = true;
         previous.message = undefined;
+      } else if (tab.view.status === "error") {
+        tab.view.retrying = true;
       } else {
         tab.view = { status: "loading" };
       }
@@ -566,7 +592,6 @@ export function createLinkReaderPanel(
             previous.sections[section] = "error";
             previous.message = t("linkReader.revisionChanged");
           } else if (
-            // Optional upstream failures can arrive as successful, empty partial documents.
             (section === "checks" &&
               previous.detail.checks &&
               detail.checks?.truncated &&
@@ -626,6 +651,9 @@ export function createLinkReaderPanel(
                 tab.view === next,
             )
           : undefined;
+        if (focusedRetry === host.ownerDocument.activeElement) {
+          elements(tab.id).content?.focus({ preventScroll: true });
+        }
         setTabView(tab, next);
         if (next.sections.files && previous?.detail.files) {
           void loadDetail("files");
@@ -635,7 +663,6 @@ export function createLinkReaderPanel(
       }
     } catch (error) {
       if (isCurrent()) {
-        // Access/identity failures remove retained content and retire sibling reads.
         const retryable =
           !(error instanceof GatewayRequestError) ||
           error.retryable ||

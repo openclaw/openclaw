@@ -50,7 +50,6 @@ export function createWorkerReplyMedia(params: {
       kind: "payload",
       payload,
       workspaceRoot: params.remoteWorkspaceDir,
-      // Workspace commands already execute in the physical worker workspace.
       readWorkspaceFile: (relativePath, options) =>
         readFile({
           path: relativePath.split(path.sep).join("/"),

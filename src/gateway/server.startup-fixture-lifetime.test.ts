@@ -10,7 +10,6 @@ import {
   createGatewayFixtureFork,
 } from "./server.fixture-lifetime.test-support.js";
 
-// Prepare during collection; each isolated child keeps its own shutdown deadline.
 const fixtureWorkers = createVitestWorkerRun(process.env, undefined, "runtime");
 afterAll(() => fixtureWorkers.dispose());
 try {
@@ -21,7 +20,6 @@ try {
 }
 const runGatewayFixtureFork = createGatewayFixtureFork(fixtureWorkers, afterAll);
 
-// Each retained failure needs its own fork: a later case must not reset the failed owner.
 for (const [id, missingTls, failCleanup] of [
   ["public clean cleanup", false, false],
   ["public required cleanup failure", false, true],
@@ -141,8 +139,6 @@ test("finishes without publishing the required join receipt", () => {
         throw new Error(`Native receipt probe exit is unverified: ${root}`);
       });
     }
-    // This independent PID observation permits probe input disposal only; the
-    // fixture's missing join receipt and retained code claim are never repaired or released.
     if (probeWorkerExited && codeRoot) {
       await fs.rm(codeRoot, { recursive: true, force: true });
     }

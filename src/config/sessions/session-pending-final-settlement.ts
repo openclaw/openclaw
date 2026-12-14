@@ -13,7 +13,6 @@ export type PendingFinalDeliverySettlementInput = {
   deliveryId: string;
   state: PendingFinalDeliveryState;
   expectedStates?: readonly ("prepared" | "queued" | "unknown")[];
-  /** Only the settled delivery owner may clear custody; pre-ACK receipts omit this. */
   cleanup?: {
     sessionKey: string;
     now: number;
@@ -21,7 +20,6 @@ export type PendingFinalDeliverySettlementInput = {
   };
 };
 
-/** Harness claims are host-validated; ordinary sources belong to the persisted final intent. */
 export function projectPendingFinalDeliverySettlement(
   entry: InternalSessionEntry,
   input: PendingFinalDeliverySettlementInput,
@@ -75,22 +73,6 @@ function projectPendingFinalDeliveryState(
     current === "suppressed" ||
     (current === "unknown" && input.state === "unknown");
   const settled = terminal ? current : input.state;
-  const existingNotice = entry.pendingDeliveryNotice;
-  const owedNotice =
-    settled === "unknown" &&
-    pending.context &&
-    pending.intentId &&
-    existingNotice?.intentId !== pending.intentId &&
-    (!existingNotice || existingNotice.createdAt <= pending.createdAt)
-      ? {
-          pendingDeliveryNotice: {
-            createdAt: pending.createdAt,
-            context: pending.context,
-            intentId: pending.intentId,
-            state: "owed" as const,
-          },
-        }
-      : undefined;
   const result = evidence?.result;
   const platformMessageId = result?.platformMessageId?.trim();
   const context = pending.context;
@@ -117,21 +99,11 @@ function projectPendingFinalDeliveryState(
     state: settled,
     ...(receipt ? { receipt } : {}),
   });
-  const clearsNotice =
-    existingNotice?.state !== "acknowledged" &&
-    !updatedDeliveries.some((delivery) => delivery.state === "unknown") &&
-    settled !== "queued" &&
-    settled !== "unknown" &&
-    existingNotice?.intentId === pending.intentId;
-  // One resolved sibling cannot erase another's ambiguity or owe an acknowledged notice again.
-  if (settled === current && !owedNotice && !clearsNotice) {
+  if (settled === current) {
     return { patch: null, state: settled };
   }
   return {
     state: settled,
-    patch: {
-      pendingFinalDelivery: { ...pending, deliveries: updatedDeliveries },
-      ...(clearsNotice ? { pendingDeliveryNotice: undefined } : owedNotice),
-    },
+    patch: { pendingFinalDelivery: { ...pending, deliveries: updatedDeliveries } },
   };
 }

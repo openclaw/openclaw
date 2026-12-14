@@ -85,7 +85,7 @@ function createSettleFixture({
     abortable: async <T>(promise: Promise<T>) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
     ...overrides,
   } as unknown as SettleInput;
@@ -156,6 +156,23 @@ describe("settleEmbeddedAttemptStream liveness", () => {
       cacheRead: 10_000,
       previousCacheRead: 10_000,
     });
+  });
+
+  it("expires the prompt cache one observed tier after the request that wrote it", async () => {
+    const model = { ...testModel, api: "anthropic-messages", provider: "anthropic" } as const;
+    const assistant = createAssistant(model, "done");
+    assistant.timestamp = 1_000_000;
+    assistant.usage = { ...assistant.usage, cacheWrite: 2_000, cacheWrite5m: 2_000 };
+    const sessionManager = SessionManager.inMemory();
+    sessionManager.appendMessage({ role: "user", content: "hi", timestamp: 999_000 });
+    sessionManager.appendMessage(assistant);
+    const input = createSettleFixture({
+      sessionManager,
+      attempt: { provider: model.provider, modelId: model.id, model },
+      subscription: { getCurrentAttemptAssistant: () => assistant },
+    });
+    const result = await settleEmbeddedAttemptStream(input);
+    expect(result.promptCache?.expiresAt).toBe(1_000_000 + 5 * 60_000);
   });
 
   it.each(["active provider failure", "aborted during admission", "storage failure"] as const)(

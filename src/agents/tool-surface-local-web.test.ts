@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
-import { prepareAgentToolSurfacePresentation } from "./tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "./tool-surface-model-plan.js";
 
 const model = { api: "ollama", toolSearchMode: "tools" as const };
 const localTools = ["web_search", "web_fetch", "memory_search", "memory_get"];
@@ -52,7 +52,9 @@ it.each<
     });
     const surface = runtime.compactTools([...localTools, "hidden_target"].map(createStubTool));
     const names = new Set(surface.tools.map((tool) => tool.name));
-    expect(localTools.map((name) => names.has(name))).toEqual(localTools.map(() => direct));
+    expect(localTools.map((name) => names.has(name))).toEqual(
+      localTools.map((name) => direct || (name === "web_search" && setting === undefined)),
+    );
     expect(names.has("hidden_target")).toBe(setting === false);
   },
 );

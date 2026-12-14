@@ -10,7 +10,6 @@ export type ReplyConnectorElements = {
   messages?: HTMLElement;
 };
 
-/** One observer per connector; updates redraw without replacing the SVG. */
 export function ReplyConnector(props: { elements: ReplyConnectorElements }) {
   const presented = useContext(ContentPresentation);
   let element: SVGSVGElement;
