@@ -23,7 +23,6 @@ const pairingDeliveryMocks = vi.hoisted(() => ({
   }),
 }));
 
-// Stub delivery and context wiring while keeping mention-drop diagnostics real.
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
   implicitMentionKindWhen: (await import("openclaw/plugin-sdk/channel-mention-gating"))
     .implicitMentionKindWhen,
@@ -38,6 +37,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     ),
   matchesMentionPatterns: () => false,
 }));
+const { buildChannelInboundEventContext } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/channel-inbound")
+>("openclaw/plugin-sdk/channel-inbound");
 vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
   createChannelPairingChallengeIssuer:
     ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
@@ -94,29 +96,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
   danger: (text: string) => text,
   logVerbose: logVerboseMock,
 }));
-vi.mock("openclaw/plugin-sdk/reply-history", () => ({
-  DEFAULT_GROUP_HISTORY_LIMIT: 20,
-  createChannelHistoryWindow: ({ historyMap }: { historyMap: Map<string, HistoryEntry[]> }) => ({
-    record: ({
-      historyKey,
-      limit,
-      entry,
-    }: {
-      historyKey: string;
-      limit: number;
-      entry: HistoryEntry;
-    }) => {
-      const existing = historyMap.get(historyKey) ?? [];
-      historyMap.set(historyKey, [...existing, entry].slice(-limit));
-    },
-    buildInboundHistory: ({ historyKey, limit }: { historyKey: string; limit: number }) => {
-      if (limit <= 0) {
-        return undefined;
-      }
-      return (historyMap.get(historyKey) ?? []).slice(-limit);
-    },
-  }),
-}));
 const { readAllowFromStoreMock, upsertPairingRequestMock } = vi.hoisted(() => ({
   readAllowFromStoreMock: vi.fn(async () => [] as string[]),
   upsertPairingRequestMock: vi.fn(async (_args: unknown) => ({ code: "CODE", created: true })),
@@ -150,8 +129,8 @@ const {
   buildLineMessageContextMock: vi.fn(
     async (_params: {
       allMedia?: { path: string }[];
-      // The event the turn answers as: its reply token is what reaches LINE.
       event?: { replyToken?: string };
+      inboundHistory?: HistoryEntry[];
     }) => ({
       ctxPayload: { From: "line:group:group-1" },
       replyToken: "reply-token",
@@ -172,14 +151,12 @@ vi.mock("./question-postback.js", async (importOriginal) => ({
 }));
 
 vi.mock("./bot-message-context.js", async (importOriginal) => ({
-  // Keep text parsing real; stub context construction only.
   ...(await importOriginal<typeof import("./bot-message-context.js")>()),
   buildLineMessageContext: buildLineMessageContextMock,
   buildLinePostbackContext: buildLinePostbackContextMock,
   prepareLineInboundRoute: async () => ({ mentionAgentId: "default" }),
 }));
 
-// Cold module transforms belong to collection, not a timed lifecycle hook.
 const { handleLineWebhookEvents } = await import("./bot-handlers.js");
 type LineWebhookContext = Parameters<typeof import("./bot-handlers.js").handleLineWebhookEvents>[1];
 
@@ -385,7 +362,6 @@ describe("handleLineWebhookEvents", () => {
     vi.doUnmock("openclaw/plugin-sdk/command-auth-native");
     vi.doUnmock("openclaw/plugin-sdk/runtime-group-policy");
     vi.doUnmock("openclaw/plugin-sdk/runtime-env");
-    vi.doUnmock("openclaw/plugin-sdk/reply-history");
     vi.doUnmock("openclaw/plugin-sdk/conversation-runtime");
     vi.doUnmock("./download.js");
     vi.doUnmock("./send.js");
@@ -395,7 +371,11 @@ describe("handleLineWebhookEvents", () => {
 
   beforeEach(() => {
     logVerboseMock.mockClear();
-    setLineRuntime(createPluginRuntimeMock());
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
     pairingDeliveryMocks.invokePairingReply = false;
     pairingDeliveryMocks.pushMessageLine.mockReset().mockImplementation(async () => {
       throw new Error("pushMessageLine should not be called from bot-handlers tests");
@@ -487,11 +467,33 @@ describe("handleLineWebhookEvents", () => {
     });
   });
 
+  it("uses only the original sender's latest edit when submitting queued group history", async () => {
+    const { context, send, processMessage } = createHistoryHarness("G");
+    const edit = (user: string, text: string, time: number) =>
+      handleLineWebhookEvents(
+        [{ ...createHistoryEvent("G", user, "m-day", text, time), type: "messageEdited" }],
+        context,
+      );
+    await send("one", "m-day", "Wednesday", 1);
+    await edit("one", "Thursday", 2);
+    await send("two", "m-ask", "@Bot which day?", 3, true);
+    expectHistory([expect.objectContaining({ body: "Thursday" })]);
+    const entry = buildLineMessageContextMock.mock.calls[0]![0].inboundHistory![0]!;
+    const pending = processMessage.mock.calls[0]![1].pendingGroupHistory;
+    const controller = new AbortController();
+    const read = pending?.retainQueuedRows?.(() => [entry], controller.signal);
+    await edit("one", "Friday", 5);
+    await edit("two", "Saturday", 6);
+    await edit("one", "Thursday", 4);
+    expect(read?.(entry)).toBe("Friday");
+    controller.abort();
+    expect(processMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps matching display names distinct in pending group history", async () => {
     const { receive, send, processMessage, groupHistories } = createHistoryHarness("group-hist-1");
     getUserDisplayNameMock.mockResolvedValue("Sora");
 
-    // One delivery is one turn, so the two sends arrive as two deliveries.
     await receive(
       createTestMessageEvent({
         message: {
@@ -553,7 +555,6 @@ describe("handleLineWebhookEvents", () => {
     readAllowFromStoreMock.mockResolvedValue([questionUser]);
     let admittedBeforeWrite = true;
     resolveLineQuestionPostbackMock.mockImplementationOnce(async ({ authorize }) => {
-      // The Gateway can await its question read while this pairing is revoked.
       readAllowFromStoreMock.mockResolvedValue([]);
       admittedBeforeWrite = await authorize();
       return { status: admittedBeforeWrite ? "answered" : "denied" };
@@ -640,7 +641,6 @@ describe("handleLineWebhookEvents", () => {
     await send("user-b", "m-past", "earlier chatter", 1000);
     expect(groupHistories.get("grp-race")).toHaveLength(1);
 
-    // A mention turn starts and parks in processMessage (agent still running).
     const mentionRun = send("user-a", "m-mention", "@Bot summarize", 2000, true);
     await vi.waitFor(() => expect(processMessage).toHaveBeenCalledTimes(1));
 
@@ -660,8 +660,6 @@ describe("handleLineWebhookEvents", () => {
 
     await send("user-b", "m-past", "earlier chatter", 1000);
 
-    // The mention turn parks inside buildLineMessageContext: the handler has
-    // snapshotted the window, but the turn context does not exist yet.
     buildLineMessageContextMock.mockImplementationOnce(async () => {
       await contextGate.promise;
       return {
@@ -701,7 +699,6 @@ describe("handleLineWebhookEvents", () => {
       /agent failure/,
     );
 
-    // Failed turns must leave the consumed window available for retry.
     expect(processMessage).toHaveBeenCalledTimes(1);
     expect(groupHistories.get("grp-fail")).toHaveLength(1);
   });
@@ -757,7 +754,6 @@ describe("handleLineWebhookEvents", () => {
   });
 
   it("rejects the event for retry instead of degrading when preparation media fails transiently", async () => {
-    // Pre-adoption 202 failures must reach the spool for retry, not lose the attachment.
     downloadLineMediaMock.mockRejectedValueOnce(
       new MediaFetchError("http_error", "still preparing (HTTP 202)", { status: 202 }),
     );
@@ -806,7 +802,6 @@ describe("handleLineWebhookEvents", () => {
         turnAdoptionLifecycle: createTurnAdoptionLifecycleSpy(),
       });
       const base = 1_700_000_000_000;
-      // Indexed sets arrive out of order; older clients omit indexes entirely.
       const order = indexed ? [2, 1, 3] : [1, 2, 3];
       await receive(
         ...order.map((part) =>

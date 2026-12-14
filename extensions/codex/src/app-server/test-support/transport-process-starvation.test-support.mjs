@@ -28,10 +28,11 @@ if (fixtureProcfs) {
     mapped.set(file, target);
   }
 }
-const { open: originalOpen, readdir: originalReaddir } = fsPromises;
+const { open: originalOpen, readdir: originalReaddir, readFile: originalReadFile } = fsPromises;
 const result = { inspectionDeadlineMs: 1_000, inspectionSpawns: 0 };
 installProcfsFixture({
   open: (file, ...args) => originalOpen(mapped.get(file) ?? file, ...args),
+  readFile: (file, ...args) => originalReadFile(mapped.get(file) ?? file, ...args),
   readdir: (file) =>
     fixtureProcfs && file === "/proc"
       ? Promise.resolve([String(process.pid)])
@@ -44,7 +45,6 @@ execFileSync("mkfifo", [fifo]);
 const fd = fs.openSync(fifo, "r+");
 let release;
 try {
-  // Async inspection shares libuv: starvation fails at its deadline, then recovers.
   const held = promisify(fs.read)(fd, Buffer.alloc(1), 0, 1, null);
   let workerReleased = false;
   const releaseWorker = () => {

@@ -41,7 +41,6 @@ type WorkerTunnelManagerOptions = {
   desktopSessionRegistry?: DesktopSessionRegistry;
 };
 
-/** Owns SSH workspace state for remote-exec environments and fences replacement epochs. */
 export function createWorkerTunnelManager(options: WorkerTunnelManagerOptions = {}) {
   const runner = options.runner ?? workerSshRunner;
   const desktop = createWorkerDesktopTunnels({
@@ -82,8 +81,6 @@ export function createWorkerTunnelManager(options: WorkerTunnelManagerOptions = 
     if (entry.stopPromise) {
       return entry.stopPromise;
     }
-    // Abort callbacks can reenter Stop. Publish the shared close before fencing
-    // input, and retain cleanup custody after this owner leaves the live index.
     const stopped = createDeferredCore();
     entry.stopPromise = stopped.promise;
     if (entries.get(entry.environmentId) === entry) {
@@ -116,7 +113,6 @@ export function createWorkerTunnelManager(options: WorkerTunnelManagerOptions = 
     const current = entries.get(request.environmentId);
     if (current?.ownerEpoch === request.ownerEpoch) {
       const handle = await current.initialization;
-      // A joining caller cannot retire a tunnel owned by another operation.
       request.authorize?.();
       return handle;
     }
@@ -133,8 +129,6 @@ export function createWorkerTunnelManager(options: WorkerTunnelManagerOptions = 
       workspaceTasks: new Set(),
       initialization: initializing.promise,
     };
-    // Publish initialization before retiring prior owners: their abort callbacks
-    // may stop this replacement, which must still join the entire cleanup chain.
     owners.add(entry);
     entries.set(request.environmentId, entry);
     void (async () => {

@@ -137,7 +137,6 @@ it.each(
         expect(getChatSessionProjection(state).entries.some((entry) => entry.pending)).toBe(false);
       }
     } finally {
-      // The Gateway refuses A's held history after its selected session changes.
       initialHistory.reject(
         new GatewayRequestError({ code: "UNAVAILABLE", message: "session changed while reading" }),
       );

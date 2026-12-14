@@ -21,7 +21,7 @@ it("publishes keyboard transitions to the mobile composer without transcript geo
   const disconnect = connectShellViewport();
   const { pane } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   pane.style.cssText = "display: block; width: 430px; height: 600px";
   onTestFinished(() => {
     pane.element.remove();
@@ -47,16 +47,14 @@ it("publishes keyboard transitions to the mobile composer without transcript geo
   await expect.poll(() => shell.dataset.composerKeyboard).toBe("true");
   expect(runtime.mobilePresentation.suspended).toBe(true);
 
-  // The retained pane can leave mobile mode while its keyboard closes.
-  runtime.mergedChrome = false;
+  runtime.viewport = { mergedChrome: false };
   await pane.updateComplete;
   expect(pane.querySelector(".sidebar-region--mobile-host")).toBeNull();
 
-  // Browser chrome still occludes the canvas after keyboard detection clears.
   viewport.height = document.documentElement.clientHeight - 40;
   viewport.dispatchEvent(new Event("resize"));
   await expect.poll(() => shellViewport.snapshot?.keyboardVisible).toBe(false);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   await pane.updateComplete;
   await expect.poll(() => shell.dataset.composerKeyboard).toBeUndefined();
   await expect.poll(() => shell.dataset.composerEditing).toBe("false");
@@ -69,7 +67,7 @@ it("keeps the mobile composer open while a typed draft waits", async () => {
   onTestFinished(() => page.viewport(viewport.width, viewport.height));
   const { pane } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   pane.style.cssText = "display: block; width: 430px; height: 600px";
   const outside = document.body.appendChild(document.createElement("button"));
   outside.textContent = "Outside composer";
@@ -107,7 +105,6 @@ it("keeps the mobile composer open while a typed draft waits", async () => {
   expect(textarea.value).toBe("Finish this later");
   expect(input.dataset.composerLayout).toBeUndefined();
   expect(toolbarShown()).toBe(true);
-  // The open toolbar stays inside the writing surface, not above it.
   const surface = input.getBoundingClientRect();
   const controls = toolbar.getBoundingClientRect();
   expect(controls.top).toBeGreaterThanOrEqual(surface.top);

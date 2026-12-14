@@ -235,7 +235,6 @@ suite.define(() => {
       await appFrame(page).getByText("Dashboard app", { exact: true }).waitFor();
       expect(await page.locator("mcp-app-view iframe").count()).toBe(1);
       if (change === "scope") {
-        // A scope change retires the whole page, including its previous view owner.
         expect(await initialView?.evaluate((element) => element.isConnected)).toBe(false);
       } else {
         expect(await gateway.getRequests("mcp.app.view")).toHaveLength(2);
@@ -257,7 +256,6 @@ suite.define(() => {
     await panel.waitFor();
     await clickBoardWidgetControl(page, note);
     await panel.waitFor({ state: "hidden" });
-    // Type through actual keyboard focus, not fill(), which would refocus the input.
     await page.keyboard.type("Keep this dashboard draft");
     expect(await note.inputValue()).toBe("Keep this dashboard draft");
     await page.keyboard.press("Escape");
@@ -283,7 +281,6 @@ suite.define(() => {
         timeout: 15_000,
       })
       .toBe(2);
-    // Wait for the renewed binding before reading its replacement iframe's background.
     await expect
       .poll(async () =>
         (await gateway.getRequests("mcp.app.view")).map((request) => request.params),
@@ -310,6 +307,67 @@ suite.define(() => {
       revision: 1,
       instanceId: "instance-0",
     });
+  });
+
+  it("keeps stale widget Retry focused through refusal and hands focus to the recovered widget", async () => {
+    const page = await newPage({ viewport: { width: 1280, height: 800 } });
+    const unavailable = { code: "UNAVAILABLE", message: "Pinned report temporarily unavailable" };
+    const method = "board.widget.appView";
+    const params = {
+      sessionKey,
+      agentId: "main",
+      name: "app-0",
+      revision: 1,
+      instanceId: "instance-0",
+    };
+    const gateway = await installApp(page, { __mockError: unavailable });
+    await suite.openDashboard(page, sessionKey);
+
+    const widget = page.locator('[data-widget-name="app-0"]');
+    const retry = widget.getByRole("button", { name: "Retry", exact: true });
+    const focused = (target: typeof retry) =>
+      target.evaluate((element) => element.matches(":focus"));
+    await retry.waitFor();
+    await widget.focus();
+    await page.keyboard.press("Tab");
+    await expect.poll(() => focused(retry)).toBe(true);
+
+    const startRetry = async () => {
+      const after = await gateway.deferNext(method, params);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest(method, { match: params, after })).params).toEqual(
+        params,
+      );
+      await expect.poll(() => retry.isDisabled()).toBe(true);
+      expect(await focused(retry)).toBe(true);
+    };
+
+    await startRetry();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    expect(await gateway.getRequests(method)).toHaveLength(2);
+    await gateway.rejectDeferred(method, unavailable, { match: params });
+    await expect.poll(() => retry.isEnabled()).toBe(true);
+    expect(await focused(retry)).toBe(true);
+
+    await startRetry();
+    await gateway.resolveDeferred(method, appLease("recovered-view"), { match: params });
+    await gateway.waitForRequest("mcp.app.view", {
+      match: { sessionKey, viewId: "recovered-view" },
+    });
+    const note = draftNote(page);
+    await note.waitFor();
+    const recovered = widget.getByRole("group", { name: "App 0", exact: true });
+    expect(await focused(recovered)).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() =>
+        note.evaluate(
+          (element) =>
+            element === element.ownerDocument.activeElement && element.ownerDocument.hasFocus(),
+        ),
+      )
+      .toBe(true);
   });
 
   it("drops a pending app view across reconnect and mounts the current lease", async () => {
@@ -418,8 +476,6 @@ suite.define(() => {
           bodyHeightGap: Math.round(available.height - inner.height),
         };
       });
-    // Measure the frame on every poll: a viewport resize settles the board
-    // layout asynchronously, so a size read before polling can be stale.
     const expectHostDimensions = async () => {
       const frame = page.locator("mcp-app-view iframe");
       await expect
@@ -466,7 +522,6 @@ suite.define(() => {
     const inactiveIdentity = await readBoardIdentity(page);
 
     await sidePanel.getByRole("tab", { name: "Dashboard", exact: true }).click();
-    // Reopening uses the split presentation selected before switching to Files.
     await expectRetainedBoardPresentation(page, "split");
     await expect.poll(() => note.inputValue()).toBe("Keep this unsaved dashboard note");
     await focusChatSidePanel(page);

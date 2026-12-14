@@ -81,7 +81,6 @@ function prepareGatewaySessionStoreLookup(
 ): GatewaySessionStorePlan<GatewaySessionStoreLookup> {
   const { configured, fallback, candidates } = resolveGatewaySessionStoreLookupCandidates(params);
   if (candidates.length === 0) {
-    // Retired/manual agents require an existing discovered store; lookup never creates one.
     return {
       reads: [],
       resolve: () => ({
@@ -131,7 +130,6 @@ function prepareExplicitDeletedLegacyMainStoreTarget(
   ) {
     return null;
   }
-  // Deleted-main discovery precedes normal aliases; only a real matching row keeps this owner.
   const canonicalKey = resolveStoredSessionKeyForAgentStore({
     cfg: params.cfg,
     agentId: legacyAgentId,
@@ -235,8 +233,7 @@ function prepareGatewaySessionStoreTarget(
   };
 }
 
-/** Prepare discovery before a writer uses transaction-local rows in the same routing selection. */
-export function prepareGatewaySessionStoreTargetLookup(
+function prepareGatewaySessionStoreTargetLookup(
   params: GatewaySessionStoreLookupParams,
 ): GatewaySessionStorePlan<GatewaySessionStoreTargetWithStore> {
   const normalized = { ...params, key: normalizeOptionalString(params.key) ?? "" };
@@ -262,7 +259,6 @@ export function prepareGatewaySessionStoreTargetLookup(
   };
 }
 
-/** Synchronous worker/SDK selection; incognito uses its memory owner. */
 export function resolveNativeGatewaySessionStoreTargetWithStore(
   params: GatewaySessionStoreLookupParams,
 ): GatewaySessionStoreTargetWithStore {
@@ -271,7 +267,6 @@ export function resolveNativeGatewaySessionStoreTargetWithStore(
   return deletedMain ?? prepareGatewaySessionStoreTarget(normalized).resolve();
 }
 
-/** Durable discovery and rows are acquired by the existing session read worker. */
 export async function resolveGatewaySessionStoreTargetWithStoreAsync(
   params: GatewaySessionStoreLookupParams,
 ): Promise<GatewaySessionStoreTargetWithStore> {
@@ -285,7 +280,6 @@ export async function resolveGatewaySessionStoreTargetWithStoreAsync(
   });
 }
 
-/** Retain discovery and exact worker rows through one synchronous authority consumer. */
 export async function withGatewaySessionStoreTarget<T>(
   params: Pick<
     GatewaySessionStoreLookupParams,
@@ -427,7 +421,6 @@ export async function withGatewaySessionStoreTarget<T>(
               agentId: read.agentId ?? identity.agentId,
               storePath: read.storePath,
               sessionKeys: read.options.exactKeys ?? [],
-              // Admission needs complete member rows; list-only readers need sharing identities.
               projection:
                 typeof params.projection === "object" && !params.includeMembership
                   ? "exact"
@@ -490,7 +483,6 @@ export async function withGatewaySessionStoreTarget<T>(
               onReadAdmitted: ordered
                 ? () => {
                     assertDiscoveryCurrent();
-                    // The ordered snapshot includes writes that settled before FIFO admission.
                     changed = false;
                   }
                 : undefined,
@@ -513,8 +505,6 @@ export async function withGatewaySessionStoreTarget<T>(
             },
           );
         } catch (error) {
-          // Re-read a raced speculative snapshot inside the writer FIFO; retain discovery.
-          // Never repeat a consumer's effects.
           if (
             consumed ||
             attempt >= 1 ||
@@ -531,7 +521,6 @@ export async function withGatewaySessionStoreTarget<T>(
   });
 }
 
-/** Worker readers fill the same ordered lookup plan before its synchronous selection. */
 export async function prepareGatewaySessionStoreTargetReadOnly(
   params: GatewaySessionStoreLookupParams & {
     targetDiscoveryCache: GatewaySessionStoreDiscoveryCache;
@@ -541,7 +530,6 @@ export async function prepareGatewaySessionStoreTargetReadOnly(
   return (await prepareGatewaySessionStoreTargetReadPlan(params, prepareReads)).target;
 }
 
-/** Keep every scanned stage so final admission can repeat selection without discovery. */
 export async function prepareGatewaySessionStoreTargetReadPlan(
   params: GatewaySessionStoreLookupParams & {
     targetDiscoveryCache: GatewaySessionStoreDiscoveryCache;

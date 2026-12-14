@@ -1,7 +1,3 @@
-// Synthetic fresh-install capture → Doctor → rollback. Never reads operator state.
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-staging-maintenance-measure.mts \
-//   --base <checkout> --candidate <checkout> --out <new directory> [--pairs 5]
-// Parent CPU/allocation are phase-scoped; OS time includes descendant CPU for the full sample.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptMaintenanceCheckpoint } from "./session-transcript-hydration.types.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 
-/** Only a direct append chain can extend a replay without rebuilding logical branch navigation. */
 export function selectTranscriptMaintenanceSuffix(
   rows: Iterable<{ event: unknown; bytes: number }>,
   checkpoint: SessionTranscriptMaintenanceCheckpoint,

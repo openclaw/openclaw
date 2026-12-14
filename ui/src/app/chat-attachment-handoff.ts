@@ -9,8 +9,6 @@ import { capturePlacementStartupConnection } from "./session-placement-startup.t
 import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 const MAX_PENDING_CHAT_ATTACHMENT_ENTRIES = 32;
-// Hidden split panes can remain unmounted indefinitely, so wall-clock expiry
-// would lose valid drafts. Bounded oldest-first eviction owns abandoned cleanup.
 
 type PendingChatAttachmentHandoff = NonNullable<
   ReturnType<ApplicationChatAttachmentHandoff["consume"]>
@@ -105,7 +103,6 @@ export function createChatAttachmentHandoff(
       }
     }
   };
-  // Retire private draft leases on connection changes, even while their panes are unmounted.
   const stopGateway = gateway.subscribe(retirePrivateOwners);
   const privateEntry = () => {
     retirePrivateOwners();
@@ -255,8 +252,6 @@ export function createChatAttachmentHandoff(
           ]),
         ),
       });
-      // Route handoffs normally consume immediately. Bounds make abandoned
-      // split panes release their packages instead of leaking for the tab lifetime.
       for (const oldestKey of pending.keys()) {
         if (pending.size <= MAX_PENDING_CHAT_ATTACHMENT_ENTRIES) {
           break;
@@ -266,8 +261,6 @@ export function createChatAttachmentHandoff(
     },
     consume: ({ owner, paneId, scopeKey }) => {
       const match = take(entryKey(paneId, scopeKey));
-      // A Gateway mismatch is terminal for this exact presentation. Other
-      // retained session scopes under the same logical pane remain independent.
       if (match?.owner === owner && match.isConnectionCurrent()) {
         return {
           attachments: match.attachments,
@@ -288,8 +281,6 @@ export function createChatAttachmentHandoff(
       return new Set([...retainedPayloadIds()].filter((id) => requested.has(id)));
     },
     retireScope: (scopeKey, beforeRevision) => {
-      // Optimistic navigation may unmount the pane before deletion confirms.
-      // Retire that package without touching a later edit or another session.
       for (const [key, handoff] of pending) {
         if (
           handoff.owner === gateway.snapshot.client &&

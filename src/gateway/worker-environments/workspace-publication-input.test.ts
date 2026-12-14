@@ -80,7 +80,6 @@ async function fixture(kind: "metadata-only" | "mixed") {
     { path: "deleted.txt", mode: "100644", sha: null },
     { path: "submodule", mode: "160000", sha: "c".repeat(40) },
   );
-  // Deliberately noncanonical JSON: preservation must not depend on parser key order.
   const metadata =
     " \n" +
     JSON.stringify(
@@ -110,7 +109,6 @@ async function fixture(kind: "metadata-only" | "mixed") {
 
 async function legacyPayload(f: Awaited<ReturnType<typeof fixture>>) {
   const root = temporary.make("workspace-publication-legacy-");
-  // Fixture-owned bytes keep the legacy oracle independent of publication readers.
   await fs.mkdir(path.join(root, "blobs"), { mode: 0o700 });
   for (const [pathname, bytes] of f.contents) {
     await write(root, pathname, bytes);
@@ -186,7 +184,6 @@ it.each(["metadata-only", "mixed"] as const)(
     const oldRef = candidate("legacy");
     const newRef = candidate("direct");
     const assertCurrent = vi.fn(() => {});
-    // Call-through only: no worker-context bypass or fake Git input/import.
     const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
     const oldOid = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
       root,
@@ -231,7 +228,6 @@ it.each(["metadata-only", "mixed"] as const)(
           directories: [],
           entries: [],
         });
-        // The reader verifies tree modes against these manifest entries before exposing bytes.
         expect(await stagedContents(newResult)).toEqual(f.contents);
       },
     );
@@ -272,7 +268,6 @@ it.for<InvalidPublicationCase>([
   { fault: "hardlink", blob: "hardlink", code: "hardlink" },
 ])("rejects invalid publication input: $fault", async (test, context) => {
   const { fault, blob, code, error } = test;
-  // Windows link privileges and identity differ; retain the existing platform boundary.
   if (process.platform === "win32" && (fault === "symlink" || fault === "hardlink")) {
     context.skip();
     return;
@@ -336,8 +331,6 @@ it.each(["same-size", "removed"] as const)(
     const target = blobPath(f.stagingRoot, sha);
     const read = publicationSnapshot.readGitHubRepositoryPublicationBlob;
     let reads = 0;
-    // Only this race uses the native helper: the spy changes real on-disk bytes,
-    // while both passes still use the production fs-safe/SHA-1 verifier.
     vi.spyOn(publicationSnapshot, "readGitHubRepositoryPublicationBlob").mockImplementation(
       async (root, id) => {
         if (id === sha && ++reads === 2) {

@@ -87,7 +87,6 @@ type PackageDoctorOptions = {
   fullIntegrityCheck?: boolean;
   restart?: boolean;
   timeoutMs?: number;
-  /** Null leaves forward work unbounded; omission retains the caller's timeout. */
   workTimeoutMs?: number | null;
   progress: UpdateStepProgress;
   assertCurrent?: () => void;
@@ -119,13 +118,10 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
     serviceEnv: params.managedServiceEnv,
     invocationCwd: params.invocationCwd,
   });
-  // Backup and Doctor must select the same installation before Doctor can rewrite it.
   await createUpdateConfigSnapshot(doctorEnv);
   const candidateHostVersion = await readPackageVersion(params.root);
   const doctorResultPath = createUpdatePostInstallDoctorResultPath();
   const sectionTiming = createUpdateDoctorSectionTiming(process.env, createUpdateDoctorProgress());
-  // Service ownership stays with the finalizer while the retained package
-  // transaction protects this migration and the later restart verification.
   const doctorPolicy = resolveUpdateDoctorExecutionPolicy({
     targetVersion: candidateHostVersion,
   });
@@ -156,7 +152,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
           { cwd: params.root, baseEnv: doctorEnv, timeoutMs: params.timeoutMs },
         )
       ).has("--full-integrity-check");
-    // Older candidates already check fully and reject the new option.
     const invocation = resolveOpenClawCliInvocation({
       execPath: params.nodeRunner ?? resolveNodeRunner(),
       entryPath,
@@ -220,7 +215,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
         }),
         ...sectionTiming.env,
         [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: doctorResultPath,
-        // finishUpdate runs the deferred inspections once the restarted Gateway is ready.
         [UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS_ENV]:
           params.restart === false ? "0" : UPDATE_POST_ACTIVATION_INSPECTIONS_REPORT_MODE,
       },
@@ -272,7 +266,6 @@ export async function runPackageUpdateDoctor(params: PackageDoctorOptions) {
     outcome = { error };
   }
   try {
-    // An uncertain child may still write its receipt and cannot report completion.
     if ("error" in outcome && hasCommandProcessCleanupError(outcome.error)) {
       throw outcome.error;
     }
@@ -329,7 +322,6 @@ export type PackageInstallUpdateParams = Omit<PackageDoctorOptions, "results"> &
   onPackageRelease?: StagedPackageSwapParams["onPackageRelease"];
 };
 
-/** Retain one staged target while its runtime initializes a fresh profile. */
 export async function stagePackageInstallUpdate(
   params: Omit<
     PackageInstallUpdateParams,
@@ -357,9 +349,6 @@ export async function stagePackageInstallUpdate(
   const completed = runPackageInstallUpdate(
     {
       ...params,
-      // Admission pauses before the no-op decision, so its resumed caller can
-      // preserve an identical installation. Fresh-profile staging pauses later
-      // and must retain the candidate through initialization.
       get requirePackageReplacement() {
         return !params.pauseBeforeVerification || requireActive().requirePackageReplacement;
       },
@@ -433,7 +422,6 @@ export async function stagePackageInstallUpdate(
       try {
         await completed;
       } catch (error) {
-        // Closing joins the same operation; a delivered refusal is not a new cleanup failure.
         if (
           !deliveredFailure ||
           deliveredFailure.error !== error ||
@@ -490,9 +478,8 @@ export async function runPackageInstallUpdate(
     installCwd: params.invocationCwd,
     packageName,
     packageRoot: pkgRoot,
-    // Artifact equality cannot skip a method switch or retained-runtime staging.
     get requirePackageReplacement() {
-      return params.requirePackageReplacement === true || params.installKind === "git";
+      return params.requirePackageReplacement === true;
     },
     runCommand: runCommandWithTimeout,
     timeoutMs: params.timeoutMs,
@@ -529,7 +516,6 @@ export async function runPackageInstallUpdate(
           ? "error"
           : "ok",
     mode: installTarget.manager,
-    // A release replaced in place behind its link is the installation at the link.
     root: packageUpdate.activePackageRoot
       ? (resolvePackageReleaseSlotForRootSync(packageUpdate.activePackageRoot) ??
         packageUpdate.activePackageRoot)

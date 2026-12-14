@@ -30,7 +30,6 @@ async function write(root: string, name: string, content: string) {
   await fs.writeFile(path.join(root, name), content);
 }
 
-/** Uses the existing ClawHub suite fixture to exercise a distinct workspace host. */
 export function registerRemoteClawHubTests(getWorkspaceDir: () => string) {
   async function onHost(host: string, run: () => Promise<void>) {
     const release = bindHostWorkspace(getWorkspaceDir(), host);
@@ -117,8 +116,6 @@ export function registerRemoteClawHubTests(getWorkspaceDir: () => string) {
       const host = await tempDirs.make("openclaw-update-host-");
       const skillDir = path.join(host, "skills/weather");
       await write(skillDir, "SKILL.md", "# Weather\n");
-      // The backup checker calls the real digest in its own module; use real
-      // fingerprints so this test exercises a successful check as well as refusals.
       const { digestClawHubSkillTree } =
         await vi.importActual<typeof import("./skill-tree-digest.js")>("./skill-tree-digest.js");
       const fileTreeSha256 = await digestClawHubSkillTree(skillDir);

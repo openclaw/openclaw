@@ -1,4 +1,3 @@
-// Best-effort legacy approval resolution events after durable CAS wins.
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
 import type {
   ExecApprovalRequestPayload,
@@ -74,8 +73,6 @@ export async function publishAppliedApprovalResolution(params: {
     }),
   );
   const nativeApprovalKind = params.record.kind;
-  // Native approval routes are instance-local, so publish the canonical CAS
-  // winner directly instead of reconnecting to the Gateway over WebSocket.
   if (nativeApprovalKind !== "system-agent" || params.record.status !== "allowed") {
     try {
       params.context.approvalEvents?.publishResolved(nativeApprovalKind, event);
@@ -113,7 +110,6 @@ export async function publishAppliedApprovalResolution(params: {
       params.pluginIosPushDelivery!.handleResolved!(event as PluginApprovalResolved),
     );
   }
-  // Decisions (allowed or denied) report their outcome from the system-agent owner.
   if (
     params.record.kind === "system-agent" &&
     (params.record.status === "expired" || params.record.status === "cancelled") &&

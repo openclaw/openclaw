@@ -56,7 +56,6 @@ function openStore() {
   );
 }
 
-// Real SQLite workers must observe the same native platform as the test process.
 describe.skipIf(process.platform === "win32")("Codex POSIX process registration", () => {
   let root: string;
   let store: ReturnType<typeof openStore>;
@@ -145,7 +144,6 @@ describe.skipIf(process.platform === "win32")("Codex POSIX process registration"
             child: { ...child, commandFingerprint },
           },
         ]);
-        // Durable rows must never expose the raw argv (appServer.args can carry secrets).
         expect(JSON.stringify(store.entries())).not.toContain(command);
         expect(kill).not.toHaveBeenCalled();
         vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "other-state"));
@@ -168,7 +166,6 @@ describe.skipIf(process.platform === "win32")("Codex POSIX process registration"
         "codex",
         registrationStoreOptions,
       );
-      // Immediate reads make overlap observable without relying on worker timing.
       vi.spyOn(pluginState, "createPluginStateKeyedStore").mockReturnValue({
         ...asyncStore,
         entries: async () => store.entries(),

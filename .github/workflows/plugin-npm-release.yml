@@ -19,6 +19,7 @@ on:
       - "scripts/generate-npm-package-lock.mts"
       - "scripts/lib/npm-lock-package-selection.mjs"
       - "scripts/plugin-npm-release-admission.py"
+      - "scripts/plugin-release-branch-admission.py"
       - "scripts/lib/bounded-response.mjs"
       - "scripts/lib/npm-publish-plan.mjs"
       - "scripts/lib/npm-json-output.mts"
@@ -188,7 +189,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
 
       - name: Checkout trusted planning tooling
@@ -201,14 +202,24 @@ jobs:
 
       - name: Resolve checked-out ref
         id: ref
+        env:
+          PUSH_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           set -euo pipefail
           exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
           import os
+          import re
 
-          from ci_git_owner import git_output
+          from ci_git_owner import fetch, git_output
 
-          head_sha = git_output(os.environ["GITHUB_WORKSPACE"], "rev-parse", "HEAD").rstrip("\n")
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          base_sha = os.environ["PUSH_BASE_SHA"]
+          # Push planning diffs trees, not history. Fetch just the exact pre-push tree.
+          if base_sha and base_sha != "0" * 40:
+              if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+                  raise ValueError("Plugin push base must be an exact commit SHA.")
+              fetch(workspace, base_sha, blobless=True)
+          head_sha = git_output(workspace, "rev-parse", "HEAD").rstrip("\n")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"sha={head_sha}\n")
           PYTHON
@@ -1393,7 +1404,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.preview_plugins_npm.outputs.ref_revision }}
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
 
       - name: Checkout trusted OIDC preflight tooling
@@ -2064,8 +2075,8 @@ jobs:
           # byte equality carries that proof forward without installing tooling.
           if [[ "$DEFER_VISIBILITY" == "true" ]]; then
             # The release parent owns the full readback window; defer early so
-            # its job budget is not spent waiting on this child.
-            export OPENCLAW_NPM_READBACK_TIMEOUT_MS=900000
+            # one slow package does not hold the parent's core-start quorum.
+            export OPENCLAW_NPM_READBACK_TIMEOUT_MS=120000
           fi
           node scripts/plugin-npm-prepared-release.mjs registry \
             --package-name "$PACKAGE_NAME" --version "$PACKAGE_VERSION" \

@@ -1,7 +1,4 @@
 #!/usr/bin/env tsx
-/**
- * Copy HOOK.md files from src/hooks/bundled to dist/bundled
- */
 
 import fs from "node:fs";
 import path from "node:path";

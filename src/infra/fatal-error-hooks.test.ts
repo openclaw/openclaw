@@ -1,4 +1,3 @@
-// Covers the fatal diagnostic callback and output collection.
 import { afterEach, describe, expect, it } from "vitest";
 import { runFatalErrorHooks, setFatalErrorHook } from "./fatal-error-hooks.js";
 

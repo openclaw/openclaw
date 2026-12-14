@@ -36,7 +36,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   bindApprovalRequesterMetadata,
@@ -105,6 +108,7 @@ export function createPluginApprovalHandlers(
         }
 
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         if (trustedAgentRuntime && !trustedAgentRuntime.approvalOwnerPluginId) {
           reject("signed plugin approval owner is unavailable");
           return;
@@ -138,11 +142,6 @@ export function createPluginApprovalHandlers(
               })
             : null;
 
-        // Sanitize once at the creation boundary, like exec command text: the
-        // raw record otherwise reaches channel messages, iOS push, and the web
-        // modal unescaped (bidi/invisible spoofing). Escaping expands invisible
-        // chars to \u{...}, so re-check the protocol caps: a spoof-heavy title
-        // must fail loud here, not as a misleading registration throw later.
         const sanitizedTitle = sanitizeExecApprovalDisplayText(p.title);
         const sanitizedDescription = sanitizeExecApprovalWarningText(p.description);
         if (
@@ -153,9 +152,6 @@ export function createPluginApprovalHandlers(
           return;
         }
         const rawDetail = normalizeNullableString(p.detail);
-        // Untrusted display metadata gets the same escape as title/description:
-        // pluginId/toolName/agentId are interpolated into channel approval text.
-        // Host-minted runtime identity values stay authoritative and unescaped.
         const sanitizeMeta = (value?: string | null): string | null => {
           const normalized = normalizeNullableString(value);
           return normalized === null ? null : sanitizeExecApprovalDisplayText(normalized);
@@ -197,12 +193,22 @@ export function createPluginApprovalHandlers(
           turnSourceAccountId: normalizeNullableString(turnSource.turnSourceAccountId),
           turnSourceThreadId: turnSource.turnSourceThreadId ?? null,
         };
+        if (request.mcpTool && request.agentId === "default") {
+          request.allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(
+            request,
+          ).filter((decision) => decision !== "allow-always");
+        }
 
-        // Always server-generate the ID — never accept plugin-provided IDs.
-        // Kind-prefix so /approve routing can distinguish plugin vs exec IDs deterministically.
         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
+        record.pluginReviewEvidence = p.reviewEvidence;
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "plugin",
+            pluginId: request.pluginId,
+            toolName: request.toolName,
+            toolCallId: request.toolCallId,
+          });
           if (request.mcpTool && request.toolCallId) {
             record.mcpToolApprovalActive = takeMcpToolApprovalBinding({
               authority: trustedAgentRuntime.delegatedAuthority,

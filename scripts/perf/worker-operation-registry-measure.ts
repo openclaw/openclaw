@@ -1,13 +1,3 @@
-/**
- * Registry-only benchmark: 55 exact operation keys / 26 loader groups per agent.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worker-operation-registry-measure.ts > result.json
- * Optional first argument selects a baseline registry module; default is current source.
- * Five untraced passes of 3,000 cold registries or warm 55-key scans; loaders/handlers prepared beforehand.
- * Per-kind GC durations; separate 4-KiB allocation sampling includes collected objects.
- * Retention keeps 1,000 prepared registries live through forced GC, then verifies release.
- * A unit is one registry or 55-key scan; CPU and wall time are separate. Lower cold
- * allocation/CPU and retention win; warm shifts are context. Excludes imports, SQL and Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -26,7 +16,6 @@ const collect = global.gc;
 assert(collect, "Run with --expose-gc");
 type Operations = Record<string, { input: number; output: number }>;
 type Context = { agentId: number };
-// Multiplicities from createAgentWorkerOperationLoaders; names are synthetic exact keys.
 const groups = [1, 2, 2, 2, 4, 2, 2, 2, 1, 1, 3, 2, 1, 6, 1, 1, 1, 1, 1, 2, 2, 4, 4, 2, 4, 1].map(
   (size, group) =>
     Array.from({ length: size }, (_, key) => `session.group${group}.operation${key}`),

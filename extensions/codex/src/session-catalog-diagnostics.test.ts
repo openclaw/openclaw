@@ -83,7 +83,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Stack-ordered hooks drain request gates before the shared catalog-owner teardown.
   releases.splice(0).forEach((release) => release());
   await Promise.allSettled(pendingWork.splice(0));
   try {

@@ -3,8 +3,11 @@ import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { ShellView } from "./app-shell-view-state.ts";
 import { readNativeHistoryState } from "./native-web-chrome.ts";
+import {
+  NAVIGATION_AUTO_COLLAPSE_IDLE,
+  type NavigationAutoCollapse,
+} from "./navigation-auto-collapse.ts";
 
-/** Synchronous shell state publishes revisions; Solid commits settle its DOM waiters. */
 export abstract class ShellPresentation {
   mobileGatewayStatus: GatewayStatusProps | null = null;
   connectionRecovery = false;
@@ -16,6 +19,18 @@ export abstract class ShellPresentation {
   readonly shellRevision = this.revision[0];
   private readonly navigation = createSignal(0, { ownedWrite: true });
   readonly navigationRevision = this.navigation[0];
+  private readonly viewport = createSignal(0, { ownedWrite: true });
+  readonly viewportRevision = this.viewport[0];
+  invalidateViewport(sessionOnly: boolean): void {
+    if (!sessionOnly) {
+      this.invalidate();
+      return;
+    }
+    if (!this.disposed) {
+      this.requestCommit();
+      this.viewport[1]((revision) => revision + 1);
+    }
+  }
   private shellCommitPending = false;
   private disposed = false;
   private presentationMounted = false;
@@ -46,6 +61,20 @@ export abstract class ShellPresentation {
     this.currentDesktopNavigationExpanded = value;
     this.invalidate();
   }
+  private currentNavigationAutoCollapse = NAVIGATION_AUTO_COLLAPSE_IDLE;
+  get navigationAutoCollapse(): NavigationAutoCollapse {
+    return this.currentNavigationAutoCollapse;
+  }
+  set navigationAutoCollapse(value: NavigationAutoCollapse) {
+    const current = this.currentNavigationAutoCollapse;
+    if (current.collapsed === value.collapsed && current.userOpened === value.userOpened) {
+      return;
+    }
+    this.currentNavigationAutoCollapse = value;
+    if (current.collapsed !== value.collapsed) {
+      this.invalidate();
+    }
+  }
   private currentActiveSessionKey = "";
   get activeSessionKey(): string {
     return this.currentActiveSessionKey;
@@ -57,8 +86,10 @@ export abstract class ShellPresentation {
     this.currentActiveSessionKey = value;
     this.invalidate();
   }
+  private readonly settingsSearchRevision = createSignal(0, { ownedWrite: true });
   private currentSettingsSearchQuery = "";
   get settingsSearchQuery(): string {
+    this.settingsSearchRevision[0]();
     return this.currentSettingsSearchQuery;
   }
   set settingsSearchQuery(value: string) {
@@ -66,7 +97,9 @@ export abstract class ShellPresentation {
       return;
     }
     this.currentSettingsSearchQuery = value;
-    this.invalidate();
+    if (!this.disposed) {
+      this.settingsSearchRevision[1]((revision) => revision + 1);
+    }
   }
   private currentRouteState: ShellRouteState = {};
   get routeState(): ShellRouteState {
@@ -84,7 +117,6 @@ export abstract class ShellPresentation {
   readonly setNativeHistoryState = this.nativeHistory[1];
 
   protected syncConnectionFeedback(kind: GatewayStatusProps["kind"]): void {
-    // Only a kind transition replaces the brief recovery row and avatar flag timers.
     if (kind !== this.connectionKind) {
       const previous = this.connectionKind;
       const wasRecovery = this.connectionRecovery;

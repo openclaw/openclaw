@@ -203,7 +203,6 @@ export const appendUsageLine = (
       })
     : -1;
   if (options?.completedSourceReply && sourceReplyIndex === -1) {
-    // The source reply is already visible; keep private final text suppressed.
     const footer = markReplyPayloadForSourceSuppressionDelivery({
       text: line,
       isStatusNotice: true,
@@ -225,7 +224,6 @@ export const appendUsageLine = (
   });
   setReplyPayloadMetadata(next, { responseUsageLine: line });
   const mirror = getReplyPayloadMetadata(existing)?.sourceReplyTranscriptMirror;
-  // Transcript mirrors must track the mutated text or source-reply delivery drifts.
   if (mirror) {
     setReplyPayloadMetadata(next, {
       sourceReplyTranscriptMirror: { ...mirror, text: next.text },

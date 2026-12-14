@@ -168,6 +168,9 @@ export function createTelegramApi(options: {
           date: options.now?.() ?? 1_754_000_000,
           chat: options.chat,
           text: body.text,
+          ...(body.message_thread_id !== undefined
+            ? { message_thread_id: body.message_thread_id, is_topic_message: true }
+            : {}),
         });
       } else {
         succeedTelegram(res);
