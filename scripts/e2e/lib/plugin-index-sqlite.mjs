@@ -192,7 +192,7 @@ export function readPluginInstallIndex(options = {}) {
 }
 
 export function readPluginInstallRecords(options = {}) {
-  return readPluginInstallIndex(options).installRecords;
+  return readPluginInstallIndex({ ...options, summary: true }).installRecords;
 }
 
 export function writePluginInstallIndexForE2E(index, options = {}) {
