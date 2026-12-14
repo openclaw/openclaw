@@ -289,6 +289,27 @@ function useRegisteredFileRenderer(
   );
 }
 
+function RegisteredFilePreview(props: {
+  entry?: NonNullable<ReturnType<ReturnType<typeof useRegisteredFileRenderer>>>;
+  file: FilePreviewSource;
+  name: string;
+  fallback: () => JSX.Element;
+}) {
+  return (
+    <Show when={props.entry} keyed fallback={props.fallback()}>
+      {(entry) => (
+        <PluginFileRenderer
+          renderer={entry.value}
+          signal={entry.signal}
+          file={props.file}
+          title={props.name}
+          fallback={props.fallback}
+        />
+      )}
+    </Show>
+  );
+}
+
 export function SidebarPluginTextPreview(props: {
   content: FileSidebarContent;
   controls?: FileViewControls;
@@ -297,6 +318,7 @@ export function SidebarPluginTextPreview(props: {
 }) {
   const [preview, setPreview] = createSignal<string>();
   const source = () => props.content.pluginPreviewSource;
+  const identity = () => source()?.pluginRenderer?.identity;
   const renderer = useRegisteredFileRenderer(
     () => props.content.name,
     source,
@@ -309,48 +331,43 @@ export function SidebarPluginTextPreview(props: {
       !props.controls?.htmlPreview?.presentation &&
       !props.controls?.imagePreview,
   );
-  const open = () => {
-    const current = source();
-    return current?.pluginRenderer && preview() === current.pluginRenderer.identity
-      ? current
-      : undefined;
-  };
+  const open = () => Boolean(renderer() && identity() && preview() === identity());
   return (
     <>
-      <Show when={renderer()} keyed fallback={props.children}>
-        {(entry) => (
-          <Show
-            when={open()}
-            fallback={
-              <>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  onClick={() => setPreview(source()?.pluginRenderer?.identity)}
-                >
-                  {t("chat.detailPanel.renderPreview")}
-                </button>
-                {props.children}
-              </>
-            }
-          >
-            {(file) => (
-              <section class="sidebar-file-view sidebar-file-view--desktop">
-                <button type="button" class="btn btn--sm" onClick={() => setPreview(undefined)}>
-                  {t("chat.detailPanel.viewSource")}
-                </button>
-                <div class="sidebar-file-view__workspace-body">
-                  <PluginFileRenderer
-                    renderer={entry.value}
-                    signal={entry.signal}
-                    file={file()}
-                    title={props.content.name}
-                    fallback={() => props.children}
+      <Show when={renderer()}>
+        <button
+          type="button"
+          class="btn btn--sm"
+          onClick={() => setPreview(open() ? undefined : identity())}
+        >
+          {t(open() ? "chat.detailPanel.viewSource" : "chat.detailPanel.renderPreview")}
+        </button>
+      </Show>
+      <div style={{ display: open() ? "none" : "contents" }}>{props.children}</div>
+      <Show when={open() && source()}>
+        {(file) => (
+          <section class="sidebar-file-view sidebar-file-view--desktop">
+            <FileDownloadButton
+              scopeKey={file().path}
+              download={file().download}
+              class="btn btn--sm"
+              showLabel
+            />
+            <div class="sidebar-file-view__workspace-body">
+              <RegisteredFilePreview
+                entry={renderer()}
+                file={file()}
+                name={props.content.name}
+                fallback={() => (
+                  <PanelEmptyState
+                    presentation="desktop"
+                    icon={<Icon name="fileText" />}
+                    heading={t("chat.attachments.previewUnavailable")}
                   />
-                </div>
-              </section>
-            )}
-          </Show>
+                )}
+              />
+            </div>
+          </section>
         )}
       </Show>
     </>
@@ -418,17 +435,12 @@ export function SidebarFileFallback(props: {
         </div>
       </div>
       <div class="sidebar-file-view__workspace-body">
-        <Show when={renderer()} keyed fallback={fallback()}>
-          {(entry) => (
-            <PluginFileRenderer
-              renderer={entry.value}
-              signal={entry.signal}
-              file={props.file}
-              title={props.name}
-              fallback={fallback}
-            />
-          )}
-        </Show>
+        <RegisteredFilePreview
+          entry={renderer()}
+          file={props.file}
+          name={props.name}
+          fallback={fallback}
+        />
       </div>
     </section>
   );

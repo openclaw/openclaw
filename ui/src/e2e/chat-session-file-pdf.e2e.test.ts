@@ -1,8 +1,6 @@
 import fs from "node:fs";
-import { createServer, request } from "node:http";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-download.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -10,6 +8,7 @@ import { captureUiProofEnabled, chatMessage } from "./chat-flow.test-support.ts"
 import { exactButton, polledCount } from "./chat-presentation.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { startWorkspaceFileHttpFixture } from "./workspace-file-http.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Session file PDFs",
@@ -45,41 +44,15 @@ suite.define(() => {
         { name: "small.pdf", bytes: pdfFixture(0) },
         { name: "report.pdf", bytes: pdfFixture(300 * 1024) },
       ];
-      // Browser-managed downloads bypass Playwright routes, so serve real PDF bytes
-      // on the same origin as the unchanged production UI.
-      const server = await reserveTestPortListener({
-        offsets: [0],
-        createListener: () =>
-          createServer((req, res) => {
-            const file = files.find(
-              (entry) => req.url === `/api/artifacts/download/pdf-fixture/${entry.name}`,
-            );
-            if (file) {
-              res.writeHead(200, {
-                "content-type": "application/pdf",
-                "content-length": file.bytes.length,
-                "content-disposition": `attachment; filename="${file.name}"`,
-                "x-content-type-options": "nosniff",
-              });
-              res.end(file.bytes);
-              return;
-            }
-            const upstream = request(
-              new URL(req.url ?? "/", suite.server.baseUrl),
-              {
-                method: req.method,
-                headers: { ...req.headers, host: new URL(suite.server.baseUrl).host },
-              },
-              (response) => {
-                res.writeHead(response.statusCode ?? 502, response.headers);
-                response.pipe(res);
-              },
-            );
-            upstream.on("error", () => res.destroy());
-            res.once("close", () => upstream.destroy());
-            req.pipe(upstream);
-          }),
-      });
+      const server = await startWorkspaceFileHttpFixture(
+        suite.server.baseUrl,
+        new Map(
+          files.map(({ name, bytes }) => [
+            `/api/artifacts/download/pdf-fixture/${name}`,
+            { body: bytes, mimeType: "application/pdf", filename: name },
+          ]),
+        ),
+      );
       try {
         const gateway = await installMockGateway(page, {
           historyMessages: [
@@ -120,7 +93,7 @@ suite.define(() => {
             },
           },
         });
-        await page.goto(`http://127.0.0.1:${server.claim.port}/chat`);
+        await page.goto(`${server.origin}/chat`);
         for (const file of files) {
           const url = `/api/artifacts/download/pdf-fixture/${file.name}`;
           await gateway.setMethodResponse("sessions.files.download", {
@@ -183,9 +156,7 @@ suite.define(() => {
           },
         );
       } finally {
-        server.listener.closeAllConnections();
-        await server.releaseListener();
-        await server.claim.release();
+        await server.close();
       }
     });
   });

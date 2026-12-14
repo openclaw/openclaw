@@ -13,60 +13,25 @@ export type FilePreviewMetadata = {
   filename: string;
 };
 
-type RendererRegistration<Input, Result> = {
-  score: (input: Input) => number;
-  result: Result;
-};
-
-/** Zero means ineligible; equal scores preserve registration order. */
-function selectRenderer<Input, Result>(
-  input: Input,
-  registrations: Iterable<RendererRegistration<Input, Result>>,
-): Result | undefined {
-  let best = 0;
-  let result: Result | undefined;
-  for (const registration of registrations) {
-    const score = registration.score(input);
-    if (score > best) {
-      best = score;
-      result = registration.result;
-    }
-  }
-  return result;
-}
-
-const pdfProvider = {
-  id: "pdf",
-  matches: (file: FilePreviewMetadata) => isPdfAttachment(file.mimeType, file.filename),
-};
-const textProvider = {
-  id: "text",
-  matches: (file: FilePreviewMetadata) => isTextAttachment(file.mimeType, file.filename),
-};
-
 /** Match compound extensions first, but reserve PDF for the host. */
 export function selectRegisteredFileRenderer<
   T extends { value: { extensions: readonly string[] } },
 >(file: FilePreviewMetadata, entries: readonly T[]): T | undefined {
-  type Selection = { kind: "native" } | { kind: "sandbox"; entry: T };
-  const native: RendererRegistration<FilePreviewMetadata, Selection> = {
-    score: (input) => (/\.pdf$/i.test(input.filename) || pdfProvider.matches(input) ? Infinity : 0),
-    result: { kind: "native" },
-  };
-  const selection = selectRenderer<FilePreviewMetadata, Selection>(file, [
-    native,
-    ...entries.map((entry): RendererRegistration<FilePreviewMetadata, Selection> => ({
-      score: ({ filename }) => {
-        const name = filename.toLowerCase();
-        return entry.value.extensions.reduce(
-          (best, extension) => (name.endsWith(extension) ? Math.max(best, extension.length) : best),
-          0,
-        );
-      },
-      result: { kind: "sandbox", entry },
-    })),
-  ]);
-  return selection?.kind === "sandbox" ? selection.entry : undefined;
+  const filename = file.filename.toLowerCase();
+  if (filename.endsWith(".pdf") || isPdfAttachment(file.mimeType, filename)) {
+    return undefined;
+  }
+  let winner: T | undefined;
+  let longest = 0;
+  for (const entry of entries) {
+    for (const extension of entry.value.extensions) {
+      if (extension.length > longest && filename.endsWith(extension)) {
+        winner = entry;
+        longest = extension.length;
+      }
+    }
+  }
+  return winner;
 }
 
 /** Host-owned players keep their existing source and authorization requirements. */
@@ -74,12 +39,15 @@ const attachmentViewers = [
   {
     id: "pdf",
     matches: (file: AttachmentPreviewInput) =>
-      file.kind === "document" && file.local && file.hasDocumentSource && pdfProvider.matches(file),
+      file.kind === "document" &&
+      file.local &&
+      file.hasDocumentSource &&
+      isPdfAttachment(file.mimeType, file.filename),
   },
   {
     id: "text",
     matches: (file: AttachmentPreviewInput) =>
-      file.local && file.hasMediaSource && textProvider.matches(file),
+      file.local && file.hasMediaSource && isTextAttachment(file.mimeType, file.filename),
   },
   {
     id: "video",
@@ -99,12 +67,6 @@ type AttachmentPreviewInput = FilePreviewMetadata & {
   showImageOrState: boolean;
 };
 
-const nativeAttachmentRegistrations = attachmentViewers.map((viewer, index) => ({
-  score: (input: AttachmentPreviewInput) =>
-    viewer.matches(input) ? attachmentViewers.length - index : 0,
-  result: viewer.id,
-}));
-
 export function selectAttachmentViewer(file: AttachmentPreviewInput) {
-  return selectRenderer(file, nativeAttachmentRegistrations);
+  return attachmentViewers.find((viewer) => viewer.matches(file))?.id;
 }

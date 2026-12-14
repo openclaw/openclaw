@@ -23,7 +23,7 @@ export function buildPluginFileRendererDocument(
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; worker-src blob:; base-uri 'none'; form-action 'none'">
 <style>html { color-scheme: light dark; } body { font: 14px system-ui; margin: 12px; }</style></head><body><main id="file-preview"></main><script>
 (() => {
-const decode = (value) => Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+const decode = (value) => Uint8Array.fromBase64(value);
 const text = (value) => new TextDecoder().decode(decode(value));
 const metadata = JSON.parse(text("${encodedMetadata}"));
 globalThis.openclawFilePreview = Object.freeze({ ...metadata, bytes: decode("${encodedFile}") });
