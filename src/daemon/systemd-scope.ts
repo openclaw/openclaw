@@ -390,7 +390,7 @@ export async function resolveLegacySystemdInstallEnvironment(
   const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
   const unverified =
     "OpenClaw couldn’t verify how this service starts. Check the service command and try again.";
-  if (!command || entry === undefined) {
+  if (!command || entry === undefined || command.sourcePath !== target.unitPath) {
     throw new Error(unverified);
   }
   if (!isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)])) {
@@ -404,7 +404,7 @@ export async function resolveLegacySystemdInstallEnvironment(
   }
   const executable = command.programArguments[0] ?? "";
   const standalone = entry === 0 && resolveStandaloneSidecarRoot(executable);
-  if (!standalone || command.sourcePath !== target.unitPath) {
+  if (!standalone) {
     await inspectSystemdGatewayCommandLayout(command, unverified);
   } else {
     const runtime = await fs.stat(standalone).catch(ignoreMissingPath);
