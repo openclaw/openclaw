@@ -247,38 +247,43 @@ struct ChatReadingPositionSendTests {
         text.owner = position
         first.contentView.addSubview(text)
         try #require(working.window != nil && text.window != nil)
-        position.register(text, key: .cell(.live), listID: .live)
-        position.register(working, key: .cell(.live), listID: .live)
+        position.register(text, key: .cell(.live))
+        position.register(working, key: .cell(.live))
+        let saved = UUID()
         collection.contentInset.bottom = 80
+
+        // Only half a point of the text remains. Hold Working through the save.
         collection.contentOffset.y = 99.5
         position.readerSettled()
         layout.itemSize.height += 30
         collection.layoutIfNeeded()
         #expect(abs(collection.contentOffset.y - 129.5) <= 0.5)
-
-        collection.contentInset.bottom = 0
-        collection.contentOffset.y = 25
-        position.readerSettled()
-        layout.itemSize.height -= 30
-        collection.layoutIfNeeded()
-        #expect(abs(collection.contentOffset.y - 25) <= 0.5)
-
-        layout.itemSize.height += 30
-        collection.layoutIfNeeded()
-        #expect(collection.contentSize.height == 260)
-        #expect(abs(collection.contentOffset.y - 25) <= 0.5)
-
-        let saved = UUID()
-        position.register(text, key: .cell(.row(saved)), listID: .row(saved))
+        position.register(text, key: .cell(.row(saved)))
         position.workingRowOnly = true
         layout.itemSize.height += 10
         collection.layoutIfNeeded()
-        #expect(abs(collection.contentOffset.y - 25) <= 0.5)
+        #expect(abs(collection.contentOffset.y - 139.5) <= 0.5)
+
+        // With the text in view, its growth and handoff must not follow Working.
+        position.workingRowOnly = false
+        position.register(text, key: .cell(.live))
+        collection.contentInset.bottom = 0
+        collection.contentOffset.y = 55
+        position.readerSettled()
+        layout.itemSize.height += 30
+        collection.layoutIfNeeded()
+        #expect(collection.contentSize.height == 340)
+        #expect(abs(collection.contentOffset.y - 55) <= 0.5)
+        position.register(text, key: .cell(.row(saved)))
+        position.workingRowOnly = true
+        layout.itemSize.height += 10
+        collection.layoutIfNeeded()
+        #expect(abs(collection.contentOffset.y - 55) <= 0.5)
 
         position.unregister(text)
         position.readerSettled()
         layout.itemSize.height += 10
         collection.layoutIfNeeded()
-        #expect(abs(collection.contentOffset.y - 35) <= 0.5)
+        #expect(abs(collection.contentOffset.y - 65) <= 0.5)
     }
 }

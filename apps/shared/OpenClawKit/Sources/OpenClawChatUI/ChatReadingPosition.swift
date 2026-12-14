@@ -1305,9 +1305,8 @@ final class ChatReadingPosition {
 
     // MARK: Rows
 
-    func register(_ marker: Marker, key: ChatReadingRowKey, listID: ChatAssistantListCell.ID? = nil) {
+    func register(_ marker: Marker, key: ChatReadingRowKey) {
         if let old = marker.key, old != key { self.unregister(marker) }
-        marker.listID = listID
         if case .answerBlock = key {
             let changed = marker.key != key || self.blocks[ObjectIdentifier(marker)] == nil
             marker.key = key
@@ -1376,7 +1375,6 @@ final class ChatReadingPosition {
               !frame.isEmpty else { return nil }
         var row = ChatReadingRow(key: key, frame: frame)
         if case .answer = key, case let .row(id)? = marker.listID { row.answerMessageID = id }
-        if marker.listID == .live, marker.owner?.workingRowOnly == false { row.liveAnswerWidth = frame.width }
         return row
     }
 
@@ -1418,7 +1416,7 @@ final class ChatReadingPosition {
                 frame: frame,
                 answerMessageID: answer.answerMessageID,
                 answerTop: answer.frame.minY,
-                liveAnswerWidth: answer.liveAnswerWidth)
+                liveAnswerWidth: marker.isLiveAnswer ? answer.frame.width : nil)
         }
     }
 
@@ -1585,13 +1583,11 @@ final class ChatReadingPosition {
         self.renameReidentifiedAnchors()
         // Read before the call: layout holds mutable access to policy through its row closure.
         let landing = self.policy.prepend != nil
-        let statusReplacedText = !landing && self.workingRowOnly && self.policy.anchor?.liveAnswerWidth != nil
         let write = self.policy.layout(
             geometry,
             interacting: interacting,
             observedFrame: observedPrependFrame,
             row: { key in
-                if statusReplacedText, self.rows[key]?.marker?.listID == .live { return nil }
                 let found = self.row(key, in: collection)
                 // A landing holds the row's content, not its cell chrome; measure it only then.
                 guard landing else { return found }
@@ -1683,10 +1679,12 @@ final class ChatReadingPosition {
     final class Marker: UIView {
         weak var owner: ChatReadingPosition?
         fileprivate(set) var key: ChatReadingRowKey?
+        fileprivate var isLiveAnswer = false
         /// The List row's ForEach identity. List resolves `scrollTo` for rows it has not laid out
         /// only by this identity, not by a reading key or an `.id` inside the row.
         fileprivate var listID: ChatAssistantListCell.ID?
 
+        /// Ungrouped text and Working share a List ID but occupy different native rows.
         fileprivate func readingKey(for key: ChatReadingRowKey) -> ChatReadingRowKey {
             key == .cell(.live) ? .livePart(ObjectIdentifier(self)) : key
         }
@@ -1761,6 +1759,7 @@ struct ChatReadingBubbleMarker: UIViewRepresentable {
 struct ChatReadingRowMarker: UIViewRepresentable {
     let key: ChatReadingRowKey
     let owner: ChatReadingPosition
+    var isLiveAnswer = false
     var listID: ChatAssistantListCell.ID?
 
     func makeUIView(context: Context) -> ChatReadingPosition.Marker {
@@ -1773,7 +1772,9 @@ struct ChatReadingRowMarker: UIViewRepresentable {
 
     func updateUIView(_ marker: ChatReadingPosition.Marker, context: Context) {
         marker.owner = self.owner
-        self.owner.register(marker, key: self.key, listID: self.listID)
+        marker.isLiveAnswer = self.isLiveAnswer
+        marker.listID = self.listID
+        self.owner.register(marker, key: self.key)
     }
 
     static func dismantleUIView(_ marker: ChatReadingPosition.Marker, coordinator: ()) {
