@@ -96,6 +96,10 @@ type Registration = {
 
 export function createCodexInferenceContext(assertClientCurrent: () => void) {
   const roots = new Map<string, Registration>();
+  const findRegistration = (metadata: CodexInferenceMetadata) => {
+    const root = metadata.threadId ? roots.get(metadata.threadId) : undefined;
+    return root && root.generation === metadata.generation ? root : undefined;
+  };
   const prefixes = new Map<string, PreparedPrefix>();
   const waiters = new Set<{ admit: () => void; cancel: (error: unknown) => void }>();
   const drain = () => {
@@ -246,12 +250,8 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       roots.get(threadId)?.release();
     },
     captureBoundedModel(metadata: CodexInferenceMetadata, model: unknown, signal: AbortSignal) {
-      const root = metadata.threadId ? roots.get(metadata.threadId) : undefined;
-      if (
-        root?.confirmModel &&
-        root.generation === metadata.generation &&
-        root.confirmModel.model === model
-      ) {
+      const root = findRegistration(metadata);
+      if (root?.confirmModel && root.confirmModel.model === model) {
         const binding = root.confirmModel;
         const lifetime = AbortSignal.any([signal, root.controller.signal]);
         return {
@@ -275,17 +275,16 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       ) {
         throw new Error("Codex inference request has an unsupported native purpose");
       }
-      const registration = metadata.threadId ? roots.get(metadata.threadId) : undefined;
-      const generation = metadata.generation;
       if (
         !requireAdmission &&
         kind === "prewarm" &&
         body.generate === false &&
-        generation == null
+        metadata.generation == null
       ) {
         return { body, assertCurrent: assertOpen, signal: undefined };
       }
-      if (!registration || generation !== registration.generation) {
+      const registration = findRegistration(metadata);
+      if (!registration) {
         throw new Error("Codex inference has no current admitted parent generation");
       }
       registration.assertCurrent();

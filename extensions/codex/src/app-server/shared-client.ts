@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   AgentHarnessPreflightError,
   resolveDefaultAgentDir,
@@ -51,6 +52,7 @@ import { ownCodexInferenceClient } from "./inference-routing.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import {
   isManagedCodexDesktopCommand,
+  isPinnedCodexPackageNativeCommand,
   assertInstalledCodexAppServerVersion,
   INSTALLED_CODEX_START_TIMEOUT_MS,
   readInstalledCodexAppServerStatus,
@@ -881,8 +883,13 @@ async function startInitializedCodexAppServerClientOnce(
           authRequirement: params.authRequirement,
           nativeSubscription:
             params.nativeSubscription &&
-            ownsInference &&
-            client.getServerVersion() === CODEX_APP_SERVER_VERSION
+            client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
+            (ownsInference ||
+              (startOptions.commandSource === "config" &&
+                startOptions.transport === "stdio" &&
+                startOptions.homeScope === "user" &&
+                isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]) &&
+                isPinnedCodexPackageNativeCommand(startOptions.command)))
               ? params.nativeSubscription
               : undefined,
           startOptions,

@@ -391,6 +391,20 @@ export function resolveManagedCodexNativeCommand(
   if (isManagedCodexDesktopCommand(command, platform)) {
     return command;
   }
+  return resolvePackageNativeCommand(command, platform, options);
+}
+
+export function isPinnedCodexPackageNativeCommand(command: string): boolean {
+  const root = registeredCodexPlugin.root;
+  const launcher = root && resolveManagedCodexPackageEntrypoint(root);
+  return Boolean(launcher && command === resolvePackageNativeCommand(launcher, process.platform));
+}
+
+function resolvePackageNativeCommand(
+  command: string,
+  platform: NodeJS.Platform,
+  options: ResolveManagedCodexNativeCommandOptions = {},
+): string | undefined {
   const target = `${platform === "android" ? "linux" : platform}-${options.arch ?? process.arch}`;
   const triple = NATIVE_TARGET_TRIPLES.get(target);
   if (!triple) {

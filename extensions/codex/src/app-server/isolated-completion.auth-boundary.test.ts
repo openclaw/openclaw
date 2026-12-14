@@ -18,6 +18,7 @@ import type { CodexAppServerStartOptions, CodexPluginConfig } from "./config.js"
 import { runCodexIsolatedCompletion } from "./isolated-completion.js";
 import { isolatedParams, type IsolatedParams } from "./isolated-completion.params-test-support.js";
 import { setManagedCodexPluginRoot } from "./managed-binary.js";
+import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject } from "./protocol.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
@@ -457,16 +458,26 @@ describe("isolated completion account and daemon ownership", () => {
     ["managed", "thread/start", "wrong mode"],
     ["managed", "turn/start", "member"],
     ["managed", "turn/start", "logout"],
-    ["configured", "model/list", "ready"],
+    ["pinned no-limit", "model/list", "ready"],
+    ["pinned preferred", "model/list", "ready"],
+    ["pinned preferred", "model/list", "workspace"],
+    ["pinned no-limit", "model/list", "no member"],
+    ["pinned no-limit", "model/list", "logout"],
+    ["unverified", "model/list", "ready"],
   ] as const)("checks %s routing on %s: %s", async (source, at, state) => {
     await withTempDir("codex-routing-ready-", async (root) => {
       selectManagedBinary(root);
       const home = path.join(root, "configured-home");
-      vi.stubEnv("CODEX_HOME", home);
-      const pluginConfig =
-        source === "configured"
-          ? createPluginConfig(root, "user")
-          : { appServer: { homeScope: "user" as const } };
+      const pinned = source === "pinned no-limit" || source === "pinned preferred";
+      const pluginConfig = createPluginConfig(root, "user");
+      if (pinned) {
+        pluginConfig.appServer.command = (await createCodexNativeTestState(root)).command;
+      } else if (source === "unverified") {
+        pluginConfig.appServer.command = path.join(
+          root,
+          process.platform === "win32" ? "codex.exe" : "codex",
+        );
+      }
       const boundary = createNativeBoundary("chatgpt", source !== "managed relay", undefined, {
         reportedHome: home,
         notification: { at, state },
@@ -478,14 +489,28 @@ describe("isolated completion account and daemon ownership", () => {
               : "native-member",
       });
       const revision = boundary.client.getModelCatalogRevision();
-      const pending = runCodexIsolatedCompletion(createParams(root), { pluginConfig });
-      const allowed = source !== "configured" && state === "ready";
+      const params = createParams(root);
+      if (source === "pinned preferred") {
+        params.streamParamsMode = "preferred";
+        params.streamParams = { maxTokens: 300, temperature: 0.2 };
+      }
+      const pending = runCodexIsolatedCompletion(params, {
+        pluginConfig:
+          pinned || source === "unverified" ? pluginConfig : { appServer: { homeScope: "user" } },
+      });
+      const allowed = source !== "unverified" && state === "ready";
       if (allowed) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
         });
       } else {
         await expect(pending).rejects.toThrow(/account or configuration changed/u);
+      }
+      if (pinned || source === "unverified") {
+        expect(readStart(boundary)).toMatchObject({
+          ...pluginConfig.appServer,
+          commandSource: "config",
+        });
       }
       expect(boundary.client.getModelCatalogRevision()).toBe(revision + 1);
       expect(boundary.inferenceAccounts).toEqual(
@@ -1083,16 +1108,24 @@ describe("isolated completion account and daemon ownership", () => {
     },
   );
 
-  it("refuses an explicit subscription limit before thread/start without an owner", async () => {
-    await withTempDir("codex-strict-sampling-", async (root) => {
-      const boundary = createNativeBoundary();
-      const params = { ...createParams(root), streamParams: { maxTokens: 300 } };
-      await expect(
-        runCodexIsolatedCompletion(params, { pluginConfig: createPluginConfig(root, "user") }),
-      ).rejects.toThrow("requires an owned inference relay");
-      expect(boundary.calls.some((call) => call.method === "thread/start")).toBe(false);
-    });
-  });
+  it.each(["pinned", "unverified"])(
+    "refuses an explicit subscription limit before thread/start without an owner: %s",
+    async (source) => {
+      await withTempDir("codex-strict-sampling-", async (root) => {
+        selectManagedBinary(root);
+        const pluginConfig = createPluginConfig(root, "user");
+        if (source === "pinned") {
+          pluginConfig.appServer.command = (await createCodexNativeTestState(root)).command;
+        }
+        const boundary = createNativeBoundary();
+        const params = { ...createParams(root), streamParams: { maxTokens: 300 } };
+        await expect(runCodexIsolatedCompletion(params, { pluginConfig })).rejects.toThrow(
+          "requires an owned inference relay",
+        );
+        expect(boundary.calls.some((call) => call.method === "thread/start")).toBe(false);
+      });
+    },
+  );
 
   it.each([
     "user",

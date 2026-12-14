@@ -356,7 +356,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     subscription?.subscriptionBaseUrl === NATIVE_SUBSCRIPTION_ENDPOINT &&
     startOptions.homeScope === "user" &&
     startOptions.transport === "stdio" &&
-    startOptions.commandSource === "managed" &&
+    (startOptions.commandSource === "managed" || startOptions.commandSource === "config") &&
     isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]) &&
     !appServer.remoteWorkspaceRoot
       ? { revision: -1 }
