@@ -626,13 +626,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         readCodexInheritedMcpServerNames(params.client, params.cwd, params.signal, effectiveConfig),
       )
     : [];
-  params.fastModeDisabled =
-    readCodexConfigValue(effectiveConfig.config, "features.fast_mode") === false;
+  let requiredFastMode: boolean | undefined;
   if (
     restrictedToolSurface ||
     additionalDeniedFeatures.length > 0 ||
     webSearchDenied ||
-    params.nativeCodeModeEnabled !== false
+    params.nativeCodeModeEnabled !== false ||
+    params.appServer.serviceTier === "priority" ||
+    typeof params.params.fastMode === "function"
   ) {
     const managed = await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
       assertCodexManagedRequirementsDoNotOverrideToolPolicy(
@@ -655,8 +656,11 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         params.signal,
       ),
     );
-    params.fastModeDisabled ||= managed.fastModeDisabled === true;
+    requiredFastMode = managed.requiredFastMode;
   }
+  params.fastModeDisabled =
+    (requiredFastMode ?? readCodexConfigValue(effectiveConfig.config, "features.fast_mode")) ===
+    false;
   const features = effectiveConfig?.config.features;
   if (
     params.nativeCodeModeEnabled !== false &&
