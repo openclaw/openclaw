@@ -2883,7 +2883,7 @@ it("closes Cael/Elliott scalar-origin ruling: child chain B never authorizes cha
         updatedAtUnchanged: true,
         claimStatus: "running",
         preservedScalar: 23,
-        totalCohorts: 0,
+        totalCohorts: 1,
         paidCohorts: 0,
       },
       originAChildB: {
@@ -2893,7 +2893,7 @@ it("closes Cael/Elliott scalar-origin ruling: child chain B never authorizes cha
         updatedAtUnchanged: true,
         claimStatus: "running",
         preservedScalar: 23,
-        totalCohorts: 0,
+        totalCohorts: 1,
         paidCohorts: 0,
       },
       prePaySwap: {
@@ -3051,6 +3051,13 @@ it("closes A17 ledger findings: P1a holds pending legacy scalar, P1b holds legac
            p1aTokens: p1aAfter?.continuationChainTokens ?? null,
            p1aReceipts: p1aAfter?.continuationChainFoldReceipts?.length ?? 0,
            p1aPaidCohorts: p1aCohorts.filter((c) => c.state === "paid").length,
+           p1aHeldCohortInspectable: p1aCohorts.some(
+             (c) =>
+               c.state === "held" &&
+               c.amount === 23 &&
+               c.payer === "requester-incarnation-unproven" &&
+               c.cohortId.includes(p1aEnqueued.flowId ?? ""),
+           ),
            p1bTokens: p1bAfter?.continuationChainTokens ?? null,
            p1bReceipts: p1bAfter?.continuationChainFoldReceipts?.length ?? 0,
            p1bHasHeld23: Boolean(p1bHeld23 && p1bHeld23.payer === "requester-incarnation-unproven" && !p1bHeld23.targetSessionId),
@@ -3072,6 +3079,7 @@ it("closes A17 ledger findings: P1a holds pending legacy scalar, P1b holds legac
       p1aTokens: 0,
       p1aReceipts: 0,
       p1aPaidCohorts: 0,
+      p1aHeldCohortInspectable: true,
       p1bTokens: 7,
       p1bReceipts: 1,
       p1bHasHeld23: true,

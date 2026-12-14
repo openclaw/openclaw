@@ -19,6 +19,7 @@ import { generateChainId } from "../../infra/secure-random.js";
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveContinuationRuntimeConfig } from "./config.js";
+import { annotateContinuationFoldCohort } from "./custody/custody-store.js";
 import {
   partitionDelegateClaimsByAdmission,
   type ClaimedDelegate,
@@ -289,12 +290,45 @@ export async function dispatchToolDelegates(
     }
     provablePendingDelegates.push(delegate);
   }
+  const persistHeldUnprovenScalarCohort = async (
+    delegate: PendingContinuationDelegate,
+  ): Promise<void> => {
+    if (!delegate.flowId || !(delegate.chainTokensFold && delegate.chainTokensFold > 0)) {
+      return;
+    }
+    const origin = delegate.chainTokensFoldOrigin;
+    try {
+      await annotateContinuationFoldCohort({
+        cohortId: `continuation-fold-req-scalar-${delegate.flowId}`,
+        ownerSessionKey: sessionKey,
+        amount: delegate.chainTokensFold,
+        records: [],
+        now: Date.now(),
+        targetAgentId: ownerSession.agentId,
+        ...(origin
+          ? {
+              targetSessionId: origin.sessionId,
+              targetLifecycleRevision: origin.lifecycleRevision,
+              targetChainId: origin.chainId,
+            }
+          : {}),
+        initialState: "held",
+        initialPayer: "requester-incarnation-unproven",
+      });
+    } catch (error) {
+      log.warn(
+        `[continuation:delegate-recovery-hold-persist-failed] flowId=${delegate.flowId} session=${sessionKey} error=${formatErrorMessage(error)}`,
+      );
+    }
+  };
   for (const { delegate } of unprovenAcceptedDelegates) {
+    await persistHeldUnprovenScalarCohort(delegate);
     log.warn(
       `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding accepted recovery claim without requester write or fold payment`,
     );
   }
   for (const delegate of unprovenPendingDelegates) {
+    await persistHeldUnprovenScalarCohort(delegate);
     log.warn(
       `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding pending recovery claim with unproven legacy scalar without requester write or fold payment`,
     );
@@ -343,6 +377,11 @@ export async function dispatchToolDelegates(
         ...(recoveryExpectedPaymentTarget ? { expectedTarget: recoveryExpectedPaymentTarget } : {}),
       });
       if (payment.targetMismatch) {
+        for (const delegate of foldBearingDelegates) {
+          if (hasStandaloneScalar(delegate)) {
+            await persistHeldUnprovenScalarCohort(delegate);
+          }
+        }
         log.warn(
           `[continuation:delegate-recovery-held-payment-target-mismatch] session=${sessionKey} stopping recovery before terminal chain-state write to preserve unpaid scalar debt`,
         );
@@ -423,6 +462,7 @@ export async function dispatchToolDelegates(
   };
 
   for (const { delegate } of unprovenInterruptedDelegates) {
+    await persistHeldUnprovenScalarCohort(delegate);
     log.warn(
       `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding interrupted claim without requester write`,
     );
