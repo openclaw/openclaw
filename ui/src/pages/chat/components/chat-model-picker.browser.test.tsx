@@ -15,7 +15,9 @@ import {
   waitForModelMenu,
 } from "./chat-model-picker.test-support.tsx";
 import { ChatModelPicker } from "./chat-model-picker.tsx";
+import { ChatModelProviderRail, mergeProviderOrder } from "./chat-model-provider-rail.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
+import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
 
 const container = document.createElement("div");
 const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;
@@ -721,6 +723,69 @@ function preserveProviderOrder() {
     }
   });
 }
+
+it("keeps saved duplicates and appends unsaved providers in live order", () => {
+  const live = ["c", "b", "a", "b", "c"];
+  expect(mergeProviderOrder([], live)).toEqual(live);
+  expect(mergeProviderOrder(["missing", "b", "b"], live)).toEqual(["b", "b", "c", "a", "c"]);
+});
+
+it("bounds combined reads of saved and live provider IDs", () => {
+  const live = Array.from({ length: 40 }, (_, index) => `provider-${index}`);
+  const saved = live.toReversed();
+  let reads = 0;
+  const counted = (ids: string[]) =>
+    new Proxy(ids, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) {
+          reads++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  expect(mergeProviderOrder(counted(saved), counted(live))).toEqual(saved);
+  expect(reads).toBeLessThanOrEqual(2 * (saved.length + live.length));
+});
+
+it("tracks live providers before and after a keyboard reorder without saving fixed tabs", async () => {
+  preserveProviderOrder();
+  saveModelProviderOrder([]);
+  document.body.append(container);
+  let update!: (ids: string[]) => void;
+  mountSolid(
+    () => {
+      const [providers, setProviders] = createSignal(["a", "b"]);
+      update = setProviders;
+      return (
+        <ChatModelProviderRail
+          providers={providers()}
+          favorites
+          presentation={() => undefined}
+          targets={[{ id: "team", label: "Team" }]}
+          active="b"
+          disabled={false}
+          onSelect={vi.fn()}
+        />
+      );
+    },
+    { container },
+  );
+  flush();
+  const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const values = () => tabs().map((tab) => tab.dataset.tabValue);
+  expect(values()).toEqual(["$favorites", "a", "b", "target:team"]);
+  update(["b", "c"]);
+  flush();
+  expect(values()).toEqual(["$favorites", "b", "c", "target:team"]);
+  tabs()[1]!.focus();
+  await userEvent.keyboard("{Alt>}{ArrowDown}{/Alt}");
+  flush();
+  expect(values()).toEqual(["$favorites", "c", "b", "target:team"]);
+  expect(loadModelProviderOrder()).toEqual(["c", "b"]);
+  update(["d", "b", "a"]);
+  flush();
+  expect(values()).toEqual(["$favorites", "b", "d", "a", "target:team"]);
+});
 
 it("moves a provider to the destination of a native drag", async () => {
   await page.viewport(1280, 900);

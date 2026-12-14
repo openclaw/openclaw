@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
+import type { Trial } from "../../update/store.js";
 import { finishParams, updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 import type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 
@@ -7,6 +8,13 @@ const boundary = vi.hoisted(() => ({
   contexts: vi.fn(),
   maintenance: vi.fn(),
   finish: vi.fn(),
+  admit: vi.fn(),
+  retire: vi.fn(),
+}));
+vi.mock("../../update/installation-identity.js", async (original) => ({
+  ...(await original<typeof import("../../update/installation-identity.js")>()),
+  admitNodeOnlyTrialRetirement: boundary.admit,
+  retireNodeOnlyPendingTrial: boundary.retire,
 }));
 vi.mock("./update-command-database-context.js", () => ({
   inspectUpdateDatabaseContexts: boundary.contexts,
@@ -119,3 +127,59 @@ it.each([
     );
   },
 );
+
+it.each([
+  ["retires the admitted trial after a package finish", "npm", "skipped", true],
+  ["keeps the trial when the finish reports an error", "npm", "error", false],
+  ["never admits a trial for a Git install", "git", "skipped", false],
+] as const)("%s", async (_name, mode, status, retired) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  const root = "/target/install";
+  const trial: Trial = {
+    v: 2,
+    runId: "trial",
+    phase: "pending",
+    target: "releases/staged/openclaw",
+    previous: root,
+    version: "2026.9.6",
+    createdAt: 0,
+    attempts: 0,
+  };
+  const routed = { ...trial };
+  boundary.contexts.mockResolvedValue({
+    foreground: true,
+    services: new Map(),
+    contexts: [{ env: {}, configSnapshot: { sourceConfig: {}, config: {}, valid: true } }],
+  });
+  boundary.admit.mockReturnValue(trial);
+  boundary.finish.mockResolvedValue({ status });
+  const refuseUpdate = vi.fn();
+  await finishAlreadyCurrentUpdate({
+    managedServiceRootRedirect: null,
+    ...finishParams({
+      root,
+      configSnapshot: createTestConfigSnapshot({}),
+      result: updateResult({
+        status: "skipped",
+        mode,
+        root,
+        reason: "already-current",
+        before: { version: "2026.9.5" },
+        after: { version: "2026.9.5" },
+        durationMs: 0,
+      }),
+      opts: { yes: true, json: true, run: { runId: "current", env: {}, nodeOnlyTrial: routed } },
+      startedAt: 0,
+    }),
+    invocationCwd: root,
+    stop: vi.fn(),
+    refuseUpdate,
+  });
+  expect(refuseUpdate).not.toHaveBeenCalled();
+  expect(boundary.admit.mock.calls).toEqual(mode === "git" ? [] : [[routed, expect.anything()]]);
+  if (retired) {
+    expect(boundary.retire).toHaveBeenCalledExactlyOnceWith(trial, expect.anything());
+  } else {
+    expect(boundary.retire).not.toHaveBeenCalled();
+  }
+});

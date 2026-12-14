@@ -344,8 +344,6 @@ async function runEmbeddedAgentForSession(
               return admitRuntime(configuredGeneration);
             })
             .catch((error: unknown) => {
-              // A refreshed generation may already have executed tools. Only the first
-              // acquisition can prove that this candidate never entered execution.
               if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
                 if (error.admissionBlocked) {
                   params.releaseUnstartedProbe?.();
