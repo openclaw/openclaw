@@ -17,6 +17,7 @@ type DraftPlaceRestoreState = {
   freshWorkspace: boolean;
   folderSelectedByUser: boolean;
   preferredWhereRestore: NewSessionWhere | null;
+  recoveredMissingDevice: boolean;
   preferredProjectRestore: string;
   preferredRemoteProjectRestore: DraftRemoteProject | null;
   configuredDefaultRepositoryPending: boolean;
@@ -34,6 +35,7 @@ export function createDraftPlaceRestoreState(): DraftPlaceRestoreState {
     freshWorkspace: true,
     folderSelectedByUser: false,
     preferredWhereRestore: null,
+    recoveredMissingDevice: false,
     preferredProjectRestore: "",
     preferredRemoteProjectRestore: null,
     configuredDefaultRepositoryPending: false,
@@ -94,6 +96,7 @@ export function reconcileDraftPlacePreferredWhere(
   if (state.whereSelectedByUser) {
     return false;
   }
+  state.recoveredMissingDevice = false;
   if (!where || where.kind === "local") {
     const changed =
       state.preferredWhereRestore !== null ||
@@ -335,7 +338,8 @@ export function restoreDraftPlacePreferences(params: {
       } else if (preferredWhere.kind === "device") {
         state.autoDevice = false;
         state.cloudProfileId = "";
-        state.deviceId = deviceVerification === "deleted" ? "" : preferredWhere.id;
+        state.recoveredMissingDevice = deviceVerification === "deleted";
+        state.deviceId = state.recoveredMissingDevice ? "" : preferredWhere.id;
       } else {
         state.autoDevice = preferredWhere.kind === "auto-device";
         state.deviceId = "";

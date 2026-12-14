@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -409,7 +410,9 @@ it("broadcasts users.prefs.changed to affected profile clients when device remov
     });
 
     const subscription = start();
+    using realpath = vi.spyOn(fs.realpathSync, "native");
     await removePairedDevice("deleted-mac");
+    expect(realpath).not.toHaveBeenCalled();
     expect(broadcastToConnIds).toHaveBeenCalledTimes(1);
     expect(broadcastToConnIds).toHaveBeenCalledWith(
       "users.prefs.changed",

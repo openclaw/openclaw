@@ -622,6 +622,56 @@ function holdPaletteSave(fixture: Awaited<ReturnType<typeof mountPreferences>>) 
 }
 
 describe("palette-only remembered settings", () => {
+  it.each([false, true])(
+    "keeps a typed Local prompt on this computer when another tab saves a device (remember=%s)",
+    async (remember) => {
+      const key = remember ? PALETTE_PREFERENCE_KEY : "new-session.v1:main";
+      const entry = (where: { kind: "local" } | { kind: "device"; id: string }) => {
+        const selection = { workspace: "/workspace", folder: "/workspace", where };
+        return remember ? { agentId: "main", selection } : selection;
+      };
+      const fixture = await mountPreferences(
+        { [key]: entry({ kind: "local" }) },
+        {
+          environments: [
+            { id: "gateway", type: "local", status: "available", sessionHost: true },
+            {
+              id: "node:active-mac",
+              type: "node",
+              status: "available",
+              sessionHost: true,
+              workerSlots: { total: 2, available: 2 },
+            },
+          ],
+          nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
+          extraMethods: ["environments.list", "node.list"],
+          waitForWorktree: false,
+        },
+      );
+      const { host } = fixture;
+      const draft = () => expectDefined(host.draft.settingsView()?.options.draft, "palette draft");
+      await vi.waitFor(() => expect(draft().place.placementPreferenceReady).toBe(true));
+      expect(draft().place.deviceId).toBe("");
+      host.draft.setMessage("For this computer");
+      const device = { kind: "device", id: "active-mac" } as const;
+      fixture.entries[key] = entry(device);
+      fixture.emitEvent("users.prefs.changed", { profileId: "alice", keys: [key] });
+      await vi.waitFor(() => {
+        const gateway = draft().gateway;
+        const saved = remember
+          ? gateway.preferenceState?.palettePreference?.selection
+          : gateway.readPreference("main");
+        expect(saved?.where).toEqual(device);
+      });
+      await host.updateComplete;
+      expect(draft().place.deviceId).toBe("");
+      expect(host.draft.message).toBe("For this computer");
+      expect(fixture.writes).toEqual([]);
+      reopen(host);
+      await vi.waitFor(() => expect(draft().place.deviceId).toBe("active-mac"));
+    },
+  );
+
   it("keeps a typed prompt with its agent when another tab remembers a different agent", async () => {
     const fixture = await mountPreferences();
     const { host, select, entries } = fixture;

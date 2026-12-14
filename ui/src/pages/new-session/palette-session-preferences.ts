@@ -114,9 +114,9 @@ export class PaletteSessionPreferences {
         this.remember &&
         !this.saving &&
         !this.failed &&
-        !draft.place.whereSelectedByUser &&
         this.selection &&
         preference &&
+        draft.place.canReconcileExternalWhere(preference.selection.where, hasPrompt) &&
         normalizeAgentId(this.selection.agentId) === normalizeAgentId(preference.agentId) &&
         normalizeAgentId(draft.place.agentId) === normalizeAgentId(preference.agentId) &&
         JSON.stringify(this.selection.selection.where) !==
@@ -129,7 +129,7 @@ export class PaletteSessionPreferences {
             where: preference.selection.where,
           },
         };
-        draft.place.reconcileExternalPreferences();
+        draft.place.reconcileExternalPreferences(hasPrompt);
         this.notify();
       }
       return;

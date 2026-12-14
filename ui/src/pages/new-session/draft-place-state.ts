@@ -735,11 +735,20 @@ export class DraftPlaceState {
     return this.repositoryState.captureSubmittedName(params, { agentId, recovered });
   }
 
-  get whereSelectedByUser(): boolean {
-    return this.selection.whereSelectedByUser;
+  canReconcileExternalWhere(where: NewSessionPreference["where"], hasPrompt: boolean) {
+    if (this.selection.whereSelectedByUser) {
+      return false;
+    }
+    return (
+      !hasPrompt ||
+      where?.kind === "local" ||
+      (where?.kind === "device" &&
+        (this.selection.recoveredMissingDevice ||
+          this.selection.preferredWhereRestore?.kind === "device"))
+    );
   }
 
-  reconcileExternalPreferences() {
+  reconcileExternalPreferences(hasPrompt = false) {
     const snapshot = this.read();
     if (
       snapshot.submitting ||
@@ -751,9 +760,13 @@ export class DraftPlaceState {
       return;
     }
     const preference = this.gateway.readPreference(this.agentIdValue);
+    if (!this.canReconcileExternalWhere(preference?.where, hasPrompt)) {
+      return;
+    }
     const previousDeviceId = this.selection.deviceId;
     if (
       !previousDeviceId &&
+      !this.selection.recoveredMissingDevice &&
       this.selection.preferredWhereRestore?.kind !== "device" &&
       preference?.where?.kind !== "device"
     ) {

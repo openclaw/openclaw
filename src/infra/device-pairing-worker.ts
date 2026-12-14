@@ -50,7 +50,7 @@ export const onDevicePairSetupChange = (listener: (databasePath: string) => void
   registerListener(setupChanges, listener);
 
 type DevicePairingPreferenceChangeEvent = {
-  databasePath: string;
+  databaseKey: string;
   changes: NonNullable<DevicePairingCommitReceipt["preferenceChanges"]>;
 };
 
@@ -238,7 +238,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         removeService?.();
         if (committedPreferenceChanges?.length) {
           notifyListeners(preferenceChanges, {
-            databasePath: context.admission.databasePath,
+            databaseKey: context.admission.identity.key,
             changes: committedPreferenceChanges,
           });
         }

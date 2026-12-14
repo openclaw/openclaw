@@ -31,7 +31,6 @@ import { onDevicePairingPreferenceChanges } from "../infra/device-pairing-worker
 import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import {
   onGatewaySuspendAdmissionChange,
   retainGatewayRootWorkAdmissionContinuation,
@@ -61,6 +60,7 @@ import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
 } from "../shared/lazy-runtime.js";
+import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
@@ -704,13 +704,12 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   });
 
   const unsubscribeSessionIdentity = onSessionIdentityMutation(() => bumpGatewayAccessRevision());
+  const statePath = resolveOpenClawStateSqlitePath();
   const unsubscribeDevicePairingPreferences = onDevicePairingPreferenceChanges((event) => {
-    if (params.signal.aborted) {
-      return;
-    }
     if (
-      resolveIdentityPathViaExistingAncestorSync(event.databasePath) !==
-      resolveIdentityPathViaExistingAncestorSync(resolveOpenClawStateSqlitePath())
+      params.signal.aborted ||
+      openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity(statePath)?.key !==
+        event.databaseKey
     ) {
       return;
     }
@@ -719,7 +718,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       return;
     }
     for (const change of event.changes) {
-      if (readUserProfileIdentity(change.profileId)) {
+      if (readUserProfileIdentity(change.profileId, { path: statePath })) {
         publishUserPreferencesChanged(context, change.profileId, change.keys);
       }
     }
