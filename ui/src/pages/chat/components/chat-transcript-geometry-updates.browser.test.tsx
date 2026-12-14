@@ -715,6 +715,86 @@ it.each([120, 360, 1200])(
   },
 );
 
+it("keeps a revealed message visible when row measurements arrive after the jump", async () => {
+  const { host, viewport, session, virtualizer } = await mountPane(false, 40);
+  const measureElement = virtualizer.options.measureElement;
+  virtualizer.setOptions({
+    ...virtualizer.options,
+    measureElement: (element, _entry, instance) => {
+      const index = instance.indexFromElement(element);
+      return (
+        instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+        instance.options.estimateSize(index)
+      );
+    },
+  });
+  try {
+    expect(session.revealMessage("geometry-row-80")).toBe(true);
+    await expect
+      .poll(() => host.querySelector('[data-entry-id="geometry-row-80"].chat-bubble--reply-target'))
+      .not.toBeNull();
+    const original = requireElement(host, '[data-entry-id="geometry-row-80"]');
+    const rows = [...virtualizer.elementsCache.values()].filter(
+      (row) => row.isConnected && row.dataset.preparedRow !== "true",
+    );
+    const targetIndex = Number(original.closest(".chat-virtual-row")?.getAttribute("data-index"));
+    const preceding = expectDefined(
+      rows.find((row) => Number(row.dataset.index) < targetIndex),
+      "preceding transcript row",
+    );
+    const precedingHeight = preceding.getBoundingClientRect().height;
+    preceding.style.setProperty("--geometry-row-height", `${precedingHeight + 80}px`);
+    expect(preceding.getBoundingClientRect().height).toBeGreaterThan(precedingHeight);
+    virtualizer.setOptions({ ...virtualizer.options, measureElement });
+    for (const row of rows) {
+      virtualizer.resizeItem(Number(row.dataset.index), row.getBoundingClientRect().height);
+    }
+    await settleLayout();
+    expect(requireElement(host, '[data-entry-id="geometry-row-80"]')).toBe(original);
+    expect(original.classList.contains("chat-bubble--reply-target")).toBe(true);
+    const target = original.getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(Math.min(target.bottom, clip.bottom) - Math.max(target.top, clip.top)).toBeGreaterThan(
+      0,
+    );
+  } finally {
+    virtualizer.setOptions({ ...virtualizer.options, measureElement });
+  }
+});
+
+it("keeps a top-clamped reply still when a preceding row grows", async () => {
+  const { host, viewport, session } = await mountPane(false, 80);
+  const original = requireElement(host, '[data-entry-id="geometry-row-1"]');
+  const preceding = requireElement(host, '.chat-virtual-row[data-index="0"]');
+  const landedTop = original.getBoundingClientRect().top;
+  expect(landedTop - viewport.getBoundingClientRect().top).toBeLessThan(
+    viewport.clientTop + (viewport.clientHeight - original.getBoundingClientRect().height) / 2,
+  );
+  const queued: Array<() => void> = [];
+  const queue = vi.spyOn(session.renderer, "queueAfterCommit").mockImplementation((effect) => {
+    queued.push(effect);
+  });
+  try {
+    expect(session.revealMessage("geometry-row-1")).toBe(true);
+    for (const effect of queued.splice(0)) {
+      effect();
+    }
+    expect(original.classList.contains("chat-bubble--reply-target")).toBe(true);
+    expect(viewport.scrollTop).toBe(0);
+    preceding.style.setProperty(
+      "--geometry-row-height",
+      `${preceding.getBoundingClientRect().height + 80}px`,
+    );
+    for (const effect of queued.splice(0)) {
+      effect();
+    }
+  } finally {
+    queue.mockRestore();
+  }
+  await settleLayout();
+  expect(original.getBoundingClientRect().top).toBeCloseTo(landedTop, 1);
+});
+
 it("parks retained rows at zero size and restores their resized geometry and nested scroll", async () => {
   const prose = "A retained paragraph wraps to the current conversation width. ".repeat(20);
   const source = [prose, "```text", "wide".repeat(160), "```"].join("\n\n");

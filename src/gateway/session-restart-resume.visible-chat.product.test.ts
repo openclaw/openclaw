@@ -26,6 +26,7 @@ it(
       const prompt = "Finish the remaining items in this chat.";
       const answer = "Remaining items accounted for.";
       const reached = createDeferred();
+      const resumed = createDeferred();
       const restartNotice = "The Gateway restarted while you were working.";
       const fixture = createChatFixture("visible-chat-restart", {
         configure: (cfg) => ({
@@ -36,6 +37,7 @@ it(
         }),
         async respond(body) {
           if (body.includes(restartNotice)) {
+            resumed.resolve();
             return answer;
           }
           if (body.includes(prompt)) {
@@ -78,6 +80,7 @@ it(
           ).toMatchObject({ status: "started" });
           await withinTest(reached.promise, signal);
           await fixture.restart();
+          await withinTest(resumed.promise, signal);
           await vi.waitFor(
             async () => {
               const history = await fixture.client.request<{ messages: unknown[] }>(

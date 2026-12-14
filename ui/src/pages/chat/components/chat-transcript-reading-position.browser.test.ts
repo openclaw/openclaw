@@ -269,6 +269,24 @@ it.each(["resize clamp", "native return"] as const)(
   },
 );
 
+it("keeps the revealed message when its programmatic scroll is acknowledged before a resize", () => {
+  const { viewport, rows, position, elements } = readingPosition(200);
+  const bubble = rows[4]!.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "original";
+  bubble.style.height = "20px";
+  elements.set("original", bubble);
+  const top = bubble.getBoundingClientRect().top;
+  position.pinMessage("original", "4", top - viewport.getBoundingClientRect().top);
+  position.reconcile();
+  position["host"].offsetState.maintenanceScrollOffset = viewport.scrollTop;
+
+  position.onScroll();
+  rows[3]!.style.height = "180px";
+  position.reconcile();
+
+  expect(bubble.getBoundingClientRect().top).toBe(top);
+});
+
 it("restores a search return at its viewport point after the filtered viewport clamps", () => {
   const { viewport, rows, position, elements } = readingPosition(200);
   const bubble = rows[3]!.appendChild(document.createElement("div"));

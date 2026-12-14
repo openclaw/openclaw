@@ -536,7 +536,9 @@ export class TranscriptReadingPosition {
   }
 
   onScroll(): void {
-    const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
+    const offset = this.host.scrollElement?.scrollTop;
+    const own =
+      offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
     this.reconcile();
     this.settle();

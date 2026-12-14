@@ -179,7 +179,6 @@ it.each([
       callback!(now);
     };
 
-    // Even three stationary frames are insufficient at the wrong destination.
     advance();
     advance();
     advance();

@@ -51,6 +51,58 @@ it("keeps a restored offset's delayed native event programmatic", () => {
   expect(events).toEqual([{ delta: 0, programmatic: true }]);
 });
 
+it.each(["instant", "smooth", "cancelled", "end"] as const)(
+  "hands a revealed message to the reader only on arrival: %s",
+  (arrival) => {
+    const element = document.createElement("div");
+    Object.defineProperties(element, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1000 },
+    });
+    const state = new TranscriptOffsetState();
+    const virtualizer = offsetVirtualizer(element, 100);
+    virtualizer.targetWindow = window;
+    const pinMessage = vi.fn();
+    const onReaderScroll = vi.fn();
+    onTestFinished(
+      observeTranscriptOffset(
+        offsetOwner(state, element, { pinMessage, onReaderScroll }),
+        virtualizer,
+        () => {},
+      ),
+    );
+    const anchor = { messageKey: "original", rowKey: "original-row", top: 150 };
+    const offset = arrival === "end" ? 700 : 400;
+    state.scrollCommand = {
+      target: "message-offset",
+      behavior: arrival === "smooth" ? "smooth" : "auto",
+      offset,
+      anchor,
+    };
+    state.recordProgrammaticScroll?.(0, 0, false);
+    expect(pinMessage).not.toHaveBeenCalled();
+    if (arrival === "cancelled") {
+      state.scrollCommand = null;
+    }
+    element.scrollTop = offset;
+    if (arrival === "smooth") {
+      element.dispatchEvent(new Event("scroll"));
+    } else {
+      state.recordProgrammaticScroll?.(0, offset, false);
+    }
+    expect(state.scrollCommand).toBeNull();
+    if (arrival === "instant" || arrival === "smooth") {
+      expect(pinMessage).toHaveBeenCalledExactlyOnceWith(anchor);
+      expect(onReaderScroll).toHaveBeenCalledWith(false);
+    } else {
+      expect(pinMessage).not.toHaveBeenCalled();
+      if (arrival === "end") {
+        expect(onReaderScroll).toHaveBeenCalledWith(true);
+      }
+    }
+  },
+);
+
 it("waits for measured rows before renewing a growing end destination", () => {
   const element = document.createElement("div");
   Object.defineProperties(element, {

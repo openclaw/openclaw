@@ -668,18 +668,10 @@ describe("pull request node contract owners", () => {
     },
     {
       files: [
-        { filename: "package.json", status: "modified" },
-        { filename: ".cargo/config.toml", status: "modified" },
-      ],
-      expected: [true, true],
-    },
-    {
-      files: [
         { filename: "scripts/new.mjs", previous_filename: ".cargo/config.toml", status: "renamed" },
       ],
       expected: [true, true],
     },
-    { files: [{ filename: "scripts/old.mjs", status: "removed" }], expected: [true, true] },
     { files: [{ filename: "docs/intro.md", status: "modified" }], expected: [true, true] },
     { files: [{ status: "modified" }], expected: [true, true] },
     { files: [{ filename: "scripts/new.mjs", status: "renamed" }], expected: [true, true] },

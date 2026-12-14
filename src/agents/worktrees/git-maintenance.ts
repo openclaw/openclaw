@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { enqueueGitRefMutation, requireGitCommandOutput } from "../../infra/git-exec.js";
@@ -20,6 +21,7 @@ import {
 } from "../../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { cleanTemporaryPacks } from "./git-pack-cleanup.js";
 import {
@@ -47,6 +49,7 @@ type MaintenanceParams = {
   signal?: AbortSignal;
   commitGuard?: () => void;
   retryDeferred?: boolean;
+  automatic?: boolean;
   checkBacklog?: boolean;
   progress?: WorktreeGcProgress;
   checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
@@ -541,7 +544,17 @@ async function consolidatePacks(
   };
 }
 
-export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
+const SANDBOX_WRITABLE_SOURCE_DEFERRAL = {
+  writable:
+    "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
+  "unmapped-bind":
+    "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+} as const;
+
+export function createWorktreeGitMaintenance(
+  env?: NodeJS.ProcessEnv,
+  getConfig: () => OpenClawConfig = getRuntimeConfig,
+) {
   const failed = new Map<string, "objects" | "packs" | "maintenance">();
   const schedules = new Map<string, PackSchedule>();
   return async (params: MaintenanceParams): Promise<void> => {
@@ -573,6 +586,24 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
         assertCurrent();
         progress.error("git-maintenance", error, repoRoot);
         continue;
+      }
+      if (params.automatic) {
+        const writable = await isSandboxWritableWorktreeSource(
+          { repoRoot },
+          getConfig(),
+          env ?? process.env,
+        );
+        if (writable) {
+          assertCurrent();
+          progress.record(
+            "git-maintenance",
+            "deferred",
+            SANDBOX_WRITABLE_SOURCE_DEFERRAL[writable],
+            repoRoot,
+          );
+          continue;
+        }
+        assertCurrent();
       }
       const report = async (
         stage: NonNullable<ManagedWorktreeGcResult["gitMaintenance"]>["stage"],

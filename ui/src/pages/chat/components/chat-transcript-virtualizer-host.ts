@@ -247,6 +247,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             hasPrepend: () => this.searchReturn.hasPrepend,
             readerMoved: () => this.searchReturn.readerMoved(),
             releaseAnchor: () => this.#position.release(),
+            pinMessage: ({ messageKey, rowKey, top }) =>
+              this.#position.pinMessage(messageKey, rowKey, top),
             motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
@@ -837,6 +839,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         }
         return;
       }
+    }
+    if (
+      this.offsetState.scrollCommand?.target === "message" &&
+      this.#presentation.measureRowsWithoutScrollAdjustment()
+    ) {
+      this.invalidate();
+      return;
     }
     this.#messageReveal.complete(
       threadInnerElement,
