@@ -41,6 +41,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     doctorDatabaseBloat: runtimeProcessEntrypoint("commands/doctor-db-bloat.worker"),
     backupDatabaseDiscovery: runtimeProcessEntrypoint("infra/backup-database-discovery.worker"),
     sqliteHeaderProbe: runtimeProcessEntrypoint("infra/sqlite-header-probe.worker"),
+    updateLocalArchiveRead: runtimeProcessEntrypoint("update/local-archive-read.worker"),
     databaseBackup: runtimeProcessEntrypoint("snapshot/database-backup.worker"),
     backupGzip: runtimeProcessEntrypoint("infra/backup-gzip.worker"),
     managedHandoffEngine: runtimeProcessEntrypoint(

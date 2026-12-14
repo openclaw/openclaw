@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import { Socket } from "node:net";
 import path from "node:path";
+import process from "node:process";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
@@ -7,6 +10,9 @@ import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
@@ -165,6 +171,88 @@ const LOCAL_ARCHIVE_TIMEOUT_MESSAGE =
 // staged copy must stay installable under the same lifecycle allowlist rules.
 const STAGED_ARCHIVE_NAME = "openclaw.tgz";
 
+type LocalArchiveReadReply =
+  | { kind: "manifest"; manifestBase64: string }
+  | { kind: "missing" }
+  | { kind: "error"; message: string };
+
+function parseLocalArchiveReply(raw: string): LocalArchiveReadReply | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    return undefined;
+  }
+  const reply = parsed as Partial<LocalArchiveReadReply>;
+  if (reply.kind === "manifest" && typeof reply.manifestBase64 === "string") {
+    return { kind: "manifest", manifestBase64: reply.manifestBase64 };
+  }
+  if (reply.kind === "missing") {
+    return { kind: "missing" };
+  }
+  if (reply.kind === "error") {
+    return { kind: "error", message: String(reply.message ?? "unknown error") };
+  }
+  return undefined;
+}
+
+function startLocalArchiveWorker(params: {
+  source: string;
+  archivePath: string;
+  staged: boolean;
+}): { reply: Promise<LocalArchiveReadReply>; abandon: () => void } {
+  const request = JSON.stringify({
+    source: params.source,
+    archivePath: params.archivePath,
+    staged: params.staged,
+    entryPath: PACKAGE_MANIFEST_ENTRY,
+    maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
+  });
+  const { moduleUrl } = captureRuntimeWorkerSource(
+    resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateLocalArchiveRead),
+  );
+  const child = spawn(process.execPath, [...resolveRuntimeWorkerArgv(moduleUrl), request], {
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+  });
+  // Node cannot cancel a filesystem call once it is in flight, and the process cannot
+  // exit while one is pending: `process.exit()` waits for it too. Dropping the worker
+  // out of the event loop is what lets an update on a mount that never answers report
+  // its timeout and terminate at the budget instead of when the mount finally replies.
+  // `unref` is the load-bearing part; awaiting the worker's exit is not an option,
+  // because a worker blocked in the kernel cannot be reaped any earlier.
+  child.unref();
+  if (child.stdout instanceof Socket) {
+    child.stdout.unref();
+  }
+  const reply = new Promise<LocalArchiveReadReply>((resolve) => {
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (value: LocalArchiveReadReply) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(value);
+    };
+    const failed = {
+      kind: "error" as const,
+      message: "The local archive reader could not be started.",
+    };
+    child.stdout?.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    child.on("error", () => finish(failed));
+    child.on("close", () => {
+      finish(parseLocalArchiveReply(Buffer.concat(chunks).toString("utf8")) ?? failed);
+    });
+  });
+  return { reply, abandon: () => void child.kill("SIGKILL") };
+}
+
 async function readLocalPackageArchive(
   spec: string,
   stagingDir: string | undefined,
@@ -175,25 +263,23 @@ async function readLocalPackageArchive(
     return null;
   }
   const archivePath = stagingDir ? path.join(stagingDir, STAGED_ARCHIVE_NAME) : source;
-  try {
-    const local = await awaitWithinDeadline(async () => {
-      const stat = await fs.stat(source).catch(() => null);
-      if (!stat?.isFile()) {
-        return null;
-      }
-      if (stagingDir) {
-        await fs.copyFile(source, archivePath, fs.constants.COPYFILE_FICLONE);
-      }
-      const manifestBytes = await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
-        maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
-      });
-      return { archivePath, manifestBytes };
-    }, deadlineMs);
-    if (local === ABSOLUTE_DEADLINE_EXPIRED) {
-      throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
+  const worker = startLocalArchiveWorker({
+    source,
+    archivePath,
+    staged: stagingDir !== undefined,
+  });
+  const local = await awaitWithinDeadline(() => worker.reply, deadlineMs);
+  if (local === ABSOLUTE_DEADLINE_EXPIRED) {
+    worker.abandon();
+    if (stagingDir) {
+      await fs.rm(archivePath, { force: true });
     }
-    return local;
-  } catch {
+    throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
+  }
+  if (local.kind === "missing") {
+    return null;
+  }
+  if (local.kind === "error") {
     if (stagingDir) {
       await fs.rm(archivePath, { force: true });
     }
@@ -202,6 +288,7 @@ async function readLocalPackageArchive(
     }
     return null;
   }
+  return { archivePath, manifestBytes: Buffer.from(local.manifestBase64, "base64") };
 }
 
 export async function resolveTarget(params: {
