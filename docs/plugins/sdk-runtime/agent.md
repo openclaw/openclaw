@@ -88,9 +88,11 @@ different configured profile.
 Use `createSessionHistoryVisibilityGuard` from
 `openclaw/plugin-sdk/session-visibility` for session previews shown to an agent.
 Pass the runtime config, admitted requester agent and session, and sandbox state.
-It preserves the core session-read policy, including authenticated creator reads
-into private conversations. Creator reads still require the current transcript,
-agent-to-agent policy, and an eligible destination.
+It reuses the core history authorization decision, including exact stored child
+lineage when a projected roster omits an older child and authenticated creator
+reads into private conversations. Exact lineage and creator reads remain bound
+to the current transcript, the existing agent-to-agent policy, and an eligible
+destination.
 
 For other actions, build `createSessionVisibilityGuard` with the admitted requester
 and the existing session visibility and agent-to-agent policy helpers.

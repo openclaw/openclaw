@@ -212,6 +212,7 @@ export async function resolveSessionToolAccess(params: {
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
   mainSessionKey?: string;
+  allowCurrentAlias?: boolean;
   authorizationTargetSessionKey?: string;
   targetAgentId: string;
   targetSessionKey: string;
@@ -255,6 +256,7 @@ export async function resolveSessionToolAccess(params: {
       defaultAgentId: params.targetAgentId,
       requesterAgentId: params.requesterAgentId,
       requesterSessionKey: params.sessionReadScopeKey ?? params.requesterSessionKey,
+      allowCurrentAlias: params.allowCurrentAlias,
       sessionReadAgentOnly: params.sessionReadAgentOnly,
       visibility: params.sessionReadScopeKey ? "self" : params.visibility,
       a2aPolicy: params.a2aPolicy,
@@ -278,6 +280,7 @@ export async function resolveSessionToolAccess(params: {
       defaultAgentId: params.targetAgentId,
       requesterAgentId: params.requesterAgentId,
       requesterSessionKey: params.requesterSessionKey,
+      allowCurrentAlias: params.allowCurrentAlias,
       mainSessionKey: cfg
         ? resolveSandboxedSessionToolContext({
             cfg,

@@ -26,6 +26,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createOpenClawToolsAsync } from "../openclaw-tools.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 
 beforeAll(async () => {
   for (const method of [
@@ -63,6 +64,7 @@ test("registered sandbox read tools recall the requesting human's independent se
     const own = "agent:main:dashboard:independent";
     const other = "agent:main:dashboard:assigned";
     const crossAgent = "agent:work:dashboard:remote";
+    const oldChild = "agent:main:old-child:lineage";
     for (const [key, creator, owner] of [
       [requester, human.id, human.id],
       [sharedRequester, human.id, human.id],
@@ -99,6 +101,31 @@ test("registered sandbox read tools recall the requesting human's independent se
         );
       }
     }
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: oldChild },
+      {
+        sessionId: "lineage",
+        updatedAt: 1,
+        endedAt: 1,
+        visibility: "shared",
+        parentSessionKey: requester,
+        createdActor: { type: "human", source: "profile", id: foreign.id },
+      },
+    );
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionKey: oldChild, sessionId: "lineage" },
+      {
+        cwd: "/fixture",
+        updateMode: "none",
+        messages: [
+          {
+            eventId: "lineage-message",
+            message: { role: "user", content: "retained child transcript" },
+            now: 1,
+          },
+        ],
+      },
+    );
     const ownShared = "agent:main:dashboard:own-shared";
     const otherShared = "agent:main:dashboard:other-shared";
     const hubs = [
@@ -210,6 +237,24 @@ test("registered sandbox read tools recall the requesting human's independent se
         });
       }, options?.anonymous);
     try {
+      await expect(
+        withIdentity(
+          () =>
+            callAgentToolGatewayRequest({
+              method: "sessions.describe",
+              params: { key: oldChild, agentId: "main" },
+            }),
+          true,
+        ),
+      ).resolves.toMatchObject({
+        session: { parentSessionKey: requester, childOwnerSessionKeys: [] },
+      });
+      expect(
+        (await invoke("sessions_history", { sessionKey: oldChild }, true)).details,
+      ).toMatchObject({
+        messages: expect.arrayContaining([expect.objectContaining({ role: "user" })]),
+      });
+      await expect(boardAccess(oldChild, { anonymous: true })).resolves.toEqual({ allowed: true });
       await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
       await expect(boardAccess(crossAgent)).resolves.toEqual({ allowed: true });
       const unregisterStaleShare = createSessionVisibilityChecker.registerScopedAccessProvider(

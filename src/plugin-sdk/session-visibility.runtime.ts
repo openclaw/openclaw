@@ -1,22 +1,20 @@
+import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
 import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
+import {
+  formatSessionToolAccessDenial,
+  resolveSessionToolAccess,
+} from "../agents/tools/sessions-access.js";
 import { resolveSessionReadToolContext } from "../agents/tools/sessions-helpers.js";
-import { sessionEntryMatchesSelectedTranscript } from "../config/sessions/session-entry-view.js";
-import { createSessionVisibilityDecisionChecker } from "./session-visibility-internal.js";
+import { sessionEntryMatchesScopedAccess } from "../config/sessions/session-entry-view.js";
+import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type {
   createSessionVisibilityGuard,
   createSessionHistoryVisibilityGuard,
-  SessionAccessResult,
 } from "./session-visibility.js";
 
 export async function createSessionHistoryVisibilityGuardRuntime(
   params: Parameters<typeof createSessionHistoryVisibilityGuard>[0],
-  createGuard: (
-    params: Parameters<typeof createSessionVisibilityGuard>[0],
-    onVisibilityDenied?: (
-      row: Parameters<Awaited<ReturnType<typeof createSessionVisibilityGuard>>["checkRow"]>[0],
-      denied: Extract<SessionAccessResult, { allowed: false }>,
-    ) => Promise<SessionAccessResult>,
-  ) => ReturnType<typeof createSessionVisibilityGuard>,
+  createGuard: typeof createSessionVisibilityGuard,
 ): ReturnType<typeof createSessionHistoryVisibilityGuard> {
   const context = await resolveSessionReadToolContext({
     config: params.config,
@@ -33,41 +31,39 @@ export async function createSessionHistoryVisibilityGuardRuntime(
     visibility: context.sessionVisibility,
     a2aPolicy: context.a2aPolicy,
   };
-  const guardParams = {
-    ...policy,
-    callGateway: callAgentToolGatewayRequest,
+  const guard = await createGuard({ ...policy, callGateway: callAgentToolGatewayRequest });
+  return {
+    check: guard.check,
+    checkRow: async (row) => {
+      const targetAgentId =
+        normalizeLowercaseStringOrEmpty(row.agentId) ||
+        resolveAgentIdFromSessionKey(row.key, params.requesterAgentId);
+      const access = await resolveSessionToolAccess({
+        ...policy,
+        allowCurrentAlias: false,
+        targetAgentId,
+        targetSessionKey: row.key,
+        requesterOwned: false,
+        creatorReads: context.creatorReads,
+        callGateway: callAgentToolGatewayRequest,
+      });
+      if (!access.allowed) {
+        return {
+          allowed: false,
+          status: "forbidden",
+          error: formatSessionToolAccessDenial(access, {
+            action: "history",
+            targetSessionKey: row.key,
+          }),
+        };
+      }
+      return sessionEntryMatchesScopedAccess(row, access)
+        ? { allowed: true }
+        : {
+            allowed: false,
+            status: "forbidden",
+            error: "Session is outside the granted transcript scope.",
+          };
+    },
   };
-  if (!context.creatorReads) {
-    return createGuard(guardParams);
-  }
-  const creator = createSessionVisibilityDecisionChecker({
-    ...policy,
-    creatorReads: context.creatorReads,
-    allowCurrentAlias: false,
-  });
-  return createGuard(guardParams, async (row, access) => {
-    if (row.archived !== false || !creator.check({ ...row, requesterCreated: true }).allowed) {
-      return access;
-    }
-    const described = await callAgentToolGatewayRequest<{
-      session?: {
-        key?: string;
-        agentId?: string;
-        sessionId?: string;
-        sharingRole?: string;
-        chatType?: string;
-      };
-    }>({
-      method: "sessions.describe",
-      params: { key: row.key, agentId: row.agentId },
-    }).catch(() => undefined);
-    const session = described?.session;
-    return session?.key === row.key &&
-      session.agentId === row.agentId &&
-      sessionEntryMatchesSelectedTranscript(row, session) &&
-      session.sharingRole === "owner" &&
-      creator.check({ ...row, requesterCreated: true, chatType: session.chatType }).allowed
-      ? { allowed: true }
-      : access;
-  });
 }

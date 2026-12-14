@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import {
   createAgentToAgentPolicy,
+  createSessionHistoryVisibilityGuard,
   createSessionVisibilityChecker,
   createSessionVisibilityGuard,
   createSessionVisibilityRowChecker,
@@ -102,6 +103,57 @@ function resolveAccess(overrides: Partial<Parameters<typeof resolveSessionToolAc
     ...overrides,
   });
 }
+
+it.each(["parentSessionKey", "spawnedBy"] as const)(
+  "retains exact history lineage through %s when the projected roster is empty",
+  async (lineageField) => {
+    const parentKey = "agent:main:subagent:parent";
+    const targetSessionKey = "agent:main:subagent:old-child";
+    const config: OpenClawConfig = { tools: { sessions: { visibility: "tree" } } };
+    let described = {
+      key: targetSessionKey,
+      agentId: "main",
+      sessionId: "retained-child",
+      childOwnerSessionKeys: [] as string[],
+      [lineageField]: parentKey,
+    };
+    gatewayMocks.callGateway.mockImplementation(async (request: { method?: string }) =>
+      request.method === "sessions.describe" ? { session: described } : { sessions: [] },
+    );
+    const guard = await createSessionHistoryVisibilityGuard({
+      config,
+      requesterAgentId: "main",
+      requesterSessionKey: parentKey,
+    });
+    const row = {
+      key: targetSessionKey,
+      agentId: "main",
+      sessionId: "retained-child",
+      archived: false,
+    };
+    expect(
+      await resolveAccess({
+        requesterSessionKey: parentKey,
+        targetSessionKey,
+        callGateway: gatewayMocks.callGateway,
+      }),
+    ).toEqual({ allowed: true, expectedSessionId: row.sessionId });
+    expect(await guard.checkRow(row)).toEqual({ allowed: true });
+    expect(await guard.checkRow({ ...row, sessionId: "replacement" })).toMatchObject({
+      allowed: false,
+    });
+    expect(await guard.checkRow({ ...row, archived: true })).toMatchObject({ allowed: false });
+    expect(await guard.checkRow({ ...row, archived: undefined })).toMatchObject({
+      allowed: false,
+    });
+    expect(await guard.checkRow({ ...row, key: "current" })).toMatchObject({ allowed: false });
+    described = { ...described, childOwnerSessionKeys: ["agent:main:subagent:other"] };
+    expect(await guard.checkRow(row)).toMatchObject({ allowed: false });
+    described = { ...described, childOwnerSessionKeys: [] };
+    described = { ...described, [lineageField]: "agent:main:subagent:other" };
+    expect(await guard.checkRow(row)).toMatchObject({ allowed: false });
+  },
+);
 
 it("resolveSessionToolsVisibility defaults to all when unset or invalid", () => {
   expect(resolveSessionToolsVisibility({})).toBe("all");
