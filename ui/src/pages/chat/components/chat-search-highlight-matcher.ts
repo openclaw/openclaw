@@ -270,6 +270,32 @@ function matchText(
   return [...matched.values()];
 }
 
+type InlineRevealRange = { range: Range; clip: Element };
+type FindMatch = { range: Range; clip: Element | null; inlineClips?: InlineRevealRange[] };
+
+function inlineRevealRanges(matches: NodeMatches[]): InlineRevealRange[] {
+  const ranges: InlineRevealRange[] = [];
+  for (const {
+    node,
+    matches: [match],
+    clip,
+  } of matches) {
+    if (!match || !clip?.classList.contains("markdown-math-inline-group")) {
+      continue;
+    }
+    const previous = ranges.at(-1);
+    if (previous?.clip === clip) {
+      previous.range.setEnd(node, match.to);
+    } else {
+      const range = node.ownerDocument.createRange();
+      range.setStart(node, match.from);
+      range.setEnd(node, match.to);
+      ranges.push({ range, clip });
+    }
+  }
+  return ranges;
+}
+
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
 
 function matchesFor(
@@ -341,7 +367,7 @@ function matchesFor(
     }
     const rendered =
       reveal && mixed?.size
-        ? [...mixed.values()]
+        ? Array.from(mixed.values())
         : matchText(glyphs, pattern, matches.length === 1 ? reveal : undefined, mixed);
     if (rendered.length) {
       for (const part of rendered) {
@@ -371,11 +397,12 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     firstMatch(element: HTMLElement) {
       const content = readBlock(element);
       const projections = content.rendered ? [content, content.rendered] : [content];
-      let first: { range: Range; clip: Element | null } | null = null;
+      let first: FindMatch | null = null;
       let firstMeasured = false;
       for (const projection of projections) {
         const range = element.ownerDocument.createRange();
-        const [match] = matchesFor(projection, pattern, range, projection === content.rendered);
+        const matches = matchesFor(projection, pattern, range, projection === content.rendered);
+        const [match] = matches;
         const measured = match !== undefined;
         if (
           !range.collapsed &&
@@ -384,7 +411,15 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
             (measured === firstMeasured &&
               range.compareBoundaryPoints(Range.START_TO_START, first.range) < 0))
         ) {
-          first = { range, clip: match?.clip ?? null };
+          const clip = match?.clip ?? null;
+          first = { range, clip };
+          if (
+            content.rendered &&
+            clip?.classList.contains("markdown-math-inline-group") &&
+            matches.at(-1)?.clip !== clip
+          ) {
+            first.inlineClips = inlineRevealRanges(matches);
+          }
           firstMeasured = measured;
         }
       }

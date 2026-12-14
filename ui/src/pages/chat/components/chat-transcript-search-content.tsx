@@ -112,7 +112,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       return;
                     }
                     const viewport = element.getBoundingClientRect();
-                    let first: { rect: DOMRect; range: Range; clip: Element | null } | undefined;
+                    let first:
+                      | { rect: DOMRect; match: NonNullable<ReturnType<typeof matcher.firstMatch>> }
+                      | undefined;
                     let shown = false;
                     let hidden = false;
                     for (const bubble of transcript.messageElements?.elements.values() ?? []) {
@@ -121,11 +123,10 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                         shown = true;
                         const match = matcher.firstMatch(bubble);
                         if (match) {
-                          const { range, clip } = match;
-                          const rect = range.getBoundingClientRect();
+                          const rect = match.range.getBoundingClientRect();
                           hidden ||= !rect.height;
                           if (rect.height && (!first || rect.top < first.rect.top)) {
-                            first = { rect, range, clip };
+                            first = { rect, match };
                           }
                         }
                       }
@@ -139,8 +140,17 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       return;
                     }
                     pendingReveal = undefined;
-                    const { range } = first;
-                    let { rect, clip } = first;
+                    const { match } = first;
+                    const { range } = match.inlineClips?.[0] ?? match;
+                    let { clip } = match;
+                    let { rect } = first;
+                    if (match.inlineClips) {
+                      for (const part of match.inlineClips) {
+                        revealInlineInScrollRegion(part.clip, part.range);
+                      }
+                      clip = clip?.parentElement?.closest(".markdown-table__viewport") ?? null;
+                      rect = range.getBoundingClientRect();
+                    }
                     while (clip) {
                       const before = clip.scrollLeft;
                       revealInlineInScrollRegion(clip, range);

@@ -431,6 +431,36 @@ describe("Control UI lazy LaTeX rendering", () => {
     ).toBe("25 ms elapsed");
   });
 
+  it("reveals each equation scroll group in a mixed Find phrase", async () => {
+    const label = " measured against the calibrated reference interval".repeat(8);
+    const content = String.raw`Rate \(x = \text{25 ms${label}}\)`;
+    const host = mount(content);
+    host.className = "chat-text";
+    host.style.width = "180px";
+    await typeset(host);
+    await document.fonts.ready;
+    const groups = host.querySelectorAll<HTMLElement>(".markdown-math-inline-group");
+    expect(groups).toHaveLength(2);
+    const viewport = groups[1]!;
+    const target = compileTranscriptSearch("25 ms").highlightMatcher!.firstMatch(host)!;
+    viewport.scrollLeft = viewport.scrollWidth;
+    expect(target.range.getBoundingClientRect().right).toBeLessThan(
+      viewport.getBoundingClientRect().left,
+    );
+    const match = compileTranscriptSearch("Rate x = 25 ms").highlightMatcher!.firstMatch(host)!;
+    for (const { range, clip } of match.inlineClips ?? [match]) {
+      if (clip) {
+        revealInlineInScrollRegion(clip, range);
+      }
+    }
+    expect(target.range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      viewport.getBoundingClientRect().left - 1,
+    );
+    expect(target.range.getBoundingClientRect().right).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().right + 1,
+    );
+  });
+
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
     const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
