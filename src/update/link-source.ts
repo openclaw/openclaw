@@ -23,8 +23,7 @@ function finishSwitch() {
 }
 function resolveSlot(current = slot) {
   for (let i = 0; process.platform === "win32" && i < 8; i++) {
-    if (!fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return current;
-    try { fs.realpathSync.native(current); return current; } catch (error) { if (error?.code !== "UNKNOWN" && error?.errno !== -4094) return current; }
+    try { fs.realpathSync.native(current); return current; } catch (error) { if (error?.code !== "UNKNOWN" || error?.errno !== -4094 || !fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return current; }
     current = path.resolve(path.dirname(current), fs.readlinkSync(current));
   }
   return current;

@@ -3,7 +3,9 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { resolveInstalledPackageFrontend } from "../update/installation-identity.js";
 import { resolveOpenClawInstallationRootSync } from "./openclaw-root.js";
 import {
   readPackageReleaseSlotSync,
@@ -227,7 +229,7 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
 
 describe("Windows junction release-slot resolution", () => {
   it("resolves blocked single/chained junctions via readlink without bypassing EACCES", async () => {
-    const prefix = path.join(fs.realpathSync.native(dir), "prefix");
+    const prefix = path.join(fs.realpathSync.native(dir), "git-install");
     const releaseRoot = path.join(prefix, "releases", "2026.12.1", "openclaw");
     fs.mkdirSync(path.join(releaseRoot, "dist"), { recursive: true });
     fs.writeFileSync(
@@ -257,12 +259,19 @@ describe("Windows junction release-slot resolution", () => {
       return t;
     };
     mockProcessPlatform("win32");
-    const [realpathNative, realpathAsync] = [fs.realpathSync.native, fsp.realpath.bind(fsp)];
+    const [realpathNative, realpathAsync, statAsync] = [
+      fs.realpathSync.native,
+      fsp.realpath.bind(fsp),
+      fsp.stat.bind(fsp),
+    ];
     vi.spyOn(fs.realpathSync, "native").mockImplementation(((t: fs.PathLike, o?: never) =>
       realpathNative(checkBlocked(t), o)) as typeof fs.realpathSync.native);
     vi.spyOn(fsp, "realpath").mockImplementation(
       (async (t: fs.PathLike, o?: never) =>
         await realpathAsync(checkBlocked(t), o)) as typeof fsp.realpath,
+    );
+    vi.spyOn(fsp, "stat").mockImplementation(
+      (async (t: fs.PathLike, o?: never) => await statAsync(checkBlocked(t), o)) as typeof fsp.stat,
     );
 
     const expectedRoot = realpathNative(releaseRoot);
@@ -274,6 +283,10 @@ describe("Windows junction release-slot resolution", () => {
     expect(await capturePackageReleaseSlot(legacySlot)).toMatchObject({
       kind: "link",
       release: expected,
+    });
+    await withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
+      expect(await resolveInstalledPackageFrontend(slot)).toBeUndefined();
+      expect(await resolveInstalledPackageFrontend(legacySlot)).toBeUndefined();
     });
     expect(readPackageReleaseSlotSync(deniedSlot)).toBeNull();
     await expect(readPackageReleaseIdentity(deniedSlot)).rejects.toThrow("EACCES");

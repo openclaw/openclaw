@@ -1,16 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { resolveInstalledPackageFrontend } from "./installation-identity.js";
 import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
@@ -739,7 +736,7 @@ describe("resident update launcher", () => {
               `fs.realpathSync.native=(t,o)=>{if(b.has(String(t)))throw Object.assign(new Error("${err[0]}"),{code:"${err[0]}",errno:${err[1]}});return r(t,o);};`
             : ""),
       );
-      return file;
+      return pathToFileURL(file).href;
     };
     const [win32Plain, win32Blocked, win32Denied] = await Promise.all([
       writePreload("win32-plain.mjs"),
@@ -766,34 +763,6 @@ describe("resident update launcher", () => {
     expect(gwRun.stdout()).toContain(`OLD_ARGV1 ${relEntry("old")}`);
     gwRun.child.kill("SIGTERM");
     await gwRun.exited;
-
-    const origPlatform = process.platform;
-    const blocked = new Set([slot, legacySlot]);
-    const guard = <T extends fsSync.PathLike>(t: T): T => {
-      if (blocked.has(String(t))) {
-        throw Object.assign(new Error("UNKNOWN"), { code: "UNKNOWN", errno: -4094 });
-      }
-      return t;
-    };
-    const origNative = fsSync.realpathSync.native;
-    const origRealpath = fs.realpath.bind(fs);
-    const origStat = fs.stat.bind(fs);
-    const wrapAsync = <T extends (t: fsSync.PathLike, ...r: never[]) => Promise<unknown>>(f: T) =>
-      (async (t: fsSync.PathLike, ...r: never[]) => await f(guard(t), ...r)) as T;
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    vi.spyOn(fsSync.realpathSync, "native").mockImplementation(((t: fsSync.PathLike, o?: never) =>
-      origNative(guard(t), o)) as typeof fsSync.realpathSync.native);
-    vi.spyOn(fs, "realpath").mockImplementation(wrapAsync(origRealpath));
-    vi.spyOn(fs, "stat").mockImplementation(wrapAsync(origStat));
-    try {
-      await withEnvAsync({ OPENCLAW_STATE_DIR: state }, async () => {
-        expect(await resolveInstalledPackageFrontend(slot)).toBeUndefined();
-        expect(await resolveInstalledPackageFrontend(legacySlot)).toBeUndefined();
-      });
-    } finally {
-      vi.restoreAllMocks();
-      Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
-    }
 
     await fs.rm(slot, { force: true });
     await fs.mkdir(path.join(slot, "dist"), { recursive: true });

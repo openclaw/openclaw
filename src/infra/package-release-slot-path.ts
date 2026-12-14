@@ -5,7 +5,7 @@ import { isErrno } from "./errno.js";
 export const PACKAGE_RELEASES_DIR = "releases";
 
 const isBlockedJunction = (e: unknown) =>
-  process.platform === "win32" && isErrno(e) && (e.code === "UNKNOWN" || e.errno === -4094);
+  process.platform === "win32" && isErrno(e) && e.code === "UNKNOWN" && e.errno === -4094;
 function resolvePackageReleaseRootSync(root: string): string {
   for (let current = root, hop = 0; ; hop += 1) {
     try {
