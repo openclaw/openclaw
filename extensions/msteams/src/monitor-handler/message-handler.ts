@@ -178,7 +178,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       }
       const key = buildDebounceKey(params);
       if (key) {
-        await inboundDebouncer.flushKey(
+        if (!inboundDebouncer.flushMatching) {
+          throw new Error("Teams edits require matching inbound flush support");
+        }
+        await inboundDebouncer.flushMatching(
           key,
           (pending) => pending.context.activity.id === messageId,
         );
@@ -342,19 +345,17 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         });
         if (historyBody) {
           enqueuePrimaryMessageSystemEvent();
-          channelHistory.record({
+          channelHistory.recordEditable({
             historyKey: facts.historyKey,
             limit: historyLimit,
+            senderId,
+            scope: editScope(),
+            parts: params.batch?.map((item) => ({
+              messageId: item.context.activity.id,
+              body: item.text,
+            })),
             entry: {
               sender: senderName,
-              editSource: {
-                senderId,
-                scope: editScope(),
-                parts: params.batch?.map((item) => ({
-                  messageId: item.context.activity.id,
-                  body: item.text,
-                })),
-              },
               body: historyBody,
               timestamp: timestamp?.getTime(),
               messageId: activity.id,

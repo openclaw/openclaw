@@ -494,6 +494,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
               await runFlush(params.onFlush([item], createTestInboundDebounceFlush));
             },
             flushKey: vi.fn(),
+            flushMatching: vi.fn(),
             cancelKey: vi.fn(() => false),
             drain: async () => {
               await Promise.all(activeCompletions);

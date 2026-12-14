@@ -225,7 +225,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   const handlePost = createMattermostPostHandler(monitor, async (post, payload) => {
     const key = buildDebounceKey({ post, payload });
     if (key) {
-      await debouncer.flushKey(
+      if (!debouncer.flushMatching) {
+        throw new Error("Mattermost edits require matching inbound flush support");
+      }
+      await debouncer.flushMatching(
         key,
         (pending) =>
           pending.post.id === post.id &&

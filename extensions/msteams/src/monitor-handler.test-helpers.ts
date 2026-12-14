@@ -52,6 +52,7 @@ function createImmediateDebouncer<T>(params: {
       await params.onFlush([entry], createTestInboundDebounceFlush).completion;
     },
     flushKey: async () => {},
+    flushMatching: async () => {},
     cancelKey: () => false,
     drain: async () => {},
   };

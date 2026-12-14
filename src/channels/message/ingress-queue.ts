@@ -367,11 +367,14 @@ export function createChannelIngressQueue<
     }
     return { kind: "pending", duplicate: true, record: requiredRecord<TPayload, TMetadata>(row) };
   };
-  const serializeEvent = (event: Parameters<NonNullable<Queue["enqueueBatch"]>>[0][number]) => ({
+  const serializeEvent = (
+    event: Parameters<NonNullable<Queue["enqueueBatch"]>>[0][number] & { preserveOrder?: boolean },
+  ) => ({
     id: idFrom(event.id),
     payloadJson: JSON.stringify(event.payload),
     metadataJson: event.metadata === undefined ? null : JSON.stringify(event.metadata),
     receivedAt: event.receivedAt ?? now(),
+    preserveOrder: event.preserveOrder,
     laneKey: event.laneKey,
   });
   const enqueueBatch = async (

@@ -565,12 +565,15 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     admitOptions?: { receivedAt?: number },
   ): Promise<T> => {
     assertAdmissionOpen("durable");
-    const receivedAt = admitOptions?.receivedAt ?? now();
+    const receipt = {
+      receivedAt: admitOptions?.receivedAt ?? now(),
+      preserveOrder: admitOptions?.receivedAt === undefined && options.drain.orderBy !== "id",
+    };
     let needsDrain = false;
     const admission = admissionTail.then(() =>
       withAdmissionClaimLock(() =>
         work({
-          receivedAt,
+          receipt,
           onDurablyAdmitted: (alreadyClaimed) => {
             needsDrain ||= !alreadyClaimed;
           },

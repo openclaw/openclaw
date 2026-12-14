@@ -190,28 +190,26 @@ export function createMattermostPostHandler(
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
     const recordPendingHistory = () => {
       const trimmed = pendingBody.trim();
-      history.record({
+      if (!historyKey || !trimmed) {
+        return;
+      }
+      history.recordEditable({
         limit: historyLimit,
-        historyKey: historyKey ?? "",
-        entry:
-          historyKey && trimmed
-            ? {
-                sender: senderName,
-                editSource: {
-                  senderId,
-                  scope: channelId,
-                  parts: batch?.map((item) => ({
-                    messageId: item.id,
-                    body: item.message?.trim() ?? "",
-                    editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
-                  })),
-                },
-                editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
-                body: trimmed,
-                timestamp: post.create_at ?? undefined,
-                messageId: post.id,
-              }
-            : null,
+        historyKey,
+        senderId,
+        scope: channelId,
+        editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+        parts: batch?.map((item) => ({
+          messageId: item.id,
+          body: item.message?.trim() ?? "",
+          editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
+        })),
+        entry: {
+          sender: senderName,
+          body: trimmed,
+          timestamp: post.create_at ?? undefined,
+          messageId: post.id,
+        },
       });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({

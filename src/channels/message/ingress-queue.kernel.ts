@@ -147,6 +147,7 @@ export function enqueueChannelIngressInDatabase(
       payloadJson: string;
       metadataJson: string | null;
       receivedAt: number;
+      preserveOrder?: boolean;
       laneKey?: string;
     }>;
     now: number;
@@ -160,18 +161,26 @@ export function enqueueChannelIngressInDatabase(
 }> {
   const claimOwnerId = input.events.length === 1 ? input.idleClaimOwnerId : undefined;
   const claimAt = claimOwnerId ? transitionNow() : undefined;
+  let lastReceivedAt = -Infinity;
+  if (claimOwnerId || input.events.some((event) => event.preserveOrder)) {
+    for (const status of ["pending", "claimed"] as const) {
+      const latest = executeSqliteQueryTakeFirstSync(
+        db,
+        getQueue(db)
+          .selectFrom("channel_ingress_events")
+          .select("received_at")
+          .where("queue_name", "=", input.queueName)
+          .where("status", "=", status)
+          .orderBy("received_at", "desc")
+          .limit(1),
+      );
+      if (latest) {
+        lastReceivedAt = Math.max(lastReceivedAt, latest.received_at);
+      }
+    }
+  }
   const freshClaim =
-    claimOwnerId !== undefined &&
-    claimAt !== undefined &&
-    !executeSqliteQueryTakeFirstSync(
-      db,
-      getQueue(db)
-        .selectFrom("channel_ingress_events")
-        .select("event_id")
-        .where("queue_name", "=", input.queueName)
-        .where("status", "in", ["pending", "claimed"])
-        .limit(1),
-    )
+    claimOwnerId !== undefined && claimAt !== undefined && lastReceivedAt === -Infinity
       ? {
           token: randomUUID(),
           ownerId: claimOwnerId,
@@ -181,7 +190,11 @@ export function enqueueChannelIngressInDatabase(
   const firstById = new Map<string, (typeof input.events)[number]>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
-      firstById.set(event.id, event);
+      const receivedAt = event.preserveOrder
+        ? Math.max(event.receivedAt, lastReceivedAt + 1)
+        : event.receivedAt;
+      firstById.set(event.id, { ...event, receivedAt });
+      lastReceivedAt = Math.max(lastReceivedAt, receivedAt);
     }
   }
   const unique = [...firstById.values()];

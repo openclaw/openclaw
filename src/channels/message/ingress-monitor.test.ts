@@ -178,29 +178,36 @@ describe("channel ingress monitor", () => {
     });
   });
 
-  it("recovers the entire committed batch after an acknowledgment fails", async () => {
+  it("recovers tied admissions in append order after a batch acknowledgment fails", async () => {
     await withQueue(async (queue) => {
+      const now = () => 100;
       const monitor = createMonitor(queue, vi.fn(), {
+        now,
         onDurableAdmission: () => {
           throw new Error("lost acknowledgment");
         },
       });
       await expect(
         monitor.admitBatch([
-          { id: "first", lane: "a", text: "one" },
-          { id: "second", lane: "a", text: "two" },
+          { id: "note", lane: "a", text: "Tuesday" },
+          { id: "edit", lane: "a", text: "Thursday" },
         ]),
       ).rejects.toThrow("lost acknowledgment");
       await monitor.stop();
 
       const delivered: string[] = [];
-      const restarted = createMonitor(queue, (raw) => {
-        delivered.push(raw.id);
-      });
+      const restarted = createMonitor(
+        queue,
+        (raw) => {
+          delivered.push(raw.id);
+        },
+        { now },
+      );
+      await restarted.admit({ id: "ask", lane: "a", text: "When?" });
       restarted.start();
       await restarted.waitForIdle();
       await restarted.stop();
-      expect(delivered).toEqual(["first", "second"]);
+      expect(delivered).toEqual(["note", "edit", "ask"]);
       expect(await queue.listPending()).toEqual([]);
     });
   });

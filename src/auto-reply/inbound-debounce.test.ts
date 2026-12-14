@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { enqueueCommandInLane } from "../process/command-queue.js";
 import {
@@ -96,13 +96,24 @@ describe("createInboundDebouncer", () => {
     return { started, finished, entered, release, run };
   }
 
+  it("flushes every buffered lane when passed directly to map", async () => {
+    const { calls, debouncer } = createRecordingDebouncer({ debounceMs: 50 });
+    const keys = ["a", "b"];
+    for (const key of keys) {
+      await debouncer.enqueue({ key, id: key });
+    }
+    await Promise.all(keys.map(debouncer.flushKey));
+    expect(calls).toEqual([["a"], ["b"]]);
+  });
+
   it("flushes a matching original without splitting an unrelated pending batch", async () => {
     const { calls, debouncer } = createRecordingDebouncer({ debounceMs: 50 });
     await debouncer.enqueue({ key: "room", id: "note" });
-    await debouncer.flushKey("room", (item) => item.id === "note");
+    assert.isDefined(debouncer.flushMatching);
+    await debouncer.flushMatching("room", (item) => item.id === "note");
     expect(calls).toEqual([["note"]]);
     await debouncer.enqueue({ key: "room", id: "first" });
-    await debouncer.flushKey("room", (item) => item.id === "note");
+    await debouncer.flushMatching("room", (item) => item.id === "note");
     await debouncer.enqueue({ key: "room", id: "second" });
     await tick(50, calls, [["note"], ["first", "second"]]);
   });
@@ -133,7 +144,8 @@ describe("createInboundDebouncer", () => {
       } else {
         await entered.promise;
       }
-      const edit = debouncer.flushKey("room", (item) => item.id === "note");
+      assert.isDefined(debouncer.flushMatching);
+      const edit = debouncer.flushMatching("room", (item) => item.id === "note");
       const rejected = expect(edit).rejects.toBe(failure);
       await entered.promise;
       release.resolve();
@@ -169,8 +181,9 @@ describe("createInboundDebouncer", () => {
     const original = debouncer.enqueue({ key: "room", id: "note" });
     await entered.promise;
     let editable = false;
+    assert.isDefined(debouncer.flushMatching);
     const edit = debouncer
-      .flushKey("room", (item) => item.id === "note")
+      .flushMatching("room", (item) => item.id === "note")
       .then(() => {
         editable = true;
       });

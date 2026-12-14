@@ -10,7 +10,7 @@ import type {
 import type { ChannelIngressQueue } from "./ingress-queue.js";
 
 export type ChannelIngressAdmissionContext = {
-  receivedAt: number;
+  receipt: { receivedAt: number; preserveOrder: boolean };
   facts?: ChannelIngressMonitorFacts;
   onDurablyAdmitted: (alreadyClaimed?: boolean) => void;
 };
@@ -53,7 +53,8 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     }> = [];
     const results: ChannelIngressMonitorAdmissionResult<Awaited<ReturnType<Queue["enqueue"]>>>[] =
       [];
-    const { receivedAt } = admitOptions;
+    const { receipt } = admitOptions;
+    const { receivedAt } = receipt;
     for (const raw of rawEvents) {
       try {
         const facts = admitOptions.facts ?? (await options.inspect(raw));
@@ -121,7 +122,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
             () =>
               enqueueAndClaim(facts.eventId, payload, {
                 ownerId,
-                receivedAt,
+                ...receipt,
                 laneKey: facts.laneKey,
               }),
             options.appendRetryDelaysMs,
@@ -162,7 +163,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               prepared.map(({ facts, payload }) => ({
                 id: facts.eventId,
                 payload,
-                receivedAt,
+                ...receipt,
                 laneKey: facts.laneKey,
               })),
               { assertCurrent },
@@ -176,7 +177,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               prepared.map(({ facts, payload }) => ({
                 id: facts.eventId,
                 payload,
-                receivedAt,
+                ...receipt,
                 laneKey: facts.laneKey,
               })),
             ),
@@ -197,13 +198,13 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               throw new Error("Channel ingress policy requires an authorized queue");
             }
             return admissionQueue.enqueueAuthorized(facts.eventId, payload, {
-              receivedAt,
+              ...receipt,
               laneKey: facts.laneKey,
               assertCurrent,
             });
           }
           return admissionQueue.enqueue(facts.eventId, payload, {
-            receivedAt,
+            ...receipt,
             laneKey: facts.laneKey,
           });
         };

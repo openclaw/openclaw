@@ -146,7 +146,14 @@ export type InboundDebounceCreateParams<T> = {
   onCancel?: (items: T[]) => void;
 };
 
-export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>) {
+export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>): {
+  enqueue: (item: T) => Promise<void>;
+  shouldBuffer: (item: T) => boolean;
+  flushKey: (key: string) => Promise<void>;
+  flushMatching?: (key: string, matches: (item: T) => boolean) => Promise<void>;
+  cancelKey: (key: string) => boolean;
+  drain: () => Promise<void>;
+} {
   const buffers = new Map<string, DebounceBuffer<T>>();
   const pendingBuffers = new Map<string, Set<DebounceBuffer<T>>>();
   const pendingImmediate = new Map<
@@ -275,31 +282,31 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     return buffer.task;
   };
 
-  const flushKey = async (key: string, matches?: (item: T) => boolean) => {
-    if (matches) {
-      const tasks: Promise<InboundDebounceAdmissionResult>[] = [];
-      for (const buffer of pendingBuffers.get(key) ?? []) {
-        if (buffer.items.some(matches)) {
-          tasks.push(flushBuffer(key, buffer));
-        }
+  const flushMatching = async (key: string, matches: (item: T) => boolean) => {
+    const tasks: Promise<InboundDebounceAdmissionResult>[] = [];
+    for (const buffer of pendingBuffers.get(key) ?? []) {
+      if (buffer.items.some(matches)) {
+        tasks.push(flushBuffer(key, buffer));
       }
-      for (const entry of pendingImmediate.get(key) ?? []) {
-        if (entry.task && entry.items.some(matches)) {
-          tasks.push(entry.task);
-        }
-      }
-      for (const active of activeCompletions.values()) {
-        if (active.items.some((item) => params.buildKey(item) === key && matches(item))) {
-          tasks.push(active.admission);
-        }
-      }
-      for (const result of await Promise.all(tasks)) {
-        if (result) {
-          throw result.error;
-        }
-      }
-      return;
     }
+    for (const entry of pendingImmediate.get(key) ?? []) {
+      if (entry.task && entry.items.some(matches)) {
+        tasks.push(entry.task);
+      }
+    }
+    for (const active of activeCompletions.values()) {
+      if (active.items.some((item) => params.buildKey(item) === key && matches(item))) {
+        tasks.push(active.admission);
+      }
+    }
+    for (const result of await Promise.all(tasks)) {
+      if (result) {
+        throw result.error;
+      }
+    }
+  };
+
+  const flushKey = async (key: string) => {
     const buffer = buffers.get(key);
     if (!buffer) {
       return;
@@ -445,5 +452,5 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
   };
 
-  return { enqueue, shouldBuffer, flushKey, cancelKey, drain };
+  return { enqueue, shouldBuffer, flushKey, flushMatching, cancelKey, drain };
 }
