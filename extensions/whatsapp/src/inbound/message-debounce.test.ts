@@ -29,8 +29,9 @@ async function deliver(
       readReceipt: { remoteJid: JID, id },
     });
   }
-  await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0), { timeout: 2_000 });
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await vi.waitFor(() => expect(delivered.length).toBeGreaterThanOrEqual(entries.length), {
+    timeout: 2_000,
+  });
   return delivered;
 }
 
