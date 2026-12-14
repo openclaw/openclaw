@@ -1,3 +1,7 @@
+import {
+  postgresIndexOrderingMigration,
+  withLegacyPostgresIndexOrdering,
+} from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import { WORKBOARD_POSTGRES_SCHEMA_SQL } from "./workboard-postgres-schema.js";
 
 const EVENT_AGENT_COLUMN = '\n  "agent_id" text COLLATE "C",';
@@ -39,13 +43,21 @@ const VERSION_4_SCHEMA = withoutColumn(
   "workboard_cards",
   CARD_INTERACTION_COLUMN,
 );
+/** Version 3 is the version-4 DDL without workboard_card_events.agent_id. */
+const VERSION_3_SCHEMA = withoutColumn(
+  VERSION_4_SCHEMA,
+  "workboard_card_events",
+  EVENT_AGENT_COLUMN,
+);
 export const WORKBOARD_POSTGRES_MIGRATIONS = [
   {
     version: 4,
-    fromSchema: {
-      postgres: withoutColumn(VERSION_4_SCHEMA, "workboard_card_events", EVENT_AGENT_COLUMN),
-    },
-    sql: 'ALTER TABLE "workboard_card_events" ADD COLUMN "agent_id" text COLLATE "C"',
+    // Step 4 owns both changes separating a version-3 store from version 4: the legacy
+    // SQLite index ordering is rewritten to the generated ordering, and the
+    // workboard_card_events.agent_id column is added. Keeping both in one step means
+    // step 5's fromSchema (VERSION_4_SCHEMA) equals exactly what step 4 leaves behind.
+    fromSchema: { postgres: withLegacyPostgresIndexOrdering(VERSION_3_SCHEMA) },
+    sql: `${postgresIndexOrderingMigration(VERSION_4_SCHEMA)}\nALTER TABLE "workboard_card_events" ADD COLUMN "agent_id" text COLLATE "C"`,
     schema: { postgres: VERSION_4_SCHEMA },
   },
   {
