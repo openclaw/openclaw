@@ -144,7 +144,9 @@ export async function sampleVideo(
     const audio = wav.length > 44 ? wav : undefined;
     if (audio) {
       if (audio.toString("ascii", 0, 4) !== "RIFF" || audio.toString("ascii", 36, 40) !== "data") {
-        throw new Error("Unexpected WAV header.");
+        throw new Error(
+          "Could not read the soundtrack. Export the clip as MP4 with AAC audio or remove the audio track for a frame-only review, then retry.",
+        );
       }
       audio.writeUInt32LE(audio.length - 8, 4);
       audio.writeUInt32LE(audio.length - 44, 40);

@@ -49,6 +49,16 @@ it("suggests an earlier start when seeking past the end of the clip", async () =
   expect(exec).toHaveBeenCalledTimes(1);
 });
 
+it("suggests a compatible export for an unsupported soundtrack", async () => {
+  exec
+    .mockReset()
+    .mockResolvedValueOnce({ stdout: Buffer.from("synthetic JPEG") })
+    .mockResolvedValueOnce({ stdout: Buffer.alloc(64) });
+  await expect(sampleVideo("/workspace", "clip.mp4", 0, 1, 1)).rejects.toThrow(
+    "Export the clip as MP4 with AAC audio",
+  );
+});
+
 it("preserves a genuine audio decode failure", async () => {
   const { error } = mockAudioPassError("Error while decoding stream #0:1: Invalid data found\n");
   await expect(sampleVideo("/workspace", "clip.mp4", 0, 1, 1)).rejects.toMatchObject({
