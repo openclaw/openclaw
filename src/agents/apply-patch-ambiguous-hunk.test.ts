@@ -79,6 +79,19 @@ describe("apply_patch ambiguous hunk matching", () => {
     ).rejects.not.toThrow(/may already be applied/);
   });
 
+  it("does not call a change from an earlier section of the same patch already applied", async () => {
+    const memory = createMemoryPatchSandbox({ "notes.txt": "one\n" });
+    const section = "*** Update File: notes.txt\n@@\n-one\n+two";
+    const error = await applyPatch(
+      `*** Begin Patch\n${section}\n${section}\n*** End Patch`,
+      memory.options,
+    ).catch((err: unknown) => String(err));
+
+    expect(error).toMatch(/Failed to find expected lines/);
+    expect(error).not.toMatch(/may already be applied/);
+    expect(memory.files.get("/sandbox/notes.txt")).toBe("one\n");
+  });
+
   it.each([
     ["exact", "target", "target"],
     ["trim-end", "target  ", "target"],

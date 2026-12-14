@@ -34,14 +34,14 @@ type Replacement = [number, number, SourceLine[]];
 export async function applyUpdateHunk(
   filePath: string,
   chunks: UpdateFileChunk[],
-  options: { readFile: (filePath: string) => Promise<string> },
+  options: { readFile: (filePath: string) => Promise<string>; staged?: boolean },
 ): Promise<string> {
   const originalContents = await options.readFile(filePath).catch((err: unknown) => {
     throw new Error(`Failed to read file to update ${filePath}: ${formatErrorMessage(err)}`);
   });
 
   const source = parseSourceFile(originalContents);
-  const replacements = computeReplacements(source, filePath, chunks);
+  const replacements = computeReplacements(source, filePath, chunks, options.staged !== true);
   const newLines = applyReplacements(source.lines, replacements);
   ensureInteriorEndings(newLines, source.preferredEnding);
   return source.bom + newLines.map((line) => line.text + line.ending).join("");
@@ -51,6 +51,7 @@ function computeReplacements(
   source: SourceFile,
   filePath: string,
   chunks: UpdateFileChunk[],
+  detectApplied: boolean,
 ): Replacement[] {
   const originalLines = source.lines.map((line) => line.text);
   const replacements: Replacement[] = [];
@@ -112,7 +113,7 @@ function computeReplacements(
     }
     if (search.kind === "missing") {
       const applied =
-        newSlice.length > 0 && newSlice.join("\n") !== pattern.join("\n")
+        detectApplied && newSlice.length > 0 && newSlice.join("\n") !== pattern.join("\n")
           ? seekSequence(originalLines, newSlice, lineIndex, chunk.isEndOfFile, true)
           : undefined;
       const hintStart = chunk.isEndOfFile
