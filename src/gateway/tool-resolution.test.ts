@@ -456,6 +456,7 @@ it("keeps host media readable when the CLI tool grant omits read", async () => {
       },
     },
     toolsAllow: ["view_image"],
+    admittedReadAllowed: true,
     workspaceDir,
     agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
     modelHasVision: true,
@@ -467,6 +468,35 @@ it("keeps host media readable when the CLI tool grant omits read", async () => {
   const output = await image.execute("outside-image", { path: outside });
   expect(output.content).toContainEqual(
     expect.objectContaining({ type: "image", mimeType: "image/png" }),
+  );
+});
+
+it("does not expand host media when the admitted CLI run withholds read", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding" },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    toolsAllow: ["view_image"],
+    admittedReadAllowed: false,
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
   );
 });
 

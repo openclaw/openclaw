@@ -223,3 +223,85 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     undefined,
   );
 });
+
+it.each<[string, Tools | undefined, { name: string }[], boolean]>([
+  [
+    "an explicit run without read",
+    { native: [], openClaw: ["view_image"] },
+    [{ name: "view_image" }],
+    false,
+  ],
+  ["an ordinary catalog", undefined, [{ name: "view_image" }], true],
+  [
+    "a mediated read tool",
+    { native: [], openClaw: ["view_image", "read"] },
+    [{ name: "view_image" }, { name: "read" }],
+    true,
+  ],
+  ["a native read tool", { native: ["Read"], openClaw: [] }, [], true],
+])("derives the admitted read decision for %s", (_label, cliToolAvailability, tools, expected) => {
+  const { mcpGrant } = prepareCliMcpGrant(
+    { ...ordinary.params, cliToolAvailability },
+    {
+      context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: true },
+      tools,
+      promptBuildRestrictsTools: false,
+      nativeAuthorityAllowed: true,
+      projectNativeToolAuthority: (names) => (names.includes("Read") ? ["read"] : []),
+    },
+  );
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(expected);
+});
+
+it("withholds admitted read after an exact CLI tool cap", async () => {
+  const { params } = await resolveCliRuntimeToolPolicy(
+    makeInput(
+      {
+        backendId: "claude-cli",
+        params: {
+          provider: "claude-cli",
+          sessionEntry: session,
+          toolsAllow: ["view_image"],
+        },
+      },
+      ordinary,
+    ),
+  );
+  expect(params.cliToolAvailability).toEqual({ native: [], openClaw: ["view_image"] });
+  const { mcpGrant } = prepareCliMcpGrant(params, {
+    context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: true },
+    tools: [{ name: "view_image" }],
+    promptBuildRestrictsTools: false,
+    nativeAuthorityAllowed: true,
+    projectNativeToolAuthority: (names) => (names.includes("Read") ? ["read"] : []),
+  });
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(false);
+});
+
+it("keeps an ordinary catalog readable without native tool projection", () => {
+  const { mcpGrant } = prepareCliMcpGrant(
+    { ...ordinary.params, cliToolAvailability: undefined },
+    {
+      context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: true },
+      tools: [{ name: "view_image" }],
+      promptBuildRestrictsTools: false,
+      nativeAuthorityAllowed: true,
+      projectNativeToolAuthority: undefined,
+    },
+  );
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(true);
+});
+
+it("withholds admitted read when native authority is not allowed", () => {
+  const { mcpGrant } = prepareCliMcpGrant(
+    { ...ordinary.params, cliToolAvailability: undefined },
+    {
+      context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: true },
+      tools: [{ name: "view_image" }],
+      promptBuildRestrictsTools: false,
+      nativeAuthorityAllowed: false,
+      projectNativeToolAuthority: undefined,
+    },
+  );
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(false);
+});
