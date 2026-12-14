@@ -70,10 +70,12 @@ export function carryPendingGroupHistory(
       return;
     }
     const combined = [...older, ...target.carried.filter((row) => stillVisible(row, target))];
-    if (combined.length > target.spare) {
+    // A waiting recipient can lose its own rows after its spare capacity was recorded.
+    const spare = target.spare + target.own.filter((row) => !stillVisible(row, target)).length;
+    if (combined.length > spare) {
       target.truncated = true;
     }
-    target.carried = target.spare ? combined.slice(-target.spare) : [];
+    target.carried = spare ? combined.slice(-spare) : [];
   } catch {
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }

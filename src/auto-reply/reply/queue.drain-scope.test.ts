@@ -32,7 +32,8 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) => {
+it.each(["static", "editable", "waiting"])("hands off bounded rows (%s)", async (mode) => {
+  const editable = mode !== "static";
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
@@ -78,7 +79,9 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     return run;
   };
   const evicted = makeRequest("Alice", ["too-old", "quiet", "expired", "hidden"], 4);
-  const survivor = makeRequest("Bob", ["newest"], 2);
+  const waiting = mode === "waiting";
+  const survivor = makeRequest("Bob", waiting ? ["stale", "newest"] : ["newest"], 2);
+  const later = waiting ? makeRequest("Carol", [], 2) : undefined;
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
   const operation = createReplyOperation({
@@ -87,13 +90,22 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     sessionId: evicted.run.sessionId,
     resetTriggered: false,
   });
-  const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
+  const settings = {
+    mode: "followup",
+    cap: waiting ? 2 : 1,
+    dropPolicy: "old",
+    debounceMs: 0,
+  } as const;
   try {
     expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted);
     changes.set("expired", "");
     expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
+    if (later) {
+      changes.set("stale", "");
+      expect(enqueueFollowupRun(key, later, settings)).toBe(true);
+    }
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
@@ -107,7 +119,12 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     });
     operation.complete();
     await survivor.controllerInput!.settlement.promise;
-    expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
+    if (later) {
+      await later.controllerInput!.settlement.promise;
+    }
+    expect(calls.map((run) => run.prompt)).toEqual(
+      waiting ? ["ask-Bob", "ask-Carol"] : ["ask-Bob"],
+    );
     const context = calls[0]!.currentInboundContext!;
     expect(context.text).toMatch(
       editable
@@ -116,7 +133,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     );
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
-    expect(context.text).not.toMatch(/too-old|expired|hidden|quote-Alice|ask-Alice/);
+    expect(context.text).not.toMatch(/too-old|expired|stale|hidden|quote-Alice|ask-Alice/);
     expect(context.fragments?.[0]).toMatchObject({
       kind: "conversation-data",
       text: expect.stringContaining(editable ? "Room: changed A" : "Room: quiet"),
