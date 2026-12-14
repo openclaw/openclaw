@@ -4,13 +4,18 @@ import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission-context.js";
 import { exchangeSqliteDatabaseAdmissions } from "../../infra/sqlite-worker-database-admission-relay.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
-import type { SessionModelContextLimits } from "./session-history-read.types.js";
+import type {
+  SessionContextSeedRequest,
+  SessionModelContextLimits,
+} from "./session-history-read.types.js";
 import type { TranscriptEntryAnchor, TranscriptTurnAdmission } from "./transcript-entry-anchor.js";
 
 export type CompactedContextWorkerInput = {
   scope: SessionTranscriptReadScope;
   requests: Array<{
-    limits: SessionModelContextLimits;
+    mode?: "model-context" | "messages" | "seed";
+    limits?: SessionModelContextLimits;
+    seed?: SessionContextSeedRequest;
     through?: TranscriptEntryAnchor;
     admission?: TranscriptTurnAdmission;
   }>;
@@ -55,8 +60,11 @@ DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
     return statement;
   },
 });
-const { readSessionTranscriptModelContext } =
-  await import("./session-accessor.sqlite-model-context.js");
+const {
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptContextSeed,
+  readSessionTranscriptModelContext,
+} = await import("./session-accessor.sqlite-model-context.js");
 const { runWithSessionTranscriptReadFence } = await import("./session-transcript-read-fence.js");
 const { closeOpenClawAgentDatabasesAsync } = await import("../../state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-state-db.js");
@@ -71,9 +79,22 @@ try {
         navigationRows = 0;
         temporaryActiveGroupSorts = 0;
         rows = 0;
-        const context = runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(input.scope, request.through, request.limits),
-        );
+        const context = runWithSessionTranscriptReadFence(request.admission, () => {
+          if (request.mode === "messages") {
+            return readSessionTranscriptContextMessages(
+              input.scope,
+              (messages, header, version) => ({
+                messages: [...messages],
+                header,
+                version,
+              }),
+            );
+          }
+          if (request.mode === "seed") {
+            return readSessionTranscriptContextSeed(input.scope, request.seed!);
+          }
+          return readSessionTranscriptModelContext(input.scope, request.through, request.limits);
+        });
         const continued = once(parentPort!, "message");
         parentPort!.postMessage(
           { json: JSON.stringify(context), navigationRows, temporaryActiveGroupSorts, rows },
