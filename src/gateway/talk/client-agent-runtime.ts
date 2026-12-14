@@ -283,38 +283,40 @@ export function createTalkClientAgentRuntime(params: {
                 return false;
               }
             };
-            const media = await execution.createAgentRunMediaCustody({
-              options: commandOptions,
-              incognito: execution.isIncognitoAgentRun(
-                sessionKey,
-                params.getPreparedSessionEntry?.()?.incognito,
-              ),
-              session: {
-                agentId,
-                cfg: config,
-                storePath,
-                sessionKey,
-                sessionLoadOptions: { agentId },
-              },
-              requesterContext: execution.resolveAgentRunMediaRequesterContext({
-                runContext: {
-                  ...runContext,
-                  senderName: runParams.senderName,
-                  senderUsername: runParams.senderUsername,
-                  senderE164: runParams.senderE164,
-                  groupChannel: runParams.groupChannel,
-                  groupSpace: runParams.groupSpace,
-                },
-              }),
-              accountId: runParams.agentAccountId,
-              getRunId: () => runParams.runId,
-              isCurrent: isMediaCurrent,
-              abortSignal: runParams.abortSignal,
-              logGateway: talkLog,
-            });
-            const finalizeMedia: typeof media.finalize = async (reply) => {
+            const media = execution.isIncognitoAgentRun(
+              sessionKey,
+              params.getPreparedSessionEntry?.()?.incognito,
+            )
+              ? undefined
+              : await execution.createAgentRunMediaCustody({
+                  options: commandOptions,
+                  incognito: false,
+                  session: {
+                    agentId,
+                    cfg: config,
+                    storePath,
+                    sessionKey,
+                    sessionLoadOptions: { agentId },
+                  },
+                  requesterContext: execution.resolveAgentRunMediaRequesterContext({
+                    runContext: {
+                      ...runContext,
+                      senderName: runParams.senderName,
+                      senderUsername: runParams.senderUsername,
+                      senderE164: runParams.senderE164,
+                      groupChannel: runParams.groupChannel,
+                      groupSpace: runParams.groupSpace,
+                    },
+                  }),
+                  accountId: runParams.agentAccountId,
+                  getRunId: () => runParams.runId,
+                  isCurrent: isMediaCurrent,
+                  abortSignal: runParams.abortSignal,
+                  logGateway: talkLog,
+                });
+            const finalizeMedia: NonNullable<typeof media>["finalize"] = async (reply) => {
               try {
-                await media.finalize(reply);
+                await media?.finalize(reply);
               } catch (error) {
                 if (losesTalkMediaAuthority(error) || !isMediaCurrent()) {
                   throw error;
@@ -332,19 +334,23 @@ export function createTalkClientAgentRuntime(params: {
                 workspaceDir: runParams.workspaceDir,
                 abortSignal: runParams.abortSignal,
               },
-              (runtimeContext) =>
-                media.run(() =>
+              (runtimeContext) => {
+                const runCommand = () =>
                   execution.agentCommandFromGatewayIngress(
-                    {
-                      ...commandOptions,
-                      prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage,
-                      beforeTerminalDelivery: finalizeMedia,
-                    },
+                    media
+                      ? {
+                          ...commandOptions,
+                          prepareAssistantTranscriptMessage:
+                            media.prepareAssistantTranscriptMessage,
+                          beforeTerminalDelivery: finalizeMedia,
+                        }
+                      : commandOptions,
                     execution.defaultRuntime,
                     undefined,
                     runtimeContext,
-                  ),
-                ),
+                  );
+                return media ? media.run(runCommand) : runCommand();
+              },
             );
             if (!result) {
               throw new Error("Talk consult produced no agent result");
@@ -359,7 +365,7 @@ export function createTalkClientAgentRuntime(params: {
             ) {
               params.onCommandCompleted?.(operationalRunInstance);
             }
-            const mediaDelivery = media.finalMediaDelivery();
+            const mediaDelivery = media?.finalMediaDelivery();
             if (mediaDelivery) {
               params.onChatMediaDelivered?.(runParams.runId, mediaDelivery);
             }

@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../test/helpers/gateway-integration-fixtures.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { finishAgentCommandCleanup } from "../../agents/command/cleanup.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-agent-runner/run/attempt-transcript-lifecycle.js";
@@ -23,6 +28,12 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as mediaFetch from "../../media/fetch.js";
+import {
+  disposeStoreRemoteFixtures,
+  withStoreRemoteFixture,
+  wrapStoreSaveRemoteMedia,
+} from "../../media/store-network.test-support.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -89,6 +100,8 @@ vi.mock("../../infra/sqlite-worker-identity.js", async (importOriginal) => {
   };
 });
 
+afterAll(disposeStoreRemoteFixtures);
+
 afterEach(() => {
   testing.resetSessionControllerForTest();
   model.run.mockReset();
@@ -96,6 +109,9 @@ afterEach(() => {
   managedRecords.databaseReplaced = false;
   managedRecords.resizeWarning = false;
 });
+
+const listManagedOriginals = (stateDir: string) =>
+  fs.readdir(path.join(stateDir, "media", "outgoing", "originals")).catch(() => []);
 
 async function runMediaOnlyTalkConsult(
   state: Parameters<Parameters<typeof withOpenClawTestState>[1]>[0],
@@ -109,6 +125,7 @@ async function runMediaOnlyTalkConsult(
     inspectedImageUrls?: string[];
     incognitoEntry?: true;
     store?: string;
+    progressImagePath?: string;
   } = {},
 ) {
   const cfg: OpenClawConfig = {
@@ -147,6 +164,32 @@ async function runMediaOnlyTalkConsult(
           withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
         },
         async () => {
+          if (caller.progressImagePath) {
+            const progress = runAgentHarnessBeforeMessageWriteHook({
+              message: attachSessionTranscriptRunId(
+                makeAgentAssistantMessage({
+                  content: [
+                    {
+                      type: "text",
+                      text: `Drawing it now\nMEDIA:${caller.progressImagePath}`,
+                      textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+                    },
+                  ],
+                }),
+                runId,
+              ),
+              prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
+            });
+            assert(progress, "Expected the consult progress message");
+            expect(
+              appendTranscriptMessageSync(scope, { eventId: "progress", message: progress }),
+            ).toMatchObject({ ok: true });
+            await publishTranscriptUpdate(scope, {
+              message: progress,
+              messageId: "progress",
+              runId,
+            });
+          }
           const message = runAgentHarnessBeforeMessageWriteHook({
             message: attachSessionTranscriptRunId(
               makeAgentAssistantMessage({
@@ -228,15 +271,17 @@ async function runMediaOnlyTalkConsult(
   });
 
   expect(model.run).toHaveBeenCalledOnce();
-  const final = asOptionalRecord(
-    loadTranscriptEventsSync(scope)
-      .map(asOptionalRecord)
-      .find((event) => event?.type === "message" && event.id === "final")?.message,
-  );
+  const readMessage = (id: string) =>
+    asOptionalRecord(
+      loadTranscriptEventsSync(scope)
+        .map(asOptionalRecord)
+        .find((event) => event?.type === "message" && event.id === id)?.message,
+    );
   return {
     result,
     chatMediaDelivery: deliveries.get(runId),
-    displayContent: final?.openclawDisplayContent,
+    displayContent: readMessage("final")?.openclawDisplayContent,
+    progressDisplayContent: readMessage("progress")?.openclawDisplayContent,
     managedImages: await listManagedImageRecordEntries({ sessionKey }),
   };
 }
@@ -269,22 +314,56 @@ it.each(["default", "custom"] as const)(
     }),
 );
 
-it("speaks the caption of a Talk reply on a chat marked incognito and leaves its image out of the chat", () =>
+it("attaches a progress image of a Talk consult on an ordinary chat as a managed image", () =>
+  withOpenClawTestState({ label: "talk-consult-media-progress" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    const progressImagePath = path.join(state.workspaceDir, "draft.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    await fs.writeFile(progressImagePath, createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
+
+    const { chatMediaDelivery, progressDisplayContent, managedImages } =
+      await runMediaOnlyTalkConsult(state, [{ path: imagePath }], { progressImagePath });
+
+    expect(progressDisplayContent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "image",
+          url: expect.stringContaining("/api/chat/media/outgoing/"),
+        }),
+      ]),
+    );
+    expect(managedImages.map((entry) => entry.record.messageId).toSorted()).toEqual([
+      "final",
+      "progress",
+    ]);
+    expect(await listManagedOriginals(state.stateDir)).toHaveLength(2);
+    expect(chatMediaDelivery).toBe("complete");
+  }));
+
+it("keeps progress and final images of a Talk consult on a chat marked incognito out of managed media storage", () =>
   withOpenClawTestState({ label: "talk-consult-media-incognito-entry" }, async (state) => {
     const imagePath = path.join(state.workspaceDir, "chart.png");
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
 
-    const { result, chatMediaDelivery, displayContent, managedImages } =
+    const progressImagePath = path.join(state.workspaceDir, "draft.png");
+    await fs.writeFile(progressImagePath, createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
+
+    const { result, chatMediaDelivery, displayContent, progressDisplayContent, managedImages } =
       await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
         caption: "Here is the chart.",
         incognitoEntry: true,
+        progressImagePath,
       });
 
     expect(result.payloads?.[0]?.text).toBe("Here is the chart.");
     expect(chatMediaDelivery).toBeUndefined();
     expect(displayContent).toBeUndefined();
+    expect(progressDisplayContent).toBeUndefined();
     expect(managedImages).toEqual([]);
+    expect(await listManagedImageRecordEntries({})).toEqual([]);
+    expect(await listManagedOriginals(state.stateDir)).toEqual([]);
   }));
 
 it("does not report chat media delivery when the attachment fails", () =>
@@ -406,11 +485,24 @@ it("keeps a captioned Talk reply when the managed media record cannot be written
     expect(managedImages).toEqual([]);
   }));
 
-it("speaks the caption of a Talk reply on an incognito session key and leaves its image out of the chat", () =>
+it("keeps progress and final images of an incognito Talk consult out of managed media storage", () =>
   withOpenClawTestState({ label: "talk-consult-media-incognito" }, async (state) => {
     const imagePath = path.join(state.workspaceDir, "chart.png");
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    const progressImage = "https://media.example.test/22222222-2222-4222-8222-222222222222";
+    const upstream = http.createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "image/png" });
+      response.end(createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
+    });
+    const fixtureUrl = `${await listenLoopback(upstream)}/22222222-2222-4222-8222-222222222222`;
+    const fetchedUrls: string[] = [];
+    const saveRemoteMedia = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
+    using remoteMedia = vi.spyOn(mediaFetch, "saveRemoteMedia");
+    remoteMedia.mockImplementation((options) => {
+      fetchedUrls.push(options.url);
+      return saveRemoteMedia({ ...options, url: fixtureUrl });
+    });
     const agentId = "main";
     const actorAuthority = { assertCurrent() {}, authorize() {} };
     const owner = memorySessionActorOwners.get({
@@ -445,6 +537,24 @@ it("speaks the caption of a Talk reply on an incognito session key and leaves it
       );
       const caption = "Here is the chart.";
       model.run.mockImplementationOnce(async (options) => {
+        const progress = runAgentHarnessBeforeMessageWriteHook({
+          message: attachSessionTranscriptRunId(
+            makeAgentAssistantMessage({
+              content: [
+                {
+                  type: "text",
+                  text: `Drawing it now\nMEDIA:${progressImage}`,
+                  textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+                },
+              ],
+            }),
+            runId,
+          ),
+          prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
+        });
+        assert(progress, "Expected the consult progress message");
+        await appendTranscriptMessage(scope, { eventId: "progress", message: progress });
+        await publishTranscriptUpdate(scope, { message: progress, messageId: "progress", runId });
         const message = runAgentHarnessBeforeMessageWriteHook({
           message: attachSessionTranscriptRunId(
             makeAgentAssistantMessage({
@@ -466,37 +576,44 @@ it("speaks the caption of a Talk reply on an incognito session key and leaves it
         return { payloads, meta: { durationMs: 0, terminalReply: { disposition: "visible" } } };
       });
       const deliveries = new Map<string, string>();
-      await runWithSessionActorStorage(
-        { actor, authority: actorAuthority, agentId, path: owner.path },
-        async () => {
-          const runtime = createTalkClientAgentRuntime({
-            config: cfg,
-            onChatMediaDelivered: (deliveredRunId, delivery) =>
-              deliveries.set(deliveredRunId, delivery),
-          });
-          const result = await runtime.runEmbeddedAgent({
-            runId,
-            sessionId,
-            sessionKey,
-            agentId,
-            sessionTarget: scope,
-            workspaceDir: state.workspaceDir,
-            prompt: "Show me the chart here in the app",
-            messageProvider: "webchat",
-            timeoutMs: 5_000,
-          });
+      await withStoreRemoteFixture({ url: fixtureUrl }, () =>
+        runWithSessionActorStorage(
+          { actor, authority: actorAuthority, agentId, path: owner.path },
+          async () => {
+            const runtime = createTalkClientAgentRuntime({
+              config: cfg,
+              onChatMediaDelivered: (deliveredRunId, delivery) =>
+                deliveries.set(deliveredRunId, delivery),
+            });
+            const result = await runtime.runEmbeddedAgent({
+              runId,
+              sessionId,
+              sessionKey,
+              agentId,
+              sessionTarget: scope,
+              workspaceDir: state.workspaceDir,
+              prompt: "Show me the chart here in the app",
+              messageProvider: "webchat",
+              timeoutMs: 5_000,
+            });
 
-          expect(model.run).toHaveBeenCalledOnce();
-          expect(result.payloads?.[0]?.text).toBe(caption);
-          expect(deliveries.get(runId)).toBeUndefined();
-          const events = await loadTranscriptEvents(scope);
-          expect(JSON.stringify(events)).not.toContain("/api/chat/media/outgoing/");
-        },
+            expect(model.run).toHaveBeenCalledOnce();
+            expect(result.payloads?.[0]?.text).toBe(caption);
+            expect(deliveries.get(runId)).toBeUndefined();
+            const events = await loadTranscriptEvents(scope);
+            expect(JSON.stringify(events)).toContain("Drawing it now");
+            expect(JSON.stringify(events)).not.toContain("/api/chat/media/outgoing/");
+          },
+        ),
       );
+      expect(fetchedUrls).toEqual([]);
       expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+      expect(await listManagedImageRecordEntries({})).toEqual([]);
+      expect(await listManagedOriginals(state.stateDir)).toEqual([]);
     } finally {
       await actor.release();
       memorySessionActorOwners.closeDatabase(owner);
+      await closeHttpServer(upstream);
     }
   }));
 
