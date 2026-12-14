@@ -162,7 +162,8 @@ export type UsageCostWorkerResult =
       kind: "refresh";
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
-      missingTranscripts?: true;
+      missingTranscripts?: string[];
+      disappearedDuringScan?: string[];
       forkRecount?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
@@ -185,6 +186,7 @@ export type UsageCostWorkerReply =
 
 type UsageCostPreparedRollup = {
   key: string;
+  sourcePath?: string;
   value: Uint8Array;
   blob: Uint8Array;
   updatedAt: number;
@@ -202,7 +204,7 @@ type UsageCostPruneRow = {
 };
 
 export type UsageCostWorkerHostEffects = {
-  "refresh-session": { input: { sessionFile: string }; output: void };
+  "refresh-session": { input: { sessionFile: string; sourcePath?: string }; output: void };
   pricing: {
     input: Array<{ provider?: string; model?: string }>;
     output: Array<ModelCostConfig | undefined>;

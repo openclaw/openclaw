@@ -13,6 +13,7 @@ import { observeAgentRunActivity } from "./agent-run-activity.js";
 import { formatErrorMessage } from "./errors.js";
 import { LruCache } from "./lru-cache.js";
 import {
+  MissingUsageTranscriptsError,
   refreshCostUsageCacheForAgent,
   USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
@@ -64,6 +65,7 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
+  lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
@@ -122,20 +124,45 @@ function usageCostRefreshQueueSize(databasePath: string): number {
   return files.size + (state.fullRefreshRequested && files.size === 0 ? 1 : 0);
 }
 
+function collectMissingTranscripts() {
+  const missing = new Set<string>();
+  const record = (files: string[]) => {
+    for (const file of files) {
+      missing.add(file);
+    }
+  };
+  const handleMissing = (error: unknown) => {
+    if (!(error instanceof MissingUsageTranscriptsError)) {
+      throw error;
+    }
+    record(error.sessionFiles);
+  };
+  return { missing, handleMissing, record };
+}
+
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
+  record: (files: string[]) => void,
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
 ): Promise<void> {
   const signal = getAsyncWorkSignal();
   signal?.throwIfAborted();
+  if (maxPublicationWaitMs <= 0) {
+    return;
+  }
   const key = prepared.location.databasePath;
+  const watching: UsageCostRefreshState[] = [];
+  const recordLoss = (files: string[]) => {
+    record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
+  };
   const pending: Promise<void>[] = [];
   for (const refreshes of usageCostRefreshes.values()) {
     const state = refreshes.get(key);
     if (!state) {
       continue;
     }
+    const before = pending.length;
     for (const file of sessionFiles ?? state.dirtySessionFiles) {
       if (
         !state.fullRefreshRequested &&
@@ -150,10 +177,14 @@ async function flushPendingUsageCostRefresh(
         completion = createDeferredCore();
         state.readingSessionFiles.set(file, completion);
       }
-      if (state.runningSessionFiles === "all" || !state.runningSessionFiles.has(file)) {
+      if (state.pendingSessionFiles.has(file)) {
         state.pendingSessionFiles.set(file, null);
       }
       pending.push(completion.promise);
+    }
+    if (pending.length > before) {
+      state.lossReaders.add(recordLoss);
+      watching.push(state);
     }
     state.resume?.();
   }
@@ -170,6 +201,9 @@ async function flushPendingUsageCostRefresh(
     ]);
     signal?.throwIfAborted();
   } finally {
+    for (const state of watching) {
+      state.lossReaders.delete(recordLoss);
+    }
     signal?.removeEventListener("abort", stopWaiting);
     stopWaiting();
   }
@@ -229,24 +263,31 @@ async function loadAggregateCostUsageSummary(
     }
     return result;
   };
-  let refresh: Awaited<ReturnType<typeof refreshCostUsageCacheForAgent>> | undefined;
+  let busy = false;
+  const losses = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
-  if (refreshFirst) {
-    await flushPendingUsageCostRefresh(prepared);
-    refresh = await refreshCostUsageCacheForAgent({
-      config: params.config,
-      agentId: params.agentId,
-      agentDir: prepared.agentDir,
-      databasePath,
-      storePath,
-      sessionActor: prepared.sessionActor,
-    });
-    result = await run();
-  } else if (params.requestRefresh === false) {
-    await flushPendingUsageCostRefresh(prepared);
+  if (refreshFirst || params.requestRefresh === false) {
+    await flushPendingUsageCostRefresh(prepared, losses.record);
+    if (refreshFirst) {
+      const target = {
+        config: params.config,
+        agentId: params.agentId,
+        databasePath,
+        storePath,
+        sessionActor: prepared.sessionActor,
+      };
+      const refresh = await refreshCostUsageCacheForAgent({
+        ...target,
+        agentDir: prepared.agentDir,
+        onMissingTranscripts: losses.record,
+        onBusyContinuation: (sessionFiles) =>
+          requestCostUsageCacheRefresh({ ...target, sessionFiles }),
+      }).catch(losses.handleMissing);
+      busy = refresh === "busy";
+    }
     result = await run();
   } else {
-    result = await runUsageReportAfterRefresh(prepared, params, run);
+    result = await runUsageReportAfterRefresh(prepared, params, run, losses);
   }
   const { summary, invalidRows } = result;
   const cacheStatus = summary.cacheStatus!;
@@ -265,8 +306,10 @@ async function loadAggregateCostUsageSummary(
       sessionActor: prepared.sessionActor,
     });
   }
-  if (
-    refresh === "busy" ||
+  if (losses.missing.size > 0) {
+    cacheStatus.status = "partial";
+  } else if (
+    busy ||
     isUsageCostRefreshQueued(databasePath) ||
     (prepared.memory
       ? isSessionActorUsageRefreshRunning(prepared.memory)
@@ -279,11 +322,12 @@ async function loadAggregateCostUsageSummary(
 }
 
 export async function runUsageReportAfterRefresh<
-  T extends { staleSessionFiles: string[]; invalidRows: SessionCostUsageRollupRow[] },
+  T extends Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
 >(
   prepared: PreparedUsageCostWorker,
   params: { config?: OpenClawConfig; agentId: string },
   run: () => Promise<T>,
+  { missing, record } = collectMissingTranscripts(),
 ): Promise<T> {
   const deadline = monotonicNow() + USAGE_REPORT_REFRESH_WAIT_MS;
   const remaining = () => Math.max(0, deadline - monotonicNow());
@@ -298,16 +342,23 @@ export async function runUsageReportAfterRefresh<
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
-  await flushPendingUsageCostRefresh(prepared, undefined, remaining());
-  const first = await run();
+  const read = async () => {
+    const result = await run();
+    if (missing.size > 0) {
+      result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
+    }
+    return result;
+  };
+  await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
+  const first = await read();
   if (first.staleSessionFiles.length === 0 && first.invalidRows.length === 0) {
     return first;
   }
   if (!request(first)) {
     return first;
   }
-  await flushPendingUsageCostRefresh(prepared, first.staleSessionFiles, remaining());
-  const second = await run();
+  await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
+  const second = await read();
   if (second.staleSessionFiles.length > 0 || second.invalidRows.length > 0) {
     request(second);
   }
@@ -358,8 +409,10 @@ export async function loadCapturedSessionCostSummariesFromCache(
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
   const { databasePath, storePath } = prepared.location;
+  const { missing, record } = collectMissingTranscripts();
   await flushPendingUsageCostRefresh(
     prepared,
+    record,
     params.sessions.map((session) => session.sessionFile),
     params.maxPublicationWaitMs,
   );
@@ -379,6 +432,9 @@ export async function loadCapturedSessionCostSummariesFromCache(
   });
   if (result.kind !== "sessions") {
     throw new Error("Usage worker returned an invalid session summary");
+  }
+  if (missing.size > 0) {
+    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
   }
   const { cacheStatus, staleSessionFiles } = result;
   const refreshRequested =
@@ -407,6 +463,9 @@ export async function loadCapturedSessionCostSummariesFromCache(
         summary.refreshing = true;
       }
     }
+  }
+  if (missing.size > 0) {
+    cacheStatus.status = "partial";
   }
   return result;
 }
@@ -602,6 +661,7 @@ function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean 
     storePath: params.storePath,
     dirtySessionFiles: new Set(),
     readingSessionFiles: new Map(),
+    lossReaders: new Set(),
     runningSessionFiles: new Set(),
     agentBusy: false,
     idleAt: monotonicNow(),
@@ -705,6 +765,11 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
+  let refreshError: unknown;
+  const hasWork = () =>
+    state.fullRefreshRequested ||
+    state.pendingSessionFiles.size > 0 ||
+    state.readingSessionFiles.size > 0;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -737,7 +802,7 @@ async function runQueuedUsageCostRefresh(
         ) {
           return;
         }
-        if (state.fullRefreshRequested || state.pendingSessionFiles.size > 0) {
+        if (hasWork()) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
@@ -766,6 +831,7 @@ async function runQueuedUsageCostRefresh(
             state.fullRefreshRequested = false;
           }
           state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
+          const missing: string[] = [];
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
@@ -774,7 +840,8 @@ async function runQueuedUsageCostRefresh(
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
-            onMissingTranscripts: () => {
+            onMissingTranscripts: (files) => {
+              missing.push(...files.filter((file) => !state.pendingSessionFiles.has(file)));
               state.fullRefreshRequested = true;
             },
             onRemaining: (files) => {
@@ -792,9 +859,31 @@ async function runQueuedUsageCostRefresh(
             },
             env: state.env,
             sessionActor: state.sessionActor,
+          }).catch((error: unknown) => {
+            if (!(error instanceof MissingUsageTranscriptsError)) {
+              throw error;
+            }
+            if (partialBatch) {
+              state.fullRefreshRequested = true;
+            }
+            for (const file of error.sessionFiles) {
+              if (state.pendingSessionFiles.has(file)) {
+                continue;
+              }
+              missing.push(file);
+              state.readingSessionFiles.get(file)?.resolve();
+              state.readingSessionFiles.delete(file);
+              state.dirtySessionFiles.delete(file);
+              state.pendingRebuildRows.delete(file);
+            }
           });
           if (signal?.aborted) {
             return;
+          }
+          if (missing.length > 0) {
+            for (const record of state.lossReaders) {
+              record(missing);
+            }
           }
           if (result === "busy") {
             if (fullRefreshRequested) {
@@ -874,6 +963,7 @@ async function runQueuedUsageCostRefresh(
           continue;
         }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
+          refreshError = error;
           return;
         }
         recoveredPartialFailure = true;
@@ -882,7 +972,7 @@ async function runQueuedUsageCostRefresh(
           state.pendingSessionFiles.set(file, null);
         }
       }
-    } while (state.fullRefreshRequested || state.pendingSessionFiles.size > 0);
+    } while (hasWork());
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
@@ -891,7 +981,7 @@ async function runQueuedUsageCostRefresh(
         continue;
       }
       completion.reject(
-        new Error("Usage refresh ended before the requested session was refreshed"),
+        refreshError ?? new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
     refreshes.delete(state.queueKey);
