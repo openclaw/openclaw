@@ -16,6 +16,10 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import {
+  restrictScribeMcpToolOverrides,
+  scribeMcpToolAllowed,
+} from "../../knowledge-scribe-scope.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -147,6 +151,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
+  const scribeReaders = params.attempt.toolBindings?.scribeReaders;
+  if (scribeReaders !== undefined) {
+    const configured = loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false });
+    mcpConfig.toolOverrides = restrictScribeMcpToolOverrides(
+      scribeReaders,
+      configured.loaded,
+      mcpConfig.toolOverrides,
+    );
+  }
   const resolveMcp = () =>
     (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
@@ -237,7 +250,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
     const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
       applyFinalEffectiveToolPolicy({
-        bundledTools,
+        bundledTools:
+          params.attempt.toolBindings?.scribeReaders === undefined
+            ? bundledTools
+            : bundledTools.filter((tool) =>
+                scribeMcpToolAllowed(
+                  params.attempt.toolBindings?.scribeReaders,
+                  getPluginToolMeta(tool)?.mcp,
+                ),
+              ),
         config: params.attempt.config,
         workspaceDir: params.setup.effectiveWorkspace,
         metadataSnapshot: bundleMetadataSnapshot,

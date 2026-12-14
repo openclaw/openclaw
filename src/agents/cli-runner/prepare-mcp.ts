@@ -81,6 +81,7 @@ export async function prepareCliMcpToolProjection(
       | "bundledTools"
       | "authProfileStore"
       | "authProfileStoreAgentDir"
+      | "skillsSnapshot"
     >;
     forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;

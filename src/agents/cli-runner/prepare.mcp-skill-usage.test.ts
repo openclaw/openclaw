@@ -21,6 +21,7 @@ import {
   createCliRunnerPrepareFixture,
   createWeatherSkillFixture,
 } from "../cli-runner.test-helpers.js";
+import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
 
@@ -121,3 +122,74 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
     expect(rows).toEqual(file === "missing" ? [] : [{ skill_name: "weather", use_count: 1 }]);
   },
 );
+
+it.each([false, true])("scopes CLI skill reads for drafts (%s)", async (draft) => {
+  const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
+  onTestFinished(() => fixture.cleanup());
+  const { dir, sessionTarget } = fixture.session;
+  const workspaceDir = join(dir, "workspace");
+  mkdirSync(workspaceDir);
+  const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
+  const config = {
+    agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(clearRuntimeConfigSnapshot);
+  cliBackendsTesting.setDepsForTest({
+    resolvePluginSetupCliBackend: () => undefined,
+    resolveRuntimeCliBackends: () => [createClaudeMcpCliBackend()],
+  });
+  onTestFinished(() => cliBackendsTesting.resetDepsForTest());
+  onTestFinished(closeMcpLoopbackServer);
+  const approved = { ...snapshot.resolvedSkills[0]!, pluginId: "field" };
+  const calendar = { ...approved, name: "calendar", readContent: "Other skill." };
+  const job = {
+    declarationKey: "knowledge:scribe:knowledge:p-field",
+    payload: {
+      kind: "agentTurn" as const,
+      message: "Read the weather.",
+      toolsAllowExact: true,
+      toolsAllow: ["skills_read"],
+      scribeReaders: { pluginId: "field", skills: ["weather"] },
+    },
+  };
+  const context = await fixture.prepare({
+    toolBindings: draft ? scheduledKnowledgeScribeBindings(job) : undefined,
+    config,
+    agentId: "main",
+    provider: "claude-cli",
+    workspaceDir,
+    cliToolAvailability: { native: [], openClaw: ["skills_read"] },
+    skillsSnapshot: {
+      ...snapshot,
+      discoverySkills: [approved, calendar],
+      skills: [...snapshot.skills, { name: "calendar" }],
+    },
+    sessionKey: sessionTarget.sessionKey,
+  });
+  onTestFinished(async () => {
+    await context.preparedBackend.cleanup?.();
+  });
+  const capture = expectDefined(context.preparedBackend.mcpClientGrantCapture, "MCP capture");
+  const tracking = createCliToolTracking(context);
+  tracking.beginGatewayCapture("read-skill", () => {});
+  onTestFinished(() => tracking.finalizeCapture(() => {}));
+  const call = async (name: string, args: Record<string, unknown>) =>
+    mcp.json(
+      await mcp.request(mcp.runtime(), mcp.toolCall(name, args), {
+        token: capture.transportToken,
+        captureKey: "read-skill",
+      }),
+    );
+  expect(JSON.stringify(await call("skills_read", { name: "weather" }))).toContain(
+    "Read forecast data before replying.",
+  );
+  expect(await call("skills_read", { name: "calendar" })).toMatchObject({
+    result: { isError: draft },
+  });
+  expect(context.systemPromptReport.tools.entries.map(({ name }) => name)).toEqual(["skills_read"]);
+  expect(await call("read", { path: skillFilePath })).toMatchObject({
+    result: { isError: true, content: [{ text: "Tool not available: read" }] },
+  });
+});

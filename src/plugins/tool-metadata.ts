@@ -8,6 +8,7 @@ import type { PluginManifestRecord } from "./manifest-registry.js";
 export const MCP_LISTED_INPUT_SCHEMA = Symbol("mcpListedInputSchema");
 
 export type PluginToolMcpMeta = {
+  ownerPluginId?: string;
   [MCP_LISTED_INPUT_SCHEMA]?: AnyAgentTool["parameters"] | null;
   serverName: string;
   safeServerName: string;

@@ -27,4 +27,5 @@ export type LoadCodexBundleMcpThreadConfigParams = {
   toolsAllow?: ToolGrant;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
+  toolBindings?: Readonly<Record<string, unknown>>;
 };

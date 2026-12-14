@@ -227,6 +227,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     toolsAllow: params.exactToolGrant ?? params.toolsAllow,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: codexMcpToolOverrides,
+    toolBindings: params.toolBindings,
   });
   const authenticatedScheduledMode =
     params.trigger === "cron" &&

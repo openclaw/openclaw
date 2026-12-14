@@ -780,6 +780,7 @@ async function prepareCliRunContextWithinReadFence(
           ...scopedMcpTools,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
+          ...(params.skillsSnapshot ? { skillsSnapshot: params.skillsSnapshot } : {}),
         },
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -1095,6 +1096,7 @@ async function prepareCliRunContextWithinReadFence(
       backend: backendResolved.config,
       workspaceDir,
       config: params.config,
+      toolBindings: params.toolBindings,
       toolOverrides:
         exclusiveMcp && !systemAgentMcpConfig
           ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }

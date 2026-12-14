@@ -68,6 +68,7 @@ export function buildCronPayload(
       : {}),
     ...restrictions,
     ...(toolsAllow && cloned?.toolsAllowExact ? { toolsAllowExact: true } : {}),
+    ...(cloned?.scribeReaders ? { scribeReaders: structuredClone(cloned.scribeReaders) } : {}),
     ...(cloned?.fallbacks ? { fallbacks: [...cloned.fallbacks] } : {}),
     ...(cloned?.allowUnsafeExternalContent !== undefined
       ? { allowUnsafeExternalContent: cloned.allowUnsafeExternalContent }
