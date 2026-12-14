@@ -87,6 +87,8 @@ type InternalReplySessionOptions = {
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: { sessionId: string; sessionKey: string; at: number };
+  /** Session whose delivery route this turn must keep (main DM owner pin; see channels/session). */
+  pinnedMainDmRouteSessionKey?: string;
   expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;

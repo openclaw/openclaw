@@ -727,7 +727,7 @@ export function projectChatTranscript(
         transcriptRows,
         renderRow,
         latestTranscriptAnnouncement(collapsedItems, liveItem),
-        props.announceTranscript !== false && !search.open && !props.loading,
+        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

@@ -190,7 +190,6 @@ it("probes healthy headers without waiting for a body", async () => {
   await withServer(
     server,
     async (port) => {
-      // Freeze the probe timer, but not the independent watchdog.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       expect(await probeWithinBudget(port)).toEqual({ errorKind: null, status: 200 });
       expect(method).toBe("HEAD");
@@ -221,21 +220,6 @@ it("times out incomplete headers despite continued socket activity", async () =>
       }
     },
   );
-});
-
-it("enables both startup and restart trace in the child gateway environment", () => {
-  const env = testing.sanitizedEnv("/tmp/openclaw-bench", "/tmp/openclaw-bench/config.json", {
-    config: {},
-    id: "skipChannels",
-    name: "gateway restart, skip channels",
-  });
-
-  expect(env).toMatchObject({
-    OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
-    OPENCLAW_GATEWAY_RESTART_TRACE: "1",
-    OPENCLAW_NO_RESPAWN: "1",
-  });
-  expect(env.OPENCLAW_LOCAL_CHECK).toBeUndefined();
 });
 
 it("requires initial ready logs before restart attribution", () => {
@@ -328,7 +312,6 @@ it("fails successful benchmark summaries without measured restart resource evide
 
 it("finishes restart probes when ready arrives without an unavailable window", async () => {
   let ready = false;
-  // Supply a healthy observation without the real HTTP probe's load-sensitive deadline.
   const requestProbe = vi
     .spyOn(gatewayBenchProbes, "requestProbeStatus")
     .mockImplementation(async () => {

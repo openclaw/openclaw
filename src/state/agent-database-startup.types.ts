@@ -25,6 +25,7 @@ type AgentDatabaseStartupPreparationInput = {
 export type AgentDatabaseStartupActivation = {
   isCurrent: () => boolean;
   preparationReady: Promise<void>;
+  waitForPostReadyWork?: () => Promise<void>;
   openAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<AsyncDisposable | void>;
   migrateAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<void | {
     maintain?: () => Promise<void>;

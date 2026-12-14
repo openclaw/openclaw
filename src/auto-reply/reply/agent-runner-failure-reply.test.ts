@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -86,6 +87,20 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   expect(
     knownReply(error, { Provider: "webchat", Surface: "webchat", ChatType: "direct" }),
   ).toMatchObject({ text: reply.text, isError: true });
+});
+
+it("shows a trusted terminal notice in Control UI and chat without diagnostics", () => {
+  const notice = "⚠️ Exec failed: invalid arguments";
+  const error = new Error(notice, { cause: new AgentRunTerminalNoticeError(notice) });
+  for (const options of [{}, { shouldSurfaceToControlUi: true }]) {
+    expect(buildExternalRunFailureReply({ message: notice, error }, options)).toEqual({
+      text: notice,
+      isGenericRunnerFailure: false,
+    });
+  }
+  expect(
+    externalReply(Object.assign(new Error(notice), { name: "AgentRunTerminalNoticeError" })),
+  ).toEqual(genericFailure);
 });
 
 it.each([

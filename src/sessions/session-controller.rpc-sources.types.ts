@@ -24,6 +24,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
+  createSessionsAsUser?: { profileId: string; assertCurrent: () => void };
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;

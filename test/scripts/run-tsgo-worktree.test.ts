@@ -184,7 +184,6 @@ describe.skipIf(process.platform === "win32")("run-tsgo watchdog", () => {
   });
 
   function writeFakeTsgo(body: string, cwd = createTempDir("openclaw-run-tsgo-watchdog-")) {
-    // Nested temp roots must not borrow the enclosing checkout's compiler install.
     if (!fs.existsSync(path.join(cwd, "package.json"))) {
       write(cwd, "package.json", '{"private":true}\n');
     }
@@ -195,7 +194,6 @@ describe.skipIf(process.platform === "win32")("run-tsgo watchdog", () => {
     return cwd;
   }
 
-  // A detached compiler requires PID-based rescue after the outer timeout.
   function readPid(file: string) {
     const pid = fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : Number.NaN;
     return Number.isSafeInteger(pid) && pid > 1 ? pid : undefined;
@@ -210,15 +208,11 @@ describe.skipIf(process.platform === "win32")("run-tsgo watchdog", () => {
     for (const target of [-pid, pid]) {
       try {
         process.kill(target, "SIGKILL");
-      } catch {
-        // Already reaped by the watchdog under test.
-      }
+      } catch {}
     }
   }
 
   function withSupervisorClock(cwd: string, env: NodeJS.ProcessEnv, preloads: string[] = []) {
-    // Scale both cleanup owners so an outer cutoff that races inner reaping still fails.
-    // Compiler/watchdog timers, readiness checks, and OS signals retain real time.
     const preloadPath = write(
       cwd,
       "supervisor-clock.mjs",
@@ -292,7 +286,6 @@ child.once("message", () => process.exit(0));
         );
       });
       expect(result.error).toBeUndefined();
-      // readPid accepts only safe positive process IDs.
       expect(observedPids.every((pid) => pid !== undefined)).toBe(true);
       expect.soft(result.status).toBe(1);
       expect.soft(result.stderr).toContain("EPROCESSGROUP_CLEANUP_FAILED");
@@ -326,7 +319,6 @@ child.once("message", () => process.exit(0));
   }, 30_000);
 
   it("kills a wedged tsgo that ignores SIGTERM instead of blocking its caller forever", () => {
-    // Only group SIGKILL frees this observed wedge; self-exit is the rescue backstop.
     const cwd = writeFakeTsgo(
       '#!/bin/sh\necho $$ > "$(dirname "$0")/../../fake-tsgo.pid"\ntrap \'\' TERM\ni=0\nwhile [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\n',
     );
@@ -357,12 +349,10 @@ child.once("message", () => process.exit(0));
     { timeout: 20_000 },
     (phase, { signal }) =>
       fixture.run(async () => {
-        // Retain detached-compiler diagnostics until wrapper and compiler join.
         const artifacts = path.resolve(".artifacts/tsgo-signal");
         fs.mkdirSync(artifacts, { recursive: true });
         const cwd = fixture.createTempDir("fixture-", fs.realpathSync(artifacts));
         const pidFile = path.join(cwd, "fake-tsgo.pid");
-        // Own the artifact lock rather than borrowing the enclosing checkout's.
         write(cwd, "package.json", '{"private":true,"type":"module"}\n');
         write(cwd, "tsconfig.extensions.json", "{}\n");
         const readyPipe = path.join(cwd, "compiler-ready.pipe");
@@ -382,7 +372,6 @@ setInterval(() => {}, 1000);
           cwd,
         );
         const preloadPath = path.join(cwd, "signal-during-spawn.mjs");
-        // Block spawn before child registration; async IPC cannot wake this boundary.
         write(
           cwd,
           "signal-during-spawn.mjs",
@@ -426,7 +415,6 @@ syncBuiltinESMExports();
         const stderr = createBoundedChildOutput();
         wrapper.stderr.on("data", (chunk) => stderr.append(chunk));
         wrapper.once("error", (error) => stderr.append(`wrapper spawn error: ${error.message}\n`));
-        // Keep completion available after cancellation starts teardown.
         const wrapperClose = new Promise<{
           code: number | null;
           signal: NodeJS.Signals | null;
@@ -435,7 +423,6 @@ syncBuiltinESMExports();
         });
         const errors: unknown[] = [];
         try {
-          // PID precedes the receipt; separate pipes can deliver wrapper exit first.
           await withinTest(
             fixtureReadyBeforeSettlement(
               receipts,
@@ -455,7 +442,6 @@ syncBuiltinESMExports();
             { code: 143, signal: null },
             { code: null, signal: "SIGTERM" },
           ]).toContainEqual(wrapperResult);
-          // CLI completion must follow compiler-tree exit.
           expect(isProcessAlive(compilerPid)).toBe(false);
         } catch (error) {
           errors.push(error);
@@ -465,7 +451,6 @@ syncBuiltinESMExports();
               if (wrapper.exitCode === null && wrapper.signalCode === null) {
                 wrapper.kill("SIGTERM");
                 if (phase === "spawn") {
-                  // Release spawn so the product can register its child and stop it.
                   const ready = fs.openSync(readyPipe, "r+");
                   try {
                     fs.writeSync(ready, "C");
@@ -495,7 +480,6 @@ syncBuiltinESMExports();
       }),
   );
 
-  // Without saturation Node collapses the delay to 1ms and kills the sleeping child.
   it("leaves a completing tsgo alone under an override past Node's timer ceiling", () => {
     const cwd = writeFakeTsgo("#!/bin/sh\nsleep 0.25\nexit 0\n");
     const result = runFakeTsgo(cwd, "2147483648");
@@ -506,7 +490,6 @@ syncBuiltinESMExports();
 });
 
 function spawnTsgo(cwd: string, args: string[], env = process.env, root = process.cwd()) {
-  // spawnSync blocks Vitest's timeout; bound a regressed wrapper separately.
   return spawnSync(process.execPath, [path.join(root, "scripts/run-tsgo.mjs"), ...args], {
     cwd,
     env,
@@ -517,7 +500,6 @@ function spawnTsgo(cwd: string, args: string[], env = process.env, root = proces
 }
 
 const sourceRoot = process.cwd();
-// Keep fixture Git work bounded to the wrapper, implementation and loader closure.
 const WRAPPER_FILES = collectRuntimeImportClosure(
   sourceRoot,
   ["scripts/run-tsgo.mjs", "scripts/run-tsgo.mts", "scripts/tsx.mjs"],
@@ -529,7 +511,6 @@ function createLinkedCheckoutFixture() {
   const primary = path.join(directory, "primary");
   const root = path.join(directory, "linked");
   fs.mkdirSync(primary);
-  // Isolate Git writes from hook-owned indexes; wrappers inherit the real environment.
   const gitEnv = createNestedGitEnv();
   delete gitEnv.GIT_COMMON_DIR;
   const git = (args: string[]) =>
@@ -560,7 +541,6 @@ function createLinkedCheckoutFixture() {
   git(["add", "."]);
   git(["commit", "-qm", "Synthetic compiler wrapper fixture"]);
   git(["worktree", "add", "--detach", "-q", root]);
-  // An ancestor install must not let the worktree's own preload skip its Git fallback.
   expect(path.relative(primary, root)).toBe(`..${path.sep}linked`);
   expect(fs.lstatSync(path.join(root, ".git")).isFile()).toBe(true);
   materializeNativeCompiler(primary, { javaScriptApi: false });
@@ -600,7 +580,6 @@ describe("run-tsgo linked worktree entry", () => {
     writeFile("src/tsconfig.json", JSON.stringify({ compilerOptions, files: ["entry.ts"] }));
     writeFile("src/entry.ts", "export const value: number = 1;\n");
     const selectionPath = path.join(root, "compiler-selection.json");
-    // Record selection, then let the real compiler parse -p and check the project.
     writeFile(
       "native-compiler.mjs",
       `#!/usr/bin/env node
