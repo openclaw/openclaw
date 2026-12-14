@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DocReviewError } from "./errors.js";
-import { DocReviewService, REVIEW_UI_PATH } from "./service.js";
+import { DocReviewService } from "./service.js";
 
 describe("slice 2 wiring", () => {
   let base: string;
@@ -95,7 +95,7 @@ describe("slice 2 wiring", () => {
 
   it("turns a chat hand-over into a review link", async () => {
     const ingested = await service.ingestFromChat({ path: file, reference: "chat-attachment" });
-    expect(ingested.link).toBe(REVIEW_UI_PATH + "?documentId=" + ingested.document.id);
+    expect(ingested.link).toBe("/openreview?p.documentId=" + ingested.document.id);
   });
 });
 

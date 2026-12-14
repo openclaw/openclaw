@@ -55,10 +55,13 @@ import {
 
 const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
 
-/** Control UI mount point of the OpenReview page (see registerHttpRoute in index.ts). */
+/** Standalone HTTP mount point (see registerHttpRoute in index.ts). */
 export const REVIEW_UI_PATH = "/plugins/docreview";
 
-export type DocReviewServiceOptions = Partial<DocReviewConfig> & { dataDir: string };
+export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
+  dataDir: string;
+  controlUiBasePath?: string;
+};
 
 export type CreateAnnotationRequest = {
   documentId: string;
@@ -101,6 +104,7 @@ export type ReviewStatus = {
  */
 export class DocReviewService {
   private readonly store: DocReviewStore;
+  private readonly reviewPath: string;
   private readonly roots: string[];
   private readonly defaultAuthor: string;
   private readonly preAnnotationRequired: boolean;
@@ -109,6 +113,8 @@ export class DocReviewService {
 
   constructor(options: DocReviewServiceOptions & { now?: () => Date }) {
     this.store = new DocReviewStore(options.dataDir);
+    const base = options.controlUiBasePath?.trim().replace(/^\/+|\/+$/gu, "");
+    this.reviewPath = `${base ? "/" + base : ""}/openreview`;
     this.roots = options.fileRoots ?? [];
     this.defaultAuthor = options.defaultAuthor ?? DEFAULT_AUTHOR;
     this.preAnnotationRequired = options.preAnnotationRequired ?? true;
@@ -711,7 +717,11 @@ export class DocReviewService {
       kind: "chat",
       ...(input.reference === undefined ? {} : { reference: input.reference }),
     });
-    return { document, revision, link: `${REVIEW_UI_PATH}?documentId=${document.id}` };
+    return {
+      document,
+      revision,
+      link: `${this.reviewPath}?p.documentId=${encodeURIComponent(document.id)}`,
+    };
   }
 
   async snapshot(documentId: string): Promise<ReviewSnapshot> {
