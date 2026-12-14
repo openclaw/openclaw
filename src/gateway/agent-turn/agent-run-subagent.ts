@@ -151,12 +151,13 @@ export async function prepareGatewaySubagentRun(params: {
       : internalOwner === "plugin_subagent"),
   );
   params.assertResumeAdmissionCurrent();
-  // Capture the completion requester's incarnation eagerly when creating the closure so
-  // deferred admission can never bind a replacement installed at the same key.
+  // Prefer the incarnation captured when the requester was selected; fall back to eager capture at closure creation.
+  const pluginRequesterCtx = params.client?.internal?.pluginSubagentRequester;
   const capturedRequesterIdentity =
     pluginSubagent && sessionKey
-      ? (capturePluginSubagentRequesterIdentity(params.client?.internal?.pluginSubagentRequester) ??
-        null)
+      ? pluginRequesterCtx?.capturedIdentity !== undefined
+        ? pluginRequesterCtx.capturedIdentity
+        : (capturePluginSubagentRequesterIdentity(pluginRequesterCtx) ?? null)
       : undefined;
   const registerPluginSubagent =
     pluginSubagent && sessionKey

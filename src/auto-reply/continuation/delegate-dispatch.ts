@@ -384,14 +384,18 @@ export async function dispatchToolDelegates(
     const acceptedRunId = admitted?.runId ?? delegate.spawnAttempt?.childRunId;
     let acceptedRunForDelegate = acceptedRunId ? subagentRuns.get(acceptedRunId) : undefined;
     if (!acceptedRunForDelegate && acceptedRunId) {
-      try {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
         const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [
           acceptedRunId,
         ]);
         const readResult = preparedRun.consume((runs) => runs.get(acceptedRunId));
-        acceptedRunForDelegate = readResult.ready ? readResult.value : undefined;
-      } catch {
-        acceptedRunForDelegate = undefined;
+        if (readResult.ready) {
+          acceptedRunForDelegate = readResult.value;
+          break;
+        }
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
       }
     }
     const acceptedRunChainId =
@@ -580,9 +584,24 @@ export async function dispatchToolDelegates(
           ownerEventOptions({ sessionKey, trusted: true }),
         );
         const acceptedChildSessionKey = result.childSessionKey ?? childSessionKey;
+        const justAcceptedRunId = result.runId ?? delegate.spawnAttempt?.childRunId;
+        const justAcceptedRun = justAcceptedRunId ? subagentRuns.get(justAcceptedRunId) : undefined;
+        const acceptedTerminalChainState: ChainState = justAcceptedRun
+          ? {
+              ...plannedTerminalChainState,
+              expectedRequesterOccurrence: {
+                ...(justAcceptedRun.completionRequesterSessionId
+                  ? { sessionId: justAcceptedRun.completionRequesterSessionId }
+                  : {}),
+                ...(justAcceptedRun.completionRequesterLifecycleRevision
+                  ? { lifecycleRevision: justAcceptedRun.completionRequesterLifecycleRevision }
+                  : {}),
+              },
+            }
+          : plannedTerminalChainState;
         const acceptedDelegate = await persistTerminalChainState(
           delegate,
-          plannedTerminalChainState,
+          acceptedTerminalChainState,
           { markPlannedChainState: true, markerKind: "advanced" },
         );
         activeDispatch.authority.assertCurrent("final-acceptance", null);

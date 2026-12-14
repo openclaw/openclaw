@@ -294,14 +294,25 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     : {};
   let originRun = subagentRuns.get(params.childRunId);
   if (!originRun) {
-    try {
+    let resolved = false;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
       const preparedRun = await prepareSubagentRunsSnapshotForRunIds(subagentRuns, [
         params.childRunId,
       ]);
       const readResult = preparedRun.consume((runs) => runs.get(params.childRunId));
-      originRun = readResult.ready ? readResult.value : undefined;
-    } catch {
-      originRun = undefined;
+      if (readResult.ready) {
+        originRun = readResult.value;
+        resolved = true;
+        break;
+      }
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    if (!resolved) {
+      throw new Error(
+        `Subagent run snapshot was not ready for ${params.childRunId}; refusing to mint an incomplete hold.`,
+      );
     }
   }
   const originHasFullRequesterBinding = Boolean(

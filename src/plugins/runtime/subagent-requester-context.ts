@@ -6,9 +6,17 @@ import {
   type DeliveryContext,
 } from "../../utils/delivery-context.shared.js";
 
+type PluginSubagentRequesterCapturedIdentity = Readonly<{
+  sessionId: string;
+  lifecycleRevision?: string;
+  continuationChainId?: string;
+}>;
+
 export type PluginSubagentRequesterContext = Readonly<{
   sessionKey: string;
   origin: Readonly<DeliveryContext>;
+  /** Eagerly captured original requester incarnation at selection time (`null` when unavailable). */
+  capturedIdentity?: PluginSubagentRequesterCapturedIdentity | null;
 }>;
 
 type PluginSubagentRequesterScope = {

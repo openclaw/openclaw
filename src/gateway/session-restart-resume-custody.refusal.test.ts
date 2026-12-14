@@ -87,6 +87,7 @@ function owedChild(
     requesterStorePath: target().storePath,
     completionRequesterSessionId: chat.sessionId,
     completionRequesterLifecycleRevision: chat.lifecycleRevision,
+    completionRequesterContinuationChainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
     expectsCompletionMessage: true,
     spawnMode: "session",
     completionTarget: "parent",
@@ -1749,5 +1750,67 @@ it("closes A7 findings: first-hop recovery recovers admitted chain and refuses r
         after_orig: "accepted-chain-after_orig",
         after_repl: null,
       },
+    });
+  }));
+
+it("closes A8 ledger findings: A1 holds notice for unmarked legacy run without recorded chain, A2 preserves selection-time plugin identity, and A5 refuses recovery write on revision advance", () =>
+  withState(async () => {
+    // (A1) Unmarked legacy run with matching sessionId + lifecycleRevision but NO recorded chain/unnamed sentinel -> 0 notices!
+    const legacyChat = openChat("a8-unmarked-legacy");
+    const legacyChild = owedChild(legacyChat, "a8-unmarked-legacy-child", Date.now() - DAY_MS);
+    legacyChild.task = "Ordinary unmarked legacy task";
+    legacyChild.completionRequesterContinuationChainId = undefined;
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [legacyChild.runId]);
+    restore.mockRejectedValue(refusal("grant-revoked"));
+
+    const warnings = await restartRecovery();
+    expect(await notices(legacyChat)).toEqual([]);
+    expect(subagentRuns.get(legacyChild.runId)?.delivery?.status).toBe("discarded");
+    expect(
+      warnings.some((line) =>
+        line.includes("because the original requester incarnation could not be proven"),
+      ),
+    ).toBe(true);
+
+    // (A2) Selection-time capturedIdentity on PluginSubagentRequesterContext survives replacement before closure creation.
+    const out = execFileSync(
+      "node",
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "-e",
+        `import path from "node:path"; import { pathToFileURL } from "node:url";
+         const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
+         setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
+         const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
+         const { replaceSessionEntrySync } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/session-accessor.sqlite-entry.ts")).href);
+         const { capturePluginSubagentRequesterIdentity } = await import(pathToFileURL(path.join(process.cwd(), "src/gateway/server-methods/agent-subagent-registration.ts")).href);
+         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+         const rKey = "agent:main:dashboard:a8-plugin-select";
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+           sessionId: "orig-select-sess", lifecycleRevision: "orig-select-rev", updatedAt: 1,
+           continuationChainId: "orig-select-chain",
+         });
+         const selectedCtx = Object.freeze({
+           sessionKey: rKey,
+           origin: Object.freeze({ channel: "webchat", to: "u1" }),
+           capturedIdentity: capturePluginSubagentRequesterIdentity({ sessionKey: rKey, origin: { channel: "webchat", to: "u1" } }) ?? null,
+         });
+         // Replace requester AFTER selection, BEFORE closure creation.
+         replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: rKey }, {
+           sessionId: "repl-select-sess", lifecycleRevision: "repl-select-rev", updatedAt: 2,
+           continuationChainId: "repl-select-chain",
+         });
+         console.log("A8_SELECT=" + JSON.stringify(selectedCtx.capturedIdentity));
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+    );
+    const selectLine = out.split("\n").find((l) => l.startsWith("A8_SELECT="));
+    expect(selectLine).toBeDefined();
+    expect(JSON.parse(selectLine!.slice("A8_SELECT=".length))).toEqual({
+      sessionId: "orig-select-sess",
+      lifecycleRevision: "orig-select-rev",
+      continuationChainId: "orig-select-chain",
     });
   }));

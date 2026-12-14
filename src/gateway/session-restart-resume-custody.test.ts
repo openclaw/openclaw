@@ -425,6 +425,7 @@ it.each(["profile", "unattributed"] as const)(
         requesterStorePath: target.storePath,
         completionRequesterSessionId: entry.sessionId,
         completionRequesterLifecycleRevision: entry.lifecycleRevision,
+        completionRequesterContinuationChainId: "__unnamed_root_requester__",
         expectsCompletionMessage: true,
         spawnMode: "session",
         completionTarget: "parent",

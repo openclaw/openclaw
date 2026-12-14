@@ -62,16 +62,18 @@ function formatErrorMessage(err: unknown): string {
  */
 function sessionRowChainState(sessionKey: string, storePath: string, entry: SessionEntry) {
   const expectedSessionId = entry.sessionId;
+  const bootOccurrence = { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision };
   const expectedChainId = entry.continuationChainId;
   const persistChainState = async (nextState: ChainState): Promise<void> => {
     let targetMismatch = false;
     const updated = await updateSessionEntry(
       { sessionKey, storePath },
       (sessionEntry) => {
-        // Fail closed when sessionId mismatches, when an accepted run's historical requester
-        // occurrence (sessionId + lifecycleRevision) is missing or differs from the live row,
-        // when nextState.chainId is missing, when a previously named chain changed/disappeared,
-        // or when an unnamed first-hop requester was concurrently assigned a different chain.
+        // Fail closed when the live session occurrence changed from the boot snapshot OR
+        // differs from the accepted run's recorded historical requester occurrence (both
+        // sessionId and lifecycleRevision must match), or when the chain binding mismatches.
+        const bootOccurrenceMismatch =
+          !expectedSessionId || !isSameSessionOccurrence(sessionEntry, bootOccurrence);
         const historicalMismatch =
           nextState.expectedRequesterOccurrence !== undefined &&
           (!nextState.expectedRequesterOccurrence.sessionId ||
@@ -92,7 +94,7 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
                 sessionEntry.continuationChainId !== nextState.chainId,
               ));
         if (
-          !expectedSessionId ||
+          bootOccurrenceMismatch ||
           sessionEntry.sessionId !== expectedSessionId ||
           historicalMismatch ||
           chainMismatch

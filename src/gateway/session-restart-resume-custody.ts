@@ -741,8 +741,6 @@ function latestRecordedTime(child: SubagentRunRecord): number {
   return times.length ? Math.max(...times) : child.createdAt;
 }
 
-const CONTINUATION_CHAIN_HOP_TASK_PATTERN = /\[continuation:chain-hop:(\d+)\]/;
-
 function matchesOriginalRequesterIncarnation(
   child: SubagentRunRecord,
   entry: { sessionId: string; lifecycleRevision?: string; chainId?: string },
@@ -762,14 +760,7 @@ function matchesOriginalRequesterIncarnation(
     return false;
   }
   const recordedRequesterChainId = child.completionRequesterContinuationChainId;
-  const requiresChainProof =
-    CONTINUATION_CHAIN_HOP_TASK_PATTERN.test(child.task) ||
-    recordedRequesterChainId !== undefined ||
-    entry.chainId !== undefined;
-  if (!requiresChainProof) {
-    return true;
-  }
-  // Missing historical chain evidence is never treated as an unnamed root.
+  // Missing historical chain/unnamed-root evidence is never treated as a proved original (for charge OR notice).
   if (!recordedRequesterChainId) {
     return false;
   }
