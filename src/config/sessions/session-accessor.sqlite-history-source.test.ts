@@ -61,41 +61,42 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       cursor?: Parameters<typeof readSessionTranscriptSourcePageFromProjection>[1]["cursor"],
     ) => {
       const result = withOpenClawAgentDatabaseReadOnly((database) => {
-        const tracker = trackSqliteStatementExecutions(
-          requireNativeSqliteDatabase(database.db),
-          ["coverageProbe", "fallbackScan", "activeLookup"],
-          (sql) => {
-            if (sql.includes('as "identities"')) {
-              return "coverageProbe";
-            }
-            if (sql.includes('not exists (select "identity"."seq"')) {
-              return "fallbackScan";
-            }
-            if (sql.includes('with "matched_active" as materialized')) {
-              return "activeLookup";
-            }
-            return null;
-          },
-        );
-        try {
-          const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) =>
-            readSessionTranscriptSourcePageFromProjection(projection, {
+        const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+          const tracker = trackSqliteStatementExecutions(
+            requireNativeSqliteDatabase(database.db),
+            ["coverageProbe", "fallbackScan", "activeLookup"],
+            (sql) => {
+              if (sql.includes('as "identities"')) {
+                return "coverageProbe";
+              }
+              if (sql.includes('not exists (select "identity"."seq"')) {
+                return "fallbackScan";
+              }
+              if (sql.includes('with "matched_active" as materialized')) {
+                return "activeLookup";
+              }
+              return null;
+            },
+          );
+          try {
+            const page = readSessionTranscriptSourcePageFromProjection(projection, {
               mode: "page",
               includeOffPathMessages: true,
               messageIds,
               ...(cursor ? { cursor } : {}),
-            }),
-          );
-          assert(snapshot.kind === "value");
-          return {
-            ids: snapshot.value.events.map((entry) => (entry.event as { id?: string }).id),
-            nextCursor: snapshot.value.nextCursor,
-            snapshot: snapshot.value.snapshot,
-            counts: { ...tracker.counts },
-          };
-        } finally {
-          tracker.restore();
-        }
+            });
+            return { page, counts: { ...tracker.counts } };
+          } finally {
+            tracker.restore();
+          }
+        });
+        assert(snapshot.kind === "value");
+        return {
+          ids: snapshot.value.page.events.map((entry) => (entry.event as { id?: string }).id),
+          nextCursor: snapshot.value.page.nextCursor,
+          snapshot: snapshot.value.page.snapshot,
+          counts: snapshot.value.counts,
+        };
       }, options);
       assert(result.found);
       return result.value;
