@@ -16,7 +16,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # Same iroh as the iroh-relay and the browser crate: the wire must match exactly.
-iroh = "=1.4.1"
+iroh = "=1.4.2"
 napi = { version = "3", default-features = false, features = ["napi8", "async"] }
 napi-derive = "3"
 tokio = { version = "1", features = ["sync", "io-util", "rt", "macros"] }

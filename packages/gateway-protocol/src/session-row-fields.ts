@@ -1,9 +1,7 @@
 import type { SessionRow } from "./schema/sessions-row.js";
 
-/** Older Gateways treat this optional conditional token as a revision miss. */
 export const SESSION_ROWS_DELTA_PREFIX = "delta:";
 
-/** Compact list omissions are unknown detail facts, never deletion receipts. */
 export const SESSION_ROW_DETAIL_FIELDS = [
   "contextWindows",
   "contextWindowDefault",
@@ -18,7 +16,6 @@ export const SESSION_ROW_DETAIL_FIELDS = [
   "pluginExtensions",
 ] as const;
 
-/** Gallery presentation and the facts needed to reconcile its held membership. */
 export const SESSION_DASHBOARD_ROW_FIELDS: ReadonlySet<string> = new Set([
   "key",
   "rowMode",
@@ -58,7 +55,6 @@ export const SESSION_DASHBOARD_ROW_FIELDS: ReadonlySet<string> = new Set([
   "execNode",
 ]);
 
-/** Sidebar rendering, actions, and the receipts used by its managed list window. */
 export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   ...SESSION_DASHBOARD_ROW_FIELDS,
   "incognito",
@@ -96,6 +92,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "hasActiveRun",
   "backgroundProcessCount",
   "waitingForBackgroundProcess",
+  "yieldWaitReasons",
   "hasActiveSubagentRun",
   "activeRunIds",
   "subagentRunState",
@@ -123,7 +120,6 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "swarmGroupId",
 ]);
 
-/** Expand before any list reconciliation so the renderer only consumes normal rows. */
 export function expandSessionRowFacts<T extends SessionRow>(
   sessions: T[],
   sharedFacts: Partial<T>[] | undefined,

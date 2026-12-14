@@ -136,7 +136,6 @@ for (const kind of ["pat", "oauth", "native"] as const) {
     });
     api.registerRepositoryIntegration({
       version: 1,
-      // This fixture exercises source preparation; image-only claims are covered separately.
       preparedCapacity: "repository",
       resolveConnectionIdentity: () => undefined,
       async withIdentity(context, run) {
@@ -221,7 +220,6 @@ for (const kind of ["pat", "oauth", "native"] as const) {
       });
       return originalIntent(workerProfileId, request);
     };
-    // Only allocation and tunnel transport are synthetic; Git, admission, checkpoint, and placement owners run normally.
     const originalTunnel = harness.environments.startTunnel;
     harness.environments.startTunnel = async (request) => ({
       ...(await originalTunnel(request)),

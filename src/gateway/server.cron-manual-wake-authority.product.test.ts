@@ -170,7 +170,6 @@ it(
       "x-forwarded-proto": "https",
       "x-forwarded-for": "203.0.113.50",
     });
-    // A stored pre-custody script is a supported display-only producer.
     const historicalScript = cronTestJob({
       id: "historical-passive-script",
       agentId: "main",

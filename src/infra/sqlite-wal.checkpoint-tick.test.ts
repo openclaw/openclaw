@@ -120,7 +120,6 @@ describe("sqlite WAL checkpoint tick", () => {
       DELETE FROM payload;`);
     const freeBefore = freelistCount();
     expect(freeBefore).toBeGreaterThan(0);
-    // Commits below the inline threshold leave every frame for the maintenance tick.
     expect(maintenance.health).toBeUndefined();
 
     await clock.advanceBy(10_000);

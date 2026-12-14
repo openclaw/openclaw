@@ -122,30 +122,47 @@ struct ChatReactionPill: View {
     let openPicker: () -> Void
 
     var body: some View {
-        if let messageID = self.message.transcriptMessageID,
-           let summary = ChatReactionSummary(self.viewModel.messageReactions(for: self.message))
-        {
-            Group {
-                if self.viewModel.canReact(to: self.message) {
-                    Button(action: self.openPicker) { ChatReactionPillLabel(summary: summary) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(self.accessibilityLabel)
-                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-                } else {
-                    ChatReactionPillLabel(summary: summary)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(self.accessibilityLabel)
-                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-                }
-            }
-            .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
-        }
+        self.content
     }
 
-    private var accessibilityLabel: String {
-        self.viewModel.messageReactions(for: self.message)
-            .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
-            .joined(separator: "; ")
+    var content: ChatReactionPillContent? {
+        guard let messageID = self.message.transcriptMessageID,
+              let pill = self.viewModel.reactionPill(for: self.message),
+              let summary = ChatReactionSummary(pill.reactions)
+        else { return nil }
+        return ChatReactionPillContent(
+            summary: summary,
+            messageID: messageID,
+            canReact: pill.canReact,
+            accessibilityLabel: pill.reactions
+                .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
+                .joined(separator: "; "),
+            alignsWithReply: self.alignsWithReply,
+            openPicker: self.openPicker)
+    }
+}
+
+struct ChatReactionPillContent: View {
+    let summary: ChatReactionSummary
+    let messageID: String
+    let canReact: Bool
+    let accessibilityLabel: String
+    let alignsWithReply: Bool
+    let openPicker: () -> Void
+
+    var body: some View {
+        Group {
+            if self.canReact {
+                Button(action: self.openPicker) { ChatReactionPillLabel(summary: self.summary) }
+                    .buttonStyle(.plain)
+            } else {
+                ChatReactionPillLabel(summary: self.summary)
+                    .accessibilityElement(children: .ignore)
+            }
+        }
+        .accessibilityLabel(self.accessibilityLabel)
+        .accessibilityIdentifier("chat-message-reactions-\(self.messageID)")
+        .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
     }
 }
 
@@ -198,16 +215,8 @@ struct ChatReactionPillLabel: View {
     /// Agent replies have no bubble, so their pill keeps the quiet card fill.
     private var fill: AnyShapeStyle {
         guard self.onUserBubble else { return OpenClawChatTheme.subtleCard }
-        let fill = Self.bubbleFill(peerHue: self.peer?.hue, scheme: self.colorScheme, accent: self.userAccent)
-        return AnyShapeStyle(fill)
-    }
-
-    /// On a bubble the pill takes that bubble's color: the writer's own, or yours.
-    static func bubbleFill(peerHue: Int?, scheme: ColorScheme, accent: Color?) -> Color {
-        if let peerHue {
-            return OpenClawChatParticipantColors.bubble(hue: peerHue, scheme: scheme)
-        }
-        return OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent)
+        return AnyShapeStyle(OpenClawChatTheme.userBubbleSurface(
+            in: self.colorScheme, accent: self.userAccent, author: self.peer))
     }
 }
 
@@ -235,14 +244,28 @@ struct ChatMessageReactionError: View {
 
 enum ChatReactionNames {
     static func label(_ reaction: OpenClawChatReactionSummary, viewerID: String?) -> String {
-        let own = reaction.identities.filter { $0.id == viewerID }
-        let others = reaction.identities.filter { $0.id != viewerID }
-        let names = (own + others).map {
-            $0.id == viewerID ? String(localized: "You") : ($0.label ?? $0.id)
+        var names: [String] = []
+        if let viewerID, reaction.identities.contains(where: { $0.id == viewerID }) {
+            names.append(String(localized: "You"))
         }
-        let shown = names.prefix(3).joined(separator: ", ")
-        let label = names.count > 3
-            ? String(format: String(localized: "%@ and %lld others"), shown, names.count - 3)
+        for identity in reaction.identities where identity.id != viewerID {
+            names.append(identity.label ?? identity.id)
+            if names.count == 3 { break }
+        }
+        if reaction.count > reaction.identities.count {
+            if names.isEmpty {
+                return String.localizedStringWithFormat(
+                    String(localized: "Reactions with %@: %lld"), reaction.emoji, reaction.count)
+            }
+            return String.localizedStringWithFormat(
+                String(localized: "Reactions with %@: %lld. Includes %@"),
+                reaction.emoji,
+                reaction.count,
+                names.formatted(.list(type: .and)))
+        }
+        let shown = names.joined(separator: ", ")
+        let label = reaction.identities.count > 3
+            ? String(format: String(localized: "%@ and %lld others"), shown, reaction.identities.count - 3)
             : shown
         return String(format: String(localized: "%@ reacted with %@"), label, reaction.emoji)
     }

@@ -94,7 +94,6 @@ export function requireVisibleSuggestionRole(params: {
   return null;
 }
 
-/** Shared permission decision; live writes additionally check their current lifecycle below. */
 export function sessionSuggestionAddPermissionError(
   role: NonNullable<ReturnType<typeof requireVisibleSuggestionRole>>,
   sessionCap: ReturnType<typeof operatorSessionCap>,
@@ -240,8 +239,6 @@ export async function createSessionSuggestionMutation(params: {
           if (error instanceof SessionMutationAuthorizationChangedError) {
             throw error;
           }
-          // Host guards also use plain errors. This guard runs before dispatch
-          // or a worker commit grant, so its refusal has no accepted write.
           throw new SessionMutationAuthorizationChangedError(
             errorShape(
               ErrorCodes.UNAVAILABLE,
@@ -270,8 +267,6 @@ export async function createSessionSuggestionMutation(params: {
       }
     };
     try {
-      // The worker invokes this guard at transaction and commit admission. Accepted
-      // input settlement retains its exact token independently of the caller's lifetime.
       assertCurrent();
       const value = await operation.mutate(scope, assertCurrent);
       return { ok: true, value };

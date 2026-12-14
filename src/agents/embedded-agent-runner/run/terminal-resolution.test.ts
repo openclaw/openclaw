@@ -5,6 +5,8 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../../auto-reply/reply-payload.js";
+import { buildEmbeddedRunContext } from "../../../auto-reply/reply/agent-runner-utils.js";
+import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.test-fixtures.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
@@ -1032,7 +1034,6 @@ describe("terminal resolution", () => {
           stopReason,
           content: [{ type: "thinking", thinking: "Partial reasoning.", thinkingSignature }],
         });
-        // Both replay owners omit a token-limited reasoning-only turn from the next request.
         const replay = stopReason === "stop" ? [user, assistant] : [user];
         expect(normalizeAssistantReplayContent([user, assistant])).toEqual(replay);
         expect(transformTransportMessages([user, assistant], model)).toEqual(replay);
@@ -1165,6 +1166,11 @@ describe("terminal resolution", () => {
     async (_kind, text, toolMediaUrls, truncated) => {
       const resolved = await resolveTerminal({
         assistant: textAssistant(text, { stopReason: "length" }),
+        runParams: buildEmbeddedRunContext({
+          run: createTestFollowupRun({ sessionKey: "agent:main:game" }).run,
+          sessionCtx: { Provider: "webchat", OriginatingChannel: "webchat", ChatType: "direct" },
+          hasRepliedRef: undefined,
+        }),
         attemptOverrides: {
           assistantTexts: [text],
           finalPresentation,
@@ -1185,6 +1191,13 @@ describe("terminal resolution", () => {
         }),
       ).toBeNull();
       if (truncated) {
+        const notice = resolved.result.payloads?.[1];
+        expect(
+          notice && getReplyPayloadMetadata(notice)?.sourceReplyTranscriptMirror,
+        ).toMatchObject({
+          sessionKey: "agent:main:game",
+          text: TRUNCATED_REPLY_NOTICE_TEXT,
+        });
         expect(resolved.result.meta.error).toBeUndefined();
         expect(resolved.result.meta.livenessState).toBe("working");
       }

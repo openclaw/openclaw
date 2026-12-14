@@ -18,7 +18,6 @@ export type CliReply = {
   kind: CliTurnKind;
 };
 
-// Legacy bindings use ordinary replies as their boundary; announcements may save only a reply.
 export function classifyCliReplies(entries: SessionEntry[], provider: string | undefined) {
   const replies: CliReply[] = [];
   let kind: CliTurnKind = "ordinary";
@@ -48,8 +47,6 @@ export function classifyCliReplies(entries: SessionEntry[], provider: string | u
   return replies;
 }
 
-// A reset closes the chat window: only its retained prefix and later entries belong to it.
-// Compaction does not; summarized turns are still earlier messages in this chat.
 export function resolveResetWindowStart(entries: SessionEntry[]): number {
   const boundaryIndex = entries.findLastIndex((entry) => entry.type === "reset");
   const boundary = entries[boundaryIndex];
@@ -67,7 +64,6 @@ function stoppedPromptKey(message: object): string | undefined {
     : undefined;
 }
 
-/** Keep the opener first in the budget and count a stopped prompt and reply together. */
 export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }>(
   turns: T[],
   openerId: string | undefined,
@@ -103,7 +99,6 @@ export function limitCliForkReplayTurns<T extends { entry: SessionMessageEntry }
   return turns.filter((turn) => kept.has(turn));
 }
 
-/** Select unseen entries from the already loaded branch; never read the live parent transcript. */
 export function selectCliResumeEntries(
   entries: SessionEntry[],
   binding: CliSessionBinding | undefined,
@@ -128,7 +123,6 @@ export function selectCliResumeEntries(
 
   const stoppedInputs = new Set<string>();
   const turns: SessionEntry[] = [];
-  // A stopped partial identifies its own prompt, not a queued neighbor.
   for (let i = entries.length - 1; i >= start; i--) {
     const entry = entries[i]!;
     if (entry.type !== "message" || !eligible.has(entry)) {

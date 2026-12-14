@@ -152,7 +152,6 @@ it(
       const [reviewedTurn] = await turnStarts();
       const reviewedThread = reviewedTurn!.params!.threadId!;
 
-      // An earlier failed attempt left the stored binding on a different native thread.
       client.stop();
       await instance.stopGateway();
       const db = new DatabaseSync(path.join(instance.stateDir, "state", "openclaw.sqlite"));
@@ -191,7 +190,6 @@ it(
         { key: SESSION_KEY },
       );
       expect(reset.ok).toBe(true);
-      // The reset sends nothing to the provider.
       expect(await turnStarts()).toHaveLength(1);
       const fresh = await describe();
       expect(fresh.providerReview).toBeUndefined();

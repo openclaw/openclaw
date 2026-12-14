@@ -1,19 +1,3 @@
-/** Real removal/GC preservation proof. Synthetic --repo and --agent-db only.
- * Run unchanged A/A, then five interleaved A/B pairs, each with a fresh --output.
- * GC selection advances 25h; lease clocks/timers remain real. Baseline overlay
- * uses OPENCLAW_BENCH_BASELINE_DIR and the existing worker loader. CPU includes
- * workers, excludes Git children; allocated bytes cover the main V8 isolate.
- * --kind nested|missing|scratch selects the refusal; first-attempt and later sweeps are
- * separate. --operation remove measures repeated explicit removals instead of GC.
- * Removal acceptance: zero further attempts and lower wall/CPU/allocation after
- * the first terminal receipt; explicit retry behavior is covered by owner tests.
- * GC acceptance: preserved bytes, at most 1/3 attempts respectively,
- * zero snapshot retries after terminal preservation; no disk-reclamation claim.
- * Scratch recovery seeds an old terminal receipt and a real hardlinked local clone.
- * Acceptance: baseline retains it; candidate removes it through GC, preserves the
- * tracked snapshot, and releases the base pack's second link. The supplied large
- * agent DB is background storage shape only in this mode, never opened or copied.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

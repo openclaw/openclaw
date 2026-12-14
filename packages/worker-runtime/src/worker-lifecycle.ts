@@ -10,7 +10,6 @@ export type NativeWorkerEvents = {
   "execution-exit": [number | undefined];
 };
 
-/** The native lifetime owner, rather than a submitting task, owns these events. */
 export interface WorkerLifecycle {
   readonly threadId: number;
   postMessage(value: unknown, transferList?: readonly Transferable[]): void;
@@ -29,7 +28,6 @@ export interface WorkerLifecycle {
 export type RetainedNativeWorker = WorkerLifecycle & {
   readonly started: boolean;
   readonly executionStopped: boolean;
-  /** Delivery can fail before the separate native owner reports why execution ended. */
   readonly taskChannelFailure?: Error;
   readonly terminalFailure?: Error;
   readonly executionExitCode?: number;

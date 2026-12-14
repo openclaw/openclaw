@@ -4,11 +4,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openFromForeground, scenario } from "./command-palette.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Client-side video compression" });
 const video = readFileSync(new URL("./fixtures/video-poster.mp4", import.meta.url));
-// ISO BMFF padding crosses the limit while preserving real samples and quick encoding.
 const oversized = Buffer.concat([video, Buffer.alloc(256 * 1024)]);
 const limit = 128 * 1024;
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -68,11 +70,14 @@ suite.define(() => {
         expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(390);
         expect(narrowBox.y).toBeGreaterThanOrEqual(0);
         expect(narrowBox.y + narrowBox.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
-        await Promise.all([
-          notice.filter({ hasText: "Compressing video…" }).waitFor(),
-          compress.click(),
-        ]);
+        const compression = await holdModuleResponse(page, /chat-attachment-video-[^/]+\.js$/u);
+        await compress.click();
+        await compression.request;
+        await notice.filter({ hasText: "Compressing video…" }).waitFor();
         const start = button(page, "Start new session in background");
+        expect(await start.isDisabled()).toBe(true);
+        expect(await gateway.getRequests("sessions.create")).toEqual([]);
+        compression.release();
         await expect.poll(() => start.isEnabled()).toBe(true);
         expect(await gateway.getRequests("sessions.create")).toEqual([]);
         await start.click();
@@ -198,7 +203,6 @@ suite.define(() => {
       async ({ page, context }) => {
         const gateway = await installMockGateway(page, { attachmentMaxBytes: limit });
         let unavailable = true;
-        // Remove WebCodecs from the real worker before its script is cached.
         await context.route("**/chat-attachment-video.worker-*.js", async (route) => {
           const response = await route.fetch();
           await route.fulfill({

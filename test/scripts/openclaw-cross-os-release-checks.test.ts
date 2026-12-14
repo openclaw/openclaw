@@ -842,7 +842,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--timeout",
         "1200",
       ],
-      expectedPackageSpec: undefined,
+      expectedPackageSpec: "http://127.0.0.1:49152/openclaw-current.tgz",
       expectedNpmTag: undefined,
     },
     {
@@ -876,12 +876,8 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       FOO: "bar",
       OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
-      ...(testCase.expectedPackageSpec
-        ? {
-            OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
-            NPM_CONFIG_TAG: testCase.expectedNpmTag,
-          }
-        : {}),
+      OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
+      ...(testCase.expectedNpmTag ? { NPM_CONFIG_TAG: testCase.expectedNpmTag } : {}),
     });
   });
 

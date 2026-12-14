@@ -92,7 +92,6 @@ async function waitForScriptedListeners(
   }, polling);
 }
 
-// The async file transport's flush promise is not exposed through the plugin SDK.
 async function waitForLogText(
   filePath: string,
   text: string,

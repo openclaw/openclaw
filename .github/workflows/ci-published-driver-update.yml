@@ -23,6 +23,9 @@ on:
       shell_installer_ref:
         description: Run only the shell-installer lane against this selected source SHA
         type: string
+      prepublish_plugin_registry_json:
+        description: Immutable companion registry tuple for the selected core candidate
+        type: string
       target_context_ref:
         required: false
         type: string
@@ -279,6 +282,10 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/e2e/install-cli-stopped-systemd.sh
+            scripts/e2e/lib/prepublish-plugin-registry.sh
+            scripts/e2e/lib/plugins/npm-registry-server.mjs
+            scripts/prepublish-plugin-registry-artifact.mjs
+            scripts/lib/bounded-response.mjs
             scripts/lib/standalone-installers.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,10 +308,22 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.candidate_run_id || github.run_id }}
           merge-multiple: true
+      - name: Download matching prerelease companion registry
+        if: inputs.prepublish_plugin_registry_json != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ fromJSON(inputs.prepublish_plugin_registry_json).prepublishPluginRegistryArtifactId }}
+          path: ${{ runner.temp }}/shell-installer-registry
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(inputs.prepublish_plugin_registry_json).prepublishPluginRegistryArtifactRunId }}
+          digest-mismatch: error
+          merge-multiple: true
       - name: Upgrade running and stopped systemd snapshots
         env:
           CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
           CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
+          REGISTRY_IDENTITY_JSON: ${{ inputs.prepublish_plugin_registry_json }}
+          SELECTED_SHA: ${{ inputs.shell_installer_ref }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_FILE_NAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ && "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
@@ -315,5 +334,16 @@ jobs:
             import { readStandaloneInstaller } from "./scripts/lib/standalone-installers.mjs";
             process.stdout.write(readStandaloneInstaller("installer-source", "install.sh"));
           ' > "$installer"
-          sudo env -i PATH="$PATH" bash scripts/e2e/install-cli-stopped-systemd.sh \
+          registry_env=()
+          if [[ -n "$REGISTRY_IDENTITY_JSON" ]]; then
+            candidate_version="$(tar -xOf "$package" package/package.json | jq -er .version)"
+            manifest_sha256="$(jq -er .prepublishPluginRegistryManifestSha256 <<< "$REGISTRY_IDENTITY_JSON")"
+            registry_env=(
+              OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$RUNNER_TEMP/shell-installer-registry"
+              OPENCLAW_DOCKER_E2E_SELECTED_SHA="$SELECTED_SHA"
+              OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION="$candidate_version"
+              OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256="$manifest_sha256"
+            )
+          fi
+          sudo env -i PATH="$PATH" "${registry_env[@]}" bash scripts/e2e/install-cli-stopped-systemd.sh \
             --vm "$package" "$installer"

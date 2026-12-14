@@ -13,8 +13,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 4:
         raise SystemExit("Usage: mac-bundle-mutation.py <app-root> <temp-root> <command> [args...]")
     app_root, temp_root = sys.argv[1:3]
-    # Seatbelt does not revoke already-open writable descriptors. Only the
-    # caller's standard I/O belongs across this boundary; paths remain kernel-checked.
     result = subprocess.run(
         ["/usr/bin/sandbox-exec", "-D", f"APP={app_root}", "-D", f"TEMP={temp_root}",
          "-p", PROFILE, *sys.argv[3:]],

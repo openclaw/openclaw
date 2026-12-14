@@ -17,7 +17,6 @@ const OUTBOUND_DELIVERY_NAMESPACE_DESCRIPTORS = [
   [LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME, "legacy"],
 ] as const;
 
-/** Exact IDs share one custody owner across the executable outbound formats. */
 export function resolveOutboundDeliveryQueueNameInDatabase(
   database: OpenClawStateDatabase,
   id: string,

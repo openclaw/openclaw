@@ -82,6 +82,7 @@ import { discordSetupContract } from "./setup-adapter.js";
 import { createDiscordPluginBase, discordConfigAdapter } from "./shared.js";
 import { collectDiscordStatusIssues } from "./status-issues.js";
 import {
+  describeDiscordDirectSendFailure,
   normalizeDiscordSnowflake,
   parseDiscordTarget,
   resolveDiscordDirectTarget,
@@ -128,7 +129,6 @@ async function sendDiscordHeartbeatTyping(params: {
   };
   assertCurrent();
   await withDiscordRequestAuthority(assertCurrent, async () => {
-    // DM sessions target `user:<id>`; typing goes to the DM channel, as for every DM send.
     const { channelId } = await resolveDiscordTargetChannelId(
       resolveDiscordAttachedOutboundTarget(params),
       opts,
@@ -199,6 +199,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         targetIdComparison: "lowercase",
         normalizeTarget: normalizeDiscordMessagingTarget,
         resolveDirectTarget: resolveDiscordDirectTarget,
+        describeDirectSendFailure: describeDiscordDirectSendFailure,
         resolveInboundConversation: resolveDiscordInboundConversation,
         normalizeExplicitSessionKey: ({ sessionKey, ctx }) =>
           normalizeExplicitDiscordSessionKey(sessionKey, ctx),
@@ -234,8 +235,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             const resolved = await (
               await loadDiscordTargetResolverModule()
             ).resolveDiscordTarget(input, { cfg, accountId }, defaultKind ? { defaultKind } : {});
-            // Shared directory lookup owns mutable names. Fallback may only return
-            // a canonical Discord snowflake, never an unresolved channel/user name.
             if (!resolved || !looksLikeDiscordTargetId(resolved.normalized)) {
               return null;
             }
@@ -640,9 +639,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       isThreadAddressedByTarget: ({ to, threadId }) =>
         /^\d+$/.test(String(threadId)) &&
         to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
-      // A Discord thread is addressed by its own channel id, so only a send to
-      // that thread's channel carries the current thread. Parent and sibling
-      // channels stay unthreaded; this never redirects a send into the thread.
       resolveAutoThreadId: ({ to, toolContext }) => {
         const threadId = normalizeOptionalString(toolContext?.currentThreadTs);
         if (!threadId) {
@@ -702,7 +698,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             return { threadId: adopted, replyToId: null };
           }
         }
-        // Session-event UUIDs are not valid Discord reply references.
         return replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null;
       },
     },

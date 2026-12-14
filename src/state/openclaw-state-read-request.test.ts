@@ -42,7 +42,6 @@ it("preserves admission charges for every UTF-16 code unit and surrogate boundar
   };
   const check = (key: string) => {
     request.command = { type: "machineState.read", input: { key } };
-    // Field names, slots, type, environment and paths contribute 85 bytes.
     expect(requestBytes(request)).toBe(85 + Buffer.byteLength(JSON.stringify(key)));
   };
   for (let code = 0; code <= 0xffff; code++) {
@@ -72,7 +71,6 @@ it("preserves admission charges for every UTF-16 code unit and surrogate boundar
 });
 
 it("matches the original structural charge for randomized captured payloads", () => {
-  // The original JSON-stringifying accountant is an independent admission oracle.
   function original(value: unknown): number {
     if (typeof value === "string") {
       return Buffer.byteLength(JSON.stringify(value));
@@ -140,7 +138,7 @@ it("matches the original structural charge for randomized captured payloads", ()
         location: "",
         checkFreshAdmission: false,
       }),
-    ).toBe(original(command) + 18); // The required environment key is charged even when empty.
+    ).toBe(original(command) + 18);
   }
 });
 
@@ -174,7 +172,6 @@ it("reuses readonly engine charges across interleaved contexts while measuring c
     checkFreshAdmission: false,
     command: { type: "machineState.read", input: { key: "key" } },
   };
-  // The existing request costs 90 bytes; the eight SQLite family selections cost 232.
   expect(requestBytes(request)).toBe(322);
   expect(
     requestBytes({
@@ -195,7 +192,6 @@ it("reuses readonly engine charges across interleaved contexts while measuring c
   expect(readEngines).toHaveBeenCalledOnce();
   expect(otherEngines).toHaveBeenCalledOnce();
 
-  // Offline porting replaces the families on its existing task-scoped holder.
   request.context.databaseEngineSelection = { effectiveEngines: engines };
   expect(requestBytes(request)).toBe(333);
   Object.assign(request.context.databaseEngineSelection, {

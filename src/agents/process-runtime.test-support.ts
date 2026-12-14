@@ -1,4 +1,3 @@
-// Prepare native process probes before their liveness, readiness, and retention deadlines.
 export const agentProcessTestEntrypoints = {
   inlineAuthFailure: {
     currentModuleUrl: import.meta.url,

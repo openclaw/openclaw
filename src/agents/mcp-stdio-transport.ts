@@ -1,6 +1,3 @@
-/**
- * OpenClaw stdio transport wrapper for MCP server subprocesses.
- */
 import fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import {
@@ -36,9 +33,7 @@ type OpenClawStdioServerParameters = {
   command: string;
   args?: string[];
   env?: NodeJS.ProcessEnv;
-  /** Use only the supplied environment, including explicit omissions. */
   exactEnv?: true;
-  /** The decoder owns byte bounds and frame validation. */
   decoder?: McpStdioDecoder;
   cwd?: string;
   prepareDataDir?: string;
@@ -66,7 +61,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
 
   constructor(private readonly serverParams: OpenClawStdioServerParameters) {
     super();
-    // Keep malformed-frame errors visible; the v2 SDK buffer silently drops invalid JSON.
     this.readBuffer =
       serverParams.decoder ?? new McpStdioFrameDecoder(STDIO_DEFAULT_MAX_BUFFER_SIZE, "transport");
   }
@@ -96,7 +90,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       }
     }
 
-    // Directory preparation may finish after shutdown has retired this launch.
     if (this.closing || this.startupAbort.signal.aborted) {
       const failure = new Error("MCP stdio transport is closed");
       materializeErrorStack(failure);
@@ -127,8 +120,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
           cwd: this.serverParams.cwd,
           env: this.docker?.env ?? env,
           ...(this.serverParams.exactEnv ? { exactEnv: true as const } : {}),
-          // A canceled Docker client can leave an accepted daemon-side create in
-          // flight. Custody must see its CID before host-process cancellation.
           ...(this.docker
             ? { assertCurrent: this.docker.assertCurrent }
             : { abortSignal: this.startupAbort.signal }),
@@ -154,8 +145,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
           receive(Buffer.from(text));
         }
       }, receive);
-      // Root closure retires the connection immediately; the retained owner still
-      // joins descendants before disposal can certify completed cleanup.
       void child.wait().then(
         (exit) => {
           try {
@@ -181,8 +170,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
         recordAgentCleanupFailure();
       }
       if (this.docker && !this.process) {
-        // Failed spawn cleanup does not prove that the Docker client exited.
-        // Keep watching for its CID while reporting the startup failure now.
         const cleanup = this.docker
           .close(this.startupCleanupError ? undefined : Promise.resolve())
           .catch((cleanupError: unknown) => {
@@ -213,7 +200,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
   }
 
   private notifyError(error: Error): void {
-    // Observe failures before SDK callbacks can request cleanup or replace handlers.
     this.dispatchEvent(new Event("error"));
     this.onerror?.(error);
   }
@@ -242,7 +228,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
 
   close(): Promise<void> {
     this.closing ??= (async () => {
-      // Graceful close joins spawn ownership; aborting admission loses cleanup custody.
       await this.starting?.catch(() => undefined);
       try {
         const failures: unknown[] = [];
@@ -279,12 +264,10 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
         this.notifyClosed();
       }
     })();
-    // Attach observation in this caller's scope, including already failed startup.
     void this.closing.catch(() => recordAgentCleanupFailure());
     return this.closing;
   }
 
-  /** Retire RPC admission now; the returned promise still joins owned-process cleanup. */
   retire(): Promise<void> {
     const closing = this.close();
     this.readBuffer.clear();
@@ -319,8 +302,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
         throw new Error("Not connected");
       }
       const json = serializeMessage(message);
-      // Settle from the write callback so async EPIPE rejects instead of
-      // escaping to uncaughtException.
       stdin.write(json, (err) => {
         if (err) {
           reject(err);

@@ -133,16 +133,15 @@ it("preserves exact scores for nonadjacent repeated terms and sparse document po
     document("beta-heavy", "beta alpha beta"),
   ]);
   expect(index.averageLength).toBe(1.5);
-  // Four documents, two matches per term, average length 1.5, matching length 3.
   const single = (Math.log(2) * 2.2) / (1 + 1.2 * 1.75);
   const repeated = (Math.log(2) * (2 * 2.2)) / (2 + 1.2 * 1.75);
   expect(scoreLexical(index, [{ term: "alpha", weight: 1 }])).toEqual([
-    { value: "alpha-heavy", score: repeated, matchedLiteral: true },
-    { value: "beta-heavy", score: single, matchedLiteral: true },
+    { value: "alpha-heavy", score: repeated, literalMatches: 1 },
+    { value: "beta-heavy", score: single, literalMatches: 1 },
   ]);
   expect(scoreLexical(index, [{ term: "beta", weight: 1 }])).toEqual([
-    { value: "alpha-heavy", score: single, matchedLiteral: true },
-    { value: "beta-heavy", score: repeated, matchedLiteral: true },
+    { value: "alpha-heavy", score: single, literalMatches: 1 },
+    { value: "beta-heavy", score: repeated, literalMatches: 1 },
   ]);
   expect(scoreLexical(index, [{ term: "absent", weight: 1 }])).toEqual([]);
 });
@@ -159,8 +158,8 @@ it("marks literal overlap so callers can rank it ahead of expansion-only hits", 
   const hits = scoreLexical(index, tokenizeQuery("weather"));
   const web = hits.find((hit) => hit.value === "web");
 
-  expect(hits.filter((hit) => hit.matchedLiteral).map((hit) => hit.value)).toEqual(["weather"]);
-  expect(web?.matchedLiteral).toBe(false);
+  expect(hits.filter((hit) => hit.literalMatches > 0).map((hit) => hit.value)).toEqual(["weather"]);
+  expect(web?.literalMatches).toBe(0);
 });
 
 it("never traverses parameters from the untrusted client source", async () => {
@@ -249,7 +248,6 @@ it("preserves tool visibility and text across rebuilt search indexes", async () 
   allowedIds.add(catalog[2]!.id);
   expect(await names(runtime(catalog), "repository", { allowedIds })).toEqual(["issue_create"]);
 
-  // A revised description only affects its own catalog.
   const revised = catalog.map((item, index) =>
     index === 2 ? entry({ ...item, description: "Track asteroids" }) : item,
   );
@@ -310,12 +308,11 @@ it.each([
         description: `Retention ${padding.repeat(4 * 1024 * 1024)}${suffix}`,
       }),
     ];
-    // The spy retains built indexes, as another active catalog view would.
     const build = vi.spyOn(ranking, "buildLexicalIndex");
-    for (let turn = 0; turn < 2; turn++) {
-      expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
-    }
-    expect(build).toHaveBeenCalledTimes(1);
+    expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
+    const builds = build.mock.calls.length;
+    expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
+    expect(build).toHaveBeenCalledTimes(builds);
   },
 );
 
@@ -357,6 +354,39 @@ it("expands reminder toward schedule/cron", async () => {
   expect(await names(runtime(), "reminder")).toContain("cron_create");
 });
 
+it.each(["openclaw", "mcp"] as const)(
+  "keeps a %s operation relevant when the query adds context words",
+  async (source) => {
+    const search = catalogRuntime([
+      {
+        source,
+        name: "service_status",
+        description: "Show service usage, time, cost, and task details.",
+      },
+      { source, name: "schedule", description: "Check current service tasks and status." },
+    ]);
+    expect(await names(search, "check current service status", { limit: 1 })).toEqual([
+      "service_status",
+    ]);
+  },
+);
+
+it("keeps task descriptions ahead of incidental single-term name matches", async () => {
+  const search = catalogRuntime([
+    {
+      name: "chat_history",
+      description:
+        "Read messages from a previous chat. Includes authors, timestamps, attached images, " +
+        "delivery details, continuation cursors, archived threads, and links to the original " +
+        "conversation. Supports bounded excerpts rather than returning an entire transcript.",
+    },
+    { name: "message", description: "Read a message from a chat." },
+  ]);
+  expect(await names(search, "read messages from a previous chat", { limit: 1 })).toEqual([
+    "chat_history",
+  ]);
+});
+
 it.each([
   ["cookies", "cooki"],
   ["policies", "policy"],
@@ -374,8 +404,6 @@ it("returns a tool named exactly like a stopword", async () => {
     { id: "other", name: "other", description: "Unrelated" },
   ]);
 
-  // "do" tokenizes to nothing; exact matches still retain catalog order,
-  // with visibility applied before the result limit.
   expect(await ids(search, " DO ")).toEqual(["z-local", "a-remote", "m-local"]);
   expect(await ids(search, "do", { limit: 2 })).toEqual(["z-local", "a-remote"]);
   expect(await ids(search, "do", { includeMcp: false, limit: 1 })).toEqual(["z-local"]);

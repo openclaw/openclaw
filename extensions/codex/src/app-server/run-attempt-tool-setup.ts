@@ -2,6 +2,7 @@ import {
   embeddedAgentLog,
   isHostScopedAgentToolActive,
   materializeRequesterScopedMcpToolsForHarnessRun,
+  type AgentMessage,
   type EmbeddedRunAttemptParams,
   type ExecApprovalDecision,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -106,6 +107,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
+    consumedUserMessages?: AgentMessage[];
     getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
@@ -214,9 +216,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   } = {};
   const commonToolParams = {
     nativeExecutionPolicy: runtime.nativeExecutionPolicy,
-    // Both catalogs describe one attempt; a later attempt discovers fresh connections.
     nodeExecAvailability: {},
     params: dynamicToolParams,
+    getConsumedUserMessages: () => toolState.consumedUserMessages,
     getToolResultMaxBytes: () => toolState.getToolResultMaxBytes?.() ?? 0,
     resolvedWorkspace,
     effectiveWorkspace,
@@ -260,8 +262,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             const pending = resolveCreatorAuthorityImpl(options);
             creatorAuthorityPromise = pending;
             void pending.catch((error: unknown) => {
-              // A tool-call timeout does not poison later cron mutations in the
-              // same live turn. Substantive discovery/auth/policy failures stay cached.
               if (
                 creatorAuthorityPromise === pending &&
                 options?.signal?.aborted === true &&
@@ -309,6 +309,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   let toolDisposal: Promise<void> | undefined;
   const disposeTools = (reason: string): Promise<void> =>
     (toolDisposal ??= (async () => {
+      runtimeYieldCompletionClaim.current = undefined;
+      toolState.getToolResultMaxBytes = undefined;
       await runCodexCleanupStep(params, "codex-dynamic-tool-cleanup", async () => {
         const settled = await Promise.allSettled(
           runCleanups.splice(0).map(async (cleanup) => await cleanup(reason)),
@@ -468,8 +470,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
               : {}),
           })
         : undefined;
-    // Requester-scoped MCP: dynamic tools on a shared thread (never harness-native MCP).
-    // Specs come from the session advertised-catalog cache so fingerprints stay stable.
     scopedMcpTools =
       authenticatedScheduledMode || params.requireWorkspaceOnly === true
         ? undefined
@@ -478,7 +478,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             storeAdmission: params.hostCapabilities,
             sessionId: params.sessionId,
             sessionKey: params.sessionKey,
-            // Requester servers cannot consume stored grants; Allow Always would re-prompt.
             requestInteractiveCodexApproval: (approval) =>
               requestInteractiveMcpApproval(approval, ["allow-once", "deny"]),
             requesterSenderId: params.senderId,
@@ -489,9 +488,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
               ...(configuredMcp?.tools.map((tool) => tool.name) ?? []),
             ],
           });
-    // Restricted dynamic-tool profiles (private QA, exclusion lists) gate scoped
-    // MCP tools exactly like every other dynamic tool. Filter both lists with the
-    // same rule so execution and advertised specs stay name-aligned.
     const scopedExecutable = filterCodexDynamicTools(
       [...(configuredMcp?.tools ?? []), ...(scopedMcpTools?.tools ?? [])],
       pluginConfig,
@@ -567,7 +563,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         })
         .catch((error: unknown) => {
           runAbortController.signal.throwIfAborted();
-          // Only transport unavailability is optional; admission, auth and other failures propagate.
           if (
             !(error instanceof CodexAppServerScopedRequestRejectedError) &&
             (isCodexAppServerStartupError(error, "timed_out") ||
@@ -650,13 +645,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         bundleMcpThreadConfig.staticServerNames.length > 0 &&
         !canResolveScheduledConfiguredMcpCreatorAuthority
       ) {
-        // Native configured MCP is model-visible but absent from this dynamic-tool list.
-        // Keep the names for finite intersections, but never certify a partial default cap.
         delete cronCreatorToolAllowlistCaptureRef.value;
       }
       if (requiresScheduledCodexAppAuthority) {
-        // Native apps are not represented in the OpenClaw dynamic-tool list.
-        // Require the exact-thread resolver before certifying a default cap.
         delete cronCreatorToolAllowlistCaptureRef.value;
       }
     };
@@ -711,7 +702,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
               `${materialized.diagnosticNotice} Sign in to the affected MCP server and retry, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
             );
           }
-          // App-only projections gate view callbacks, never headless scheduled capability.
           const configuredTools = materialized
             ? projectCodexExecutableDynamicTools({
                 tools: filterCodexDynamicTools(materialized.tools, pluginConfig),

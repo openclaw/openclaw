@@ -11,7 +11,6 @@ import { PublicationFiles } from "./publication-files.js";
 import { describeSource, expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-/** The existing upload identifies different input under a previously used request key. */
 export class AttachmentReplayMismatch extends Error {}
 
 function chunkIntent(input: AttachInput, bytes: Buffer) {
@@ -58,7 +57,6 @@ function checkedChunk(
   return prior;
 }
 
-/** A duplicate-only remember still checks an older upload's request fence without finalizing it. */
 export function verifyRetainedChunk(db: DatabaseSync, scope: string, input: AttachInput): void {
   const upload = findUpload(db, scope, input.requestId);
   const intent = chunkIntent(input, Buffer.from(input.data, "base64"));
@@ -67,8 +65,6 @@ export function verifyRetainedChunk(db: DatabaseSync, scope: string, input: Atta
   }
 }
 
-/** Journal chunks before publishing files; settle only after durable publication.
- * The storage worker serializes uploads, and interrupted uploads retain their bytes. */
 export function attachChunk(
   db: DatabaseSync,
   root: string,
@@ -156,8 +152,6 @@ export function attachChunk(
   const files = new PublicationFiles(root),
     relative = `artifacts/${input.requestId}/${input.filename}`;
   const destination = files.guard(`${scope}/${relative}`, true);
-  // Recover a process death between the no-clobber install and staging unlink.
-  // Only remove our own staging name when it is demonstrably the same inode.
   for (const name of fs
     .readdirSync(path.dirname(destination))
     .filter((n) => n.startsWith(".upload-"))) {
@@ -175,7 +169,6 @@ export function attachChunk(
       ) {
         fs.unlinkSync(staged);
         fs.rmdirSync(path.dirname(staged));
-        // Persist removal of the staging directory with the destination's parent.
         files.sync(path.dirname(destination));
       }
     } catch (e) {
@@ -185,15 +178,11 @@ export function attachChunk(
       }
     }
   }
-  // Random exclusive staging names are preserved on interruption; retry rebuilds
-  // from journaled chunks without trusting or overwriting a stale staging file.
   const stageDir = fs.mkdtempSync(path.join(path.dirname(destination), ".upload-"));
   const staging = path.join(stageDir, "original"),
     fd = fs.openSync(staging, "wx", 0o600);
   const digest = createHash("sha256");
   try {
-    // Finish each indexed read before touching the filesystem: a live cursor
-    // would otherwise retain a read lock throughout staging.
     const next = db.prepare(
       "SELECT offset,data FROM attachment_chunks WHERE scope=? AND request=? AND offset>? ORDER BY offset LIMIT 1",
     );
@@ -231,12 +220,10 @@ export function attachChunk(
     }
   }
   hook("attachment-after-link");
-  // Only our staging names are removed. Existing destinations must hash-match.
   fs.unlinkSync(staging);
   fs.rmdirSync(stageDir);
   files.sync(path.dirname(destination));
   inspectEvidence(path.join(root, scope), evidence);
-  // Install the immutable descriptor before discarding recoverable upload bytes.
   const source = describeSource(evidence),
     descriptorPath = `${scope}/${source.path}`;
   current();
@@ -282,7 +269,6 @@ export function attachChunk(
         scope,
         input.requestId,
       );
-      // Retain per-chunk digests for identical retries, not a second copy of the file.
       db.prepare("UPDATE attachment_chunks SET data=NULL WHERE scope=? AND request=?").run(
         scope,
         input.requestId,

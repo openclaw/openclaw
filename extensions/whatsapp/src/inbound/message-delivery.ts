@@ -17,7 +17,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
-import { resolveComparableIdentity } from "../identity.js";
+import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
@@ -80,11 +80,8 @@ type WhatsAppMessageDeliveryOptions = {
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
   onMessage: (msg: WebInboundCallbackMessage) => Promise<void>;
   mediaMaxMb?: number;
-  /** Send read receipts for incoming messages (default true). */
   sendReadReceipts?: boolean;
-  /** Debounce window (ms) for batching rapid consecutive messages from the same sender (0 to disable). */
   debounceMs?: number;
-  /** Maximum offline append age for established sessions. */
   appendReplyMaxAgeMs?: number;
   shouldDebounce?: (msg: WebInboundCallbackMessage) => boolean;
   onPendingWorkChanged?: (pendingWorkCount: number, at?: number) => void;
@@ -125,7 +122,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     cfg: options.cfg,
     loadConfig: options.loadConfig,
     accountId: options.accountId,
-    authDir: options.authDir,
     verbose: options.verbose,
     socketSession,
     groupMetadata,
@@ -164,7 +160,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     target: WhatsAppReadReceiptTarget | undefined,
   ) => {
     if (inbound.access.isSelfChat) {
-      // Self-chat mode: never auto-send read receipts (blue ticks) on behalf of the owner.
       if (target?.id) {
         logWhatsAppVerbose(
           options.verbose,
@@ -209,8 +204,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     return msgTsMs < appendAfterMs;
   };
 
-  // Live rows keep receive-time identity facts until their first drain attempt.
-  // Restart replay has no entry and re-normalizes from the persisted payload.
   type PreparedInbound = NonNullable<Awaited<ReturnType<typeof normalizeInboundMessage>>>;
   const preparedInboundByDurableId = new Map<string, Promise<PreparedInbound | null | undefined>>();
 
@@ -227,8 +220,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     });
 
   const isExcludedByGroupRegistry = (inbound: WhatsAppNormalizedInboundMessage): boolean => {
-    // Fresh config and the normalizer's account id keep this check identical to group
-    // gating across config reloads and multi-account groups inheritance.
     const cfg = options.loadConfig?.() ?? options.cfg;
     const policy = resolveWhatsAppInboundPolicy({
       cfg,
@@ -240,8 +231,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (!groupPolicy.allowlistEnabled || groupPolicy.allowed) {
       return false;
     }
-    // Rejecting here skips the downstream gating that used to explain this drop, so keep
-    // the same deduplicated, account-aware normal-mode warning at this boundary.
     warnWhatsAppGroupNotRegistered({
       cfg,
       accountId: policy.account.accountId,
@@ -272,8 +261,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (context.skipRecentOutboundEcho === true) {
       return "completed";
     }
-    // Reactions do not normalize into chat messages. Resolve them while the drain
-    // owns the claim so transient failures remain replayable.
     if (await resolveApprovalReaction(msg)) {
       return "completed";
     }
@@ -292,18 +279,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       return "completed";
     }
 
-    // The groups map is the conversation allowlist. Apply it before enrichment so an
-    // allowed sender in an excluded group never causes an attachment download or save.
-    // Agent dispatch drops these messages anyway (on-message.ts applyGroupGating).
     if (inbound.group && isExcludedByGroupRegistry(inbound)) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
       return "completed";
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg: inbound.mentionEdit ? { ...msg, message: inbound.mentionEdit.message } : msg,
+      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
       mediaMaxMb: options.mediaMaxMb,
+      authDir: options.authDir,
     });
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
@@ -390,8 +375,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.mentionEdit?.id ?? inbound.id,
-        ...(inbound.mentionEdit ? { isEdit: true } : {}),
+        id: inbound.groupEdit?.id ?? inbound.id,
+        ...(inbound.groupEdit ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -441,7 +426,10 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inbound.id && !inbound.mentionEdit) {
+    if (inbound.groupEdit) {
+      inboundMessage.wasMentioned =
+        mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+    } else if (inbound.id) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,
@@ -484,20 +472,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
     for (const msg of upsert.messages ?? []) {
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
-        // Baileys re-emits the decrypted copy under the same key after a
-        // placeholder resend; admitting the stub would complete that key first.
         continue;
       }
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
       const receiveOrder = nextReceiveOrder++;
-      // A reaction sent by this Gateway is not the account holder's approval.
       const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       let approvalReactionResolved = false;
       try {
         approvalReactionResolved = !skipRecentOutboundEcho && (await resolveApprovalReaction(msg));
       } catch (error) {
-        // Admit this reaction for durable replay without aborting its batch siblings.
         inboundLogger.warn(
           { error: formatError(error) },
           "whatsapp approval reaction resolution failed; admitting reaction for durable replay",
@@ -514,7 +498,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       const durableId =
         remoteJid && id ? createWhatsAppDurableInboundMessageId({ remoteJid, id }) : undefined;
       let resolvePrepared: ((inbound: PreparedInbound | null | undefined) => void) | undefined;
-      // A redelivery must not replace the first accepted delivery's preparation.
       if (durableId && !preparedInboundByDurableId.has(durableId)) {
         pruneMapToMaxSize(preparedInboundByDurableId, 999);
         const prepared = createDeferred<PreparedInbound | null | undefined>();
@@ -532,8 +515,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       };
       let result: Awaited<ReturnType<typeof durableInboundMonitor.admit>>;
       try {
-        // Shared admission owns the serialized [0, 100, 300] append retries and
-        // returns the atomic accepted/pending/completed queue verdict.
         result = await durableInboundMonitor.admit(
           {
             message: msg,
@@ -584,7 +565,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           }
         }
       } else {
-        // Pending redelivery leaves the first accepted delivery's preparation in place.
         finishPreparation(undefined);
       }
     }
@@ -602,8 +582,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     });
   };
   const drainInboundBeforeSocketClose = async () => {
-    // Interleave force-flush with event-driven wait for drain dispatch so close
-    // cannot deadlock inside the debounce window. Debounce semantics stay intact.
     for (;;) {
       await messageDebouncer.drain();
       if (pendingMessageHandlers.size === 0) {
@@ -619,8 +597,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
     }
     await messageDebouncer.drain();
-    // A flush can adopt one claim and wake the next row in the same lane.
-    // Alternate until neither the monitor nor debounce layer can create more work.
     for (;;) {
       await durableInboundMonitor.waitForIdle();
       if (!messageDebouncer.hasPendingWork()) {
@@ -643,8 +619,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         { ref: false },
       );
     } finally {
-      // Start abort/dispose even when channel work ignored the graceful bound;
-      // a successor must not share this account queue with a live owner.
       void durableInboundMonitor.stop();
     }
   };

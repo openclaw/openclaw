@@ -14,13 +14,12 @@ type DiscoveryOptions = {
   canOpen: () => boolean;
   getOwner: () => DiscoveryOwner;
   onClose: () => void;
-  onError: (error: unknown) => void;
+  onError: (error: unknown, phase: "loading" | "setup") => void;
 };
 
 export function createModelProviderDiscovery(options: DiscoveryOptions) {
   const [opened, setOpened] = createSignal<DiscoveryOwner | null>(null);
   let owner: DiscoveryOwner | null = null;
-  // Connection replacement cancels only the import; mounted setup owns recovery.
   let loading = false;
 
   function reset() {
@@ -29,10 +28,8 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     setOpened(null);
   }
 
-  // Selection receipts retire a lazy setup request owned by another agent.
   function synchronize() {
     const { agentId } = options.getOwner();
-    // Reconnect can temporarily clear selection; the mounted setup owns recovery.
     if (owner && agentId !== null && agentId !== owner.agentId) {
       reset();
     }
@@ -71,7 +68,6 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     return (
       <Show when={opened()} keyed>
         {(target) => {
-          // Each opening can retry a failed import without retaining the retired view.
           const ModelSetup = lazy(
             async () => {
               const module = await import("../model-setup/model-setup-page.tsx");
@@ -87,8 +83,9 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
               fallback={(error) => {
                 onSettled(() => {
                   if (owner === target) {
+                    const phase = loading ? "loading" : "setup";
                     reset();
-                    options.onError(error());
+                    options.onError(error(), phase);
                   }
                 });
                 return undefined;

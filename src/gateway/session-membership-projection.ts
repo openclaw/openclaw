@@ -27,7 +27,6 @@ type SessionMembershipProjectionTarget = {
 
 type Store = {
   target: SessionMembershipProjectionTarget;
-  /** Publications during the in-flight read replay over its snapshot. */
   read?: { changes: Extract<SessionRowChange, { sessionKey: string }>[]; rerun: boolean };
   initial: boolean;
   all: boolean;
@@ -55,7 +54,6 @@ function freezeFact(fact: SessionMembershipFact): SessionMembershipFact {
   return Object.freeze(fact);
 }
 
-// SQLite BINARY compares UTF-8; UTF-16 string sorting reverses supplementary/BMP keys.
 function compareSessionKeys(left: string, right: string): number {
   const length = Math.min(left.length, right.length);
   for (let index = 0; index < length; index++) {
@@ -66,7 +64,6 @@ function compareSessionKeys(left: string, right: string): number {
   return left.length - right.length;
 }
 
-/** Committed session publications are the only refresh clock for these derived facts. */
 export function createSessionMembershipProjection(options: { env?: NodeJS.ProcessEnv } = {}) {
   const env = { ...(options.env ?? process.env) };
   let stores = new Map<string | symbol, Store>();
@@ -89,8 +86,8 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       (previous.length !== next.length || previous.some((id, index) => id !== next[index]))
     );
   };
-  const needsPreparation = () =>
-    !disposed && [...stores.values()].some((store) => store.all || store.dirty.size > 0);
+  const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
+  const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
   function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
     if (disposed) {
       return;
@@ -111,7 +108,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           dirty: new Set<string>(),
           facts: new Map<string, SessionMembershipFact>(),
         };
-        // Preserve first-admitted physical-store order while every locator shares its facts.
         store.target = { ...target };
         next.set(target.identity, store);
       } else if (
@@ -140,7 +136,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       const store = aliases.get(change.storePath);
       return store ? [store] : [];
     }
-    // Shared physical stores can contain keys from any logical agent.
     return stores.values();
   }
   function invalidate(change: SessionRowChange) {
@@ -155,8 +150,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         return;
       }
       if (typeof change.scope === "string") {
-        // Config/catalog/profile/model publications do not change compact facts.
-        // updateTargets admits config changes to physical store identity or birthtime.
         if (!change.factsInvalidated && change.scope !== "stores") {
           return;
         }
@@ -164,11 +157,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       for (const store of matching(typeof change.scope === "string" ? {} : change.scope)) {
         store.all = true;
         if (change.factsInvalidated) {
-          // Uncertain facts stay revoked: the in-flight snapshot may predate the write.
           store.facts.clear();
           store.read = undefined;
         } else if (store.read) {
-          // The in-flight read still publishes, then the whole store reads again.
           store.read.rerun = true;
         }
       }
@@ -298,7 +289,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   }
   async function refresh() {
     if (needsPreparation()) {
-      const selected = [...stores.values()].filter((store) => store.all || store.dirty.size > 0);
+      const selected = [...stores.values()].filter(storeNeedsPreparation);
       const requests = selected.map((store) => {
         const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
         store.read = read;
@@ -369,14 +360,11 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               store.initial = false;
               store.all = read.rerun;
               groups = undefined;
-              // Preparation can restore grants after an uncertain publication.
               if (keys === undefined) {
                 publishMembership();
               } else {
                 keys.forEach(publishMembership);
               }
-              // Publications during the read may postdate the snapshot; reapply them per key.
-              // Each was accepted on arrival, so replay skips the store-wide revision filter.
               const accepted = store.publishedSource;
               store.publishedSource = undefined;
               const readKeys = keys && new Set(keys);
@@ -406,10 +394,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       pending = undefined;
     }));
   }
-  /**
-   * Join the in-flight read, then at most one read covering this call's start. Later
-   * invalidations wait for the next caller or the background drain.
-   */
   function prepare(): Promise<void> {
     return pending ? pending.then(pass) : pass();
   }
@@ -446,7 +430,29 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     get needsPreparation() {
       return needsPreparation();
     },
-    /** Every admitted store has completed at least one read. */
+    needsPreparationFor<T>(
+      candidates: Iterable<T>,
+      resolve: (candidate: T) => { key: string; storeTarget: { storePath: string } } | undefined,
+    ) {
+      if (needsPreparation()) {
+        for (const candidate of candidates) {
+          const row = resolve(candidate);
+          if (row && !ready(row.storeTarget.storePath, row.key)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+    needsPreparationIn(paths: Iterable<string>) {
+      for (const path of paths) {
+        const store = aliases.get(path);
+        if (store && storeNeedsPreparation(store)) {
+          return true;
+        }
+      }
+      return false;
+    },
     get published() {
       return !disposed && ![...stores.values()].some((store) => store.initial);
     },

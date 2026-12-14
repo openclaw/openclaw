@@ -1,4 +1,3 @@
-/** Tests durable ownership after an OAuth refresh failure. */
 import { describe, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -16,7 +15,6 @@ import {
 } from "./store-runtime.js";
 import type { OAuthCredential } from "./types.js";
 
-// Real file locks and queue admissions: the cohort case observes native admissions.
 const fx = useOAuthCoordinationFixture();
 const expiredCredential = (prefix: string, overrides: Partial<OAuthCredential> = {}) =>
   createOAuthRefreshCredential({
@@ -90,8 +88,6 @@ describe("OAuth refresh failure ownership", () => {
       createDeferredCore(),
       createDeferredCore(),
     ] as const;
-    // Observe actual native admissions without replacing the queue or file locks.
-    // Shared fixture setup resets module identity, so use the manager's current module.
     const { KeyedAsyncQueue } = await import("../../plugin-sdk/keyed-async-queue.js");
     // oxlint-disable-next-line typescript/unbound-method -- Called with the original queue receiver.
     const enqueue = KeyedAsyncQueue.prototype.enqueue;
@@ -138,8 +134,6 @@ describe("OAuth refresh failure ownership", () => {
       await Promise.allSettled(requests);
       vi.restoreAllMocks();
     });
-    // The second path has identical bytes. The final first-path waiter will see
-    // a newer expired generation, installed while the second provider call is held.
     const start = (dir: string) => {
       const request = resolve(dir).catch((error: unknown) => error);
       requests.push(request);
@@ -163,7 +157,6 @@ describe("OAuth refresh failure ownership", () => {
     expect(await first).toMatchObject({ retryable: true });
     expect(await same).toMatchObject({ retryable: true });
     expect(refreshCredential).toHaveBeenCalledTimes(2);
-    // The active second-path claim also fences its matching peer; a newer login must survive its rollback.
     saveAuthProfileStore({ version: 1, profiles: { [profileId]: nextGeneration } }, firstDir);
     releaseSecond.resolve();
     expect(await other).toMatchObject({ retryable: true });

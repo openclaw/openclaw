@@ -23,7 +23,6 @@ const timedRows = [
   ["tie-a", 10],
 ] as const;
 
-// Independent expected orders include NULLs and ties; both real engines use their query owners.
 describe.each(mixedAgentConnection ? (["sqlite", "postgres"] as const) : (["sqlite"] as const))(
   "%s nullable result ordering",
   (engine) => {

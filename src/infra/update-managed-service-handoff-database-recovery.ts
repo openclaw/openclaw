@@ -17,7 +17,6 @@ import { createManagedHandoffProcessIdentityReader } from "./update-managed-serv
 import { managedHandoffLeaseText } from "./update-managed-service-handoff-rows.js";
 import { parseManagedHandoffLeasePayload } from "./update-managed-service-handoff-schema.js";
 
-/** Explicit cold repair of one installation's executor journal; normal readers never replay it. */
 export async function recoverManagedUpdateLeaseJournal(params: {
   existingIdentity: ManagedUpdateLeaseDatabaseIdentity;
   installKey: string;
@@ -86,8 +85,6 @@ export async function recoverManagedUpdateLeaseJournal(params: {
       }
     };
     const read = (db: HandoffDatabase): LeaseTable[] => {
-      // Recovery admission accepts exactly the current dedicated lease schema,
-      // never a future writer, trigger, mirror table or unknown retained payload.
       const objects = db // sqlite-allow-raw -- Explicit cold-recovery schema admission before any source journal replay.
         .prepare(
           "SELECT type, name FROM sqlite_schema WHERE name <> 'sqlite_autoindex_managed_update_handoffs_1'",

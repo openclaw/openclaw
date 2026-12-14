@@ -15,10 +15,6 @@ import { failedToolResult } from "./dynamic-tool-response-state.js";
 import { invalidInlineImageText } from "./image-payload-sanitizer.js";
 import type { CodexDynamicToolCallOutputContentItem } from "./protocol.js";
 
-/**
- * Skill Library pins live in the Gateway state directory, which a remote app-server's
- * own file tools cannot open; copies already delivered under its workspace root stay.
- */
 export function resolveGatewayOnlySkillDirs(
   skills: readonly { name: string; source: string; filePath: string }[],
   remoteWorkspaceRoot: string | undefined,
@@ -33,7 +29,6 @@ export function resolveGatewayOnlySkillDirs(
   return new Map(remote.map((skill) => [skill.name, path.dirname(skill.filePath)]));
 }
 
-/** One bridge's weighted output budget and its skill-result presentation. */
 export function createCodexToolResultPresentation(
   context:
     | {
@@ -43,7 +38,6 @@ export function createCodexToolResultPresentation(
     | undefined,
 ) {
   const contextWindowTokens = context?.contextWindowTokens;
-  // The same budget the result bound applies, so a skill that passes here is never cut later.
   const budget = resolveToolResultBudget(contextWindowTokens) ?? {
     maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
     maxContextChars: Infinity,
@@ -55,13 +49,10 @@ export function createCodexToolResultPresentation(
       budget,
       result,
     );
-  // Codex reads files with its own native tools under its own sandbox policy, which cannot
-  // open a Gateway temp file: same head and tail, size-only notice.
   const resultBound = { contextWindowTokens, spill: false as const };
   return { presentSkillResult, resultBound };
 }
 
-/** Results for Gateway-only skills name no path that the remote reader would try to open. */
 async function withoutGatewayOnlySkillLocation(
   toolName: string,
   result: AgentToolResult<unknown>,
@@ -71,7 +62,6 @@ async function withoutGatewayOnlySkillLocation(
   if (!gatewayOnly?.size || !details || isToolResultError(result)) {
     return result;
   }
-  // Only the recorded Gateway copy: a same-named skill the remote machine can open keeps its path.
   const gatewayOnlyLocation = (entry: Record<string, unknown> | undefined) => {
     const location = readStringField(entry, "location");
     const dir = gatewayOnly.get(readStringField(entry, "name") ?? "");
@@ -116,8 +106,6 @@ function enforceWholeSkillResult(
   const details = asOptionalRecord(originalResult.details);
   const instructions = readStringField(details, "content");
   const [item] = originalResult.content;
-  // Generic skill reads can paginate; compare the original body before location redaction.
-  // Already-delivered notices have no named instruction record.
   const incomplete =
     readStringField(details, "name") !== undefined &&
     readStringField(details, "location") !== undefined &&
@@ -130,7 +118,6 @@ function enforceWholeSkillResult(
       );
 }
 
-/** The shared tool-result bound already ran in the invocation owner; this only converts. */
 export function convertToolContents(
   content: Array<TextContent | ImageContent>,
 ): CodexDynamicToolCallOutputContentItem[] {
