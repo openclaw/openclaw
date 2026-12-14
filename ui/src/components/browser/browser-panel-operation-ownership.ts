@@ -253,13 +253,17 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       return invocation;
     },
 
+    isSupersededSnapshot(invocation: BrowserPanelInvocation): boolean {
+      return invocation.snapshotOrder < acceptedSnapshot;
+    },
+
     acceptSnapshot(
       invocation: BrowserPanelInvocation,
       currentTargetId: string | null,
       snapshotTargetId: string | null,
     ): boolean {
       if (
-        invocation.snapshotOrder < acceptedSnapshot ||
+        operations.isSupersededSnapshot(invocation) ||
         !operations.isLive(invocation.epoch, invocation.client) ||
         (!invocation.isCurrent() && snapshotTargetId !== currentTargetId)
       ) {

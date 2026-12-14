@@ -409,7 +409,7 @@ describe("Browser panel streaming", () => {
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
   });
 
-  it("ignores pre-close lists both during and after recovery", async () => {
+  it.each(["list", "error"])("ignores a stale pre-close %s after recovery", async (reply) => {
     const prior = createDeferred<unknown>();
     const stale = createDeferred<unknown>();
     const controller = await startWithTabLists(prior.promise, stale.promise, remaining);
@@ -420,18 +420,25 @@ describe("Browser panel streaming", () => {
     await before;
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
     await controller.retryEmptyError();
-    stale.resolve(both);
+    if (reply === "error") {
+      stale.reject(new Error("Late failure"));
+    } else {
+      stale.resolve(both);
+    }
     await after;
+    expect(controller.errorText).toBeNull();
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
-  it.each([false, true])(
-    "keeps a newer close recoverable when the selected tab closes (empty: %s)",
-    async (empty) => {
+  it.each(["survivor", "second pending", "first pending"])(
+    "keeps overlapping closes recoverable (%s)",
+    async (order) => {
+      const empty = order !== "survivor";
+      const pending = order === "first pending" ? "tab-a" : "tab-b";
       const closing = createDeferred();
       const lists = [both, { running: true, tabs: empty ? [] : both.tabs.slice(1) }];
       const { controller } = setup(async ({ path }) => {
-        if (path === "/tabs/tab-b") {
+        if (path === `/tabs/${pending}`) {
           return closing.promise;
         }
         return path === "/tabs" ? lists.shift() : undefined;
@@ -445,12 +452,10 @@ describe("Browser panel streaming", () => {
         socket.receive(nextReady);
         socket.receive(screencastFrame(NEXT_URL));
       }
-      const dismiss = await first;
+      const dismiss = await (pending === "tab-a" ? second : first);
       closing.reject(new Error("Close unconfirmed"));
-      await second;
-      if (empty) {
-        expect(dismiss).toBe(false);
-      }
+      await Promise.all([first, second]);
+      expect(dismiss).toBe(false);
       expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
     },
   );
