@@ -989,7 +989,7 @@ describe("session tool surface", () => {
       type: "object",
       properties: { operation, readReceipt: { type: "string" } },
     });
-    const policy = resolveSessionToolPolicyDigest({}, "main", undefined, {
+    const policy = resolveSessionToolPolicyDigest({}, "main", {
       knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
     });
     expect(surface([current], entries, routeKey, policy)[0]?.parameters).toMatchObject({

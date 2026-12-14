@@ -464,15 +464,15 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const participant = prepareParticipationTestRun({
       kind: "send",
       profileId: "guest",
-      sessionKey: fixture.input.attempt.sessionKey,
+      sessionKey: "agent:main:session-1",
       tools: ["read", "browser", "skills_read"],
     });
     const turn = async (
       direct: AnyAgentTool[],
       deferred: AnyAgentTool[],
-      admittedRunContext: PrepareInput["attempt"]["admittedRunContext"],
+      runContext: PrepareInput["attempt"]["admittedRunContext"],
     ) => {
-      fixture.input.attempt.admittedRunContext = admittedRunContext;
+      fixture.input.attempt.admittedRunContext = runContext;
       fixture.input.toolCatalog.effectiveTools = direct;
       fixture.input.bundleTools.uncompactedEffectiveTools = [...direct, ...deferred];
       const runtime = await fixture.prepare();
