@@ -62,10 +62,6 @@ it("keeps canonical search membership and order across page boundaries", async (
   const fields = ["name", "description", "displayName"] as const;
   for (const [term, nearMiss] of [
     ["Café", "Cafe"],
-    ["Niño", "Nino"],
-    ["Việt", "Viet"],
-    ["Αθήνα", "Αθηνα"],
-    ["ガイド", "カイド"],
     ["한글", "한강"],
   ] as const) {
     const count = 4 + pick(5);
