@@ -630,7 +630,7 @@ export function createTelegramMessagePipeline({
         spooledReplay &&
         source.chat.type === "private" &&
         source.from?.id != null &&
-        (source.text !== undefined || source.caption !== undefined) &&
+        (source.text !== undefined || source.caption !== undefined || media !== undefined) &&
         !params.options.bufferedMessages?.length &&
         !params.options.commandSource &&
         !isCommand(source)

@@ -309,23 +309,29 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it.for(["GREEN", ""])("retries the caption change to %j", async (latest, { signal }) => {
+  it.for([
+    ["Audio", "GREEN"],
+    ["Audio", ""],
+    ["", "CAPTION"],
+  ] as const)("retries the caption change %j", async ([original, latest], { signal }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
     const outputs = [
       {
-        kind: "audio.transcription" as const,
+        kind: original ? ("audio.transcription" as const) : ("image.description" as const),
         attachmentIndex: 0,
         provider: "fixture",
-        text: "Audio\r\nline 2",
+        text: original ? "Audio\r\nline 2" : "Photo\r\nline 2",
       },
     ];
-    const file = "\n\n<file>Audio</file>";
-    const body = formatMediaUnderstandingBody({ body: "Audio", outputs }) + file;
-    const prefix = "[media attached: Audio]\n";
+    const file = original ? "\n\n<file>Audio</file>" : "";
+    const body = formatMediaUnderstandingBody({ body: original, outputs }) + file;
+    const prefix = original ? "[media attached: Audio]\n" : "";
     const transcriptPrompt = prefix + body;
     const caption = latest ? `User text:\n${latest}\n` : "";
-    const expected = `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`;
-    const marker = "\n\n[Image not processed]";
+    const expected = original
+      ? `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`
+      : `[Image]\n${caption}Description:\nPhoto\nline 2`;
+    const marker = original ? "\n\n[Image not processed]" : "";
     const recorder = createUserTurnTranscriptRecorder({
       input: { text: body, idempotencyKey: "edit:user" },
       target: { ...scope(), sessionEntry: undefined, config },
@@ -333,7 +339,7 @@ describe("followup queue durable input consumption", () => {
     });
     recorders.push(recorder);
     const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
-    const read = vi.fn(async () => latest);
+    const read = vi.fn(async (): Promise<string> => latest);
     const run = createQueueTestRun(
       {
         prompt: transcriptPrompt.replaceAll("\r\n", "\n") + marker,
@@ -345,7 +351,7 @@ describe("followup queue durable input consumption", () => {
         turnAdoptionLifecycle: {
           admission: "exclusive",
           onAdopted: () => {},
-          queuedMessage: { original: "Audio", read },
+          queuedMessage: { original, read },
         },
       },
       { agentId: "main", sessionKey, sessionId, config },

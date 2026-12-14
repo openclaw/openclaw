@@ -27,6 +27,7 @@ import {
   releaseSessionControllerClaim,
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
+import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
@@ -350,18 +351,23 @@ export async function prepareReplyAgentTurn<TConfigured>(
           outputs?.length ? formatMediaUnderstandingBody({ body, outputs }) : body,
         );
       const transcript = queuedSource?.transcriptPrompt;
-      const preparedTranscript =
+      const normalizedTranscript =
         message && transcript ? normalizeInboundTextNewlines(transcript) : transcript;
-      const original = message?.original && render(message.original);
-      const sourceBody = queuedSource?.summaryLine ?? original;
+      const original = message ? render(message.original) : undefined;
+      const sourceBody = (queuedSource?.summaryLine ?? original) || MEDIA_ONLY_USER_TEXT;
       const promptOffset =
         queuedSource && sourceBody ? queuedSource.prompt.length - sourceBody.length : 0;
+      const promptPrefix = queuedSource?.prompt.slice(0, promptOffset) ?? "";
+      const preparedTranscript =
+        original === "" && normalizedTranscript === promptPrefix.trimEnd()
+          ? promptPrefix
+          : normalizedTranscript;
       const recorder = queuedSource?.userTurnTranscriptRecorder;
       if (
         queuedSource &&
         lifecycle?.admission === "exclusive" &&
         message &&
-        original &&
+        original !== undefined &&
         sourceBody?.startsWith(original) &&
         queuedSource.prompt.endsWith(sourceBody) &&
         (preparedTranscript === undefined ||
@@ -391,12 +397,18 @@ export async function prepareReplyAgentTurn<TConfigured>(
           const links = queuedSource.queuedLinks;
           const retained = links?.render(latest) ?? "";
           const update = (body: string, offset: number) => {
-            const tail = body.slice(offset + original.length);
+            const remaining = body.slice(offset + original.length);
+            const tail =
+              original === "" && remaining.startsWith(MEDIA_ONLY_USER_TEXT)
+                ? remaining.slice(MEDIA_ONLY_USER_TEXT.length)
+                : remaining;
             const suffix =
               links && tail.endsWith(links.suffix)
                 ? tail.slice(0, -links.suffix.length) + retained
                 : tail;
-            return body.slice(0, offset) + replacement + suffix;
+            const separator =
+              original === "" && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
+            return body.slice(0, offset) + replacement + separator + suffix;
           };
           const edited = {
             summaryLine: update(sourceBody, 0),

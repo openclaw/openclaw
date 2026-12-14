@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
+import { renderMediaAttachmentDisposition } from "../../../packages/media-understanding-common/src/format.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
@@ -37,7 +38,9 @@ import {
   getSessionControllerOperation,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
+import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
 import {
   compactState,
@@ -179,23 +182,43 @@ it("refuses an unbound question without falling through to active-run queueing",
   }
 });
 
-it("refreshes an exclusive visible turn before the model request", async () => {
-  const testRun = createBaseRun({
-    followup: {
-      prompt: "OLD",
-      transcriptPrompt: "OLD",
-      summaryLine: "OLD",
-      turnAdoptionLifecycle: {
-        admission: "exclusive",
-        onAdopted: () => {},
-        queuedMessage: { original: "OLD", read: async () => "NEW" },
+it.each(["text", "captionless photo", "unprocessed photo"])(
+  "refreshes an exclusive visible %s before the model request",
+  async (kind) => {
+    const media = [{ kind: "image" as const, path: "/tmp/photo.jpg", contentType: "image/jpeg" }];
+    const prefix = `${buildInboundMediaNoteProjection({ media }).text}\n`;
+    const original = kind === "text" ? "OLD" : "";
+    const notice =
+      kind === "unprocessed photo"
+        ? renderMediaAttachmentDisposition("image", { kind: "no-model" })!
+        : "";
+    const sourceBody = original || notice;
+    const prompt = prefix + (sourceBody || MEDIA_ONLY_USER_TEXT);
+    const transcriptPrompt = notice ? prefix.trimEnd() : prompt;
+    const testRun = createBaseRun({
+      followup: {
+        prompt,
+        transcriptPrompt,
+        summaryLine: sourceBody,
+        media,
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted: () => {},
+          queuedMessage: { original, read: async () => "NEW" },
+        },
       },
-    },
-    reply: { commandBody: "OLD", transcriptCommandBody: "OLD" },
-  });
-  await testRun.run();
-  expect(runEmbeddedAgentMock).toHaveBeenCalledWith(expect.objectContaining({ prompt: "NEW" }));
-});
+      reply: { commandBody: prompt, transcriptCommandBody: transcriptPrompt },
+    });
+    await testRun.run();
+    expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: prefix + "NEW" + (notice ? `\n\n${notice}` : ""),
+        transcriptPrompt: prefix + "NEW",
+      }),
+    );
+    expect(testRun.followupRun.media).toEqual(media);
+  },
+);
 
 describe("runReplyAgent auto-compaction token update", () => {
   it.each([

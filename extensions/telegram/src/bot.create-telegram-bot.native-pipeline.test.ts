@@ -233,16 +233,25 @@ it("enforces sender identity for ordinary senderless messages", async () => {
 });
 
 it.each([
-  { latest: "NEW", senderId: from.id, expected: "NEW" },
-  { latest: "/model", senderId: from.id, expected: "/model" },
-  { latest: "WRONG SENDER", senderId: from.id + 1, expected: "OLD" },
+  { latest: "NEW", senderId: from.id, expected: "NEW", photoOnly: false },
+  { latest: "/model", senderId: from.id, expected: "/model", photoOnly: false },
+  { latest: "WRONG SENDER", senderId: from.id + 1, expected: "OLD", photoOnly: false },
+  { latest: "NEW CAPTION", senderId: from.id, expected: "NEW CAPTION", photoOnly: true },
 ])(
   "reads the latest matching durable edit $latest before adopting a Telegram DM",
-  async ({ latest, senderId, expected }) => {
+  async ({ latest, senderId, expected, photoOnly }) => {
     const bot = await configuredBot(openUnstreamed, { messages: { inbound: { debounceMs: 300 } } });
     const admitted = createDeferred<void>();
-    const source = { ...messageBase, message_id: nextTelegramTestMessageId(), text: "OLD" };
-    harness.replySpy.mockImplementation(async (_ctx, options) => {
+    const source = {
+      ...messageBase,
+      message_id: nextTelegramTestMessageId(),
+      ...(photoOnly ? { photo } : { text: "OLD" }),
+    };
+    harness.replySpy.mockImplementation(async (ctx, options) => {
+      if (photoOnly) {
+        expect(ctx.agentText).toBe("");
+        expect(ctx.media).toMatchObject([{ kind: "image", path: "/tmp/replied-photo.jpg" }]);
+      }
       await admitted.promise;
       const reader = options?.turnAdoptionLifecycle?.queuedMessage;
       const text = await reader?.read(new AbortController().signal);
@@ -256,12 +265,13 @@ it.each([
           { text: "EARLIER" },
           { text: latest },
           { text: "WRONG MESSAGE", message_id: source.message_id + 1 },
-        ].map((edit) => ({
+        ].map(({ text, ...edit }) => ({
           update_id: nextTelegramTestMessageId(),
           edited_message: {
             ...source,
             edit_date: source.date + 1,
             ...edit,
+            ...(photoOnly ? { caption: text } : { text }),
             from: { ...from, id: senderId },
           },
         })),
