@@ -520,9 +520,9 @@ function AttachmentContent(
           ready() &&
           props.presentation === "preview" &&
           attachment().kind === "video" &&
-          model().safeAttachmentUrl &&
           (props.gallery || model().media?.playback === "native") &&
-          (props.onPlay || model().openAttachmentSidebar)
+          model().safeAttachmentUrl &&
+          model().openAttachmentSidebar
         }
       >
         <MessageVideoPreview
