@@ -385,6 +385,40 @@ it("paces a transport resend behind the queue a flagged refresh is draining", as
   expect(sentAt[2]! - sentAt[1]!).toBeGreaterThanOrEqual(90);
 });
 
+it("admits a first send once and keeps a real resend behind the queue", async () => {
+  await using gateway = await startGateway("models-auth-refresh-first-send");
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "first-send:key": { type: "token", provider: "first-send", token: "tok" } },
+  });
+  const model = { id: "m1", provider: "first-send", baseUrl: "https://first-send.invalid/v1" };
+  const headers = { authorization: "Bearer tok" };
+  const own = limit("first-send", "tok");
+  const sent: string[] = [];
+  const admittedSend = (name: string) => {
+    const request = createProviderRateLimitRequest(model, { apiKey: "tok", maxRetryDelayMs: 0 });
+    return request.wait().then(() =>
+      request.runWithSendLimit(async () => {
+        await waitForOrdinaryProviderSend(model, headers, undefined, undefined);
+        sent.push(name);
+        await waitForOrdinaryProviderSend(model, headers, undefined, undefined);
+        sent.push(`${name}-resend`);
+      }),
+    );
+  };
+  const pending = [
+    own.send().then(() => sent.push("A")),
+    own.send().then(() => sent.push("B")),
+    admittedSend("S"),
+    own.send().then(() => sent.push("C")),
+  ];
+
+  await gateway.flaggedRefresh();
+  await Promise.all(pending);
+
+  expect(sent).toEqual(["A", "B", "S", "C", "S-resend"]);
+});
+
 it("keeps a saved known shared limit through a flagged refresh", async () => {
   await using gateway = await startGateway("models-auth-refresh-saved-floor");
   const at = Date.now() + 3_600_000;

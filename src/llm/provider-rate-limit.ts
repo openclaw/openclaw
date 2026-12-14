@@ -70,6 +70,12 @@ const admittedSendLimit = new AsyncContext<number>(
   Symbol.for("openclaw.providerRateLimit.sendLimit"),
 );
 
+/** The credential a request already paced at admission; its first physical fetch uses that slot. */
+type AdmittedSend = { key?: string; consumed?: boolean };
+const admittedFirstSend = new AsyncContext<AdmittedSend>(
+  Symbol.for("openclaw.providerRateLimit.admittedFirstSend"),
+);
+
 function sendWaitLimit(
   callCap: number | undefined,
   timeoutMs: number | undefined,
@@ -430,7 +436,8 @@ export function waitForOrdinaryProviderSend(
   signal: AbortSignal | undefined,
   timeoutMs: number | undefined,
 ): Promise<void> | undefined {
-  if (!gates.size || !headers || admissionContext.getStore()?.probe) {
+  const admitted = admittedFirstSend.getStore();
+  if (!headers || admissionContext.getStore()?.probe || (!gates.size && !admitted?.key)) {
     return undefined;
   }
   const physical = headers instanceof Headers ? headers : new Headers(headers);
@@ -439,8 +446,14 @@ export function waitForOrdinaryProviderSend(
     physical.get("openai-organization"),
     physical.get("authorization"),
   );
+  // The first fetch of an admitted request reuses the pacing slot taken at admission. A real
+  // resend, or a send whose floor was raised after admission, still waits behind the queue.
+  const firstSend = key !== undefined && admitted?.key === key && !admitted.consumed;
+  if (firstSend) {
+    admitted.consumed = true;
+  }
   const gate = key ? gates.get(key) : undefined;
-  if (!gate || (gate.retryAt <= monotonicNow() && !hasActiveQueue(gate))) {
+  if (!gate || (gate.retryAt <= monotonicNow() && (firstSend || !hasActiveQueue(gate)))) {
     return undefined;
   }
   const context = getModelTransportContext();
@@ -464,6 +477,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const inherited = key !== undefined && options?.[admittedAccount] === key;
   const retryDeadline = admissionContext.getStore();
   const admittedOptions = key && !inherited ? { ...options, [admittedAccount]: key } : options;
+  const admitted: AdmittedSend = {};
 
   return {
     runWithSendLimit<R>(run: (options: T) => R): R {
@@ -474,7 +488,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         getModelTransportContext(),
       );
       return admittedSendLimit.run(Math.min(limit, inheritedLimit ?? Infinity), () =>
-        run(admittedOptions),
+        admittedFirstSend.run(admitted, () => run(admittedOptions)),
       );
     },
     async wait(
@@ -519,6 +533,9 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         signal,
         onWait,
       });
+      if (key && !inherited) {
+        admitted.key = key;
+      }
       if (probe?.admission === "waiting") {
         probe.admission = { scope };
       }
