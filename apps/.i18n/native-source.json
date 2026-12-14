@@ -183,6 +183,7 @@
     {"path":"apps/ios/Sources/Voice/VoicePermissionSupport.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4dc3a19dd40e364d","source":"%@ permission restricted"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.920d31b2de9dd725","source":"Item"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift","kind":"ui-call","surface":"apple","id":"native.apple.6aa6662c47c5df06","source":"List item"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3351492a084f22a8","source":"Show ^[\\(count) hidden line](inflect: true)"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.ffefad3c8b30c36d","source":"Copy code"},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardSteps.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.ced38fc56823d748","source":"Copied"},
     {"path":"apps/ios/Sources/Onboarding/OnboardingWizardSteps.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.5208ec435590757d","source":"Pair this iPad by scanning a setup code"},
