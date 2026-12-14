@@ -144,7 +144,10 @@ async function run(source) {
       defaults: { model: { primary: "synthetic/no-inference" }, skipBootstrap: true },
       entries: { main: { workspace } },
     },
-    tools: { allow: ["knowledge_status", "knowledge_attach_file"], fs: { workspaceOnly: true } },
+    tools: {
+      allow: ["knowledge_status", "knowledge_records", "knowledge_attach_file"],
+      fs: { workspaceOnly: true },
+    },
     plugins: {
       allow: ["knowledge"],
       slots: { memory: "knowledge" },
@@ -284,7 +287,7 @@ async function run(source) {
           runId,
           senderIsOwner: false,
           workspaceDir: workspace,
-          toolsAllow: ["knowledge_status", "knowledge_attach_file"],
+          toolsAllow: ["knowledge_status", "knowledge_records", "knowledge_attach_file"],
         },
         runtimeOwnerToken: runtime.ownerToken,
         toolPolicyConfig: config,
@@ -369,6 +372,7 @@ async function run(source) {
     const sessionKey = `agent:main:knowledge-proof-${randomUUID()}`;
     await peer.request("sessions.create", { key: sessionKey, agentId: "main" });
     const current = await caller(sessionKey);
+    await current.invoke("knowledge_records", { limit: 1 });
     const status = await current.invoke("knowledge_status", {});
     assert.match(status.vault, /^[a-f0-9-]{36}$/);
     const input = {
@@ -380,6 +384,7 @@ async function run(source) {
     };
     const partition = `conversations/${current.sessionId}`;
     if (!widening) {
+      report.measurements.push(measure("setup", setupStarted, setupCpu));
       for (const phase of ["normal", "warm"]) {
         const requestId = randomUUID();
         const gate = probe.arm(requestId, false);
@@ -462,7 +467,6 @@ async function run(source) {
     await ready.promise;
     await server.startupSettled;
     await ensureMcpLoopbackServer();
-    report.measurements.push(measure("setup", setupStarted, setupCpu));
     await imports();
     await imports(true);
     report.loadAfter = loadavg();
