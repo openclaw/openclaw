@@ -150,9 +150,7 @@ export async function readSubagentRunFinalAnswerUsing(
           text: answer,
           ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
           completedAt:
-            message?.stopReason === "stop" && metadata?.runTerminal === true
-              ? asFiniteNumber(message.timestamp)
-              : undefined,
+            message?.stopReason === "stop" ? asFiniteNumber(message.timestamp) : undefined,
         }
       : undefined;
   });
