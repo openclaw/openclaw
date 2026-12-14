@@ -338,7 +338,7 @@ it("reports a normally exited review command as a result, not a stopped command"
   expect(results).toMatch(/^- review-command /m);
 });
 
-it("retains review while a settled child's descendant is still pending", () => {
+it.each([false, true])("retains review through a settled child (reused chat: %s)", (reused) => {
   const root = "agent:main:subagent:review-root";
   const child = "agent:main:subagent:review-child";
   const leaf = "agent:main:subagent:review-leaf";
@@ -365,6 +365,15 @@ it("retains review while a settled child's descendant is still pending", () => {
     requesterTurnRunId: "review-child",
   };
   seedSubagentRunForReadTest(grandchild);
+  if (reused) {
+    seedSubagentRunForReadTest({
+      runId: "unrelated-followup",
+      childSessionKey: child,
+      requesterSessionKey: "agent:main:other-requester",
+      requesterTurnRunId: "other-requester-turn",
+      createdAt: endedAt + 1,
+    });
+  }
   expect(pendingDescendantReview(subagentRuns.get("review-root")!)).toBe(true);
   seedSubagentRunForReadTest({
     ...grandchild,
