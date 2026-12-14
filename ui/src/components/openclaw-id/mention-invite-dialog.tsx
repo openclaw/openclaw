@@ -85,6 +85,11 @@ export function showMentionInviteDialog(params: {
       let retryButton: HTMLButtonElement | undefined;
       let mentionButton: HTMLButtonElement | undefined;
       const completionButton = () => (mentionButton?.isConnected ? mentionButton : closeButton);
+      const restoreFocusOnRemoval = (element: HTMLElement) => () => {
+        if (!modal.settled && element.contains(document.activeElement)) {
+          completionButton()?.focus();
+        }
+      };
       const inviteLink = createInviteLinkState(
         () => created()?.invite,
         error,
@@ -303,7 +308,12 @@ export function showMentionInviteDialog(params: {
             <h2 class="exec-approval-title">{t("chat.mentions.inviteTitle")}</h2>
             <OperationError error={readError()} page>
               <Show when={link()}>
-                <button type="button" class="btn btn--sm" onClick={() => void observer.refresh()}>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  ref={elementRef(restoreFocusOnRemoval)}
+                  onClick={() => void observer.refresh()}
+                >
                   {roleText("updateList")}
                 </button>
               </Show>
@@ -394,14 +404,7 @@ export function showMentionInviteDialog(params: {
                         : t("common.refreshing")}
                   </p>
                   <Show when={shareable()}>
-                    <div
-                      class="ocid-access__link-copy"
-                      ref={elementRef((row) => () => {
-                        if (!modal.settled && row.contains(document.activeElement)) {
-                          completionButton()?.focus();
-                        }
-                      })}
-                    >
+                    <div class="ocid-access__link-copy" ref={elementRef(restoreFocusOnRemoval)}>
                       <code class="ocid-access__url" title={made().invite.url}>
                         {made().invite.url}
                       </code>

@@ -256,8 +256,10 @@ it("keeps the same invitation after an owner key read fails but closes on verifi
   await vi.waitFor(() => expect(button("Update list")).toBeDefined());
   expect(url()).toBeUndefined();
   expect(button("Retry")).toBeUndefined();
+  button("Update list")!.focus();
   button("Update list")!.click();
   await vi.waitFor(() => expect(url()).toBe(original));
+  expect(button("Close")?.matches(":focus")).toBe(true);
   expect(createInvite).toHaveBeenCalledOnce();
   link.ownerDevices = [];
   changed();
@@ -439,8 +441,10 @@ it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", asyn
     }
   };
   await expectActivityToKeepCopy();
+  button("Update list")!.focus();
   button("Update list")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(button("Close")?.matches(":focus")).toBe(true);
   expect(authority).toHaveLength(3);
   await expectActivityToKeepCopy();
   peopleChanged({});
