@@ -88,16 +88,37 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
   resolveManifestContractPluginIds: manifestIds,
   resolveManifestContractOwnerPluginId: manifestOwner,
-  resolveManifestContractOwnerPluginIds: (params: { value: string; origin?: string }) => {
-    const owner = manifestOwner(params);
-    return owner ? [owner] : [];
-  },
 }));
 
 // mock-isolation: Installed-plugin records come from the fixture, not host state.
 vi.mock("../plugins/installed-plugin-index-records.js", () => ({
   loadInstalledPluginIndexInstallRecords: installedPlugins,
 }));
+
+function installedWebSearchManifests() {
+  const apiKeyHint = { "webSearch.apiKey": { label: "API key", sensitive: true } };
+  return {
+    plugins: [
+      createPluginManifestRecordFixture({
+        id: "exa",
+        origin: "global",
+        contracts: { webSearchProviders: ["exa"] },
+        configUiHints: apiKeyHint,
+      }),
+      createPluginManifestRecordFixture({
+        id: "codex",
+        origin: "global",
+        contracts: { webSearchProviders: ["codex"] },
+      }),
+      createPluginManifestRecordFixture({
+        id: "tavily",
+        origin: "global",
+        contracts: { webSearchProviders: ["tavily"] },
+        configUiHints: apiKeyHint,
+      }),
+    ],
+  };
+}
 
 function envRef(id: string) {
   return { source: "env", provider: "default", id };
@@ -469,17 +490,19 @@ describe("runtime web tools resolution", () => {
     installedPlugins.mockReturnValue({
       exa: { source: "npm", spec: "@openclaw/exa-plugin" },
       codex: { source: "npm", spec: "@openclaw/codex" },
+      tavily: { source: "npm", spec: "@openclaw/tavily-plugin" },
     });
-    manifestOwner.mockImplementation(({ value, origin }: { value: string; origin?: string }) =>
-      value === "exa" && origin !== "bundled" ? "exa" : undefined,
-    );
 
-    const { metadata, resolvedConfig } = await runRuntimeWebTools({
+    const { metadata, resolvedConfig, context } = await runRuntimeWebTools({
       config: asConfig({
         ...webTool("search", { provider: "exa" }),
-        ...pluginEntries({ exa: createWebCredentialEntry("webSearch", envRef("EXA_API_KEY")) }),
+        ...pluginEntries({
+          exa: createWebCredentialEntry("webSearch", envRef("EXA_API_KEY")),
+          tavily: createWebCredentialEntry("webSearch", envRef("TAVILY_API_KEY")),
+        }),
       }),
       env: { EXA_API_KEY: "exa-test-key" },
+      manifestRegistry: installedWebSearchManifests(),
     });
 
     expect(metadata.search).toMatchObject({
@@ -494,9 +517,15 @@ describe("runtime web tools resolution", () => {
     expect(fallbackSearch).toHaveBeenCalledWith(
       expect.objectContaining({ onlyPluginIds: ["exa"] }),
     );
-    expect(fallbackSearch).not.toHaveBeenCalledWith(
-      expect.objectContaining({ origin: expect.anything() }),
-    );
+    expect(
+      context.warnings.filter(({ code }) => code === "SECRETS_REF_IGNORED_INACTIVE_SURFACE"),
+    ).toEqual([
+      expect.objectContaining({
+        code: "SECRETS_REF_IGNORED_INACTIVE_SURFACE",
+        path: "plugins.entries.tavily.config.webSearch.apiKey",
+        message: expect.stringContaining('tools.web.search.provider is "exa"'),
+      }),
+    ]);
   });
 
   it("discovers every candidate when the declared owner does not register the provider", async () => {
@@ -507,9 +536,6 @@ describe("runtime web tools resolution", () => {
     fallbackSearch.mockImplementation(((params?: { onlyPluginIds?: readonly string[] }) =>
       params?.onlyPluginIds ? [] : [exa]) as unknown as typeof buildTestWebSearchProviders);
     installedPlugins.mockReturnValue({ exa: { source: "npm", spec: "@openclaw/exa-plugin" } });
-    manifestOwner.mockImplementation(({ value, origin }: { value: string; origin?: string }) =>
-      value === "exa" && origin !== "bundled" ? "exa" : undefined,
-    );
 
     const { metadata } = await runRuntimeWebTools({
       config: asConfig({
@@ -519,6 +545,7 @@ describe("runtime web tools resolution", () => {
         }),
       }),
       env: { EXA_API_KEY: "exa-test-key" },
+      manifestRegistry: installedWebSearchManifests(),
     });
 
     expect(metadata.search).toMatchObject({ selectedProvider: "exa" });

@@ -2,8 +2,10 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { preparePluginMetadataMachineStateAsync } from "../plugins/installed-plugin-index-record-state.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
+import { passesManifestOwnerBasePolicy } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import { readPluginStateMigrationReadinessAsync } from "../plugins/plugin-state-migration-readiness.js";
@@ -373,6 +375,23 @@ async function resolveBundledWebProviders(params: {
   });
 }
 
+function listUnloadedWebProviderCredentialPaths(params: {
+  records: readonly PluginManifestRecord[];
+  loadedPluginIds: readonly string[];
+  configKey: "webSearch" | "webFetch";
+  config: OpenClawConfig;
+}): string[][] {
+  const normalizedConfig = normalizePluginsConfig(params.config.plugins);
+  return params.records
+    .filter(
+      (record) =>
+        !params.loadedPluginIds.includes(record.id) &&
+        record.configUiHints?.[`${params.configKey}.apiKey`]?.sensitive === true &&
+        passesManifestOwnerBasePolicy({ plugin: record, normalizedConfig }),
+    )
+    .map((record) => ["plugins", "entries", record.id, "config", params.configKey, "apiKey"]);
+}
+
 export async function resolveRuntimeWebTools(params: {
   sourceConfig: OpenClawConfig;
   resolvedConfig: OpenClawConfig;
@@ -466,6 +485,7 @@ export async function resolveRuntimeWebTools(params: {
     };
     const providerInstallRecords = installRecords;
     let declaredOwnerPluginIds: string[] | undefined;
+    let webProviderRecords: readonly PluginManifestRecord[] = [];
     const resolveProviders = async () =>
       sortPluginEntriesForAutoDetect(
         await resolveBundledWebProviders({
@@ -482,14 +502,21 @@ export async function resolveRuntimeWebTools(params: {
     if (!configuredBundledPluginId && rawProvider) {
       configuredBundledPluginId = await resolveManifestOwner();
       if (!configuredBundledPluginId && hasCustomPluginRisk) {
-        const { resolveManifestContractOwnerPluginIds } = await loadRuntimeWebToolsManifest();
-        const ownerPluginIds = resolveManifestContractOwnerPluginIds({
+        const { listManifestContractRecords } = await loadRuntimeWebToolsManifest();
+        webProviderRecords = listManifestContractRecords({
           contract,
-          value: rawProvider,
           config: params.sourceConfig,
           env: { ...process.env, ...params.context.env },
           manifestRecords: params.context.manifestRegistry?.plugins,
         });
+        const providerId = normalizeLowercaseStringOrEmpty(rawProvider.trim());
+        const ownerPluginIds = webProviderRecords
+          .filter((record) =>
+            record.contracts?.[contract]?.some(
+              (id) => normalizeLowercaseStringOrEmpty(id.trim()) === providerId,
+            ),
+          )
+          .map((record) => record.id);
         declaredOwnerPluginIds = ownerPluginIds.length > 0 ? ownerPluginIds : undefined;
       }
     }
@@ -512,6 +539,14 @@ export async function resolveRuntimeWebTools(params: {
       declaredOwnerPluginIds = undefined;
       allProviders = await resolveProviders();
     }
+    const unloadedCredentialPaths = declaredOwnerPluginIds
+      ? listUnloadedWebProviderCredentialPaths({
+          records: webProviderRecords,
+          loadedPluginIds: declaredOwnerPluginIds,
+          configKey: isSearch ? "webSearch" : "webFetch",
+          config: params.sourceConfig,
+        })
+      : undefined;
     const hasConfiguredSurface =
       Boolean(toolConfig) ||
       allProviders.some(
@@ -555,6 +590,7 @@ export async function resolveRuntimeWebTools(params: {
       toolConfig,
       enabled: hasConfiguredSurface && !invalidConfiguredProvider && toolConfig?.enabled !== false,
       providers,
+      ...(unloadedCredentialPaths ? { unloadedCredentialPaths } : {}),
       configuredProvider,
       metadata,
       diagnostics,

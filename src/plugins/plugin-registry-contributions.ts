@@ -211,39 +211,36 @@ export function resolvePluginContributionOwners(
   );
 }
 
+export function listManifestContractRecords(
+  params: ResolveManifestContractPluginIdsParams,
+): PluginManifestRecord[] {
+  return loadManifestContractRecords(params).filter(
+    (plugin) =>
+      (!params.origin || plugin.origin === params.origin) &&
+      (plugin.contracts?.[params.contract]?.length ?? 0) > 0,
+  );
+}
+
 export function resolveManifestContractPluginIds(
   params: ResolveManifestContractPluginIdsParams,
 ): string[] {
-  return loadManifestContractRecords(params)
-    .filter(
-      (plugin) =>
-        (!params.origin || plugin.origin === params.origin) &&
-        (plugin.contracts?.[params.contract]?.length ?? 0) > 0,
-    )
+  return listManifestContractRecords(params)
     .map((plugin) => plugin.id)
     .toSorted((left, right) => left.localeCompare(right));
-}
-
-export function resolveManifestContractOwnerPluginIds(
-  params: ResolveManifestContractOwnerPluginIdParams,
-): string[] {
-  const normalizedValue = (params.value ?? "").trim().toLowerCase();
-  if (!normalizedValue) {
-    return [];
-  }
-  return loadManifestContractRecords(params)
-    .filter(
-      (plugin) =>
-        (!params.origin || plugin.origin === params.origin) &&
-        plugin.contracts?.[params.contract]?.some(
-          (candidate) => candidate.trim().toLowerCase() === normalizedValue,
-        ),
-    )
-    .map((plugin) => plugin.id);
 }
 
 export function resolveManifestContractOwnerPluginId(
   params: ResolveManifestContractOwnerPluginIdParams,
 ): string | undefined {
-  return resolveManifestContractOwnerPluginIds(params)[0];
+  const normalizedValue = (params.value ?? "").trim().toLowerCase();
+  if (!normalizedValue) {
+    return undefined;
+  }
+  return loadManifestContractRecords(params).find(
+    (plugin) =>
+      (!params.origin || plugin.origin === params.origin) &&
+      plugin.contracts?.[params.contract]?.some(
+        (candidate) => candidate.trim().toLowerCase() === normalizedValue,
+      ),
+  )?.id;
 }

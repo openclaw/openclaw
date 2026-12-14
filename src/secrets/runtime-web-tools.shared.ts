@@ -7,7 +7,7 @@ import type {
   PluginWebSearchProviderEntry,
   WebSearchCredentialResolutionSource,
 } from "../plugins/types.js";
-import { setPathExistingStrict } from "./path-utils.js";
+import { getPath, setPathExistingStrict } from "./path-utils.js";
 import type { SecretDegradationReason } from "./runtime-degraded-state.js";
 import { digestRuntimeWebOwnerContract } from "./runtime-owner-contract.js";
 import type { ResolverContext, SecretDefaults } from "./runtime-shared.js";
@@ -40,6 +40,7 @@ type RuntimeWebProviderSelectionParams = {
   toolConfig: Record<string, unknown> | undefined;
   enabled: boolean;
   providers: RuntimeWebProvider[];
+  unloadedCredentialPaths?: readonly string[][];
   configuredProvider?: string;
   metadata: RuntimeWebSearchMetadata;
   diagnostics: RuntimeWebDiagnostic[];
@@ -90,6 +91,11 @@ function pushInactiveProviderCredentialWarnings(
         path,
         details,
       });
+    }
+  }
+  for (const segments of selection.unloadedCredentialPaths ?? []) {
+    if (coerceSecretRef(getPath(selection.sourceConfig, segments), selection.defaults)) {
+      pushInactiveSurfaceWarning({ context: selection.context, path: segments.join("."), details });
     }
   }
 }

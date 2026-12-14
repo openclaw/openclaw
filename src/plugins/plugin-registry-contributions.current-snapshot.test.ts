@@ -12,15 +12,11 @@ import { makeEmptyPluginMetadataOwners } from "./plugin-metadata-empty.test-supp
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
-import {
-  createPluginManifestRecordFixture,
-  createPluginMetadataSnapshotFixture,
-} from "./plugin-metadata.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import {
   loadPluginManifestRegistryForPluginRegistry,
   listPluginContributionIds,
   resolveManifestContractOwnerPluginId,
-  resolveManifestContractOwnerPluginIds,
   resolveManifestContractPluginIds,
   resolvePluginContributionOwners,
 } from "./plugin-registry-contributions.js";
@@ -167,34 +163,6 @@ describe("loadPluginManifestRegistryForPluginRegistry current snapshot", () => {
       expect(readFile).not.toHaveBeenCalled();
     },
   );
-
-  it("lists every plugin that declares a contract value", () => {
-    const manifestRecords = [
-      createPluginManifestRecordFixture({
-        id: "exa",
-        origin: "global",
-        contracts: { webSearchProviders: ["Exa"] },
-      }),
-      createPluginManifestRecordFixture({
-        id: "codex",
-        contracts: { webSearchProviders: ["codex"] },
-      }),
-      createPluginManifestRecordFixture({
-        id: "exa-fork",
-        origin: "global",
-        contracts: { webSearchProviders: ["exa"] },
-      }),
-    ];
-    const lookup = { contract: "webSearchProviders" as const, manifestRecords };
-    expect(resolveManifestContractOwnerPluginIds({ ...lookup, value: " exa " })).toEqual([
-      "exa",
-      "exa-fork",
-    ]);
-    expect(
-      resolveManifestContractOwnerPluginIds({ ...lookup, value: "exa", origin: "bundled" }),
-    ).toEqual([]);
-    expect(resolveManifestContractOwnerPluginIds({ ...lookup, value: "missing" })).toEqual([]);
-  });
 
   it("reuses compatible current manifest metadata", () => {
     const { config, env, workspaceDir } = publishSnapshot();
