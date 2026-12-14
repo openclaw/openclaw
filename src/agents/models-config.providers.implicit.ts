@@ -292,7 +292,10 @@ async function resolvePluginImplicitProviders(
             }
             return result ? normalizePluginDiscoveryResult({ provider, result }) : undefined;
           },
-          (acceptedProviders) => Object.keys(acceptedProviders ?? {}),
+          (acceptedProviders) =>
+            custom && outcomes[0]?.status === "ready"
+              ? [provider.id]
+              : Object.keys(acceptedProviders ?? {}),
         );
         return { provider, normalizedResult, includeProvider, outcomes };
       }),
@@ -312,10 +315,6 @@ async function resolvePluginImplicitProviders(
         continue;
       }
       for (const [providerId, implicitProvider] of Object.entries(normalizedResult)) {
-        if (ctx.customTargets.has(provider.id)) {
-          discovered[providerId] = implicitProvider;
-          continue;
-        }
         if (
           !includeProvider(providerId, implicitProvider.baseUrl) ||
           (selectedProviderIds && !selectedProviderIds.has(normalizeProviderId(providerId)))
@@ -726,13 +725,13 @@ export async function resolveImplicitProviders(
             });
             if (result.kind === "success") {
               recordOpenAICompatibleServingLimits(result, provider.baseUrl, modelIds);
-              return { provider, outcomes: [{ provider: id, status: "ready" }] };
+              return { providers: {}, outcomes: [{ provider: id, status: "ready" }] };
             }
             const outcome = resolveProviderCatalogFailure(
               { provider: id },
               result.kind === "http-error" ? result.status : undefined,
             );
-            return { provider, outcomes: [outcome] };
+            return { providers: {}, outcomes: [outcome] };
           },
         },
       });

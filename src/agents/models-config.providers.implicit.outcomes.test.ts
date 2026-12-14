@@ -10,6 +10,7 @@ import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.j
 import type { ProviderPlugin } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { mergeProviders } from "./models-config.merge.js";
 import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
@@ -33,18 +34,24 @@ const plugin = (
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
 
-it("keeps a custom catalog rejection separate from a same-named plugin's refresh", async () => {
+it.each([200, 403])("keeps custom HTTP %i separate from plugin inventory", async (status) => {
   await withOpenClawTestState({ label: "custom-catalog" }, async (state) => {
     const custom = {
       baseUrl: "http://127.0.0.1:8080/v1",
       api: "openai-completions" as const,
       auth: "none" as const,
-      models: [modelDefinition("local")],
+      models: [
+        modelDefinition("local"),
+        modelDefinition("pinned", {
+          contextWindow: 131_072,
+          compat: { supportedReasoningEfforts: ["low"] },
+        }),
+      ],
       timeoutSeconds: 10,
       headers: { "x-fixture": "source" },
     };
     using send = vi.spyOn(transport, "fetchWithSsrFGuard").mockResolvedValue({
-      response: new Response(null, { status: 403 }),
+      response: Response.json({ data: [{ id: "local", context_length: 524_288 }] }, { status }),
       finalUrl: custom.baseUrl + "/models",
       release: async () => undefined,
     });
@@ -82,11 +89,14 @@ it("keeps a custom catalog rejection separate from a same-named plugin's refresh
     expect.soft(run.mock.calls[0]?.[0].providerIds).toEqual(["other"]);
     expect.soft(run.mock.calls[0]?.[0].config.models?.providers).toEqual(declared);
     expect(outcomes).toEqual([
-      { provider: "custom", status: "auth-rejected", rejectionScope: "catalog" },
+      status === 200
+        ? { provider: "custom", status: "ready" }
+        : { provider: "custom", status: "auth-rejected", rejectionScope: "catalog" },
     ]);
     const [sent] = send.mock.calls[0]!;
     expect.soft(sent.url).toBe(custom.baseUrl + "/models");
-    expect.soft(providers?.custom?.models.map((model) => model.id)).toEqual(["local"]);
+    expect.soft(mergeProviders({ implicit: providers, explicit: declared }).custom).toEqual(custom);
+    expect.soft(providers?.custom).toBeUndefined();
     expect.soft(sent.timeoutMs).toBe(10_000);
     expect(new Headers(sent.init?.headers).get("x-fixture")).toBe("prepared");
   });

@@ -132,9 +132,10 @@ export function createActivityPageState(context: ApplicationContext) {
       snapshot.phase === "connected" &&
       snapshot.hello !== null &&
       !hasOperatorSelfReadAccess(snapshot.hello.auth ?? null);
+    const route = routeData ?? presentedRoute?.data;
     void sessionActivity.load(
       accessLost ? null : snapshot.client,
-      routeData?.mode === "sessions" ? routeData.filters : null,
+      route?.mode === "sessions" ? route.filters : null,
       reason,
       canCallGatewayMethod(snapshot, ACTIVITY_SUMMARY_ENSURE_METHOD, "operator.write", {
         requireAdvertisement: false,
