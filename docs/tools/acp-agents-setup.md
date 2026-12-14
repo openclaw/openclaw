@@ -259,6 +259,14 @@ in the same config update as enablement. New chats using that runtime then start
 with **Full access** and optional sandboxing off, without repeating the prompt.
 Enabling a native app does not sign you in to that app.
 
+An installed agent that OpenClaw enabled automatically, because its CLI is on
+`PATH`, asks the same question once, as an approval with **Always allow** and
+**Deny**, at the start of the owner's first Full access chat turn with it.
+This works on any channel that shows approvals. **Always allow** remembers consent for the
+OpenClaw agent, as enabling does, and the turn continues with Full access.
+**Deny**, or no answer, keeps that chat on per-action approvals without asking
+again. Scheduled runs never ask.
+
 In a **Full access** chat, including a chat that runs with Full access through
 remembered consent, OpenClaw approves the agent's ACP tool permission requests
 without an approval prompt. When the agent's tool restrictions keep it in a contained workspace,
