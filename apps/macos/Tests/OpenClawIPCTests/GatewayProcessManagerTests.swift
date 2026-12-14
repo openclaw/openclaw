@@ -331,8 +331,12 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(.testWaitLimit, .gatewayTLSStoreIsolated, arguments: ["owner", "other-writer", "authority", "credentials"])
-    func `only the pin renewal owner can reattach the external listener`(scenario: String) async throws {
+    @Test(
+        .testWaitLimit, .gatewayTLSStoreIsolated,
+        arguments: [false, true], ["owner", "other-writer", "authority", "credentials"])
+    func `only the pin renewal owner can reattach the external listener`(
+        requestFirst: Bool, scenario: String) async throws
+    {
         let port = try self.fixtureGatewayPort()
         let url = try #require(URL(string: "wss://127.0.0.1:\(port)"))
         let key = GatewayTLSRoute.storeKey(for: url)
@@ -342,7 +346,13 @@ struct GatewayProcessManagerTests {
         let failure = GatewayTLSValidationError(failure: .init(
             kind: .pinMismatch, host: "127.0.0.1", storeKey: key, expectedFingerprint: old,
             observedFingerprint: new, systemTrustOk: true, port: port), context: "fixture reconnect")
-        let original = self.gatewayTask(healthSucceedsAfter: 0)
+        // The original answers startup health. Its optional snapshot reads stay pending until disconnect,
+        // so a late heartbeat reply cannot turn Control back to connected after the shutdown frame.
+        let original = GatewayTestWebSocketTask(sendHook: { task, message, _ in
+            guard GatewayWebSocketTestSupport.requestMethod(from: message) == "health",
+                  let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: #"{"ok":true}"#)))
+        })
         let mismatch = Mutex(false)
         let rejected = GatewayTestWebSocketTask(receiveHook: { _, _ in
             mismatch.withLock { $0 = true }
@@ -350,23 +360,43 @@ struct GatewayProcessManagerTests {
         })
         let reads = Mutex(0)
         let replacement = self.gatewayTask(healthSucceedsAfter: 0, onHealthRequest: { reads.withLock { $0 += 1 } })
-        let sockets = Mutex([original, rejected])
+        let automaticHandshake = AsyncTestGate()
+        let releaseAutomatic = AsyncTestGate()
+        let permitRepair = AsyncTestGate()
+        defer {
+            permitRepair.open()
+            releaseAutomatic.open()
+        }
+        // The automatic attempt on the old client cannot supply the request's TLS failure.
+        let parked = GatewayTestWebSocketTask(receiveHook: { _, _ in
+            automaticHandshake.open()
+            await releaseAutomatic.wait()
+            throw CancellationError()
+        })
+        let sockets = Mutex(requestFirst ? [original, rejected, parked] : [original, rejected])
         let session = GatewayTestWebSocketSession {
             sockets.withLock { $0.isEmpty ? replacement : $0.removeFirst() }
         }
         let changedSelection = scenario == "authority" || scenario == "credentials"
+        let needsFreshRequest = changedSelection || (requestFirst && scenario == "other-writer")
         let checkedSelection = AsyncTestGate()
+        let otherWriter = Mutex(scenario == "other-writer")
         let selected = Mutex<GatewayEndpointStore?>(nil)
         let revision: @Sendable () -> UInt64 = { selected.withLock { $0?.routeRevision ?? 0 } }
         let connection = GatewayConnection(testEndpointProvider: {
             let store = try #require(selected.withLock { $0 })
+            if requestFirst, mismatch.withLock({ $0 }) { await permitRepair.wait() }
             let endpoint = try await store.requireEndpoint()
-            if scenario == "other-writer", mismatch.withLock({ $0 }), endpoint.tls?.params.expectedFingerprint == old {
-                // A second writer wins after the callback read its endpoint but before its conditional repair.
+            if mismatch.withLock({ $0 }), endpoint.tls?.params.expectedFingerprint == old, otherWriter.withLock({
+                let pending = $0
+                $0 = false
+                return pending
+            }) {
+                // A second writer wins after the endpoint read but before the conditional repair.
                 try #require(GatewayTLSStore.replaceFingerprint(new, ifCurrent: old, stableID: key))
             }
+            if needsFreshRequest, endpoint.tls?.params.expectedFingerprint == new { checkedSelection.open() }
             if changedSelection, endpoint.tls?.params.expectedFingerprint == new {
-                checkedSelection.open()
                 let token = scenario == "credentials" ? "fixture-replacement" : endpoint.config.token
                 let authority = scenario == "authority" ? (endpoint.routeAuthority ?? 0) &+ 1 : endpoint.routeAuthority
                 return .init(
@@ -399,10 +429,46 @@ struct GatewayProcessManagerTests {
             try #require(previous.route.tls?.params.expectedFingerprint == old && session.latestTask() === original)
             try #require(!manager.permitsAppHostedChildStart(generation: generation, port: port))
             let pushes = await connection.subscribe()
-            original.emitReceiveFailure()
-            if changedSelection {
-                // After the actor reads the revoked selection, only a *fresh* request may use it.
-                try await checkedSelection.wait("renewal rechecked selection after compare-and-set")
+            var returning = !requestFirst
+            if AppProfile.current.isActive {
+                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(self.loadedGatewayStatus(port: port, pid: 4545))
+            }
+            var lookups = 0
+            manager.recoveryListenerPresence = { requestedPort in
+                #expect(requestedPort == port)
+                return returning ? .present : .absent
+            }
+            manager.readinessListenerDescriptor = { requestedPort, host in
+                #expect(requestedPort == port && host == url.host)
+                lookups += 1
+                return self.gatewayDescriptor(pid: 4545)
+            }
+            let subscribed: ControlChannel?
+            if requestFirst {
+                let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: revision)
+                subscribed = control
+                try await TestWait.observed("Control consumed the original hello") {
+                    control.state == .connected && control.gatewayAccentReadTask != nil
+                }
+                // A final shutdown frame can reach Control before URLSession delivers its receive error.
+                // Its recovery health call discovers the stopped socket; only that first handshake fails TLS.
+                original.state = .suspended
+                original.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.eventData(event: "shutdown", seq: 1)))
+                try await automaticHandshake.wait("old client parked its automatic reconnect after the failed request")
+                try await TestWait.observed("disconnect recovery withdrew the old listener") {
+                    manager.status == .stopped && manager.existingGatewayDetails == nil
+                }
+                try #require(GatewayTLSStore.loadFingerprint(stableID: key) == old)
+                try #require(!connection.serverLeaseMatchesCurrentState(previous) && starts == 0)
+                returning = true
+                permitRepair.open()
+            } else {
+                subscribed = nil
+                original.emitReceiveFailure()
+            }
+            if needsFreshRequest {
+                // A fresh caller may connect on someone else's pin or a changed selection, but cannot claim the old origin.
+                try await checkedSelection.wait("renewal observed the independently selected endpoint")
                 _ = try await connection.request(method: "status", params: nil, retryTransportFailures: false)
             }
             let hello = await pushes.first { delivery in
@@ -416,25 +482,17 @@ struct GatewayProcessManagerTests {
             try #require(current.endpointRevision == 2 && !current.route.hasSameEndpointSettings(as: previous.route))
             try #require(!connection.serverLeaseMatchesCurrentState(previous) && session.latestTask() === replacement)
             try #require(mismatch.withLock { $0 } && rejected.snapshotSendCount() == 0)
-            try #require(session.snapshotMakeCount() == 3)
+            try #require(session.snapshotMakeCount() == (requestFirst ? 4 : 3))
+            if requestFirst { try #require(parked.snapshotSendCount() == 0 && parked.snapshotCancelCount() > 0) }
+            try #require(connection.serverLease(current, isLearnedPinRenewalOf: previous.route) == (scenario == "owner"))
             try #require(GatewayTLSStore.loadFingerprint(stableID: key) == new)
             if scenario == "authority" { try #require(current.route.authority != previous.route.authority) }
             if scenario == "credentials" {
                 try #require(current.route.matches(config: (url, "fixture-replacement", nil)))
                 try #require(!previous.route.matches(config: (url, "fixture-replacement", nil)))
             }
-            if AppProfile.current.isActive {
-                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(self.loadedGatewayStatus(port: port, pid: 4545))
-            }
-            var lookups = 0
-            manager.recoveryListenerPresence = { _ in .present }
-            manager.readinessListenerDescriptor = { requestedPort, host in
-                #expect(requestedPort == port && host == url.host)
-                lookups += 1
-                return self.gatewayDescriptor(pid: 4545)
-            }
-            // Replay the admitted hello to Control without a refresh or a second activation.
-            let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: revision)
+            let control = subscribed ?? ControlChannel(
+                gateway: connection, processManager: manager, endpointRevision: revision)
             do {
                 try await TestWait.observed("Control consumed the replacement hello") {
                     control.state == .connected && control.gatewayAccentReadTask != nil
@@ -442,13 +500,19 @@ struct GatewayProcessManagerTests {
                 await manager.waitForStartupAttempt()
                 if scenario == "owner" {
                     #expect(self.displaysAttachedPID(4545, manager: manager) && lookups == 2)
-                    #expect(reads.withLock { $0 } == 1)
+                    // The original unbound read may be cancelled by Control adopting revision 2.
+                    let healthReads = reads.withLock { $0 }
+                    #expect(requestFirst ? (1...2).contains(healthReads) : healthReads == 1)
                 } else {
                     #expect(manager.status == .stopped && manager.existingGatewayDetails == nil)
-                    #expect(lookups == 0 && reads.withLock { $0 } == 0)
+                    #expect(lookups == 0)
+                    let before = reads.withLock { $0 }
+                    if !requestFirst { #expect(before == 0) }
                     _ = try await control.health(ifCurrentServerLease: current)
                     await manager.waitForStartupAttempt()
-                    #expect(reads.withLock { $0 } == 1 && lookups == 0 && manager.status == .stopped)
+                    let after = reads.withLock { $0 }
+                    #expect(requestFirst ? after > before : after == 1)
+                    #expect(lookups == 0 && manager.status == .stopped)
                 }
                 #expect(manager.desiredActive && manager.gatewayStartGeneration == generation && starts == 0)
                 #expect(manager.gatewayOwnership?.installation == .external && manager.gatewayOwnership?.port == port)
