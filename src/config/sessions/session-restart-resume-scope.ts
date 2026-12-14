@@ -112,6 +112,23 @@ export function createLiveRestartResumeMarker(
   );
 }
 
+export function retainParkedRestartResumeMarker(
+  entry: Pick<
+    InternalSessionEntry,
+    "lifecycleRunId" | "lifecycleRestartScope" | "resumeAfterRestart"
+  >,
+): RestartResumeMarker | undefined {
+  const marker = entry.resumeAfterRestart;
+  const runId = entry.lifecycleRunId;
+  if (!runId || marker?.sourceRunId !== runId || isRestartResumeEntryOutOfScope(entry)) {
+    return undefined;
+  }
+  const admittedSource = marker.admittedSource ?? marker.operatorSource;
+  return admittedSource && admittedSource.kind !== "unavailable"
+    ? createRestartResumeMarker({ sourceRunId: runId, admittedSource })
+    : undefined;
+}
+
 export function isRestartResumeEntryOutOfScope(
   entry: Pick<InternalSessionEntry, "resumeAfterRestart" | "lifecycleRestartScope">,
   scope = resolveRestartResumeScope(),
