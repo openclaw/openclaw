@@ -431,11 +431,12 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     ]);
   });
 
-  it.each(["longer word", "independent", "unattributed", "same message"])(
+  it.each(["longer word", "independent", "unattributed", "same message", "confirmed elsewhere"])(
     "attributes a vetoed prefix (%s)",
     async (mode) => {
       const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-      const text = mode === "longer word" ? "Building finished" : "Build finished";
+      const confirmed = mode === "confirmed elsewhere";
+      const text = confirmed || mode === "longer word" ? "Building finished" : "Build finished";
       await runFlow({
         ...topic,
         reply: {
@@ -443,9 +444,9 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
           streamedParts: [
             {
               assistantMessageIndex: 5,
-              sourceText: { length: 5, digest: sha256Hex("Build") },
+              sourceText: confirmed ? "Build" : { length: 5, digest: sha256Hex("Build") },
               mediaUrls: [],
-              delivery: { status: "rejected" },
+              delivery: confirmed ? sent : { status: "rejected" },
             },
           ],
           finalParts: [
@@ -460,6 +461,29 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       expect(requireGatewayCall("send").params).toMatchObject({
         message: mode === "same message" ? "finished" : text,
       });
+    },
+  );
+
+  it.each([true, false])(
+    "respects a text-only fallback at the retry destination (%s)",
+    async (same) => {
+      const text = "Results";
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text),
+          finalParts: [
+            {
+              text,
+              mediaUrls: [file],
+              delivery: { ...(same ? sent : elsewhere), mediaRoutes: [] },
+            },
+          ],
+        },
+      });
+      expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject(
+        same ? [] : [{ message: text, mediaUrls: [file] }],
+      );
     },
   );
 

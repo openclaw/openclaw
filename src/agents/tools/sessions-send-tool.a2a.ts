@@ -46,7 +46,7 @@ function replyPartOutcome(
   const route =
     delivery.status === "rejected"
       ? "rejected"
-      : index !== undefined && delivery.mediaRoutes
+      : index !== undefined && delivery.mediaRoutes?.length
         ? delivery.mediaRoutes[index]
         : delivery.route;
   if (route === "rejected") {
@@ -107,14 +107,14 @@ function remainingStreamText(
     const matches = (value: typeof source, from: number) => {
       const end = from + (typeof value === "string" ? Array.from(value).length : value.length);
       const candidate = chars.slice(from, end).join("").replace(/\s+/gu, "");
-      if (typeof value !== "string" && !fallback) {
+      if (!fallback && (typeof value !== "string" || block.assistantMessageIndex !== undefined)) {
         const index = boundaries.findLastIndex((startAt) => startAt <= from);
         const owner = parts[index]?.assistantMessageIndex;
         const stream = block.assistantMessageIndex;
-        const sameMessage = owner !== undefined && stream !== undefined && owner === stream;
+        const identified = owner !== undefined && stream !== undefined;
         const wholePart =
           from === boundaries[index] && end === (boundaries[index + 1] ?? chars.length);
-        if (!sameMessage && (!wholePart || (owner !== undefined && stream !== undefined))) {
+        if (identified ? owner !== stream : typeof value !== "string" && !wholePart) {
           return undefined;
         }
       }
