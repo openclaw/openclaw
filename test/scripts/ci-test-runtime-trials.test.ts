@@ -31,7 +31,6 @@ const codeModeFiles = [
   "src/agents/code-mode-engine-parity.test.ts",
   "src/agents/code-mode.failure-phase.test.ts",
 ];
-// Gateway-core files precede database-worker files for the focused owner assertion.
 const sessionWeakRefFiles = [
   "src/gateway/session-list-history-retention.test.ts",
   "src/gateway/session-row-projection.retention.test.ts",
@@ -196,7 +195,6 @@ it.each(["bun-all", "dual-all"] as const)(
     );
     expectIncludes(calls, includePatterns);
     expect(calls[0]!.args.slice(0, 2)).toEqual(configs);
-    // The methods project excludes its isolated sibling, leaving no Bun file.
     expect(calls[1]!.args).toEqual([isolatedConfig, "--", `--exclude=${path.resolve(heapFile)}`]);
   },
 );
