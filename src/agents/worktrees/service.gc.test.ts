@@ -98,6 +98,12 @@ describe("ManagedWorktreeService garbage collection", () => {
     ownerId?: string,
   ) => materializeDownstreamFixture(name, { ownerKind, ownerId });
 
+  function ageForCollection(id: string) {
+    return updateRegistryWorktree(env, id, {
+      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
+    });
+  }
+
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worktree-gc-"));
     repo = await initializeRepository(root);
@@ -219,9 +225,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", created.path);
     for (const record of [manual, created]) {
-      await updateRegistryWorktree(env, record.id, {
-        lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-      });
+      await ageForCollection(record.id);
     }
 
     const result = await service.gc();
@@ -623,9 +627,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     for (const file of tracked) {
       await fs.writeFile(path.join(created.path, file), "preserve local edit\n");
     }
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
     const resolve = execOutput.resolveMaxOutputBytes;
     const capped = vi
       .spyOn(execOutput, "resolveMaxOutputBytes")
@@ -681,9 +683,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     await fs.writeFile(path.join(generated, "cache", "rebuildable.txt"), "ignored\n");
     await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
     const capped = await capUntrackedListing(created.path);
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-bounded-untracked");
     try {
@@ -721,9 +721,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.rm(parentPath);
       await fs.mkdir(parentPath);
       await fs.writeFile(path.join(parentPath, "child.txt"), "discovered child\n");
-      await updateRegistryWorktree(env, created.id, {
-        lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-      });
+      await ageForCollection(created.id);
       const warnLogs = createWarnLogCapture(`openclaw-worktree-gc-replaced-${_label}`);
       try {
         expect((await service.gc()).removed).toEqual([created.id]);
@@ -749,9 +747,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     await fs.mkdir(parentPath);
     const nested = await initializeNestedRepository(created.path, "entry/nested");
     await fs.writeFile(path.join(nested, "local.txt"), "nested state\n");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-replaced-conflicted");
     try {
       expect((await service.gc()).removed).toEqual([]);
@@ -779,9 +775,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     await fs.rm(parentPath, { force: true });
     await fs.mkdir(parentPath);
     await fs.writeFile(path.join(parentPath, "child.txt"), "replacement\n");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
 
     expect((await service.gc()).removed).toEqual([created.id]);
     await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -800,9 +794,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     const nested = await initializeNestedRepository(created.path, "generated/package/nested");
     await fs.writeFile(path.join(nested, "local.txt"), "nested state\n");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
     const capped = await capUntrackedListing(created.path);
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-bounded-nested");
     try {
@@ -829,9 +821,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     const commit = await git(created.path, "commit-tree", tree, "-p", parent, "-m", "large tree");
     await git(created.path, "update-ref", "HEAD", commit);
     await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
 
     const collected = await runNodeScript(
       (workerArgv) => workerArgv(resolveRuntimeWorkerUrl(managedWorktreeGcEntrypoint)),
@@ -873,9 +863,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     expect(findLiveRegistryWorktreeByPath(env, nested)).toBeUndefined();
     expect(await git(created.path, "ls-files", "--others", "--exclude-standard")).toBe("");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
     const warnLogs = createWarnLogCapture(`openclaw-worktree-gc-nested-${kind}`);
     try {
       expect((await service.gc()).removed).toEqual([]);
@@ -901,9 +889,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       records.push(record);
     }
     for (const record of records) {
-      await updateRegistryWorktree(env, record.id, {
-        lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-      });
+      await ageForCollection(record.id);
     }
     const inventories = vi.spyOn(worktreeGit, "listGitWorktrees");
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-lock-inventory");
@@ -923,9 +909,7 @@ describe("ManagedWorktreeService garbage collection", () => {
 
   it("rechecks a lock acquired after the GC prefilter before removing the checkout", async () => {
     const record = await materializeRunOwnedFixture("late-foreign-lock", "session");
-    await updateRegistryWorktree(env, record.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(record.id);
     const readInventory = worktreeGit.listGitWorktrees;
     const inventories = vi
       .spyOn(worktreeGit, "listGitWorktrees")
@@ -949,9 +933,7 @@ describe("ManagedWorktreeService garbage collection", () => {
 
   it("preserves a worktree used after the idle cleanup inspection", async () => {
     const created = await materializeRunOwnedFixture("resumed", "session", "agent:main:resumed");
-    await updateRegistryWorktree(env, created.id, {
-      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
-    });
+    await ageForCollection(created.id);
     const remove = service.remove.bind(service);
     const resumed = vi.spyOn(service, "remove").mockImplementationOnce(async (params) => {
       await service.acquire(created.id);

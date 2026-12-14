@@ -54,6 +54,7 @@ import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-pr
 import { publishGitHubWorktree } from "./github-publication-publish.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
+  gitHubPublicationUpdateTargetDigest,
   projectGitHubPublicationResult as publicationResult,
 } from "./github-publication-receipt.js";
 import { insertGitHubPublicationRequestAsync } from "./github-publication-request-async.js";
@@ -185,6 +186,7 @@ export function createGitHubPublicationCoordinator(params: {
             idempotencyKey: request.idempotencyKey,
             title: request.title,
             body: request.body,
+            pullRequestUrl: request.pullRequestUrl,
             draft:
               existing && existing.draft == null && request.draft === undefined
                 ? undefined
@@ -353,6 +355,7 @@ export function createGitHubPublicationCoordinator(params: {
               readCurrentEntry: () => owner.loaded.entry,
               identity,
               target: { ...target, ...(continuing ? { pullRequestUrl: continuing.url } : {}) },
+              updateTargetDigest: gitHubPublicationUpdateTargetDigest(row),
               lastPublishedHead: row.head_commit ?? pullRequest?.head.commit,
               requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
               participantDisplayName: publicationParticipantDisplayName(policy),

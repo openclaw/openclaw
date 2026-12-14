@@ -6,6 +6,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import type { InstalledSkill } from "../installed-skill-catalog.js";
+import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "../mcp-content.js";
 import { fakeTool } from "../test-helpers/fake-tool.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import {
@@ -44,27 +45,29 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
-it("links a successful connection read to its exact text without retaining errors", async () => {
+it("shares only resolvable source references with direct and Code Mode readers", async () => {
   const reads = createScribeReads();
   const reader = fakeTool("notes__list", "list");
-  const text = "Visit one\n";
-  reader.execute = async (id) => ({
-    content: [
-      { type: "text", text },
-      { type: "text", text: "Visit two" },
-    ],
-    details: { status: id },
-  });
+  const content = Array.from({ length: 17 }, (_, i) => ({ type: "text", text: `Visit ${i}\n` }));
+  reader.execute = async (id) =>
+    projectMcpCallToolResult({ content: id === "empty" ? [] : content, isError: id === "error" });
   const tool = bindScribeConnectionRead(reader, reads);
-  expect((await tool.execute("error", {})).content).toHaveLength(2);
-  const [, ref, , second] = (await tool.execute("ok", {})).content;
-  expect(second?.type === "text" && reads.resolve(JSON.parse(second.text).readRef)?.content).toBe(
-    "Visit two",
-  );
-  expect(ref?.type === "text" && reads.resolve(JSON.parse(ref.text).readRef)).toEqual({
-    filename: "notes__list.txt",
-    content: text,
-  });
+  expect((await tool.execute("error", {})).content).toHaveLength(content.length);
+  expect((await tool.execute("empty", {})).content).toHaveLength(1);
+  const result = await tool.execute("ok", {});
+  const refs = result.content.slice(content.length);
+  expect(refs).toHaveLength(16);
+  expect(consumeMcpCodeModeGuestResult(result)).toMatchObject({ content: [...content, ...refs] });
+  for (const block of refs) {
+    if (block.type !== "text") {
+      throw new Error("Missing text reference");
+    }
+    const { readRef, index } = JSON.parse(block.text);
+    expect(reads.resolve(readRef)).toEqual({
+      filename: "notes__list.txt",
+      content: content[index]?.text,
+    });
+  }
 });
 
 it("keeps completed companion reads within the current authorized Scribe run", async () => {

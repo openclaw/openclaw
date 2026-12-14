@@ -28,6 +28,42 @@ export function setMcpCodeModeGuestResultFromAgentResult(
   });
 }
 
+export function addMcpReadReferences(
+  result: AgentToolResult<unknown>,
+  remember: (text: string) => string | undefined,
+) {
+  const source = mcpCodeModeGuestResults.get(result);
+  if (
+    !isRecord(source) ||
+    !Array.isArray(source.content) ||
+    source.isError ||
+    isToolResultError(result) ||
+    readToolExecutionRefusal(result)
+  ) {
+    return result;
+  }
+  const refs: McpAgentContentBlock[] = [];
+  for (const [index, block] of source.content.entries()) {
+    if (
+      !isRecord(block) ||
+      block.type !== "text" ||
+      typeof block.text !== "string" ||
+      !block.text
+    ) {
+      continue;
+    }
+    const readRef = remember(block.text);
+    if (readRef) {
+      refs.push({ type: "text", text: JSON.stringify({ readRef, index }) });
+    }
+  }
+  if (refs.length) {
+    result.content = [...result.content, ...refs];
+    mcpCodeModeGuestResults.set(result, { ...source, content: [...source.content, ...refs] });
+  }
+  return result;
+}
+
 export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {
   return mcpCodeModeGuestResults.has(result)
     ? toToolSearchJsonSafe(mcpCodeModeGuestResults.get(result))

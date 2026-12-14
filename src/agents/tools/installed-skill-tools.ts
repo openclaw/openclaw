@@ -15,13 +15,12 @@ import {
   searchInstalledSkills,
   type InstalledSkill,
 } from "../installed-skill-catalog.js";
+import { addMcpReadReferences } from "../mcp-content.js";
 import {
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
   type SkillInstructionResult,
 } from "../skill-instruction-result.js";
-import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
-import { isToolResultError } from "../tool-result-error.js";
 import {
   resolveToolResultBudget,
   toolResultFitsBudget,
@@ -74,8 +73,10 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+const MAX_SCRIBE_READS = 16;
+
 export function createScribeReads(assertCurrent?: () => void) {
-  const files = new LruCache<{ filename: string; content: string }>(16);
+  const files = new LruCache<{ filename: string; content: string }>(MAX_SCRIBE_READS);
   return {
     remember(relativePath: string, content: string) {
       assertCurrent?.();
@@ -104,24 +105,15 @@ export function bindScribeConnectionRead(
     ...tool,
     execute: async (id, args, signal, update) => {
       const result = await tool.execute(id, args, signal, update);
-      if (isToolResultError(result) || readToolExecutionRefusal(result)) {
-        return result;
-      }
       signal?.throwIfAborted();
-      const content: typeof result.content = [];
-      for (const block of result.content) {
-        content.push(block);
-        if (
-          block.type === "text" &&
-          block.text &&
-          Buffer.byteLength(block.text) <= MAX_SKILL_INSTRUCTION_BYTES
-        ) {
-          const readRef = reads.remember(tool.name + ".txt", block.text);
-          content.push({ type: "text", text: JSON.stringify({ readRef }) });
+      let remaining = MAX_SCRIBE_READS;
+      return addMcpReadReferences(result, (text) => {
+        if (!remaining || Buffer.byteLength(text) > MAX_SKILL_INSTRUCTION_BYTES) {
+          return undefined;
         }
-      }
-      result.content = content;
-      return result;
+        remaining--;
+        return reads.remember(tool.name + ".txt", text);
+      });
     },
   });
 }

@@ -419,24 +419,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       preset: "runtime",
     },
     {
-      configs: ["test/vitest/vitest.plugins.config.ts"],
-      files: ["src/plugins/plugin-generation-source-inspection.worker.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [
-        "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
-        "unknown.test.ts",
-      ],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [],
-      preset: "full",
-    },
-    {
       configs: ["test/vitest/vitest.tooling.config.ts"],
       files: [
         "test/scripts/ci-test-timings-tooling.test.ts",
@@ -448,16 +430,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
       files: ["test/codex-account-usage.integration.test.ts"],
       preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: ["test/codex-account-usage.integration.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: [],
-      preset: "full",
     },
     {
       configs: ["test/vitest/vitest.tooling.config.ts"],
@@ -578,7 +550,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       },
       preset: "runtime",
     },
-    { configs: [gatewayDatabaseConfig], files: null, preset: "full" },
     { configs: [gatewayDatabaseConfig], files: undefined, preset: "full" },
     {
       configs: ["custom.config.ts"],

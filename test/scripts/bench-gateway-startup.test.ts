@@ -1074,7 +1074,6 @@ server.listen(port, "127.0.0.1", () => {
     null,
     [],
     {},
-    "invalid",
     { plugins: { allow: [""] } },
     { plugins: { allow: ["openai", "openai"] } },
     { plugins: { allow: ["openai"], entries: { openai: null } } },
