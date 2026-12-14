@@ -460,12 +460,18 @@ from the marketplaces visible in that scope, including disabled plugin
 identities; failed or incomplete snapshots are never cached. Conversations in
 the same runtime and workspace share this metadata, and owner installation
 invalidates it for all of them. App readiness remains specific to each thread.
-`plugin/read` is
-limited to exact configured plugin details required to establish ownership.
-Explicit discovery queries `plugin/list` with the conversation workspace to
-find repository marketplaces. Routine setup retains its existing curated
-recovery behavior; additional marketplace installation requires the explicit
-owner or administrator command.
+
+If an enabled plugin is missing from `plugin/installed`, OpenClaw searches
+by name with `plugin/search`. It requests up to eight pages of 16 results
+and follows the cursor even after an empty page. OpenClaw skips the plugin
+if the search fails, stops early, or doesn't identify exactly one match in
+the configured marketplace. Other plugins can still load. Plugins from
+`workspace-directory` must appear in `plugin/installed`.
+
+Only `plugin/installed` establishes whether a plugin is active. OpenClaw uses
+`plugin/read` to verify app ownership. It can restore curated plugins during
+setup. Other marketplaces require an owner or administrator to install the
+plugin. Explicit catalog browsing still uses `plugin/list`.
 
 Codex owns skill, hook, and MCP refresh after plugin installation. OpenClaw
 refreshes its plugin and app inventories without reloading unrelated threads.
