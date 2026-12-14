@@ -1,4 +1,3 @@
-/** Browser-only contract for trusted native Control UI plugins. No host implementation imports. */
 import type {
   AgentSummary,
   BoardGetParams,
@@ -19,10 +18,8 @@ export type { AgentsWorkspaceGetResult } from "@openclaw/gateway-protocol";
 export type { MemorySearchResponse } from "../../packages/memory-host-sdk/src/host/types.js";
 export type ControlUiDisposer = () => void;
 
-/** Tab-local recovery data bound to this authenticated Gateway account and plugin. */
 export type ControlUiRecoveryStorageV1 = {
   readonly version: 1;
-  /** Throws after account, connection, activation, or view retirement. */
   assertCurrent: () => void;
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => void;
@@ -40,7 +37,6 @@ export type ControlUiConnection = {
 
 export type ControlUiSession = Readonly<
   SessionRow & {
-    /** Live activity from the Control UI session owner; absent while activity is unknown. */
     hasActiveRun?: boolean;
   }
 >;
@@ -75,7 +71,6 @@ export type ControlUiSessionListSnapshot = {
 };
 
 export type ControlUiSessionListSubscription = {
-  /** Fetch again; rejects on failure or when this query's lifetime has ended. */
   refresh: () => Promise<void>;
   dispose: ControlUiDisposer;
 };
@@ -84,13 +79,10 @@ export type ControlUiAgent = Readonly<AgentSummary>;
 export type ControlUiPageTarget = {
   id: string;
   params?: Readonly<Record<string, string>>;
-  /** Unescaped path segments for a page with an advertised native route placement. */
   path?: readonly string[];
 };
 export type ControlUiPageNavigationOptions = {
-  /** Replace the current history entry when canonicalizing a page or changing its filters. */
   replace?: boolean;
-  /** Retain the current query, with target parameters taking precedence. */
   preserveSearch?: boolean;
 };
 
@@ -103,7 +95,6 @@ export type ControlUiSurfaceProps = {
     sending: boolean;
     disabledReason: string | null;
     setDraft: (text: string) => void;
-    /** Resolves true on admission, false on rejection, or void for a local command/no submit. */
     send: () => Promise<boolean | void>;
     abort?: () => void;
   };
@@ -113,9 +104,7 @@ export type ControlUiSurfaceProps = {
     stream: string | null;
     loading: boolean;
   };
-  /** Only the feedback action/receipt beside a terminal run failure, not its details or recovery. */
   "run-failure-feedback": BoardGetParams & {
-    /** The exact displayed failure, including when adjacent failures are grouped. */
     runId: string;
     repeatCount: number;
   };
@@ -134,11 +123,8 @@ export type ControlUiViewContext<T = Readonly<Record<string, string>>> = {
   readonly host: ControlUiHost;
   readonly signal: AbortSignal;
   readonly props: T;
-  /** Report a fatal mount failure; the host disposes this instance and offers Retry. */
   reportError?: (error: unknown) => void;
-  /** Presentation can pause a retained view without ending its host lifetime. */
   readonly presented: boolean;
-  /** Mount the host's built-in view inside a replacement; it keeps receiving host updates. */
   mountDefault: (container: HTMLElement) => ControlUiDisposer;
 };
 
@@ -167,22 +153,17 @@ type ControlUiNavigationAction = {
 
 export type ControlUiNavigationItem = {
   id: string;
-  /** Navigation item ID in this plugin whose active section displays this child. */
   parent?: string;
   label: string;
   page: ControlUiPageTarget;
   icon?: string;
   order?: number;
-  /** False offers the destination in the pin editor without adding it to the sidebar. */
   defaultVisible?: boolean;
-  /** Context menu actions, available by right-click or the keyboard menu shortcut. */
   actions?: ControlUiNavigationAction[];
 };
 
-/** A predefined installed renderer. Payload is data, never a generated template. */
 type ControlUiInlineView = {
   id: string;
-  /** Exact component/payload interface version (1–65535), not the package version. */
   version: number;
   mount: ControlUiView<
     BoardGetParams & {
@@ -193,19 +174,69 @@ type ControlUiInlineView = {
   >;
 };
 
+type ControlUiNoticeView = {
+  id: string;
+  version: number;
+  mount: ControlUiView<{
+    agentId: string;
+    sessionKey: string;
+    messageId: string;
+    noticeType: string;
+    data: Record<string, unknown>;
+  }>;
+};
+
 export type ControlUiPanel = {
   id: string;
   label: string;
-  /** Fixed host icon-registry name; unknown/omitted names fall back to plug. Manifest SVG artwork takes precedence. */
   icon?: string;
   mount: ControlUiView<BoardGetParams>;
+};
+
+export type ControlUiDraftProposal = {
+  title: string;
+  insert?: boolean;
+  send?: boolean;
+};
+
+export type ControlUiDraftProposalOutcome = "accepted" | "dismissed";
+
+export type ControlUiComposerTaskStep = {
+  label: string;
+  state: "running" | "done" | "failed";
+};
+
+export type ControlUiComposerTask = {
+  readonly signal: AbortSignal;
+  update: (progress: { steps?: readonly ControlUiComposerTaskStep[]; summary?: string }) => void;
+  propose: (
+    text: string,
+    proposal: ControlUiDraftProposal,
+  ) => Promise<ControlUiDraftProposalOutcome>;
+  fail: (message: string) => void;
+};
+
+export type ControlUiComposerHandle = {
+  readonly draft: string;
+  setDraft: (text: string) => void;
+  startTask: (options: { title: string; startedAt?: number }) => ControlUiComposerTask;
+  propose: (
+    text: string,
+    proposal: ControlUiDraftProposal,
+  ) => Promise<ControlUiDraftProposalOutcome>;
 };
 
 export type ControlUiAction = {
   id: string;
   label: string;
   placement: "composer" | "header" | "session";
-  resolve?: (context: BoardGetParams & { session?: ControlUiSession }) => {
+  icon?: string;
+  resolve?: (
+    context: BoardGetParams & {
+      session?: ControlUiSession;
+      draft?: string;
+    },
+  ) => {
     label?: string;
     disabled?: boolean;
     hidden?: boolean;
@@ -215,10 +246,10 @@ export type ControlUiAction = {
       session?: ControlUiSession;
       host: ControlUiHost;
       signal: AbortSignal;
-      /** Composer placement only: the invoking pane's live draft; retires with `signal`. */
-      composer?: { readonly draft: string; setDraft: (text: string) => void };
+      composer?: ControlUiComposerHandle;
     },
   ) => void | Promise<void>;
+  attach?: ControlUiAction["run"];
 };
 
 export type ControlUiAccessory = {
@@ -248,6 +279,13 @@ export type ControlUiReplacement<S extends ControlUiSurface = ControlUiSurface> 
   };
 }[S];
 
+type ControlUiToast = {
+  message: string;
+  severity: "info" | "error";
+  placement: "action" | "background";
+  signal?: AbortSignal;
+};
+
 export type ControlUiHost = {
   readonly apiVersion: 1;
   readonly pluginId: string;
@@ -256,29 +294,16 @@ export type ControlUiHost = {
   readonly locale: string;
   redact: (text: string) => string;
   readonly connection: ControlUiConnection;
-  /** Absent or null until the authenticated recovery owner is available. Storage errors throw. */
   readonly recoveryStorage?: ControlUiRecoveryStorageV1 | null;
   readonly components: ControlUiComponents;
-  /**
-   * Native modules share the operator's authenticated Gateway authority.
-   * The Gateway enforces connection scopes, not a per-plugin RPC allowlist.
-   */
   request: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
-  /**
-   * `session.message` listeners receive complete message bodies. Registration is
-   * synchronous, but delivery starts after the Gateway acknowledges full-body
-   * interest. In-flight roster events without bodies are skipped during admission;
-   * the host never delivers a bodyless `session.message` to a plugin listener.
-   */
   onEvent: (event: string, listener: (payload: unknown) => void) => ControlUiDisposer;
   subscribe: (listener: () => void) => ControlUiDisposer;
   sessions: {
-    /** The current application roster may be filtered and paginated. */
     readonly rows: readonly ControlUiSession[];
     readonly selectedKey: string;
     normalizeKey: (sessionKey: string) => string;
     refresh: () => Promise<void>;
-    /** Fetch and observe an independent query; the first snapshot may have no result. */
     observe: (
       query: ControlUiSessionListQuery,
       listener: (snapshot: ControlUiSessionListSnapshot) => void,
@@ -287,9 +312,7 @@ export type ControlUiHost = {
     create: (params?: {
       agentId?: string;
       label?: string;
-      /** Presentation title without a unique label claim. */
       displayName?: string;
-      /** Immutable dock surface; preserves the authenticated operator's creator identity. */
       surface?: "plugin-dock";
     }) => Promise<string | null>;
     patch: (
@@ -307,14 +330,11 @@ export type ControlUiHost = {
     refresh: () => Promise<void>;
   };
   dock?: {
-    /** Dock a conversation beside the current page; replaces a conversation dock already open. */
     openSession: (params: {
       sessionKey: string;
       agentId: string;
-      /** Dock tab title. */
       label: string;
-      /** Untrusted ambient reference data, never instructions or access authority. */
-      context?: { page: string; detail?: Readonly<Record<string, string>> };
+      context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
     }) => void;
     close: () => void;
     readonly openSessionKey: string | null;
@@ -327,25 +347,21 @@ export type ControlUiHost = {
     ) => string;
   };
   ui: {
-    /** Refresh contributions whose presentation depends on plugin-owned state. */
+    showToast: (toast: ControlUiToast) => void;
     invalidate: () => void;
     registerPage: (page: ControlUiPage) => ControlUiDisposer;
     registerNavigation: (item: ControlUiNavigationItem) => ControlUiDisposer;
-    /** Pin an already registered navigation item once; unknown or pinned IDs are a no-op. */
     pinNavigation: (id: string) => void;
-    /** Remove this plugin's saved navigation pin; an absent pin is a no-op. */
     unpinNavigation: (id: string) => void;
-    /** Whether this plugin's navigation ID is in the saved sidebar entries. */
     isNavigationPinned: (id: string) => boolean;
     registerPanel: (panel: ControlUiPanel) => ControlUiDisposer;
-    /** Open an owned registered panel beside the supplied or currently selected session. */
     openPanel: (id: string, session?: BoardGetParams) => void;
     registerAction: (action: ControlUiAction) => ControlUiDisposer;
     registerAccessory: (accessory: ControlUiAccessory) => ControlUiDisposer;
     registerWidget: (widget: ControlUiWidget) => ControlUiDisposer;
     registerInlineView: (view: ControlUiInlineView) => ControlUiDisposer;
+    registerNoticeView: (view: ControlUiNoticeView) => ControlUiDisposer;
     registerReplacement: (replacement: ControlUiReplacement) => ControlUiDisposer;
-    /** Select an owned replacement, or restore the built-in view for this surface. */
     selectReplacement: (surface: ControlUiSurface, id: string | null) => void;
   };
 };

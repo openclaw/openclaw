@@ -202,7 +202,6 @@ function confirmationArgs(fixture: Fixture) {
   ];
 }
 async function command(fixture: Fixture, args: string[]) {
-  // Volume lookups coalesce within one synchronous turn; recovery starts a new one.
   await Promise.resolve();
   const output = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
@@ -416,7 +415,7 @@ posixIt.each(["inspect", "recover"])(
     const fixture = stage(true);
     const bootTimeNs = preBoot(fixture);
     const before = fixture.read();
-    const originalDigest = digest(fixture.read());
+    const originalDigest = digest(before);
     const args = inspectionArgs(fixture, operation);
     injected.onUsers = async () => {
       await Promise.resolve();

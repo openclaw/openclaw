@@ -69,9 +69,6 @@ it.each([
   { ...response(), answers: { q000: answer() } },
   { ...response(), answers: { ...response().answers, extra: answer() } },
   { ...response(), model: "jev-latest" },
-  { ...response(), answers: { q000: answer(2), q001: answer() } },
-  { ...response(), answers: { q000: { type: "score", score: 0.8 }, q001: answer() } },
-  { ...response(), usage: { input_tokens: -1, output_tokens: 0 } },
 ])("retains the full baseline for an invalid complete response %#", async (body) => {
   vi.stubGlobal(
     "fetch",

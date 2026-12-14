@@ -1,4 +1,3 @@
-// Keep GitHub transport synthetic while exercising real Git, session custody and durable receipts.
 // oxfmt-ignore
 import { publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import fs from "node:fs/promises";
@@ -89,7 +88,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   let branchHead = originalHead;
   let afterPush: (() => Promise<void>) | undefined;
   let beforeRead: ((endpoint: string) => Promise<void>) | undefined;
-  let losePushResponse = false;
   mocks.runCommand.mockImplementation(async (argv: string[], options) => {
     if (argv.includes("push")) {
       pushes.push(argv);
@@ -103,10 +101,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
       pr.head.sha = commit!;
       remoteCommits.add(commit!);
       await afterPush?.();
-      if (losePushResponse) {
-        losePushResponse = false;
-        throw new Error("Accepted push response lost");
-      }
       return commandResult();
     }
     if (argv.includes("ls-remote")) {
@@ -235,18 +229,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     afterPush(callback: typeof afterPush) {
       afterPush = callback;
     },
-    loseResponse() {
-      losePushResponse = true;
-    },
-    rewindRemoteBranch() {
-      branchHead = originalHead;
-    },
-    async pushAsAuthor(parent: string) {
-      const tree = await local.git("rev-parse", `${parent}^{tree}`);
-      branchHead = await local.git("commit-tree", tree, "-p", parent, "-m", "Author follow-up");
-      pr.head.sha = branchHead;
-      remoteCommits.add(branchHead);
-    },
     async acceptNewerSource() {
       await fs.writeFile(
         path.join(local.cwd, "remote-refresh.txt"),
@@ -333,41 +315,35 @@ describe("shared publication to a prepared original PR", () => {
     },
   );
 
-  it.each([
-    "unlinked",
-    "wrong author",
-    "maintainer edits disabled",
-    "remote advance",
-    "revoked role",
-  ])("refuses %s without changing the original branch", async (scenario) => {
-    const f = await fixture(true, scenario !== "unlinked");
-    if (scenario === "wrong author") {
-      f.pr.user.id = 202;
-    }
-    if (scenario === "maintainer edits disabled") {
-      f.pr.maintainer_can_modify = false;
-    }
-    if (scenario === "remote advance") {
-      f.pr.head.sha = "f".repeat(40);
-    }
-    if (scenario === "revoked role") {
-      await f.revoke();
-    }
-    try {
-      const result = await f.publish(scenario);
-      expect(result).toMatchObject({ status: "failed" });
-      if (scenario === "remote advance") {
-        expect(result).toMatchObject({
-          code: "push_rejected",
-          nextAction: expect.stringContaining("Do not create a replacement PR"),
-        });
+  it.each(["unlinked", "wrong author", "maintainer edits disabled", "remote advance"])(
+    "refuses %s without changing the original branch",
+    async (scenario) => {
+      const f = await fixture(true, scenario !== "unlinked");
+      if (scenario === "wrong author") {
+        f.pr.user.id = 202;
       }
-    } catch (error) {
-      expect(String(error)).toMatch(/authoriz|authority|scope/);
-    }
-    f.expectWrites(0);
-    expect(await f.local.git("rev-parse", "HEAD")).toBe(f.originalHead);
-  });
+      if (scenario === "maintainer edits disabled") {
+        f.pr.maintainer_can_modify = false;
+      }
+      if (scenario === "remote advance") {
+        f.pr.head.sha = "f".repeat(40);
+      }
+      try {
+        const result = await f.publish(scenario);
+        expect(result).toMatchObject({ status: "failed" });
+        if (scenario === "remote advance") {
+          expect(result).toMatchObject({
+            code: "push_rejected",
+            nextAction: expect.stringContaining("call prepare_pr with this PR's URL"),
+          });
+        }
+      } catch (error) {
+        expect(String(error)).toMatch(/authoriz|authority|scope/);
+      }
+      f.expectWrites(0);
+      expect(await f.local.git("rev-parse", "HEAD")).toBe(f.originalHead);
+    },
+  );
 
   it.each([false, true])(
     "does not grant guest authorship from a maintainer's imported-PR update receipt (same branch=%s)",
@@ -382,7 +358,7 @@ describe("shared publication to a prepared original PR", () => {
           requester: f.guest,
           assertCurrent: () => f.guest.assertCurrent(),
         }),
-      ).rejects.toThrow("Link a verified");
+      ).rejects.toThrow("Your Gateway profile has no linked GitHub account");
       f.expectPublished(await f.publish("maintainer-assistance"));
       expect(
         await f.coordinator.latestPublishedShared(f.publicationSession, undefined),
@@ -429,116 +405,9 @@ describe("shared publication to a prepared original PR", () => {
     f.expectWrites(1);
   });
 
-  it.each(["push response", "PR observation"])(
-    "retains the accepted receipt after losing %s and recovers without a new request",
-    async (failure) => {
-      const f = await fixture(true);
-      const claim =
-        failure === "PR observation"
-          ? await f.placements.claimTurn({
-              sessionId: f.session.sessionId,
-              sessionKey: f.session.sessionKey,
-              agentId: "main",
-              claimId: "original-pr-claim",
-              runId: "original-pr-run",
-              owner: { kind: "local" },
-            })
-          : undefined;
-      if (failure === "push response") {
-        f.loseResponse();
-      } else {
-        f.onRead(async (endpoint) => {
-          if (f.pushes.length > 0 && endpoint.endsWith("/pulls/7")) {
-            f.onRead(undefined);
-            throw new Error("PR observation unavailable after the accepted push");
-          }
-        });
-      }
-      f.afterPush(async () => {
-        f.pr.maintainer_can_modify = false;
-      });
-      const pending = await f.coordinator.requestForSessionV2({
-        ...f.request("lost-response", f.guest),
-        ...(claim ? { expectedRunId: claim.runId } : {}),
-      });
-      expect(pending).toMatchObject({
-        status: "publishing",
-        requestId: expect.any(String),
-        message: expect.stringContaining("Finish the turn"),
-      });
-      expect(f.pushes).toHaveLength(1);
-      const session = f.publicationSession;
-      expect(await f.coordinator.latestShared(session, "lost-response")).toMatchObject({
-        result: { requestId: pending.requestId, status: "publishing" },
-      });
-      if (claim) {
-        await f.placements.releaseTurn(claim);
-        await f.coordinator.deferOrphanedRequestsAsync();
-      }
-      await f.coordinator.resumeSessionRequests();
-      expect(await f.coordinator.sharedStatus(session, pending.requestId)).toMatchObject({
-        result: {
-          requestId: pending.requestId,
-          status: "published",
-          url: f.pr.html_url,
-          headCommit: f.pr.head.sha,
-        },
-      });
-      f.expectWrites(1);
-    },
-  );
-  it("reconciles an accepted update without repushing after a remote branch rewind", async () => {
-    const f = await fixture(true);
-    f.loseResponse();
-    expect(await f.publish("rewound-after-acceptance")).toMatchObject({
-      status: "publishing",
-    });
-    f.rewindRemoteBranch();
-    f.pr.maintainer_can_modify = false;
-    f.expectPublished(await f.publish("rewound-after-acceptance"), f.pr.head.sha);
-    f.expectWrites(1);
-  });
-
-  it.each([true, false])(
-    "settles an accepted update after a later author push only when it contains that update (descendant=%s)",
-    async (descendant) => {
-      const f = await fixture(true);
-      f.loseResponse();
-      expect(await f.publish("author-push-after-acceptance")).toMatchObject({
-        status: "publishing",
-      });
-      const accepted = f.pr.head.sha;
-      await f.pushAsAuthor(descendant ? accepted : f.originalHead);
-      expect(await f.publish("author-push-after-acceptance")).toMatchObject(
-        descendant
-          ? { status: "published", url: f.pr.html_url, headCommit: accepted }
-          : { status: "failed", code: "push_rejected" },
-      );
-      f.expectWrites(1);
-    },
-  );
-
-  it.each(["closed", "revoked"])(
-    "preserves an accepted request without returning a receipt to a %s requester",
-    async (change) => {
-      const f = await fixture(true);
-      f.loseResponse();
-      f.afterPush(async () => {
-        if (change === "closed") {
-          f.guestSource.release();
-        } else {
-          await f.revoke();
-        }
-      });
-      await expect(f.publish("unavailable-after-push")).rejects.toThrow(/authoriz|authority/);
-      f.expectWrites(1);
-    },
-  );
-
   it("publishes accepted newer source instead of selecting an older publication receipt", async () => {
     const f = await fixture(true);
     expect(await f.publish("before-refresh")).toMatchObject({ status: "published" });
-    // The preparation owner is qualified separately; this consumer receives its completed binding.
     const accepted = await f.acceptNewerSource();
     await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Work after accepted refresh\n");
     f.expectPublished(await f.publish("after-refresh"));

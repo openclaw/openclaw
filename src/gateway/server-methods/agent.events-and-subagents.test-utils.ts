@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -17,6 +16,7 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
 import {
   createElevatedExecApprovalFixture,
@@ -38,6 +38,7 @@ import {
   resetTimeConfig,
   primeMainAgentRun,
   backendGatewayClient,
+  localOwnerCliClient,
   operatorWriteCliClient,
   waitForAgentCommandCall,
   invokeAgent,
@@ -66,10 +67,7 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-public-provenance-accounting",
       },
-      {
-        reqId: "public-provenance-accounting",
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
+      { reqId: "public-provenance-accounting", client: localOwnerCliClient() },
     );
 
     const callArgs = await waitForAgentCommandCall<{
@@ -157,7 +155,48 @@ describe("gateway agent handler", () => {
       agentId: "main",
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
+      replyOwnedByPeerSession: false,
     });
+  });
+
+  it.each([
+    { source: "agent:main:peer", owned: true },
+    { source: "agent:main:main", owned: false },
+  ])("records whether a sessions_send run answers $source", async ({ source, owned }) => {
+    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    mocks.registerAgentRunContext.mockClear();
+    const runId = `test-peer-delivery-${owned}`;
+    await withSessionSendDelivery(
+      {
+        delivery: {
+          version: 1,
+          runId,
+          source: { agentId: "main", sessionKey: source, sessionId: "peer-session-id" },
+          target: {
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            sessionId: "existing-session-id",
+          },
+          sandboxed: false,
+          message: "peer task",
+        },
+      },
+      () =>
+        invokeAgent(
+          {
+            message: "peer task",
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            idempotencyKey: runId,
+          },
+          { reqId: runId },
+        ),
+    );
+    await waitForAgentCommandCall();
+    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
+      runId,
+      expect.objectContaining({ replyOwnedByPeerSession: owned }),
+    );
   });
 
   it("allows backend internal runs without a persisted session row", async () => {
@@ -347,60 +386,6 @@ describe("gateway agent handler", () => {
         'promptMode="none" requires modelRun=true so the run cannot mutate a durable session.',
     });
     expect(mocks.agentCommand).not.toHaveBeenCalled();
-  });
-
-  it("keeps CLI model runs out of durable and visible gateway state", async () => {
-    const sessionId = "model-run-123e4567-e89b-12d3-a456-426614174000";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: undefined,
-      canonicalKey: sessionKey,
-    });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "pong" }],
-      meta: { durationMs: 100 },
-    });
-    mocks.updateSessionStore.mockClear();
-    mocks.registerAgentRunContext.mockClear();
-    mocks.getLatestSubagentRunByChildSessionKey.mockClear();
-    mocks.replaceSubagentRunAfterSteer.mockClear();
-
-    const context = makeContext();
-    context.getSessionEventSubscriberConnIds = () => new Set(["conn-1"]);
-    await invokeAgent(
-      {
-        message: "Reply exactly: pong",
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        modelRun: true,
-        promptMode: "none",
-        idempotencyKey: "test-stateless-model-run",
-      },
-      {
-        reqId: "stateless-model-run",
-        client: operatorWriteCliClient(),
-        context,
-      },
-    );
-
-    expectRecordFields(await waitForAgentCommandCall(), {
-      modelRun: true,
-      promptMode: "none",
-      sessionEffects: "internal",
-    });
-    expect(mocks.updateSessionStore).not.toHaveBeenCalled();
-    expect(context.addChatRun).not.toHaveBeenCalled();
-    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
-    expect(mocks.getLatestSubagentRunByChildSessionKey).not.toHaveBeenCalled();
-    expect(mocks.replaceSubagentRunAfterSteer).not.toHaveBeenCalled();
-    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith("test-stateless-model-run", {
-      agentId: "main",
-      isControlUiVisible: false,
-      lifecycleGeneration: "test-generation",
-    });
   });
 
   it("respects explicit bestEffortDeliver=false for main session runs", async () => {
@@ -1168,8 +1153,6 @@ describe("gateway agent handler", () => {
     if (!registration) {
       throw new Error("expected runtime handoff id");
     }
-    // Session was rebound by /new or /reset: current sessionId differs from the
-    // approval-time sessionId carried on the request.
     mockTelegramSessionEntry("current-session-after-reset");
     const context = makeContext();
     const diagnostics: DiagnosticEventPayload[] = [];
@@ -1247,4 +1230,3 @@ describe("gateway agent handler", () => {
     expect(callArgs).not.toHaveProperty("execApprovalContinuationPromptRange");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

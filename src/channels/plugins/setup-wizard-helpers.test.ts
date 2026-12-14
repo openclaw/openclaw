@@ -82,7 +82,6 @@ const secretDefaults = {
   cfg: {},
   providerHint: "telegram",
   credentialLabel: "Bot token",
-  preferredEnvVar: "TELEGRAM_BOT_TOKEN",
   envPrompt: "use env",
   keepPrompt: "keep",
   inputPrompt: "token",
@@ -432,6 +431,34 @@ describe("setup wizard helpers", () => {
       "Demo: configured",
       "Configured: yes",
     ]);
+  });
+  it("rejects an unusable new account id instead of selecting the existing default", async () => {
+    const prompter = createPrompter([], { selects: ["__new__"] });
+    vi.mocked(prompter.text).mockImplementationOnce(async ({ validate }) => {
+      expect(validate?.("客服")).toBeTruthy();
+      expect(validate?.("Sales Team")).toBeUndefined();
+      return "Sales Team";
+    });
+    const id = await setup.promptAccountId({
+      cfg: {},
+      prompter,
+      label: "iMessage",
+      defaultAccountId: DEFAULT_ACCOUNT_ID,
+      listAccountIds: () => [DEFAULT_ACCOUNT_ID],
+    });
+    expect(id).toBe("sales-team");
+  });
+  it("does not fall back to default if the prompt returns an unusable new id", async () => {
+    const prompter = createPrompter(["客服"], { selects: ["__new__"] });
+    await expect(
+      setup.promptAccountId({
+        cfg: {},
+        prompter,
+        label: "iMessage",
+        defaultAccountId: DEFAULT_ACCOUNT_ID,
+        listAccountIds: () => [DEFAULT_ACCOUNT_ID],
+      }),
+    ).rejects.toThrow(/account id/i);
   });
   it.each([
     { accountOverride: " Team Primary ", expected: "team-primary" },

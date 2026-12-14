@@ -23,7 +23,6 @@ import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgre
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
-  getSqliteDatabaseAdmissionIdentityForPath,
   prepareSqliteDatabaseAdmissionAsync,
   retainPreparedSqliteDatabaseAdmissionLocation,
   resolveSqliteDatabaseFilePath,
@@ -32,8 +31,15 @@ import { retainSqliteWriteAdmissionService } from "./sqlite-transaction.js";
 import {
   prepareSqliteWorkerActorContext,
   captureSqliteWorkerCreationPaths,
+  publishSqliteWorkerWalCheckpoint,
 } from "./sqlite-worker-broker-admission.js";
-import type { Actor, Job, Slot } from "./sqlite-worker-broker.types.js";
+import type {
+  Actor,
+  CompletedSqliteWorkerOutcome,
+  Job,
+  Slot,
+  SqliteWorkerReplyOwner,
+} from "./sqlite-worker-broker.types.js";
 import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
   retainSqliteWorkerErrorCode,
@@ -87,7 +93,6 @@ export async function dispatchSqliteWorkerJob(
     let assertStateAccess:
       | Awaited<ReturnType<NonNullable<typeof stateAccess>["prepareAccess"]>>
       | undefined;
-    // Retirement must drain even after ordinary database access is revoked.
     if (stateAccess && job.request.type !== "close") {
       const prepareAccess = async () => {
         job.signal?.throwIfAborted();
@@ -109,7 +114,6 @@ export async function dispatchSqliteWorkerJob(
         if (!isPending(error)) {
           throw error;
         }
-        // Keep the queue slot, but create no admission and send no command until custody clears.
         assertStateAccess = await acquireWithWait({
           acquire: prepareAccess,
           shouldRetry: isPending,
@@ -183,7 +187,6 @@ export async function dispatchSqliteWorkerJob(
             if (assertStateAccess) {
               assertStateAccess(captured);
             } else {
-              // Closing still services native cleanup under its original schema custody.
               actor?.stateAccess.assertReadAllowed(captured);
             }
           };
@@ -198,7 +201,15 @@ export async function dispatchSqliteWorkerJob(
           retained.admission.bindDatabaseAuthority({
             databasePath,
             databaseIdentity: job.request.databaseIdentity,
-            ...(coldOpenPath ? { coldOpenPath } : {}),
+            coldOpenPath,
+            created:
+              coldOpenPath && slot.carrierClass === "shared-state" && actor
+                ? (identity) => {
+                    if (identity.canonicalPath === actor.identity.canonicalPath) {
+                      actor.createdIdentity ??= identity;
+                    }
+                  }
+                : undefined,
             assertRequest: assertDispatchable,
             assertAccess,
             ...(job.request.type === "close" ? {} : creation),
@@ -212,25 +223,22 @@ export async function dispatchSqliteWorkerJob(
             },
           });
         }
-        // Qualify every actual native location, not only the actor's primary database.
         for (const location of new Set([
           ...retained.nativeLocations,
           ...(databasePath ? [databasePath] : []),
         ])) {
           const physicalLocation = resolveSqliteDatabaseFilePath(location);
           const expected = job.request.databaseIdentity;
-          const recorded = getSqliteDatabaseAdmissionIdentityForPath(physicalLocation);
-          const identity = expected?.databasePath === physicalLocation ? expected : recorded;
+          const identity = expected?.databasePath === physicalLocation ? expected : undefined;
           if (
-            identity &&
-            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity)
+            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity ?? "recorded")
           ) {
             continue;
           }
           await prepareSqliteDatabaseAdmissionAsync({
             location: physicalLocation,
             assertCurrent: assertDispatchable,
-            ...(expected?.databasePath === physicalLocation ? { expectedIdentity: expected } : {}),
+            expectedIdentity: identity,
           });
           assertDispatchable();
         }
@@ -240,7 +248,6 @@ export async function dispatchSqliteWorkerJob(
       }
       job.operationAdmission = {
         admission: retained.admission,
-        // Native BEGIN services the live job's grants at the actual admitted database paths.
         releaseService: retainSqliteWriteAdmissionService(
           [
             ...retained.nativeLocations,
@@ -265,22 +272,19 @@ export async function dispatchSqliteWorkerJob(
     const request = prepareSqliteWorkerRequest(job);
     assertDispatchable();
     const selection = request.stateContext?.databaseEngineSelection;
-    if (!slot.postgresPoolSent && selection) {
-      // A carrier can be created before boot selects its database engines.
+    if (!slot.postgresPoolSent && (request.type === "open" || selection)) {
       request.postgresPool = createPostgresPoolEndpoints(selection);
     }
     assertStateAccess?.();
     job.custody.accept();
     job.detach();
     if (actor && request.type !== "close") {
-      // A later request may open or write natively even if its reply is lost.
       actor.openDispatch.openRefused = false;
     }
     job.custody.post();
     if (request.timing) {
       request.timing.posted = performance.now();
     }
-    // Serialized commands are owned by this dispatch; custody keeps their byte charge until settlement.
     slot.worker.postMessage(request, [
       ...postgresPoolTransferList(request.postgresPool),
       ...(request.operationAdmission ? [request.operationAdmission] : []),
@@ -298,7 +302,6 @@ export async function dispatchSqliteWorkerJob(
       request.timing.postFinished = performance.now();
     }
   } catch (error) {
-    // A refused dispatch may have captured a publication without delivering it.
     slot.databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
     onRejected(error, job.custody.postAttempted);
   }
@@ -330,27 +333,9 @@ function decodeSqliteWorkerCleanupError(payload: OpenClawStateWorkerErrorPayload
   return hydrateOpenClawStateWorkerError(failure, { includeOrdinary: true });
 }
 
-export type CompletedSqliteWorkerOutcome = { value: unknown } | { error: unknown };
-
-export type SqliteWorkerReplyOwner = {
-  fail(
-    reason: unknown,
-    currentError?: Error,
-    openOutcome?: "refused-before-agent-open",
-    completed?: CompletedSqliteWorkerOutcome,
-  ): void;
-  finish(
-    job: Job,
-    error?: unknown,
-    value?: unknown,
-    settlement?: SqliteWorkerOperationSettlement,
-  ): void | Promise<void>;
-  dispatch(): void;
-};
-
 export function receiveSqliteWorkerReply(
   slot: Pick<Slot, "current" | "failed"> & {
-    actors: ReadonlySet<Pick<Actor, "id" | "closeReceipt" | "openDispatch">>;
+    actors: ReadonlySet<Pick<Actor, "id" | "identity" | "closeReceipt" | "openDispatch">>;
     worker: Pick<Slot["worker"], "postMessage">;
   },
   reply: SqliteWorkerReply,
@@ -387,6 +372,7 @@ export function receiveSqliteWorkerReply(
   if (job.observation.timing && reply.timing) {
     Object.assign(job.observation.timing, reply.timing, { replyReceived: performance.now() });
   }
+  publishSqliteWorkerWalCheckpoint(job, slot.actors, reply.walCheckpoint);
   if (!reply.ok) {
     const admission = job.operationAdmission?.admission;
     if (reply.cleanupFailure && job.custody.dispatched && !reply.retire) {
@@ -515,7 +501,6 @@ export function receiveSqliteWorkerReply(
       "reply-decode",
     );
     if (continuation) {
-      // Continuations retain the current job and its reserved transport credits through drain.
       slot.worker.postMessage(
         continuation,
         continuation.type === "execute-frame" ? [continuation.input.buffer] : [],
@@ -538,7 +523,6 @@ export function receiveSqliteWorkerReply(
     return;
   }
   if (reply.nativeRuntimeAdmission !== undefined) {
-    // Completion can create a sibling immediately; publish only after the full reply settles.
     installSqliteNativeRuntimeAdmission(reply.nativeRuntimeAdmission);
   }
   if (job.request.type === "close") {
@@ -550,13 +534,11 @@ export function receiveSqliteWorkerReply(
     }
     finishReply(undefined, value);
   } else {
-    // Domains own handled refusal results; physical and request authority still fence delivery.
     const admission = job.operationAdmission?.admission;
     finishReply(admission?.failureSource === "domain" ? undefined : admission?.failure, value);
   }
 }
 
-/** Keep the original failure and outcome classification when retirement also fails. */
 export function withSqliteWorkerCleanupFailure(failure: Error, cleanupError: unknown): Error {
   if (cleanupError === undefined) {
     return failure;
@@ -610,7 +592,6 @@ export function failSqliteWorkerSlot(
   const queuedError = slot.failed;
   const queued = slot.queue.splice(0);
   const retirement = retire();
-  // Join native exit before releasing any operation that might have touched SQLite.
   const finishFailed = (retired: boolean, cleanupError?: unknown) => {
     if (current && completed) {
       process.emitWarning(
@@ -677,13 +658,11 @@ export function settleSqliteWorkerJob(
   const complete = (settlementError: unknown = error) => {
     job.settleNative?.(outcome);
     job.operationAdmission?.releaseService();
-    // finish() drains the receipt port before the separate command reply can acknowledge success.
     const admission = job.operationAdmission?.admission;
     let failure =
       settlementError ?? (admission?.failureSource === "domain" ? undefined : admission?.failure);
     const admissionCleanupFailures = job.operationAdmission?.admission.cleanupFailures ?? [];
     if (admissionCleanupFailures.length > 0) {
-      // Cleanup uncertainty supersedes the worker's pre-open refusal certificate.
       if (job.dispatchState) {
         job.dispatchState.openRefused = false;
       }

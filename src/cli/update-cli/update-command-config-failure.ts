@@ -14,7 +14,6 @@ import {
 } from "../../logging/diagnostic-support-redaction.js";
 import { formatConcreteConfigPath } from "../../shared/dot-path.js";
 
-/** Display facts do not replace the typed cause used by cleanup and recovery. */
 export function resolveUpdateOwnershipFailure(
   cause: unknown,
 ): { message: string; nextAction: string; failureFacts: UpdateFailureFact[] } | undefined {
@@ -35,7 +34,7 @@ export function resolveUpdateOwnershipFailure(
     ? "Gateway ownership could not be verified."
     : "Gateway maintenance is busy.";
   const nextAction = ownershipUnverified
-    ? "If the recorded holder has stopped, run `openclaw gateway recover-lock` to inspect it before retrying."
+    ? "Stop the recorded Gateway through its service manager or container, then retry."
     : "Wait for the active Gateway or maintenance operation to finish, or stop the Gateway through its service manager before retrying.";
   return {
     message: `Update refused: ${message} ${nextAction}`,
@@ -50,7 +49,6 @@ export function resolveUpdateOwnershipFailure(
   };
 }
 
-/** Keep validation fields separate from diagnostics that can contain rejected secret values. */
 export function createUpdateConfigFailure(
   snapshot: ConfigFileSnapshot,
   cause?: unknown,
@@ -93,8 +91,6 @@ export function createUpdateConfigFailure(
     snapshot.legacyIssues.some(
       (issue) => issue.path === "agents.list" || issue.path === "agents.entries",
     );
-  // Automatic legacy repair never rewrites included files, and the installed
-  // version's Doctor does not know these fields are retired.
   const includedLegacy =
     (snapshot.includedPaths?.length ?? 0) > 0 && snapshot.legacyIssues.length > 0;
   const nextAction =

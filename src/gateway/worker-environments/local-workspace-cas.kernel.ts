@@ -40,7 +40,6 @@ export function currentLocalWorkspaceSweepEpoch(db: EngineConnection): number {
   return row ? Number(row.value_json) : 0;
 }
 
-/** One bounded worker transaction. Preparation does not change any projection authority. */
 export function prepareLocalWorkspaceContentInDatabase(
   db: EngineConnection,
   preparation: LocalWorkspacePreparation,
@@ -69,7 +68,6 @@ export function prepareLocalWorkspaceContentInDatabase(
           throw new Error("Local workspace baseline nodes are missing");
         }
         const merged = decodeLocalWorkspaceTree([base.records_json]);
-        // Child digests follow the records with children in each pack's traversal order.
         const childRefs = new Map<string, string>();
         const baseChildren = JSON.parse(base.children_json) as string[]; // SAFETY: Owner-written pack references.
         let childIndex = 0;
@@ -85,8 +83,6 @@ export function prepareLocalWorkspaceContentInDatabase(
             childRefs.set(record.node.path, children[childIndex++]!);
           }
         }
-        // Traverse the resulting sibling links: deleted records are unreachable,
-        // and a promoted unchanged root is supplied first by the scan owner.
         const pending = [records[0]!];
         records = [];
         children = [];
@@ -195,7 +191,6 @@ export function readLocalWorkspaceSourcePaths(db: EngineConnection, digest: Uint
   return decodeLocalWorkspaceSourcePathSet(row.paths_zstd);
 }
 
-/** Capture directory packs without expanding their records in the shared reader. */
 export function readLocalWorkspaceTree(
   db: EngineConnection,
   root: Uint8Array,
@@ -205,7 +200,6 @@ export function readLocalWorkspaceTree(
   let pending = [localWorkspaceDigestReference(root)];
   while (pending.length) {
     const next: string[] = [];
-    // Stay below both engines' parameter limits even for exceptionally wide trees.
     for (let offset = 0; offset < pending.length; offset += 8192) {
       const batch = pending.slice(offset, offset + 8192);
       const rows = executeSqliteQuerySync(
@@ -237,12 +231,9 @@ export function readLocalWorkspaceTree(
     }
     pending = next;
   }
-  // Repair may use surviving paths as selection hints, never as a complete baseline.
-  // Ordinary reads require every child pack; sibling links remain internal to each pack.
   return records;
 }
 
-/** The writer records demand atomically with preparations and projection changes. */
 export function requestLocalWorkspaceSweepInDatabase(
   db: EngineConnection,
   epoch = currentLocalWorkspaceSweepEpoch(db),
@@ -253,7 +244,6 @@ export function requestLocalWorkspaceSweepInDatabase(
       .insertInto("config_machine_state")
       .values({
         state_key: pendingSweepKey,
-        // Preserve the preparation grace even if no further workspace writes arrive.
         value_json: String(epoch + 2),
         updated_at_ms: Date.now(),
       })
@@ -264,7 +254,7 @@ export function requestLocalWorkspaceSweepInDatabase(
             value_json: String(epoch + 2),
             updated_at_ms: Date.now(),
           })
-          .where("value_json", "!=", String(epoch + 2)),
+          .where("config_machine_state.value_json", "!=", String(epoch + 2)),
       ),
   );
 }
@@ -291,7 +281,6 @@ export function beginLocalWorkspaceSweepInDatabase(db: EngineConnection): number
   if (pending?.value_json === "0") {
     return null;
   }
-  // A pre-upgrade database has no demand marker; settle its existing content once.
   if (!pending) {
     requestLocalWorkspaceSweepInDatabase(db);
   }
@@ -326,7 +315,6 @@ function readUnreachableWorkspaceContent(
     excluded: Uint8Array[],
   ) => readonly { digest: Uint8Array; sweep_epoch: number }[],
 ): Uint8Array[] {
-  // Canonical fixed-width hex refs have the same lexical and byte ordering.
   const refs = [...retained].toSorted();
   const result: Uint8Array[] = [];
   let cursor: Uint8Array = new Uint8Array();
@@ -337,7 +325,6 @@ function readUnreachableWorkspaceContent(
     const through =
       offset + LOCAL_WORKSPACE_CONTENT_BATCH < refs.length ? excluded.at(-1) : undefined;
     for (;;) {
-      // At most 256 retained keys are skipped before a bounded candidate page.
       const rows = readPage(cursor, through, excluded);
       for (const row of rows) {
         if (row.sweep_epoch < epoch - 1) {
@@ -356,7 +343,6 @@ function readUnreachableWorkspaceContent(
   }
 }
 
-/** Select unreachable old content with bounded reads in the existing worker. */
 export function readLocalWorkspaceSweepCandidates(
   db: EngineConnection,
   epoch: number,
@@ -366,8 +352,6 @@ export function readLocalWorkspaceSweepCandidates(
   }
   const reachable = new Set<string>();
   const paths = new Set<string>();
-  // Immutable links and the preparation epoch protect publications between pages.
-  // Release each read so this maintenance pass cannot pin a WAL checkpoint.
   let projectionCursor: string | undefined;
   for (;;) {
     const rows = executeSqliteQuerySync(
@@ -410,8 +394,6 @@ export function readLocalWorkspaceSweepCandidates(
     }
     projectionCursor = rows.at(-1)!.worktree_id;
   }
-  // One growing set deduplicates queued and visited packs. Do not exhaust its
-  // iterator: a partial batch can append children after the current last entry.
   const pending = reachable.values();
   let consumed = 0;
   while (consumed < reachable.size) {
@@ -482,7 +464,6 @@ export function readLocalWorkspaceSweepCandidates(
   };
 }
 
-/** The epoch predicate protects content reused during candidate discovery. */
 export function deleteLocalWorkspaceSweepBatchInDatabase(
   db: EngineConnection,
   epoch: number,

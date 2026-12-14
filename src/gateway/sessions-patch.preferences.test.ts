@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import {
   expectPatchError,
   expectPatchOk,
@@ -22,7 +22,6 @@ test.each([
   { field: "elevatedLevel", value: "on" },
 ] as const)("persists explicit $field=$value", async ({ field, value }) => {
   const entry = expectPatchOk(await runPatch({ patch: { key: MAIN_SESSION_KEY, [field]: value } }));
-  // Explicit off values must survive configured defaults, including messages.responseUsage.
   expect(entry[field]).toBe(value);
 });
 

@@ -6,7 +6,6 @@ import {
   type ChatMetadataSessionEntry,
 } from "./server-methods/chat-metadata-contract.js";
 
-/** Compare saved and prepared native catalog inputs without exposing private account locators. */
 export function sessionModelRevision(
   entry: ChatMetadataSessionEntry | undefined,
   workerInference?: "worker",

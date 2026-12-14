@@ -92,6 +92,13 @@ it.each([
   }
 });
 
+it("decodes CP866 console output reported by localized chcp", async () => {
+  spawnSyncMock.mockReturnValue({ stdout: "Текущая кодовая страница: 866\r\n", stderr: "" });
+  const fresh = await freshEncoding("win32");
+  expect(fresh.resolveWindowsConsoleEncoding()).toBe("cp866");
+  expect(fresh.decodeWindowsOutputBuffer({ buffer: bytes(0x82, 0xe5, 0xae, 0xa4) })).toBe("Вход");
+});
+
 it("bounds and caches failed encoding probes", async () => {
   spawnSyncMock.mockReturnValue({
     error: Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" }),

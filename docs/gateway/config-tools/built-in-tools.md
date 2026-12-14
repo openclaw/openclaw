@@ -44,7 +44,7 @@ repair changes delegated through the `openclaw` tool.
 | Value   | Effect                                                                                                          |
 | ------- | --------------------------------------------------------------------------------------------------------------- |
 | Omitted | Use effective Full Access or another independently valid authority; restricted defaults require human approval. |
-| `false` | Require human approval, including in Full Access.                                                               |
+| `false` | Require human approval unless the operator selects Full access for this session.                                |
 | `true`  | Grant standing authorization for permitted delegated administration.                                            |
 
 The per-agent setting is

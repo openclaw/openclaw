@@ -59,6 +59,53 @@ describe("thread binding clock-controlled lifecycle", () => {
     }
   });
 
+  it.each([false, true])(
+    "unbinds an archived thread without posting a farewell (expired=%s)",
+    async (expired) => {
+      const manager = await createTestThreadBindingManager({
+        enableSweeper: true,
+        ...(expired ? { idleTimeoutMs: 0, maxAgeMs: 60_000 } : {}),
+      });
+      try {
+        await bindTestThread(manager);
+        hoisted.restGet.mockResolvedValueOnce({
+          id: "thread-1",
+          type: 11,
+          parent_id: "parent-1",
+          thread_metadata: { archived: true },
+        });
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(hoisted.restGet).toHaveBeenCalledOnce();
+        expect(manager.getByThreadId("thread-1")).toBeUndefined();
+        expect(hoisted.sendMessageDiscord).not.toHaveBeenCalled();
+        expect(hoisted.sendWebhookMessageDiscord).not.toHaveBeenCalled();
+      } finally {
+        await manager.stop();
+      }
+    },
+  );
+
+  it.each(["missing metadata", "failed probe"])("expires quietly with %s", async (reason) => {
+    const manager = await createTestThreadBindingManager({
+      enableSweeper: true,
+      idleTimeoutMs: 0,
+      maxAgeMs: 60_000,
+    });
+    try {
+      await bindTestThread(manager);
+      if (reason === "failed probe") {
+        hoisted.restGet.mockRejectedValueOnce(new Error("archive probe unavailable"));
+      }
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(hoisted.restGet).toHaveBeenCalledOnce();
+      expect(manager.getByThreadId("thread-1")).toBeUndefined();
+      expect(hoisted.sendMessageDiscord).not.toHaveBeenCalled();
+      expect(hoisted.sendWebhookMessageDiscord).not.toHaveBeenCalled();
+    } finally {
+      await manager.stop();
+    }
+  });
+
   it.each([
     ["max-age", null],
     ["transient", new Error("ECONNRESET")],
@@ -72,14 +119,21 @@ describe("thread binding clock-controlled lifecycle", () => {
       ...(expires ? { idleTimeoutMs: 0, maxAgeMs: 60_000 } : {}),
     });
     const binding = await bindTestThread(manager);
-    if (!expires) {
+    if (expires) {
+      hoisted.restGet.mockResolvedValueOnce({
+        id: "thread-1",
+        type: 11,
+        parent_id: "parent-1",
+        thread_metadata: { archived: false },
+      });
+    } else {
       hoisted.restGet.mockRejectedValueOnce(error);
     }
     await vi.advanceTimersByTimeAsync(120_000);
     expect(manager.getByThreadId("thread-1")).toEqual(reason === "transient" ? binding : undefined);
     expect(hoisted.sendWebhookMessageDiscord).not.toHaveBeenCalled();
     if (expires) {
-      expect(hoisted.restGet).not.toHaveBeenCalled();
+      expect(hoisted.restGet).toHaveBeenCalledOnce();
       expect(hoisted.sendMessageDiscord).toHaveBeenCalledOnce();
       expect(hoisted.sendMessageDiscord.mock.calls[0]?.[1]).toContain("max age of 1m");
     }

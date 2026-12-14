@@ -226,6 +226,14 @@ function pendingLocalSetup(params: {
   return pending;
 }
 
+/** Accepts only the guided background-service question; other confirmations stay declined. */
+function acceptGatewayService() {
+  return vi.fn(
+    async ({ message }: Parameters<WizardPrompter["confirm"]>[0]) =>
+      message === "Keep OpenClaw running in the background?",
+  );
+}
+
 function setupDeps(params: {
   prompter: WizardPrompter;
   detect?: GuidedOnboardingDeps["detect"];
@@ -254,6 +262,9 @@ function setupDeps(params: {
     ),
     runForegroundGateway: vi.fn(async () => undefined),
     listManualOptions: vi.fn(async () => ({
+      candidates: [],
+      unavailableCandidates: [],
+      recommendedInstalls: [],
       manualProviders: [],
       authOptions: [],
       workspace: "/tmp/openclaw-workspace",
@@ -337,6 +348,7 @@ export function setupGuidedCustodianTestSuite() {
   });
 
   return {
+    acceptGatewayService,
     candidate,
     canOfferGatewayService,
     detection,

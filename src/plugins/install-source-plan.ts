@@ -13,12 +13,13 @@ import { looksLikeLocalInstallSpec } from "../infra/install-spec.js";
 import { resolveUserPath } from "../utils.js";
 import { findBundledPluginSource, type BundledPluginSource } from "./bundled-sources.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
-import { parseGitPluginSpec } from "./git-install.js";
+import { parseGitPluginSpec } from "./git-source-spec.js";
 import {
   resolveOpenClawTrustedNpmPackageInstall,
   type NonClawHubInstallSourceClass,
 } from "./install-provenance.js";
 import {
+  hasExplicitInstallSourcePrefix,
   isBareNpmPackageName,
   resolveBundledInstallPlanBeforeNpm,
   type BundledLookup,
@@ -50,7 +51,6 @@ function isLocalGitUrl(url: string): boolean {
   );
 }
 
-/** Local artifacts belong to the connecting host, not a remote Gateway's filesystem. */
 export function pluginInstallRequiresLocalHost(request: PluginsInstallParams): boolean {
   if (
     request.source === "local" ||
@@ -103,11 +103,12 @@ export function resolvePluginInstallSourcePlan(params: {
   const normalized = fileSpec?.path ?? params.raw;
   let resolved: string | undefined;
   let untraversable: unknown;
-  try {
-    resolved = resolveUserFilesystemPath(normalized);
-  } catch (error) {
-    // A spec the filesystem cannot traverse is not a local source; keep classifying it.
-    untraversable = error;
+  if (!hasExplicitInstallSourcePrefix(params.raw)) {
+    try {
+      resolved = resolveUserFilesystemPath(normalized);
+    } catch (error) {
+      untraversable = error;
+    }
   }
   if (resolved && fs.existsSync(resolved)) {
     const recordSource = resolveArchiveKind(resolved) ? "archive" : "path";
@@ -148,10 +149,9 @@ export function resolvePluginInstallSourcePlan(params: {
       ? sourcePlan(
           {
             source: "git",
-            // Literal @ path characters must not become the outer git: ref delimiter.
             spec:
               isLocalGitUrl(git.url) && !git.url.startsWith("file:")
-                ? `git:${pathToFileURL(resolveUserPath(git.url)).href.replaceAll("@", "%40")}${git.ref ? `@${git.ref}` : ""}`
+                ? `git:${pathToFileURL(resolveUserPath(git.url)).href.replaceAll("@", "%40")}${git.ref ? `#${git.ref}` : ""}`
                 : params.raw,
             mode: params.mode,
           },
@@ -229,7 +229,6 @@ export function resolvePluginInstallSourcePlan(params: {
     );
   }
   if (explicitNpm === null) {
-    // Keep the selected registry explicit downstream, including persisted update provenance.
     const defaultClawHub = params.raw.includes(":")
       ? null
       : parseClawHubPluginSpec(`clawhub:${params.raw}`);
@@ -281,7 +280,6 @@ export function resolveBundledInstallPlanForCatalogEntry(params: {
   return { bundledSource: bundledById };
 }
 
-/** Explicitly declared runtime id, ignoring the entry-id fallback used for display. */
 function resolveDeclaredOfficialPluginId(
   entry: OfficialExternalPluginCatalogEntry,
 ): string | undefined {
@@ -305,7 +303,6 @@ function resolveOfficialEntryByClawHubPackage(
   );
 }
 
-/** Public requests carry intent and constraints; catalog provenance is resolved by this owner. */
 export function resolveManagedPluginInstallRequest(
   request: PluginsInstallParams,
   officialEntries: readonly OfficialExternalPluginCatalogEntry[],
@@ -358,7 +355,6 @@ export function resolveManagedPluginInstallRequest(
     }
     case "clawhub": {
       const packageName = request.packageName.trim();
-      // Public catalog identity and artifact pins do not describe another registry's package.
       const useOfficialCatalog = isDefaultClawHubBaseUrl(clawhubUrl);
       const official = useOfficialCatalog
         ? resolveOfficialEntryByClawHubPackage(
@@ -366,8 +362,6 @@ export function resolveManagedPluginInstallRequest(
             packageName,
           )
         : undefined;
-      // Pin the runtime id only when the catalog entry declares one; the entry-id
-      // fallback is just the package name and would reject legitimate installs.
       const expectedPluginId = official ? resolveDeclaredOfficialPluginId(official) : undefined;
       const hostedOfficial = useOfficialCatalog
         ? resolveOfficialEntryByClawHubPackage(officialEntries, packageName)

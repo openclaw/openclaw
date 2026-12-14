@@ -3,6 +3,7 @@ import { Loading, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { CronCompactJob, CronJobsListResult } from "../../../api/types.ts";
+import { t } from "../../../i18n/index.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
 import {
   compactCronJobFixture,
@@ -22,7 +23,6 @@ import type { ChatDetailsProps } from "./chat-details-types.ts";
 
 function mountDetails(overrides: Partial<ChatDetailsProps> = {}) {
   vi.useFakeTimers();
-  // jsdom has no Web Animations API; real geometry and motion are covered in browser proof.
   const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
   Object.defineProperty(Element.prototype, "animate", {
     configurable: true,
@@ -154,7 +154,9 @@ it("replaces cached progress after a failed child read settles", async () => {
     expect(view.container.textContent).toContain("Waiting for delegated work"),
   );
   view.update({ subagentSessionsUnavailable: true });
-  await waitForSolid(() => expect(view.container.textContent).toContain("No active work"));
+  await waitForSolid(() =>
+    expect(view.container.textContent).toContain(t("sessionProgressCard.runtime.idle")),
+  );
 });
 
 it("admits each real Environment content source without an empty section", async () => {
@@ -425,7 +427,6 @@ it("accepts one replacement-client page while its physical session row is restor
   const hello = source.gateway.snapshot.hello;
   const client = createTestGatewayClient(newRequest);
   source.publish({ ...source.gateway.snapshot, client, phase: "connecting", hello: null });
-  // The Gateway fixture publishes connection facts, not the session owner's Details props.
   view.update({ selectedSession: undefined });
   expect(newRequest).not.toHaveBeenCalled();
   source.publish({ ...source.gateway.snapshot, client, phase: "connected", hello });
@@ -450,14 +451,10 @@ it("accepts one replacement-client page while its physical session row is restor
 });
 
 it("resets reveals on physical identity changes without reapplying a pending reveal", async () => {
-  const first = automationPage("Scheduled check", 50);
-  first.total = 51;
-  first.hasMore = true;
-  first.nextOffset = 50;
-  const appended = createDeferred<CronJobsListResult<CronCompactJob>>();
-  const request = createGatewayRequestMock()
-    .mockResolvedValueOnce(first)
-    .mockReturnValueOnce(appended.promise);
+  const first = automationPage("Scheduled check", 51);
+  first.limit = 200;
+  first.jobs[50]!.name = "ZZZ Appended automation";
+  const request = createGatewayRequestMock().mockResolvedValue(first);
   const view = mountDetails({ pullRequestsGateway: automationGateway(request).gateway });
   await advance();
   const group = () => view.group("automations")!;
@@ -485,34 +482,26 @@ it("resets reveals on physical identity changes without reapplying a pending rev
   button.focus();
   button.click();
   flush();
-  expect(request).toHaveBeenCalledTimes(2);
-  expect(request.mock.calls[1]?.[1]).toMatchObject({ limit: 50, offset: 50 });
+  expect(request).toHaveBeenCalledOnce();
   view.update({ selectedSession: undefined });
   view.update({ selectedSession: view.initial.selectedSession });
-  expect(request).toHaveBeenCalledTimes(2);
-  // The pending read retains its current frame; the reset lands with that read.
+  expect(request).toHaveBeenCalledOnce();
   expect(count()).toBe(50);
 
-  appended.resolve({
-    ...automationPage("Appended automation"),
-    snapshotRevision: first.snapshotRevision,
-    offset: 50,
-    total: 51,
-  });
   await advance();
   expect(count()).toBe(10);
   expect(group().textContent).not.toContain("Appended automation");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
 
   for (const expected of [20, 30, 40, 50, 51]) {
     more().click();
     flush();
     expect(count()).toBe(expected);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledOnce();
   }
   expect(group().textContent).toContain("Appended automation");
   view.update({ selectedSession: { ...view.initial.selectedSession!, sessionId: "arrival-2" } });
   await advance();
   expect(count()).toBe(10);
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
 });

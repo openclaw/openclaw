@@ -8,21 +8,15 @@ import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
-/** People whose latest authenticated source one session retains. */
 const MAX_SESSION_OPERATOR_SOURCES = 8;
 const MAX_SESSION_OPERATOR_SOURCE_BYTES = 16_384;
 
 type SessionTarget = { agentId: string; sessionKey: string; storePath?: string };
 
-/**
- * The bounded authenticated source an admitted person's turn may later be restored from.
- * Returns undefined for sources that cannot be revalidated (channel, synthetic, or system callers).
- */
 function readRecordableSource(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): OperatorRunRecoverySnapshot | undefined {
   const snapshot = authority?.recoverySnapshot;
-  // The Gateway owner profile always resolves its own authority; it needs no recorded source.
   if (
     !authority ||
     !snapshot ||
@@ -40,7 +34,6 @@ function readRecordableSource(
     : undefined;
 }
 
-// Most recent source last; the oldest person is evicted beyond the bound.
 function nextOperatorSources(
   current: InternalSessionEntry["operatorSources"],
   source: OperatorRunRecoverySnapshot,
@@ -56,12 +49,6 @@ function nextOperatorSources(
   return next;
 }
 
-/**
- * Retain the authenticated source of a person's admitted turn on its session so later
- * session-principal work (restart resume, restart-captured input, system turns) can restore
- * exactly that source's current authority on Gateways where a profile carries none of its own.
- * Writes only when the source changed. Recording is best effort and never fails the turn.
- */
 export async function recordSessionOperatorSource(
   params: SessionTarget & {
     storePath: string;
@@ -109,16 +96,10 @@ export async function recordSessionOperatorSource(
   }
 }
 
-/**
- * Restore a person's recorded source for this session through the shared operator-source owner,
- * which rechecks device pairing, auth method, shared-secret generation, profile identity and role
- * policy on every use. Returns undefined when the session retains no source for the person.
- */
 export async function restoreSessionOperatorSource(
   params: SessionTarget & {
     context: GatewayRequestContext;
     profileId: string;
-    /** Named-role session turns restore only an overriding membership source. */
     memberOnly?: boolean;
     assertCurrent: () => void;
   },
@@ -137,6 +118,7 @@ export async function restoreSessionOperatorSource(
     return undefined;
   }
   return restoreGatewayQueuedOperatorRecovery({
+    agentId: params.agentId,
     source: { kind: "gateway", snapshot },
     context: params.context,
     assertCurrent: params.assertCurrent,

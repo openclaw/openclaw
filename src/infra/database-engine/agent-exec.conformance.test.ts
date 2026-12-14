@@ -24,7 +24,6 @@ import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
 const directories = useAutoCleanupTempDirTracker(afterEach);
-// CLI bootstrap owns the process role; exec owns the database selection.
 beforeAll(() => installDatabaseProcessRole("cli-oneshot"));
 afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();

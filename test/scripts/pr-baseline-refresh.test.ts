@@ -36,8 +36,7 @@ function reject<T extends RunResult>(result: T) {
   return result;
 }
 
-function expectCapturedWrite(probe: ReturnType<typeof createCapturedHashProbe>, size: number) {
-  expect(readFileSync(probe.calls, "utf8").trim().split("\n")).toContain(String(size));
+function expectNoSnapshotScratch(probe: ReturnType<typeof createCapturedHashProbe>) {
   expect(readdirSync(probe.scratch).filter((name) => name.startsWith("openclaw-pr-hash-"))).toEqual(
     [],
   );
@@ -254,7 +253,6 @@ describePosix("native correction baseline refresh", () => {
       "topic/PREP_BASELINE_REFRESH_OID",
       "fix: preserve the complete correction\n\nCo-authored-by: Prose only <prose@example.invalid>\nThis paragraph is not a trailer block.\n\nCo-authored-by: Ada Example <ada@example.invalid>\nco-authored-by: Renée Example\n <renee@example.invalid>\nReviewed-by: Reviewer <reviewer@example.invalid>\nBaseline-Refresh: 1111111111111111111111111111111111111111",
     );
-    // Parsing must not execute configured trailer commands or inherit separators.
     f.git("config", "trailer.separators", "%");
     f.git("config", "trailer.co-authored-by.command", "touch .local/trailer-command-called");
     pass(f.refresh());
@@ -295,7 +293,7 @@ describePosix("native correction baseline refresh", () => {
       const probe = createCapturedHashProbe(f.root, true);
       pass(f.refresh(manifest.args, "", probe.env));
       const bytes = Buffer.from(content);
-      expectCapturedWrite(probe, bytes.length);
+      expectNoSnapshotScratch(probe);
       const oid = expectStoredBlob(f, bytes);
       const binding = f.json(".local/prepare-baseline.json");
       expect(binding.resolutions[0].resolved.oid).toBe(oid);
@@ -310,12 +308,12 @@ describePosix("native correction baseline refresh", () => {
     const bytes = Buffer.from("source café\r\n2\r\n3\r\n4\r\n5\r\nbaseline 修正\r\n");
     pass(f.refresh("", "", probe.env));
     expectStoredBlob(f, bytes);
-    expectCapturedWrite(probe, bytes.length);
+    expectNoSnapshotScratch(probe);
     expect(f.git("ls-tree", "HEAD", "--", "docs/fix.md")).toMatch(/^100755 blob /u);
     pass(f.run("prepare_correction_review_init 42", "", probe.env));
     f.approve();
     pass(f.run("require_prepared_review 42", "", probe.env));
-    expectCapturedWrite(probe, bytes.length);
+    expectNoSnapshotScratch(probe);
   });
 
   it("cleans a failed write hash without changing correction authority", () => {
@@ -323,10 +321,7 @@ describePosix("native correction baseline refresh", () => {
     const probe = createCapturedHashProbe(f.root, true);
     const result = reject(f.refresh("", "", { ...probe.env, FAIL_HASH: "1" }));
     expect(result.stderr).toContain("fixture Git hash failure");
-    expectCapturedWrite(
-      probe,
-      Buffer.byteLength("source café\r\n2\r\n3\r\n4\r\n5\r\nbaseline 修正\r\n"),
-    );
+    expectNoSnapshotScratch(probe);
     expect(f.git("rev-parse", "HEAD")).toBe(f.source);
     expect(f.read(".local/correction-review.json")).toEqual(f.review);
     expect(existsSync(join(f.root, ".local/prepare-baseline.json"))).toBe(false);
@@ -412,7 +407,20 @@ describePosix("native correction baseline refresh", () => {
       { path: "src/runtime.ts", decision: "later fixup", outcome: "reviewed" },
     ];
     writeFileSync(path, JSON.stringify(review));
-    expect(f.run("require_prepared_review 42").status).toBe(0);
+    const preload = join(f.root, ".local/no-hash-snapshot.mjs");
+    writeFileSync(
+      preload,
+      `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const create = fs.mkdtempSync;
+fs.mkdtempSync = function(prefix, ...options) {
+  if (String(prefix).includes('openclaw-pr-hash-')) throw new Error('Captured hashes must not spill to disk');
+  return create.call(this, prefix, ...options);
+};
+syncBuiltinESMExports();
+`,
+    );
+    pass(f.run("require_prepared_review 42", "", { NODE_OPTIONS: `--import=${preload}` }));
     appendFileSync(join(f.root, ".local/prepare-baseline.json"), "\n");
     expect(f.run("require_prepared_review 42").status).not.toBe(0);
   });

@@ -160,7 +160,6 @@ it.each([
 it("handles multiple wildcards without polynomial backtracking", () => {
   const policy = allowAgents(["*a*b*c*d*e*"]);
   expect(policy.matchesAllow("xaxbxcxdxe")).toBe(true);
-  // The former greedy regex has polynomial backtracking on this negative input.
   const adversarial = "a".repeat(200) + "b".repeat(200) + "c".repeat(200) + "d".repeat(200);
   const start = performance.now();
   expect(policy.matchesAllow(adversarial)).toBe(false);
@@ -397,7 +396,11 @@ it("revalidates the exact receipt authority after awaited ownership lookup", asy
         agentId: "main",
         sessionKey: requesterSessionKey,
         executionIdentityToken: token,
-        receiptAuthority: () => authorityActive,
+        receiptAuthority: () => {
+          if (!authorityActive) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
+        },
       },
       async () =>
         await resolveAccess({

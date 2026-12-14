@@ -1,14 +1,3 @@
-/**
- * Compare the two transcript readers used by Gateway worker input preparation.
- * Seed only synthetic state with session-initial-context-fixture.ts, then run:
- * OPENCLAW_STATE_DIR=<fixture> node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/worker-input-context-measure.ts [--allocation]
- * A1/A2 use the former full-history reader; B uses the selected-context reader.
- * Five interleaved triplets exclude seeding, import and reader warmup. Accept only
- * equal model context, fewer hydrated entries and no >20% CPU/wall regression.
- * Allocation samples cover the main thread, not worker/native SQLite allocation.
- * These are warm reader-owner costs, not Gateway transport or model latency.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";

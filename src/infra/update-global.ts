@@ -19,10 +19,9 @@ import {
 import { readPackageName, readPackageVersion } from "./package-json.js";
 import { realpathOrResolve } from "./path-existence.js";
 import { parseSemver } from "./runtime-guard.js";
-import { collectGitRuntimeErrors, type GitRuntimeIdentity } from "./update-git-runtime.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
-  applyNonInteractivePackageManagerEnv,
+  globalPackageManagerProbeOptions,
   type GlobalInstallManager,
 } from "./update-global-env.js";
 import {
@@ -75,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -87,7 +86,6 @@ function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
       : "unflagged";
 }
 
-/** Resolves the owning npm policy once, before any update mutation. */
 export function resolveNpmLifecyclePolicyGate(
   installTarget: ResolvedGlobalInstallTarget,
 ): NpmLifecyclePolicyGate {
@@ -110,7 +108,7 @@ async function resolveNpmOwner(params: {
   timeoutMs: number;
 }): Promise<NonNullable<ResolvedGlobalInstallTarget["npmOwner"]>> {
   const result = await params
-    .runCommand([params.command, "--version"], { timeoutMs: params.timeoutMs })
+    .runCommand([params.command, "--version"], globalPackageManagerProbeOptions(params.timeoutMs))
     .catch((error: unknown) => ({
       stdout: "",
       stderr: coerceErrorMessage(error),
@@ -139,18 +137,21 @@ export function isMainPackageTarget(value: string | null): boolean {
 function isExplicitPackageInstallSpec(value: string): boolean {
   const trimmed = value.trim();
   return (
-    /\.(?:tgz|tar\.gz)$/iu.test(trimmed) ||
+    /\.(?:tgz|tar\.gz|tar)$/iu.test(trimmed) ||
     trimmed.includes("://") ||
     trimmed.includes("#") ||
     /^(?:file|github|git\+ssh|git\+https|git\+http|git\+file|npm):/i.test(trimmed)
   );
 }
 
-function resolveNpmInstallScriptsAllowFlag(
+export function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
-): string {
+): string[] {
+  if (policy === "unflagged") {
+    return [];
+  }
   const normalized = spec.trim();
   const unaliased = stripPrimaryPackageAlias(normalized);
   let identity =
@@ -175,7 +176,6 @@ function resolveNpmInstallScriptsAllowFlag(
   let absoluteArchive = "";
   if (localArchive) {
     const npmPath = process.platform === "win32" ? archivePath.replaceAll("\\", "/") : archivePath;
-    // Escape raw paths before URL normalization so literal %, #, and ? retain their identity.
     let fileUrl = `file:${encodeURI(npmPath).replace(/[?#]/gu, encodeURIComponent)}`;
     fileUrl = fileUrl
       .replace(/^file:\/\/(?=[^/])/u, "file:/")
@@ -192,8 +192,6 @@ function resolveNpmInstallScriptsAllowFlag(
       ? path.resolve(os.homedir(), specPath.slice(3))
       : path.resolve(installCwd || process.cwd(), resolvedPath);
   }
-  // Tarballs match the absolute npm resolved identity; directory links accept relative paths.
-  // Keep the npm 11 comma-path identity: its advisory/strict decision stays npm-owned.
   if (absoluteArchive && (policy !== "allow-scripts-advisory" || !absoluteArchive.includes(","))) {
     identity = `${filePrefix}${absoluteArchive}`;
   } else if (installCwd && path.isAbsolute(identity)) {
@@ -211,7 +209,7 @@ function resolveNpmInstallScriptsAllowFlag(
       "npm cannot allow lifecycle scripts for this install target; use a package URL or local path without commas",
     );
   }
-  return `--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`;
+  return [`--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`];
 }
 
 function resolveNpmAliasPackageName(spec: string): string | null {
@@ -237,11 +235,6 @@ function stripPrimaryPackageAlias(spec: string): string {
     : normalized;
 }
 
-/**
- * Extracts a pinned installed version from package specs like `openclaw@1.2.3`.
- * Moving tags, URLs, git refs, and aliases return null because they cannot be
- * compared reliably after install.
- */
 export function resolveExpectedInstalledVersionFromSpec(
   packageName: string,
   spec: string,
@@ -252,36 +245,18 @@ export function resolveExpectedInstalledVersionFromSpec(
     return null;
   }
   const rawVersion = normalizedSpec.slice(normalizedPackageName.length + 1).trim();
-  // npm-package-arg classifies registry specs as exact versions with the same
-  // loose SemVer check. Everything else may resolve to a different version.
+  if (isExplicitPackageInstallSpec(rawVersion)) {
+    return null;
+  }
   return validSemver(rawVersion, true);
 }
 
-/**
- * Verifies packaged installs, or the exact checkout built by a Git update.
- * An explicit package spec alone never authorizes a source checkout.
- */
 export async function collectInstalledGlobalPackageErrors(params: {
   packageRoot: string;
   expectedVersion?: string | null;
-  expectedGitCheckout?: GitRuntimeIdentity;
 }): Promise<string[]> {
   const errors: string[] = [];
-  if (params.expectedGitCheckout) {
-    const installedRoot = await fs.realpath(params.packageRoot).catch(() => null);
-    if (installedRoot !== params.expectedGitCheckout.root) {
-      errors.push(
-        `expected checkout ${params.expectedGitCheckout.root}, found ${installedRoot ?? "<missing>"}`,
-      );
-    } else {
-      errors.push(...(await collectGitRuntimeErrors(params.expectedGitCheckout)));
-      if (!(await pathExists(path.join(installedRoot, "openclaw.mjs")))) {
-        errors.push(`missing ${path.join(installedRoot, "openclaw.mjs")}`);
-      }
-    }
-  } else {
-    errors.push(...(await collectSourceCheckoutInstallErrors(params.packageRoot)));
-  }
+  errors.push(...(await collectSourceCheckoutInstallErrors(params.packageRoot)));
   const installedVersion = await readPackageVersion(params.packageRoot);
   const expectedComparable = normalizePackageVersionForComparison(params.expectedVersion);
   const installedComparable = normalizePackageVersionForComparison(installedVersion);
@@ -290,20 +265,16 @@ export async function collectInstalledGlobalPackageErrors(params: {
       `expected installed version ${expectedComparable}, found ${installedComparable ?? "<missing>"}`,
     );
   }
-  if (!params.expectedGitCheckout) {
-    errors.push(
-      ...(await collectInstalledPackageDistErrors({
-        packageRoot: params.packageRoot,
-        installedVersion,
-        expectedVersion: params.expectedVersion,
-      })),
-    );
-  }
+  errors.push(
+    ...(await collectInstalledPackageDistErrors({
+      packageRoot: params.packageRoot,
+      installedVersion,
+      expectedVersion: params.expectedVersion,
+    })),
+  );
   return errors;
 }
 
-// Call only before potentially state-mutating work. Package file validity
-// cannot undo lifecycle state changes or a rejected Doctor result.
 export async function verifyPackageUpdateRecovery(
   root: string | null | undefined,
 ): Promise<UpdateRecovery> {
@@ -447,15 +418,10 @@ async function collectInstalledPathErrors(params: {
   return errors;
 }
 
-/**
- * Returns true when a target can be resolved through npm registry metadata.
- * Explicit tarball, URL, and git specs bypass registry lookup.
- */
 export function canResolveRegistryVersionForPackageTarget(value: string): boolean {
   return !isExplicitPackageInstallSpec(stripPrimaryPackageAlias(value));
 }
 
-/** Same-version registry targets are no-ops; explicit artifacts still require validation/install. */
 export function isPackageTargetAlreadyCurrent(params: {
   currentVersion: string | null;
   targetVersion: string | null;
@@ -638,13 +604,12 @@ function inferPnpmProjectRoot(pkgRoot?: string | null): string | null {
     return null;
   }
   const parts = nodeModulesRoot.split(path.sep);
-  // Nested virtual-store packages still belong to the enclosing isolated project.
   const storeIndex = parts.length - 3;
-  return path.dirname(
-    parts[storeIndex] === ".pnpm" && parts[storeIndex - 1] === "node_modules"
-      ? parts.slice(0, storeIndex).join(path.sep)
-      : nodeModulesRoot,
-  );
+  if (parts[storeIndex] !== ".pnpm") {
+    return path.dirname(nodeModulesRoot);
+  }
+  const projectEnd = parts[storeIndex - 1] === "node_modules" ? storeIndex - 1 : storeIndex;
+  return parts.slice(0, projectEnd).join(path.sep) || path.sep;
 }
 
 function inferPnpmIsolatedGlobalRootFromPackageRoot(pkgRoot?: string | null): string | null {
@@ -675,7 +640,6 @@ async function hasPnpmIsolatedProjectMetadata(
   );
 }
 
-/** Resolves the pnpm project owner without following its shared-store package symlink. */
 export async function resolvePnpmIsolatedInstallOwner(
   pkgRoot?: string | null,
 ): Promise<string | null> {
@@ -696,8 +660,6 @@ async function listPnpmIsolatedGlobalPackages(params: {
   const entries = await fs.readdir(globalRoot, { withFileTypes: true }).catch(() => []);
   const packages: PnpmIsolatedGlobalPackage[] = [];
 
-  // pnpm 11 marks active isolated projects with hash symlinks. Scan those
-  // links, not install directories, so orphaned replacement roots stay ignored.
   for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isSymbolicLink()) {
       continue;
@@ -748,8 +710,6 @@ async function resolvePnpmIsolatedGlobalPackage(params: {
   for (const entry of packages) {
     const packageRoot = entry.packageRoot;
     if (requestedPackageRoot) {
-      // Compare the isolated project owners, not the package symlinks: separate
-      // pnpm 11 projects can point at the same shared-store package directory.
       const installOwner = await resolvePnpmIsolatedInstallOwner(packageRoot);
       if (requestedInstallOwner === null || installOwner !== requestedInstallOwner) {
         continue;
@@ -783,7 +743,6 @@ async function isPnpmGlobalPackageRoot(pkgRoot?: string | null): Promise<boolean
   );
 }
 
-/** Resolves an installed pnpm project's identity and its active OpenClaw package link. */
 export async function resolvePnpmGlobalInstallOwner(
   pkgRoot: string,
 ): Promise<{ ownerRoot: string; packageRoot: string } | null> {
@@ -841,15 +800,9 @@ function resolveBunGlobalInstallSpec(spec: string): string {
   const isWindowsAbsolutePath = /^[a-z]:[\\/]/iu.test(trimmed);
   const hasScheme = /^[a-z][a-z0-9+.-]*:/iu.test(trimmed) && !isWindowsAbsolutePath;
   const target = /\.(?:tgz|tar\.gz)$/iu.test(trimmed) && !hasScheme ? `file:${trimmed}` : trimmed;
-  // Bun needs an alias to replace the existing global dependency. A bare
-  // tarball is added beside it and can form an openclaw dependency loop.
   return `${PRIMARY_PACKAGE_NAME}@${target}`;
 }
 
-/**
- * Reads the global `node_modules` root for a package manager command.
- * Bun uses its deterministic install root because it has no `root -g` command.
- */
 async function resolveGlobalRoot(
   resolved: ResolvedGlobalInstallCommand,
   runCommand: CommandRunner,
@@ -859,15 +812,10 @@ async function resolveGlobalRoot(
   if (resolved.manager === "bun") {
     return inferBunGlobalRootFromPackageRoot(pkgRoot) ?? resolveBunGlobalInstallOwner().globalRoot;
   }
-  // Discovery runs while the updater owns the terminal pane: a Corepack shim must not prompt,
-  // and the probe must never wait for input that the pane cannot answer.
-  const probeEnv: NodeJS.ProcessEnv = { ...process.env };
-  applyNonInteractivePackageManagerEnv(probeEnv);
-  const res = await runCommand([resolved.command, "root", "-g"], {
-    timeoutMs,
-    env: probeEnv,
-    input: "",
-  }).catch(() => null);
+  const res = await runCommand(
+    [resolved.command, "root", "-g"],
+    globalPackageManagerProbeOptions(timeoutMs),
+  ).catch(() => null);
   if (!res || res.code !== 0) {
     return null;
   }
@@ -875,10 +823,6 @@ async function resolveGlobalRoot(
   return root || null;
 }
 
-/**
- * Resolves the effective global install target, honoring an existing package
- * root when requested and detecting pnpm or bun layouts before command probes.
- */
 export async function resolveGlobalInstallTarget(params: {
   manager: GlobalInstallManager | ResolvedGlobalInstallCommand;
   runCommand: CommandRunner;
@@ -941,9 +885,6 @@ export async function resolveGlobalInstallTarget(params: {
       ? requestedCommand
       : normalizeGlobalInstallCommand(manager, params.pkgRoot);
   const pkgRootGlobalRoot = command.manager === "pnpm" ? pnpmPackageRootGlobalRoot : null;
-  // The detected npm owner applies to the running package, so its prefix is
-  // authoritative. PATH's npm may belong to another Node installation and
-  // report a different root, which would leave the running tree stale.
   const npmPackageRootGlobalRoot =
     command.manager === "npm" && inferNpmPrefixFromPackageRoot(params.pkgRoot)
       ? inferGlobalRootFromPackageRoot(params.pkgRoot)
@@ -973,8 +914,6 @@ export async function resolveGlobalInstallTarget(params: {
       ? (pnpmIsolatedPackage?.packageRoot ??
         (verifiedPnpmIsolatedGlobalRoot && params.pkgRoot ? params.pkgRoot : fallbackPackageRoot))
       : fallbackPackageRoot;
-  // Manager discovery can outlive the planning snapshot. The selected
-  // destination starts a fresh inspection before its runtime is selected.
   await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(packageRoot);
   const npmOwner =
     command.manager === "npm"
@@ -984,8 +923,6 @@ export async function resolveGlobalInstallTarget(params: {
           timeoutMs: params.timeoutMs,
         })
       : null;
-  // Preserve metadata-backed pnpm ownership when the invoking project link is gone.
-  // The update preflight must reject that orphan instead of falling through to npm.
   return {
     ...command,
     ...(command.manager === "pnpm" && pnpmIsolatedLayoutVersion !== null
@@ -1090,10 +1027,6 @@ export async function detectGlobalInstallManagerForRoot(
   return (await inspectNpmGlobalOwner(runCommand, pkgRoot, timeoutMs, diagnostics)) ? "npm" : null;
 }
 
-/**
- * Detects an installed global OpenClaw package by probing package-manager roots
- * when no trusted package root is already available.
- */
 export async function detectGlobalInstallManagerByPresence(
   runCommand: CommandRunner,
   timeoutMs: number,
@@ -1115,10 +1048,6 @@ export async function detectGlobalInstallManagerByPresence(
   return null;
 }
 
-/**
- * Builds the primary package-manager argv for a global OpenClaw install.
- * npm receives quiet/freshness-bypass flags; pnpm and Bun approve OpenClaw's lifecycle.
- */
 export function globalInstallArgs(
   managerOrCommand: GlobalInstallManager | ResolvedGlobalInstallCommand,
   spec: string,
@@ -1141,9 +1070,7 @@ export function globalInstallArgs(
     resolved.command,
     "i",
     "-g",
-    ...(npmLifecyclePolicy !== "unflagged"
-      ? [resolveNpmInstallScriptsAllowFlag(spec, installCwd, npmLifecyclePolicy)]
-      : []),
+    ...npmInstallScriptsAllowArgs(spec, installCwd, npmLifecyclePolicy),
     ...(installPrefix ? ["--prefix", installPrefix] : []),
     spec,
     ...NPM_GLOBAL_INSTALL_QUIET_FLAGS,
@@ -1181,7 +1108,6 @@ export async function cleanupGlobalRenameDirs(params: {
       if (!stat.isDirectory()) {
         continue;
       }
-      // A matching rename pattern does not establish ownership of its files.
       const remainingMs = inspectionDeadline - Date.now();
       if (remainingMs <= 0) {
         break;
@@ -1196,10 +1122,7 @@ export async function cleanupGlobalRenameDirs(params: {
       }
       await fs.rm(target, { recursive: true, force: true });
       removed.push(entry);
-    } catch {
-      // ignore cleanup failures
-    }
+    } catch {}
   }
   return { removed };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

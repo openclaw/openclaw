@@ -21,7 +21,6 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-// One plugin generation: its registry and the engines its factory created and disposed.
 function generation(name: string, registersEngine = true) {
   const registry = createEmptyPluginRegistry();
   const disposed: string[] = [];
@@ -53,7 +52,6 @@ it("hands a started turn's engine to the current generation and settles the turn
   lease.begin();
   lease.onDispose("admission", settle);
 
-  // The old engine is released at once, but the turn's settlements wait for its end.
   await lease.handOver();
   expect(first.disposed).toEqual(["first"]);
   expect(settle).not.toHaveBeenCalled();

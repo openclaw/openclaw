@@ -76,7 +76,7 @@ describe("devices execution settings", () => {
       section.querySelectorAll(".device-entry"),
       (row) => row.querySelector("summary .settings-row__title")?.textContent,
     );
-    expect(scopes).toEqual(["Defaults", "Main", "*", "Research", "retired"]);
+    expect(scopes).toEqual(["Host defaults", "Main", "*", "Research", "retired"]);
     const main = scopeRow(section, "Main");
     expect(rowSelect(main, "Security").selectedOptions[0]?.textContent?.trim()).toBe(
       "Use default (Allowlist)",
@@ -87,7 +87,10 @@ describe("devices execution settings", () => {
     expect(rowSelect(main, "Ask").value).toBe("on-miss");
     expect(getSettingsRow(main, "Security").querySelector(".settings-row__desc")).toBeNull();
     expect(getSettingsRow(main, "Ask").querySelector(".settings-row__desc")).toBeNull();
-    expect(summaryParts(scopeRow(section, "Defaults"))).toEqual(["Security: Full", "Ask: Off"]);
+    expect(summaryParts(scopeRow(section, "Host defaults"))).toEqual([
+      "Security: Full",
+      "Ask: Off",
+    ]);
     expect(summaryParts(main)).toEqual(["Default agent", "Ask: On miss"]);
     expect(summaryParts(scopeRow(section, "Research"))).toEqual(["Uses defaults"]);
     expect(summaryParts(scopeRow(section, "retired"))).toEqual(["Security: Full"]);
@@ -237,6 +240,7 @@ describe("devices execution settings", () => {
       expect(section.textContent).toContain(text);
     }
     expect(section.querySelector("button")).toBeNull();
+    expect(section.textContent).not.toContain("Gateway command defaults");
   });
 
   it("keeps each agent on its stored policy after another agent is edited", () => {
@@ -265,6 +269,21 @@ describe("devices execution settings", () => {
     const section = getSection(container, "Device binding");
     expect(section.querySelector("select")).toBeNull();
     expect(section.textContent).toContain("No devices can run commands yet.");
+  });
+
+  it("waits for the first node inventory before saying no device can run commands", () => {
+    const container = renderDevicesContainer({
+      loading: true,
+      nodes: [],
+      configForm: agentsConfig({ main: {} }),
+      execApprovalsSnapshot: approvalSnapshot(),
+    });
+    expect(getSection(container, "Device binding").textContent).not.toContain(
+      "No devices can run commands yet.",
+    );
+    expect(approvalSection(container).textContent).not.toContain(
+      "No devices support command approvals yet.",
+    );
   });
 
   it("offers no Save for bindings and names what an agent inherits", () => {

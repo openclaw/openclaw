@@ -105,6 +105,12 @@ configuration boundary and does not lazily fetch missing Git objects. If the
 source is incomplete, fetch its objects through the trusted host workflow and
 retry preparation. Git still owns the registered worktree,
 index, HEAD, and snapshot refs; ordinary trusted maintainer checkouts are unchanged.
+Host-side comparisons inspect submodule commit IDs without running Git inside
+populated submodules. When complete nested-content verification is required,
+OpenClaw retains the local branch or rebuilds a fresh source checkout instead
+of reusing an unverified template. Source-only host staging cannot preserve
+submodule worktrees; stage and publish those changes inside the sandbox or from
+a trusted local checkout.
 The guest’s Git commands operate on private metadata. Initial non-ignored source
 paths are admitted before guest execution and retained in the projection binding.
 Later host-created paths enter an existing projection only after the host stages
@@ -221,11 +227,21 @@ pnpm can select `.openclaw/.pnpm-store/` when installing beneath a protected
 `.openclaw` mount and its home store cannot hard-link into that project.
 Managed binary installers use `.openclaw/tools/` for re-downloadable tools such as Crabbox.
 
-Changed user files remain limited to 64 MiB each. If one exceeds the limit, reduce
-it or move it outside synchronization before retrying; repeated messages cannot
-resolve the size violation. For a newly created local sandbox file,
-[`openclaw sandbox recover`](/cli/sandbox#openclaw-sandbox-recover) preserves the
-file outside synchronization so the next turn can settle the remaining edits.
+In local managed sandboxes, a changed regular file larger than 64 MiB stays in its
+original folder and is left out of the copied result. Other eligible changes are
+saved, the session continues, and a notice lists every skipped path. Open Files,
+browse to each path, and choose Download to save the current sandbox bytes,
+including edits to existing files. Earlier saved copies stay unchanged. Reducing
+a file to 64 MiB or less makes it eligible again. Concurrent edits still require
+conflict resolution.
+The 768 MiB aggregate result limit and inventory limits still apply. Remote-worker
+results, host-to-sandbox imports, and GitHub publication retain their existing
+per-file rejection behavior.
+
+Archive and expiry checks refuse to remove a workspace with uncopied changes. For a newly
+created local sandbox file, a Gateway administrator can use
+[`openclaw sandbox recover`](/cli/sandbox#openclaw-sandbox-recover) to preserve it
+outside synchronization. No file is moved automatically.
 
 Local managed guest workspaces also exclude disposable `.artifacts/build-all-cache/`
 build snapshots and `.artifacts/build-cache-inputs/` temporary receipts. Original
@@ -411,6 +427,13 @@ operation changed the host HEAD or pending integration in between, preparation
 fails with a retry message and preserves the workspace. Immutable object downloads
 do not hold the guest frozen; capture, file application, and pending-transfer
 recovery still require consistency pauses.
+
+On a first PR import, canonical Git snapshot and manifest checks run under the
+host lease while the guest continues running. OpenClaw then observes the guest's
+Git state and pauses it to capture its manifest. An intervening checkpoint
+invalidates the prepared canonical view and asks for a retry. Both manifests remain necessary
+to preserve authored empty directories and other differences outside Git trees.
+Dirty files, staged-only edits, and mismatched source heads still reject the import.
 
 Each successful container pause records a `sandbox/quiescence` info log with a
 bounded reason (`checkpoint`, `preparation`, `publication`, `retirement`, `restore`,

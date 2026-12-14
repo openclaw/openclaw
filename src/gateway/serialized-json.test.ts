@@ -59,7 +59,6 @@ describe("serialized Gateway response arrays", () => {
     for (const payload of [{ rows }, { text: '雪🦞\\"\n' }, undefined, null]) {
       const shared = new SerializedJsonPayload(payload);
       expect(shared.toJSON()).toEqual(payload);
-      // The cached slice may borrow its own response envelope, never a global slab.
       expect(shared.bytes.buffer.byteLength).toBeLessThanOrEqual(shared.bytes.byteLength + 14);
       expect(serializeGatewayFrame({ type: "res", id: "one", payload: shared }).toString()).toBe(
         JSON.stringify({ type: "res", id: "one", payload }),
@@ -141,7 +140,6 @@ describe("serialized Gateway response arrays", () => {
       const serialized = serializeGatewayFrame(frame);
       expect(toJSON).not.toHaveBeenCalled();
       expect(serialized).toBeInstanceOf(SerializedGatewayFrame);
-      // One envelope prefix and suffix around the borrowed rows, including nested lists.
       expect((serialized as SerializedGatewayFrame).segments).toHaveLength(3);
       expect(JSON.parse(serialized.toString())).toEqual({
         ...frame,
@@ -166,4 +164,37 @@ describe("serialized Gateway response arrays", () => {
       "must contain an array",
     );
   });
+});
+
+it("falls back for absent or malformed worker row indexes without skipping projection", () => {
+  const rows = [{ model: "hidden" }, { model: "hidden" }];
+  const json = JSON.stringify(rows);
+  const start = 1;
+  const end = 1 + JSON.stringify(rows[0]).length;
+  const bytes = Buffer.from(`prefix${json}suffix`).subarray(6, -6);
+  const valid = { byteLength: bytes.length, rowCount: 2, ranges: [start, end] };
+  for (const index of [
+    undefined,
+    { ...valid, byteLength: bytes.length + 1 },
+    { ...valid, rowCount: -1 },
+    { ...valid, rowCount: 0 },
+    { ...valid, rowCount: 0.5 },
+    { ...valid, rowCount: bytes.length + 1 },
+    ...[
+      [start],
+      [0, end],
+      [start, bytes.length],
+      [end, start],
+      [start, end, end, end + 1],
+      [start + 0.5, end],
+      [start + 1, end],
+    ].map((ranges) => ({ byteLength: valid.byteLength, rowCount: valid.rowCount, ranges })),
+  ]) {
+    const carrier = new SerializedJsonArray(bytes, index);
+    using materialize = vi.spyOn(carrier, "materialize");
+    const projected = carrier.mapIndexedRows(() => ({}));
+    expect(JSON.stringify({ messages: projected })).toBe('{"messages":[{},{}]}');
+    expect(materialize).toHaveBeenCalledOnce();
+    expect(Buffer.from(bytes).toString()).toBe(json);
+  }
 });

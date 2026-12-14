@@ -1,11 +1,5 @@
-/**
- * Combines provider plugin replay hooks with core transport fallbacks so chat
- * history sanitization, tool IDs, thinking blocks, and turn validation align.
- */
-import { isDirectAnthropicModel } from "@openclaw/ai/internal/anthropic";
 import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
-import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
-import { supportsClaudeInHistorySystemMessages } from "@openclaw/llm-core";
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -26,10 +20,7 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
-  // Earlier runtime-context carriers stay in history on every route, so each request extends
-  // the previous one byte for byte. An owning provider plugin may opt out explicitly.
-  appendOnlyRuntimeContext: true,
-  inHistorySystemUpdates: false,
+  preserveSignedThinkingBeforeCompaction: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
   dropReasoningFromHistory: false,
@@ -39,45 +30,27 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   allowSyntheticToolResults: false,
 };
 
-function isOpenAiResponsesCompatibleApi(modelApi?: string | null): boolean {
-  return (
-    modelApi === "openai-responses" ||
-    modelApi === "openai-chatgpt-responses" ||
-    modelApi === "azure-openai-responses"
-  );
-}
-
 function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
   const compat = model?.compat as { supportsReasoningEffort?: boolean } | undefined;
   return compat?.supportsReasoningEffort === false;
 }
 
-/**
- * Provides a narrow replay-policy fallback for providers that do not have an
- * owning runtime plugin.
- *
- * This exists to preserve generic custom-provider behavior. Bundled providers
- * should express replay ownership through `buildReplayPolicy` instead.
- */
-function buildUnownedProviderTransportReplayFallback(params: {
-  modelApi?: string | null;
-  modelId?: string | null;
-  model?: ProviderRuntimeModel;
-  inHistorySystemUpdates: boolean;
-}): ProviderReplayPolicy | undefined {
+function buildUnownedProviderTransportReplayFallback(
+  params: {
+    modelApi?: string | null;
+    modelId?: string | null;
+    model?: ProviderRuntimeModel;
+  },
+  isStrictOpenAiCompatible: boolean,
+): ProviderReplayPolicy | undefined {
   const isGoogle = isGoogleModelApi(params.modelApi);
   if (isAnthropicApi(params.modelApi)) {
     return {
-      ...buildAnthropicReplayPolicyForModel(
-        params.modelId ?? undefined,
-        params.model,
-        params.inHistorySystemUpdates,
-      ),
+      ...buildAnthropicReplayPolicyForModel(params.modelId ?? undefined, params.model),
       ...(modelDisablesReasoningEffort(params.model) ? { dropThinkingBlocks: true } : {}),
     };
   }
-  const isStrictOpenAiCompatible = params.modelApi === "openai-completions";
-  const isOpenAiResponses = isOpenAiResponsesCompatibleApi(params.modelApi);
+  const isOpenAiResponses = isOpenAIResponsesApi(params.modelApi);
   const requiresOpenAiCompatibleToolIdSanitization = isStrictOpenAiCompatible || isOpenAiResponses;
 
   if (!isGoogle && !requiresOpenAiCompatibleToolIdSanitization) {
@@ -89,6 +62,7 @@ function buildUnownedProviderTransportReplayFallback(params: {
     isOpenAiResponses && /(?:^|[./:_-])claude(?:$|[./:_-])/.test(modelId);
   return {
     sanitizeMode: isGoogle ? "full" : undefined,
+    preserveSignedThinkingBeforeCompaction: isGoogle ? true : undefined,
     sanitizeToolCallIds: true,
     toolCallIdMode: "strict",
     sanitizeThoughtSignatures: isGoogle
@@ -107,7 +81,6 @@ function buildUnownedProviderTransportReplayFallback(params: {
   };
 }
 
-/** Resolve the effective replay policy from the prepared provider and model context. */
 export function resolveTranscriptPolicy(params: {
   modelApi?: string | null;
   provider?: string | null;
@@ -117,7 +90,6 @@ export function resolveTranscriptPolicy(params: {
   env?: NodeJS.ProcessEnv;
   model?: ProviderRuntimeModel;
   runtimeHandle?: ProviderRuntimePluginHandle;
-  directApiKey?: boolean;
 }): TranscriptPolicy {
   const provider = normalizeProviderId(params.provider ?? "");
   const runtimePlugin =
@@ -139,37 +111,21 @@ export function resolveTranscriptPolicy(params: {
     modelId: params.modelId ?? "",
     modelApi: params.modelApi,
     model: params.model,
-    inHistorySystemUpdates:
-      supportsNativeOpenAIResponsesEndpoint({
-        provider,
-        api: params.modelApi ?? "",
-        baseUrl: params.model?.baseUrl,
-      }) ||
-      (params.directApiKey === true &&
-        params.modelApi === "anthropic-messages" &&
-        isDirectAnthropicModel({ provider, baseUrl: params.model?.baseUrl }, params.env) &&
-        supportsClaudeInHistorySystemMessages({
-          id: params.modelId ?? undefined,
-          params: params.model?.params,
-        })),
   };
 
-  // Provider hooks replace the fallback and can override the shared retention default.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
+  const isChatCompletions = params.modelApi === "openai-completions";
   const replayPolicy = buildReplayPolicy
     ? (buildReplayPolicy(context) ?? undefined)
-    : buildUnownedProviderTransportReplayFallback(context);
+    : buildUnownedProviderTransportReplayFallback(context, isChatCompletions);
   const policy = { ...DEFAULT_TRANSCRIPT_POLICY };
   for (const [key, value] of Object.entries(replayPolicy ?? {})) {
-    if (value != null) {
+    if (value != null && key !== "appendOnlyRuntimeContext" && key !== "inHistorySystemUpdates") {
       Object.assign(policy, {
         [key === "applyAssistantFirstOrderingFix" ? "applyGoogleTurnOrdering" : key]: value,
       });
     }
   }
-  if (policy.inHistorySystemUpdates) {
-    policy.inHistorySystemUpdates = context.inHistorySystemUpdates;
-    policy.appendOnlyRuntimeContext ||= context.inHistorySystemUpdates;
-  }
+  policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }

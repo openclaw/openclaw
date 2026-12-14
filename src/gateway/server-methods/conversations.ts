@@ -17,7 +17,7 @@ import {
 import { runGatewayConversationList } from "../conversation-list.js";
 import { runGatewayConversationSend } from "../conversation-send.js";
 import { runGatewayConversationTurn } from "../conversation-turn.js";
-import { ADMIN_SCOPE } from "../operator-scopes.js";
+import { readGatewayRequestAdmission } from "../operator-admission.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { formatForLog } from "../ws-log.js";
 import {
@@ -63,7 +63,6 @@ async function handleConversationWrite(
       }
     }
   }
-  // Gateway replay and durable delivery share the agent-scoped operation namespace.
   const operationKey = `conversations.${request.method}:${JSON.stringify([request.agentId, request.operationId])}`;
   const identityKey = `${operationKey}:identity`;
   const requestIdentity = sha256Hex(
@@ -88,7 +87,6 @@ async function handleConversationWrite(
     );
     return;
   }
-  // The bounded, TTL-pruned dedupe store also retains in-flight identity claims.
   context.dedupe.set(
     identityKey,
     prior ? { ...prior, ts: Date.now() } : { ts: Date.now(), ok: true, requestIdentity },
@@ -111,7 +109,7 @@ async function handleConversationWrite(
         config,
         readCurrentConfig,
         agentId: request.agentId,
-        senderIsOwner: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
+        senderIsOwner: readGatewayRequestAdmission(client).grant.owner,
         ...(request.sourceSessionKey ? { sourceSessionKey: request.sourceSessionKey } : {}),
         conversationRef: request.conversationRef,
         message: request.message,
@@ -157,7 +155,6 @@ async function handleConversationWrite(
       releaseRequestIdentity &&
       context.dedupe.get(identityKey)?.requestIdentity === requestIdentity
     ) {
-      // Release conflicting speculative claims only after in-flight joins drain.
       context.dedupe.delete(identityKey);
     }
   }

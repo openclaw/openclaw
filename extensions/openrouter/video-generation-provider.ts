@@ -35,7 +35,6 @@ const MAX_POLL_ATTEMPTS = 120;
 const SUPPORTED_ASPECT_RATIOS = ["16:9", "9:16"] as const;
 const OPENROUTER_VIDEO_MALFORMED_RESPONSE = "OpenRouter video generation response malformed";
 const SUPPORTED_DURATION_SECONDS = [4, 6, 8] as const;
-// Runtime sets this after normalizing against live model capabilities.
 const SUPPORTED_DURATIONS_HINT = Symbol.for("openclaw.videoGeneration.supportedDurations");
 const SUPPORTED_RESOLUTIONS = ["720P", "1080P"] as const;
 
@@ -118,6 +117,18 @@ function isOpenRouterVideoJobComplete(
 }
 
 export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvider {
+  const createModeCapabilities = () => ({
+    maxVideos: 1,
+    supportedDurationSeconds: [...SUPPORTED_DURATION_SECONDS],
+    supportsAspectRatio: true,
+    supportsResolution: true,
+    supportsSize: true,
+    supportsAudio: true,
+    aspectRatios: [...SUPPORTED_ASPECT_RATIOS],
+    resolutions: [...SUPPORTED_RESOLUTIONS],
+  });
+  const generateCapabilities = createModeCapabilities();
+  const { maxVideos, ...imageToVideoCapabilities } = createModeCapabilities();
   return {
     id: "openrouter",
     label: "OpenRouter",
@@ -130,27 +141,12 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         callback_url: "string",
         seed: "number",
       },
-      generate: {
-        maxVideos: 1,
-        supportedDurationSeconds: [...SUPPORTED_DURATION_SECONDS],
-        supportsAspectRatio: true,
-        supportsResolution: true,
-        supportsSize: true,
-        supportsAudio: true,
-        aspectRatios: [...SUPPORTED_ASPECT_RATIOS],
-        resolutions: [...SUPPORTED_RESOLUTIONS],
-      },
+      generate: generateCapabilities,
       imageToVideo: {
         enabled: true,
-        maxVideos: 1,
+        maxVideos,
         maxInputImages: 4,
-        supportedDurationSeconds: [...SUPPORTED_DURATION_SECONDS],
-        supportsAspectRatio: true,
-        supportsResolution: true,
-        supportsSize: true,
-        supportsAudio: true,
-        aspectRatios: [...SUPPORTED_ASPECT_RATIOS],
-        resolutions: [...SUPPORTED_RESOLUTIONS],
+        ...imageToVideoCapabilities,
       },
       videoToVideo: {
         enabled: false,

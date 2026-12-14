@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import { shouldAckReactionForWhatsApp, type WhatsAppAckReactionMode } from "./channel-feedback.js";
 import { resolveChannelProgressDraftRender } from "./channel-outbound.js";
 
-// Behavior locks for the deprecated load-only bridges consumed by published
-// pre-split plugin artifacts (2026.7.2-beta.7 and earlier). Delete alongside
-// the bridges when their upgrade window closes.
 describe("shouldAckReactionForWhatsApp bridge", () => {
   const base = {
     emoji: "👍",

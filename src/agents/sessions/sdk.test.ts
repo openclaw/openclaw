@@ -1,7 +1,6 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { stripSummaryFloor } from "../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
 import { attachInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
@@ -142,7 +141,7 @@ function createSessionManagerWithPersistedAssistantMessages(
   ]);
 }
 
-function createTool(overrides: Partial<ToolDefinition> = {}): ToolDefinition {
+function createTool(overrides: Partial<ToolDefinition>): ToolDefinition {
   return {
     name: "custom_lookup",
     label: "Custom Lookup",
@@ -300,7 +299,6 @@ it.each([
     }
   },
 );
-// Registry policy is exercised through the SDK owner, without another cold test bootstrap.
 it.each([
   [undefined, undefined, 30_000, 60_000],
   [1234, 5678, 1234, 5678],
@@ -456,7 +454,7 @@ it("keeps the public manual compaction result inside its write settlement", asyn
   });
   try {
     const result = await session.compact();
-    expect(stripSummaryFloor(result.summary)).toBe("condensed history");
+    expect(result.summary).toBe("condensed history");
     expect(observed).toEqual([result]);
   } finally {
     session.dispose();
@@ -508,7 +506,6 @@ it.each(["after_provider_response", "tool_call", "no_hook"] as const)(
 it("records declared max thinking in a new embedded session", async () => {
   const sessionManager = SessionManager.inMemory();
   const { session } = await createSdkSession({
-    cleanupProviderSessionResourcesOnDispose: false,
     model: {
       ...testModel,
       id: "custom-reasoner",
@@ -534,7 +531,6 @@ it("records declared max thinking in a new embedded session", async () => {
 });
 async function createRetrySession(retry?: { baseDelayMs: number; maxRetries: number }) {
   return await createSdkSession({
-    // Retry-only cases need room for the prompt and compaction reserve.
     model: { ...testModel, contextWindow: 32_768 },
     settingsManager: SettingsManager.inMemory({
       retry: retry ?? { baseDelayMs: 0, maxRetries: 1 },
@@ -603,7 +599,6 @@ it.each([false, true])(
         data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1sAAAAASUVORK5CYII=",
       };
       registerSecretValueForRedaction(secret);
-      // Binary blocks must remain byte-exact even when their bytes match registered text.
       registerSecretValueForRedaction(image.data);
       const outcomes = [
         ["returned_error", true, { status: "error", error: "capture failed" }],

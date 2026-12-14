@@ -4,16 +4,6 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import discoveryProvider from "./provider-discovery.js";
 import { resolveModelRoutes } from "./provider-policy-api.js";
 
-// mock-isolation: these tests count model-list requests; the npm Codex version read is
-// covered by openai-codex-discovery.test.ts.
-vi.mock("./codex-client-version.js", async (importOriginal) => {
-  const { BUNDLED_CODEX_VERSION } = await import("./test-support/codex-version.test-support.js");
-  return {
-    ...(await importOriginal<typeof import("./codex-client-version.js")>()),
-    resolveOpenAICodexClientVersion: async () => BUNDLED_CODEX_VERSION,
-  };
-});
-
 type CatalogOptions = { apiKey?: string; baseUrl?: string; profileId?: string };
 async function runCatalog(response: Response | undefined, options: CatalogOptions = {}) {
   const { apiKey = "sk-openai", baseUrl, profileId } = options;
@@ -68,15 +58,12 @@ it("lists configured API-key models without loading profile auth runtimes", asyn
     throw new Error("Configured API-key catalogs must not load profile auth runtime");
   });
   const admittedIds = ["gpt-5.3-codex", "gpt-5.5-2026-04-23", "gpt-6.2"];
-  // Listed ids that often fail for the listing key or name a non-text family: absent from
-  // default pickers, still runnable by typed or configured ref.
   const unlikelyIds = (
     "gpt-5.6-cyber gpt-unknown-cyber-fixture gpt-7-alpha codename-alpha " +
     "gpt-fixture-codex-exp-treatment gpt-fixture-exp-0101 gpt-live-fixture " +
     "gpt-image-2 gpt-realtime-2.1-mini gpt-audio-mini babbage-002 " +
     "text-embedding-3-small omni-moderation-latest tts-1-hd whisper-1 sora-2"
   ).split(" ");
-  // Pre-GPT-5, subscription-only and Chat-Completions-only search families are not listed.
   const droppedIds = (
     "gpt-4-0613 gpt-4.1-mini o3 ft:gpt-4.1-mini:acme::abc123 gpt-5.3-codex-spark " +
     "gpt-4o-mini-search-preview gpt-5-search-api gpt-4o-transcribe-diarize gpt-3.5-turbo-instruct"
@@ -84,7 +71,6 @@ it("lists configured API-key models without loading profile auth runtimes", asyn
   const data = [
     ...modelRows(["gpt-5.5", ...unlikelyIds, ...droppedIds]),
     ...admittedIds.map((id) => ({ id, object: "model", capabilities: { chat: true } })),
-    // OpenAI keeps retired models listed with a past shutdown date; requests to them 404.
     { id: "gpt-5.2-chat-latest", object: "model", shutdown_date: "2026-01-01" },
   ];
   const { provider } = await runCatalog(Response.json({ data }));
@@ -138,7 +124,6 @@ it.each([
       : Response.json({ data: modelRows(["text-embedding-3-small"]) }, { status: httpStatus }),
     { apiKey, profileId: "openai:api-key" },
   );
-  // Picker-offered rows: an embedding-named bare row is unlikely chat, listed but not offered.
   expect(
     provider.models
       .filter((model) => model.inference?.chat !== false && !model.inference?.chatEvidence)

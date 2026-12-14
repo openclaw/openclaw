@@ -1,8 +1,10 @@
 import { PassThrough } from "node:stream";
 import { VoiceOpcodes } from "discord-api-types/voice/v8";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { TranscriptStartRequest } from "openclaw/plugin-sdk/transcripts";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ChannelType } from "../internal/discord.js";
@@ -26,10 +28,7 @@ import {
 } from "./voice-dave.test-support.js";
 import { voiceTestMocks as mocks } from "./voice-test-mocks.test-support.js";
 
-// Load the in-process media owner only after voice-test-mocks has registered
-// SDK/audio mocks. An eager helper import permanently captures the real network SDK.
 const { getDiscordAudioTestWorker } = await import("./audio-worker.test-support.js");
-// Parallel entry points can race Vitest's async audio mock and capture different exports.
 const managerModule = await import("./voice-runtime.js");
 const listenersModule = await import("./listeners.js");
 const realtimeModule = await import("./realtime-session.runtime.js");
@@ -150,26 +149,19 @@ function buildVoiceTestHarness() {
       providerConfig: { model: "gpt-realtime-2", voice: "cedar" },
     });
     mocks.decodeOpusStreamChunksMock.mockReset().mockResolvedValue(undefined);
-    mocks.resolveAudioInputBudgetMock
-      .mockReset()
-      .mockImplementation(async ({ cfg }) =>
-        cfg.tools?.media?.audio?.enabled === false
-          ? { enabled: false }
-          : { enabled: true, maxBytes: cfg.tools?.media?.audio?.maxBytes ?? 20 * 1024 * 1024 },
-      );
   });
 
   const createManager = (
     discordConfig: DiscordConfig = { voice: { enabled: true, mode: "stt-tts" } },
     clientOverride?: ReturnType<typeof createClient>,
-    cfgOverride: ManagerParams["cfg"] = {},
+    cfgOverride: OpenClawConfig = {},
     accountId = "default",
     botUserId?: string,
   ) => {
     const manager = new managerModule.DiscordVoiceManager({
       scheduler: createTestPluginServiceScheduler(),
       client: (clientOverride ?? createClient()) as never,
-      cfg: cfgOverride,
+      readConfig: createRuntimeConfigReader(cfgOverride),
       discordConfig,
       accountId,
       runtime: createRuntime(),
@@ -200,7 +192,7 @@ function buildVoiceTestHarness() {
   const createAgentProxyManager = (
     client?: ReturnType<typeof createClient>,
     overrides?: AgentProxyConfigOverrides,
-    cfg?: ManagerParams["cfg"],
+    cfg?: OpenClawConfig,
     botUserId?: string,
   ) => createManager(makeAgentProxyConfig(overrides), client, cfg, "default", botUserId);
 
@@ -233,7 +225,6 @@ function buildVoiceTestHarness() {
       senderIsOwner,
       speakerLabel: params.speakerLabel ?? (senderIsOwner ? "Owner" : "Guest"),
     };
-    // Manual turns bypass ingress; retain only their explicit synthetic admission for rechecks.
     if (params.realAdmission) {
       mocks.syntheticVoiceAdmissions.get(entry)?.delete(userId);
     } else {
@@ -245,7 +236,6 @@ function buildVoiceTestHarness() {
       speakers.set(userId, context);
     }
     const turn = lifecycle.instance.beginSpeakerTurn(context, userId);
-    // Null preserves cases that start provider output before sending the first speaker audio.
     if (params.initialAudio !== null) {
       turn.sendInputAudio(params.initialAudio ?? Buffer.alloc(3840));
     }
@@ -314,13 +304,11 @@ function buildVoiceTestHarness() {
     const source = new PassThrough({ objectMode: true });
     const subscribed = createDeferred<void>();
     connection.receiver.subscribe.mockReturnValueOnce(source);
-    // Retain the real worker receive owner. This codec stand-in merely waits
-    // for the SDK source to end; injected decryption fails before codec work.
     mocks.decodeOpusStreamChunksMock.mockImplementationOnce(
       async (input: import("node:stream").Readable) => {
         subscribed.resolve();
         for await (const packet of input) {
-          expect(packet).toHaveLength(0); // No valid audio precedes this fault.
+          expect(packet).toHaveLength(0);
         }
       },
     );
@@ -350,7 +338,6 @@ function buildVoiceTestHarness() {
     const conversations = vi.spyOn(entry.conversations, "enqueue");
     const stream = new PassThrough({ objectMode: true });
     getSessionConnection(entry).receiver.subscribe.mockReturnValueOnce(stream);
-    // Mock the codec and provider response, retaining receive ownership and WAV/STT dispatch.
     mocks.decodeOpusStreamChunksMock.mockImplementation(async (input, callbacks) => {
       for await (const pcm of input) {
         await callbacks.onChunk(pcm, pcm);
@@ -430,7 +417,7 @@ function buildVoiceTestHarness() {
       createManager(
         makeVoiceConfig({ followUsers: ["u-owner"], ...voice }, overrides),
         clientOverride,
-        {},
+        { plugins: { enabled: false } },
         "default",
         botUserId,
       ),
@@ -468,7 +455,7 @@ function buildVoiceTestHarness() {
       overrides: {
         client?: ReturnType<typeof createClient>;
         config?: AgentProxyConfigOverrides;
-        cfg?: ManagerParams["cfg"];
+        cfg?: OpenClawConfig;
       } = {},
     ) =>
       joinManagerFixture(
@@ -495,7 +482,6 @@ function buildVoiceTestHarness() {
       expect(sentUserMessages(), text).toContainEqual(expect.stringContaining(text)),
     expectUserMessageNotIncludes: (text: string) =>
       expect(sentUserMessages(), text).not.toContainEqual(expect.stringContaining(text)),
-    // Projection-only fault for main-owned rejoin policy; native DAVE uses emitWorkerReceiveFailure.
     emitDecryptFailure: (manager: Manager) => {
       const entry = getSessionEntry(manager);
       getVoiceReceive(manager).handleReceiveError(entry, decryptError());
@@ -505,7 +491,6 @@ function buildVoiceTestHarness() {
       options: { guildId?: string; error?: Error } = {},
     ) => {
       const capture = await openWorkerReceiveCapture(manager, options.guildId);
-      // Capture startup separately re-arms passthrough; measure only fault recovery.
       capture.connection.daveSetPassthroughMode.mockClear();
       capture.source.destroy(options.error ?? decryptError());
       await capture.receiving;

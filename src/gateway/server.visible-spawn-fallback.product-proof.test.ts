@@ -1,4 +1,3 @@
-// Exercise registered sessions_spawn through real Gateway, storage, and provider HTTP.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -7,6 +6,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { json } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writeRestartToolCall } from "../../test/gateway-restart.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -18,6 +18,7 @@ import { upsertAuthProfileAsync } from "../agents/auth-profiles.js";
 import { buildCliMcpGrantContext } from "../agents/cli-runner/mcp-grant-context.js";
 import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -268,12 +269,11 @@ async function withProofGateway(
             "proof-backup": providerConfig(provider.baseUrl, ["backup", "child-backup"]),
           },
         },
-        tools: { profile: "coding", ...(!scenario.cli ? { toolSearch: false } : {}) },
+        tools: scenario.cli ? { profile: "full" } : { profile: "coding", toolSearch: false },
         gateway: { auth: { mode: "token", token }, ...(scenario.cli ? { port: claim.port } : {}) },
         hooks: { enabled: false },
       };
       if (!scenario.cli) {
-        // Retry pacing has focused coverage; this fixture proves model fallback.
         const agentDir = resolveAgentDir(cfg, "main");
         await fs.mkdir(agentDir, { recursive: true });
         await fs.writeFile(
@@ -323,7 +323,6 @@ async function withProofGateway(
         },
       });
     },
-    // Release held provider responses before Gateway shutdown joins accepted work.
     () => provider?.releaseHeldResponses(),
     () => gateway && disconnectGatewayClient(gateway.client),
     () => gateway?.server.close({ reason: `${prefix} complete` }),
@@ -363,7 +362,6 @@ const scenarios: Scenario[] = [
   { name: "configured agent ladder", backup: "backup" },
   { name: "configured qualified alias", configuredAlias: true, backup: "backup" },
   { name: "inherited primary with distinct child ladder", inherited: true, backup: "child-backup" },
-  // Selecting the configured primary keeps its ladder; a different model remains strict.
   { name: "configured profile preference", configuredProfile: true, backup: "backup" },
   { name: "explicit configured primary", model: PRIMARY, backup: "backup" },
   {
@@ -384,14 +382,12 @@ const scenarios: Scenario[] = [
   },
 ];
 
-// Each Gateway owns a fresh state directory; completed children must not cross fixtures.
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
 describe("sessions_spawn model fallback through the Gateway", () => {
   let restoreRetrySleep: () => void;
   beforeAll(() => {
     const sleepWithAbort = backoff.sleepWithAbort;
-    // Exercise every retry, including abortable waits, without real provider backoff.
     const retrySleep = vi
       .spyOn(backoff, "sleepWithAbort")
       .mockImplementation((ms, signal, options) =>
@@ -607,13 +603,13 @@ describe("sessions_spawn model fallback through the Gateway", () => {
   );
 });
 
-describe("CLI model inheritance through MCP", () => {
+describe("CLI model and tool inheritance through MCP", () => {
   afterAll(resetGatewayTestState);
   it.each([
     { visible: false, nativeModel: "alias" },
     { visible: true, nativeModel: "primary[1m]" },
   ])(
-    "inherits the logical model with visible=$visible and native=$nativeModel",
+    "inherits the logical model and granted operations with visible=$visible and native=$nativeModel",
     ({ visible, nativeModel }) =>
       withProofGateway(
         { name: "CLI model inheritance", directAgent: true, cli: true },
@@ -662,7 +658,7 @@ describe("CLI model inheritance through MCP", () => {
                   modelProvider: "proof-primary",
                   modelId: nativeModel,
                 }),
-                toolsAllow: ["read", "sessions_spawn"],
+                toolsAllow: ["read", "sessions_spawn", "knowledge_revision"],
               },
               runtimeOwnerToken: runId,
               admittedRunContext,
@@ -677,18 +673,28 @@ describe("CLI model inheritance through MCP", () => {
             const context = resolveMcpRequestContext(httpRequest, cfg, {
               senderIsOwner: true,
               boundClientGrant: currentGrant,
-              boundGrantToken: grant.token,
             });
             httpRequest.destroy();
             const scoped = await resolveMcpLoopbackScopedTools({
               cfg,
               context,
-              grantToken: grant.token,
+              admittedRunContext,
               isGrantCurrent: currentGrant.isCurrent,
+              bundledTools: [
+                bindToolPolicyNames(
+                  {
+                    name: "knowledge_history",
+                    label: "History",
+                    description: "List history or read a revision.",
+                    parameters: Type.Object({}),
+                    execute: async () => ({ content: [], details: {} }),
+                  },
+                  ["knowledge_history", "knowledge_revision"],
+                ),
+              ],
             });
             const caller = createAdmittedGatewayToolCallerIdentity({
               admittedRunContext: currentGrant.admittedRunContext,
-              receiptAuthority: currentGrant.isCurrent,
               agentId: scoped.agentId,
               sessionKey: context.sessionKey,
             });
@@ -727,7 +733,13 @@ describe("CLI model inheritance through MCP", () => {
             expect(new Set(childRequests.map((request) => request.model))).toEqual(
               new Set(["primary"]),
             );
-            expect(readEntry(spawn.childSessionKey)).toMatchObject({
+            const child = readEntry(spawn.childSessionKey);
+            expect(child?.inheritedToolAllow?.toSorted()).toEqual([
+              "knowledge_revision",
+              "read",
+              "sessions_spawn",
+            ]);
+            expect(child).toMatchObject({
               ...primaryOverride,
               modelOverrideSource: "auto",
               spawnedBy: parentKey,

@@ -156,8 +156,6 @@ module.exports = { stateMigrations: [{
             );
             receipt = ctx.configResult.stateMigrationStepReceipts?.at(-1);
           } else {
-            // Convergence exclusions belong to preflight's metadata scope, which ends
-            // before Doctor completes the deferred session phase.
             const prepared = await withDeferredPluginDoctorMigrations(["codex"], () =>
               autoMigrateLegacyState({
                 cfg,

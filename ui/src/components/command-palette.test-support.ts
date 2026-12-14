@@ -63,7 +63,6 @@ export function createGateway(
     ((method: string) =>
       method === "sessions.search" ? { results: [], sessions: [] } : { models: [] });
   const client = createTestGatewayClient((...args) => {
-    // Draft chrome reads must not consume scripted search replies.
     if (args[0] === "agent.identity.get") {
       return null;
     }
@@ -122,7 +121,6 @@ export function createContext(
   list: ApplicationContext["sessions"]["list"] = vi.fn(async () => null),
 ): ApplicationContext {
   const agents = createAgentCapability(gateway);
-  // Search scenarios acquire their own roster without triggering creation reads.
   agents.ensureList = async () => null;
   const agentSelection = createAgentSelectionCapability(gateway, agents);
   onTestFinished(() => {
@@ -136,11 +134,19 @@ export function createContext(
     agents,
     agentIdentity: createAgentIdentityCapability(gateway),
     sessions: {
-      list,
+      list: (options: Parameters<ApplicationContext["sessions"]["list"]>[0]) =>
+        options?.archivedFilter === "archived" ? Promise.resolve(null) : list(options),
       state: { result: null },
       subscribe: () => () => undefined,
     },
   } as unknown as ApplicationContext;
+}
+
+export function liveSessionSearches(list: ApplicationContext["sessions"]["list"]) {
+  return vi
+    .mocked(list)
+    .mock.calls.map(([options]) => options)
+    .filter((options) => options?.archivedFilter !== "archived");
 }
 
 export function createSessionResult(key: string, displayName: string): SessionsListResult {

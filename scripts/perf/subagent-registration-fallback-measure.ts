@@ -1,18 +1,3 @@
-/**
- * Real registration reader, 19,500 synthetic persisted runs, one selected child.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-registration-fallback-measure.ts \
- *   --mode retention --output .local/registration-fallback/candidate.json
- * Repeat separate processes with --mode cpu and --mode allocation --iterations 3000.
- * --source-dir <sparse-base-root> overrides only subagent-registry-state.ts.
- * CPU/allocation measures preparation plus the three reads made during registration;
- * fixture creation, cache warming and forced GC are outside measured windows.
- * CPU/allocation also populate the live registry; --runs varies the unrelated history.
- * Compare ordered row digests as well as CPU/allocation at 100, 1,000 and 10,000 runs.
- * Accept reduced work with identical rows; timing and allocation use separate passes.
- * Retention keeps the reader after retiring its cache, then drops it for a GC control.
- * Accept released unrelated rows; report any capture CPU/allocation cost explicitly.
- * This is owner evidence, not a Gateway stress test. State stays beside --output.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -25,6 +10,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -159,12 +145,7 @@ try {
     const inspector = new Session();
     let allocatedBytes: number | undefined;
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const cpu = process.threadCpuUsage();
     const started = performance.now();

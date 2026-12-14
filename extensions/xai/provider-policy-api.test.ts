@@ -8,7 +8,6 @@ describe("xai provider thinking policy", () => {
     ["x-ai", "grok-4.3-latest"],
     ["x-ai", "grok-latest"],
   ])("exposes Grok 4.3 thinking levels for %s/%s", (provider, modelId) => {
-    // Catalog rows reach the policy after runtime normalization stamps their ID-rule efforts.
     const stamped = applyXaiRuntimeModelCompat({ id: modelId, reasoning: true }).compat
       .supportedReasoningEfforts;
     if (!Array.isArray(stamped)) {

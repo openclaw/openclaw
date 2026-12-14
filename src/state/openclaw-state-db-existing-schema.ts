@@ -35,7 +35,6 @@ import {
 } from "./openclaw-state-db-schema-version.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-/** Metadata is validated with the physical database's first runtime admission. */
 function assertExistingOpenClawStateRuntimeMetadata(
   database: DatabaseSync,
   pathname: string,
@@ -54,7 +53,7 @@ function assertExistingOpenClawStateRuntimeMetadata(
     undefined,
     context,
   );
-  if (readStateSchemaContentVersion(database) !== OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
     throw new Error(
       `Existing shared-state database ${pathname} requires schema migration by its owning installation; run openclaw doctor --fix there before using it.`,
     );
@@ -85,7 +84,6 @@ function assertExistingOpenClawStateRuntimeMetadata(
   return version;
 }
 
-/** Validate an existing runtime schema without applying repairs. */
 export function assertExistingOpenClawStateRuntimeSchema(
   database: DatabaseSync,
   pathname: string,
@@ -97,7 +95,6 @@ export function assertExistingOpenClawStateRuntimeSchema(
     ? getAdmittedSqliteSchemaFacts(database)
     : undefined;
   if (admitted) {
-    // Every warm handle must retain revocation custody for the integrity proof it borrows.
     assertOpenClawStateRuntimeIntegrity(
       database,
       pathname,

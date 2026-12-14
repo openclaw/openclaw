@@ -58,7 +58,6 @@ import {
 import { clientVoiceSessionTesting } from "./client-voice-session.test-support.js";
 import { VoiceTranscriptOperationRegistry } from "./voice-transcript.js";
 
-// Install shared mocks before fixture imports load the voice persistence graph.
 const { useClientVoiceSessionHarness } = await vi.hoisted(
   () => import("./client-voice-session.harness.test-support.js"),
 );
@@ -610,7 +609,6 @@ describe("client voice session worker contract", () => {
         toolName: "message",
         mutatingAction: true,
       });
-      // The successor worker roundtrip lets an incorrectly idle original owner settle.
       await createVoice({ voiceSessionId });
       gate.release();
       await gate.blocked;

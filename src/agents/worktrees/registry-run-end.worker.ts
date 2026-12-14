@@ -32,6 +32,7 @@ import {
   findLiveRegistryWorktreeByOwnerInDatabase,
   getRegistryWorktreeInDatabase,
   rowToRecord,
+  WORKTREE_RECORD_COLUMNS,
 } from "./registry-read.kernel.js";
 import {
   assertRegistryMutationCustody,
@@ -108,7 +109,7 @@ export function insertRegistryWorktreeInDatabase(
         run_end_cleanup_json:
           record.runEndCleanup === undefined ? null : JSON.stringify(record.runEndCleanup),
       })
-      .returningAll(),
+      .returning(WORKTREE_RECORD_COLUMNS),
   ).rows;
   worktreeRegistryPublication.rows(db, inserted);
 }
@@ -183,14 +184,14 @@ export function updateRegistryWorktreeInDatabase(
     .where((eb) =>
       eb.or(changedColumns.map((column) => eb(column, "is distinct from", values[column]!))),
     );
-  // Retained/failed outcomes belong only to the observed live lifecycle.
   if (input.onlyIfLive) {
     update = update.where("removed_at", "is", null);
   }
   if (input.onlyIfActiveAt !== undefined) {
     update = update.where("last_active_at", "=", input.onlyIfActiveAt);
   }
-  worktreeRegistryPublication.rows(db, executeSqliteQuerySync(db, update.returningAll()).rows);
+  const rows = executeSqliteQuerySync(db, update.returning(WORKTREE_RECORD_COLUMNS)).rows;
+  worktreeRegistryPublication.rows(db, rows);
 }
 
 export type WorktreeRunEndInput<T> = Pick<
@@ -264,7 +265,7 @@ function assertPredicate(db: EngineConnection, predicate: WorktreeRegistryPredic
         )
       ) {
         throw new SessionWorktreeLifecycleError(
-          "Managed worktree binding authority changed.",
+          "Managed worktree binding changed.",
           "owner-mismatch",
         );
       }
@@ -366,7 +367,6 @@ export function assertWorktreeRegistryPredicates(
   }
 }
 
-/** Git equality cannot release provisioned bytes or a live lifecycle's recovery custody. */
 function assertSnapshotRetirementInDatabase(
   db: EngineConnection,
   observed: ManagedWorktreeRecord,

@@ -1,20 +1,3 @@
-/**
- * Measures real AgentSession steering admission with synthetic inter-session input.
- * Run on each revision, separately for timing and sampled allocation:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/inter-session-steering-measure.ts --mode timing --iterations 5000
- * Repeat with --mode allocation. Startup and fixture preparation are excluded.
- * The session has 1,000 history entries; each admitted message is
- * withdrawn before execution. This measures producer overhead, not cache hits
- * or whole-Gateway throughput. Prefix correctness belongs to the steering test.
- * --scenario checkpoint --hold-ms 100 measures input admitted during request
- * preparation, with a controlled model-response hold. Compare separate baseline
- * and candidate processes; unchanged baseline processes provide A/A controls.
- * --state-dir accepts only a generated team-shape fixture; --workspace selects
- * its populated worktree. Each process creates a fresh session in that database.
- * --scenario tool-boundary measures the embedded delivery owner during a held tool.
- * Use --hold-ms 120100 --warmup 0 to cross the historical implicit deadline.
- * --baseline-dir loads a sparse owner overlay before importing runtime modules.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -43,6 +26,7 @@ import { DefaultResourceLoader } from "../../src/agents/sessions/resource-loader
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import { SettingsManager } from "../../src/agents/sessions/settings-manager.js";
 import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -137,7 +121,6 @@ const session = new AgentSession({
   modelRegistry: ModelRegistry.inMemory(auth),
   customTools: agent.state.tools,
   allowedToolNames: values.scenario === "tool-boundary" ? ["hold"] : [],
-  cleanupProviderSessionResourcesOnDispose: false,
 });
 const text = "Synthetic delegated task completed. ".repeat(64);
 const recorder = createUserTurnTranscriptRecorder({
@@ -248,12 +231,7 @@ requestCount = 0;
 globalThis.gc?.();
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 1024,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 1024);
 }
 const hostLoad = loadavg();
 const cpu = process.threadCpuUsage();

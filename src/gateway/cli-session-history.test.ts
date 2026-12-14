@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import { mergeCliHistoryWithLookupStats } from "./cli-session-history-lookup.test-support.js";
@@ -211,6 +212,18 @@ describe("cli session history", () => {
       ...cliMeta("image-b"),
       media: [{ kind: "image", contentType: "image/png", path: "/media/inbound/b.png" }],
     });
+  });
+
+  it("merges a path-referenced image turn whose local row has no media facts", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-image-path";
+    const localMessage = user("look at /tmp/shot.png", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `look at /tmp/shot.png\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("image-path"),
+    );
+    expectDeduped(localMessage, importedMessage);
   });
 
   it.each([
@@ -424,7 +437,10 @@ describe("cli session history", () => {
     expect(messages.map(readRecord).map(({ role, content }) => ({ role, content }))).toEqual([
       { role: "user", content: "current recovered ask" },
       { role: "user", content: "summary" },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: "done" }] },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "tool-1", content: "done", is_error: false }],
+      },
       { role: "assistant", content: "response" },
       { role: "user", content: syntheticPrompt },
     ]);
@@ -444,16 +460,12 @@ describe("cli session history", () => {
       name: "does not assign identities backward across nonchronological rows",
       localMessages: [answer(window * 2), answer(0)],
       importedMessages: [answer(0, "first"), answer(window * 2, "second")],
-      // Expanded history keeps local transcript order. The earlier import still
-      // binds to the timestamp-0 local, not the local row written first.
       expected: [answer(window * 2), answer(0, "first"), answer(window * 2, "second")],
     },
     {
       name: "shares order across identity-specific indexes",
       localMessages: [answer(window * 2), answer(0)],
       importedMessages: [answer(0), answer(window * 2, "later", null)],
-      // Local transcript order wins once history expands. The other cli
-      // identity stays a separate row.
       expected: [answer(window * 2), answer(0), answer(window * 2, "later", null)],
     },
     {
@@ -511,7 +523,6 @@ describe("cli session history", () => {
     expect(merge(localMessages, importedMessages)).toEqual(expected);
   });
 
-  // 257 crosses both the 65-row insert batches and the 256-row ordinal batches.
   it.each([2, 257])(
     "preserves metadata-only local order with bounded lookups (%i rows)",
     (count) => {
@@ -543,21 +554,45 @@ describe("cli session history", () => {
     },
   );
 
-  it("does not reuse a text-consumed local row for image deduplication", () => {
+  it("does not claim a native media turn with only a positional placeholder", () => {
+    const id = "text-row";
+    const local = user("text only", 1, { id, media: [null] });
+    const imported = user(imagePrompt(id), 2, cliMeta("actual-image"));
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [local], importedMessages: [imported] },
+          new Index(),
+        ),
+      ).toEqual([local, imported]);
+    }
+  });
+
+  it("keeps the earlier native caption separate from the image turn that owns the upload", () => {
     const localEntryId = "local-image-row";
     const timestamp = Date.parse("2026-09-01T10:00:00Z");
     const localMessage = imageTurn(localEntryId, "look at this", timestamp, "a");
-    const textImport = user("look at this", timestamp, cliMeta("text-import"));
+    const textImport = user("look at this", timestamp - 15_000, cliMeta("text-import"));
     const imageImport = user(
       `look at this\n\n${imagePrompt(localEntryId)}`,
       timestamp + 1,
       cliMeta("image-import"),
     );
 
-    expect(merge([localMessage], [textImport, imageImport])).toMatchObject([
-      { __openclaw: { externalId: "text-import" } },
-      { __openclaw: { externalId: "image-import" } },
-    ]);
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [localMessage], importedMessages: [textImport, imageImport] },
+          new Index(),
+        ),
+      ).toEqual([
+        textImport,
+        {
+          ...localMessage,
+          __openclaw: { ...localMessage["__openclaw"], ...imageImport["__openclaw"] },
+        },
+      ]);
+    }
   });
 
   it.each([
@@ -602,6 +637,98 @@ describe("cli session history", () => {
       }
     },
   );
+
+  it("keeps command activity on an anchored page when only the canonical run records delivery", () => {
+    const local = [
+      user("Check status", 1, { idempotencyKey: "run-1:user" }),
+      {
+        role: "assistant",
+        timestamp: 4,
+        content: "Delivered answer",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        __openclaw: { id: "delivery", runId: "run-1" },
+      },
+    ];
+    const native = [
+      user("Check status", 1, cliMeta("prompt")),
+      {
+        role: "assistant",
+        timestamp: 2,
+        stopReason: "toolUse",
+        content: [
+          { type: "toolcall", id: "cmd", name: "exec", arguments: { command: "git status" } },
+        ],
+        __openclaw: { ...cliMeta("cmd"), turnExternalId: "prompt" },
+      },
+      {
+        role: "assistant",
+        timestamp: 3,
+        stopReason: "end_turn",
+        content: "NO_REPLY",
+        __openclaw: { ...cliMeta("end"), turnExternalId: "prompt" },
+      },
+    ];
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      const merged = mergeImportedChatHistoryMessages(
+        { localMessages: local, importedMessages: native },
+        new Index(),
+      );
+      const command = merged.find(
+        (row) => asOptionalRecord(readRecord(row)["__openclaw"])?.externalId === "cmd",
+      );
+      expect(command).not.toHaveProperty("__openclaw.silentTurnActivity");
+      for (const page of [[command], merged]) {
+        expect(projectChatDisplayMessages(page)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              __openclaw: expect.objectContaining({ externalId: "cmd", runId: "run-1" }),
+            }),
+          ]),
+        );
+      }
+    }
+  });
+
+  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+    const toolTurn = (id: string) => [
+      {
+        type: "assistant",
+        uuid: `${id}-call`,
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id, name: "mcp__openclaw__sessions_yield", input: {} }],
+        },
+      },
+      {
+        type: "user",
+        uuid: `${id}-result`,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content: "{}" }],
+        },
+      },
+    ];
+    const { messages } = await readBoundHistory(
+      [
+        { type: "user", uuid: "prompt", message: { role: "user", content: "Spawn and yield" } },
+        claudeUser("Base directory for this skill", {
+          isMeta: true,
+          sourceToolUseID: "toolu_skill",
+        }),
+        ...toolTurn("asked"),
+        { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
+        ...toolTurn("woken"),
+      ],
+      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+    );
+    expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
+      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
+      expect.not.objectContaining({ runId: expect.anything() }),
+    ]);
+    expect(JSON.stringify(messages)).not.toContain("turnExternalId");
+  });
 });
 
 it("keeps lone surrogates distinct from replacement characters in SQLite match keys", () => {

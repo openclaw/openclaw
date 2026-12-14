@@ -5,18 +5,15 @@ import { SessionsListParamsSchema } from "./sessions-list.js";
 import { SessionRowSchema } from "./sessions-row.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Searches explicit agent keys, or the complete visible roster selected by scope. */
 export const SessionsSearchParamsSchema = Object.assign(
   closedObject({
     agentId: Type.Optional(NonEmptyString),
     sessionKeys: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 200 })),
-    /** Agent recall filters transcript candidates, without listing the session inventory. */
     recall: Type.Optional(
       closedObject({
         requesterAgentId: NonEmptyString,
         requesterSessionKey: NonEmptyString,
         sandboxed: Type.Optional(Type.Boolean()),
-        /** Pinned tool policy can restrict, never widen, current Gateway visibility. */
         visibility: Type.Optional(stringLiteralUnion(["self", "tree", "agent", "all"])),
         mainSessionKey: Type.Optional(NonEmptyString),
         restrictToSpawned: Type.Optional(Type.Boolean()),
@@ -28,7 +25,6 @@ export const SessionsSearchParamsSchema = Object.assign(
         ),
       }),
     ),
-    /** Search the complete visible roster selected by these membership filters. */
     scope: Type.Optional(
       closedObject(
         Type.Pick(SessionsListParamsSchema, [
@@ -87,7 +83,6 @@ export const SessionsSearchParamsSchema = Object.assign(
   },
 );
 
-/** One full-text session transcript match with follow-up provenance. */
 export const SessionsSearchHitSchema = closedObject({
   sessionKey: NonEmptyString,
   sessionId: NonEmptyString,
@@ -95,13 +90,12 @@ export const SessionsSearchHitSchema = closedObject({
   role: stringLiteralUnion(["user", "assistant"]),
   timestamp: Type.Integer({ minimum: 0 }),
   snippet: Type.String(),
+  matchLines: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), { maxItems: 48 })),
   score: Type.Number(),
 });
 
-/** Full-text search response; indexing marks a still-running first-use reconcile. */
 export const SessionsSearchResultSchema = closedObject({
   results: Type.Array(SessionsSearchHitSchema),
-  /** Scope searches include only the visible rows referenced by returned matches. */
   sessions: Type.Optional(Type.Array(SessionRowSchema, { maxItems: 25 })),
   indexing: Type.Optional(Type.Boolean()),
   archivedTranscriptsExcluded: Type.Optional(Type.Integer({ minimum: 0 })),

@@ -131,7 +131,7 @@ describe("Gateway deferred intents", () => {
     expect(showToast).toHaveBeenCalledWith({
       severity: undefined,
       placement: "top-right",
-      message: "Offline changes discarded: 1",
+      message: "OpenClaw discarded unsent changes (1).",
     });
   });
 
@@ -167,7 +167,7 @@ describe("Gateway deferred intents", () => {
         expect(showToast).toHaveBeenCalledExactlyOnceWith({
           severity: undefined,
           placement: "top-right",
-          message: "Offline changes discarded: 1",
+          message: "OpenClaw discarded unsent changes (1).",
         });
       }
       expect(store.gateway.snapshot.deferredIntentCount).toBe(0);
@@ -212,7 +212,7 @@ describe("Gateway deferred intents", () => {
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
         severity: undefined,
         placement: "top-right",
-        message: "Offline changes discarded: 1",
+        message: "OpenClaw discarded unsent changes (1).",
       });
       expect(store.gateway.snapshot.deferredIntentCount).toBe(0);
       expect(canReloadControlUiDocument()).toBe(true);

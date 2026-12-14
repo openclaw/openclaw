@@ -1,5 +1,3 @@
-// Browser-first guided onboarding handoff: open or print the dashboard, then
-// wait for the Control UI client to prove it connected to the Gateway.
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -8,7 +6,9 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
+import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
+import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import type { SystemPresence } from "../infra/system-presence.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -58,19 +58,13 @@ async function probeDashboardPresence(
   timeoutMs: number,
 ): Promise<string[] | null> {
   try {
-    // Read presence over the same trusted local CLI path every `openclaw`
-    // command uses. A raw shared-auth call with a (possibly SecretRef-managed)
-    // token is rejected as an unpaired Control UI client with "device identity
-    // required"; the CLI-mode loopback client is granted operator.read instead.
     const presence = await callGateway<SystemPresence[]>({
       config: target.config,
       method: "system-presence",
+      scopes: [READ_SCOPE],
       timeoutMs,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
-      // Present the shared secret when one is configured (token-auth gateways
-      // reject a token-less local connect); SecretRef/none gateways fall back to
-      // trusted-loopback auth with no token.
       ...(target.token ? { token: target.token } : {}),
       ...(target.password ? { password: target.password } : {}),
       expectFinal: false,
@@ -106,7 +100,6 @@ export async function resolveOnboardingDashboardTarget(
   return { url, setupOnly };
 }
 
-/** Opens or prints the dashboard and waits for its Control UI client connection. */
 export async function runBrowserHatchHandoff(params: {
   config: OpenClawConfig;
   prompter: WizardPrompter;
@@ -118,7 +111,8 @@ export async function runBrowserHatchHandoff(params: {
     return false;
   }
   const browserSupport = await detectBrowserOpenSupport();
-  const canOpenBrowser = browserSupport.ok;
+  const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
+  const canOpenBrowser = browserSupport.ok && browser.canOpen;
   let target: BrowserHatchTarget;
   try {
     const config = params.config;
@@ -200,13 +194,14 @@ export async function runBrowserHatchHandoff(params: {
   }
 
   let opened = false;
+  if (browser.notice) {
+    await params.prompter.note(browser.notice, t("wizard.guided.browserHandoffTitle"));
+  }
   if (canOpenBrowser) {
     try {
-      // The handoff URL carries the one-time pairing credential in its
-      // fragment. Open it through a private file handoff so the credential
-      // never appears in a browser-opener process argument, where another
-      // OS user could read it from /proc on default procfs hosts.
-      opened = await openUrlPrivately(browserUrl);
+      opened = browser.openOptions
+        ? await openUrlPrivately(browserUrl, browser.openOptions)
+        : await openUrlPrivately(browserUrl);
     } catch {
       opened = false;
     }
@@ -226,8 +221,6 @@ export async function runBrowserHatchHandoff(params: {
       env.REMOTE_CONTAINERS ||
       env.CODESPACES,
     );
-    // Plain HTTP on a remote host cannot create the device identity required by
-    // the Control UI. Keep those browsers on a tunneled localhost secure context.
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
     const tunnelHint =
       !directRemoteDisplay && (!canOpenBrowser || remoteSession)

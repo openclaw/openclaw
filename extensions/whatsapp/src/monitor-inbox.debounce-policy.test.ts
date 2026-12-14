@@ -1,6 +1,10 @@
+import type { proto } from "baileys";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
+import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
 import {
@@ -9,9 +13,11 @@ import {
   installWebMonitorInboxUnitTestHooks,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { lookupInboundMessageMeta } from "./quoted-message.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -24,6 +30,373 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
     remoteJid: group + "@g.us",
   }).messages[0]!;
 }
+
+function tagged(text: string): proto.IMessage {
+  return {
+    extendedTextMessage: { text, contextInfo: { mentionedJid: ["123@s.whatsapp.net"] } },
+  };
+}
+
+it("uses the latest text and native mention for edits to buffered group messages", async () => {
+  const cfg: OpenClawConfig = {
+    channels: { whatsapp: { groupPolicy: "open" } },
+    messages: { inbound: { byChannel: { whatsapp: 10_000 } } },
+  };
+  const turns: Array<[string | undefined, string | undefined]> = [];
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const handler = createWebOnMessageHandler({
+    cfg,
+    buildContext: buildChannelInboundEventContext,
+    replyLogger: getChildLogger({ module: "buffered-edit-test" }),
+    verbose: false,
+    connectionId: "buffered-edit",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 1,
+    groupHistories: new Map(),
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push([ctx.MessageSid, ctx.RawBody]);
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const message = (id: string, group: string, content: proto.IMessage, n: number) => ({
+    ...groupMessage(id, "", n, "111", group),
+    message: content,
+  });
+  const edit = (id: string, group: string, target: string, content: proto.IMessage) =>
+    message(
+      id,
+      group,
+      {
+        editedMessage: {
+          message: { protocolMessage: { type: 14, key: { id: target }, editedMessage: content } },
+        },
+      },
+      1,
+    );
+  const { sock, listener } = await startInboxMonitor(handler, { cfg });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        message("control", "401", tagged("control @123"), 0),
+        message("remove", "402", tagged("old @123"), 0),
+        edit("remove-edit", "402", "remove", { conversation: "corrected without a tag" }),
+        message("keep", "403", tagged("old @123"), 0),
+        edit("keep-edit", "403", "keep", tagged("corrected @123")),
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns.toSorted(([left], [right]) => (left ?? "").localeCompare(right ?? ""))).toEqual([
+    ["control", "control @123"],
+    ["keep", "corrected @123"],
+  ]);
+});
+
+it("keeps corrections to unread group text and dispatches only the edit with a native mention", async () => {
+  const cfg: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
+  const control = createDeferred<void>();
+  const turns: unknown[] = [];
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const handler = createWebOnMessageHandler({
+    cfg,
+    buildContext: buildChannelInboundEventContext,
+    replyLogger: getChildLogger({ module: "group-edit-test" }),
+    verbose: false,
+    connectionId: "group-edit",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 1,
+    groupHistories: new Map(),
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push([
+        ctx.MessageSid,
+        ctx.RawBody,
+        ctx.InboundHistory?.map((entry) => entry.body) ?? [],
+      ]);
+      if (ctx.MessageSid === "control") {
+        control.resolve();
+      }
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const { sock, listener } = await startInboxMonitor(handler, {
+    cfg,
+    debounceMs: 60_000,
+    shouldDebounce: (msg) => msg.event.id !== "control",
+  });
+  const text = "corrected @123";
+  const editedMessage = tagged(text);
+  const edit = (id: string, n: number, target: string, content: proto.IMessage) => {
+    const protocolMessage = { type: 14, key: { id: target }, editedMessage: content };
+    return {
+      ...groupMessage(id, "", n),
+      message: { editedMessage: { message: { protocolMessage } } },
+    };
+  };
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        groupMessage("original", "quiet draft", 0),
+        groupMessage("sibling", "keep this detail", 1),
+        edit("quiet-edit", 2, "sibling", { conversation: "bring the @123 file" }),
+        groupMessage("next-sibling", "and this one", 3),
+        edit("unmatched-edit", 4, "missing", editedMessage),
+        edit("stored-edit", 5, "next-sibling", { conversation: "and the revised note" }),
+        edit("edit", 6, "original", editedMessage),
+        edit("later-edit", 7, "original", editedMessage),
+        { ...groupMessage("control", "", 8, "222"), message: editedMessage },
+      ],
+    });
+    await control.promise;
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns).toEqual([
+    ["original", text, ["bring the @123 file\nand the revised note"]],
+    ["control", text, []],
+  ]);
+});
+
+it("keeps linked-number and participant edits current without admitting outbound echoes", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      whatsapp: {
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["+123", "+111", "+222"],
+        groups: { "501@g.us": { requireMention: true }, "502@g.us": { requireMention: true } },
+      },
+    },
+  };
+  let current = cfg;
+  const until = new AbortController();
+  let read = () => "";
+  const turns: Array<[string | undefined, string[]]> = [];
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const handler = createWebOnMessageHandler({
+    cfg,
+    buildContext: buildChannelInboundEventContext,
+    replyLogger: getChildLogger({ module: "linked-group-edit-test" }),
+    verbose: false,
+    connectionId: "linked-group-edit",
+    loadConfig: () => current,
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 10,
+    groupHistories: new Map(),
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+      if (ctx.MessageSid === "mention-502") {
+        const entries = ctx.InboundHistory!;
+        const readBody = replyOptions!.pendingGroupHistory!.retainQueuedRows!(
+          () => entries,
+          until.signal,
+        );
+        read = () => readBody(entries[0]!);
+      }
+      turns.push([ctx.MessageSid, ctx.InboundHistory?.map((entry) => entry.body) ?? []]);
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const { sock, listener } = await startInboxMonitor(
+    async (msg) => {
+      if (msg.payload.body === "Denied") {
+        expect(msg.admission.ingress.admission).toBe("dispatch");
+        current = { channels: { whatsapp: { groupPolicy: "disabled" } } };
+      } else if (msg.payload.body === "Removed group") {
+        expect(msg.admission.senderAccess.allowed).toBe(true);
+        current = {
+          channels: {
+            whatsapp: {
+              ...cfg.channels!.whatsapp,
+              groups: { "501@g.us": { requireMention: true } },
+            },
+          },
+        };
+      }
+      try {
+        await handler(msg);
+      } finally {
+        current = cfg;
+      }
+    },
+    { cfg, loadConfig: () => current, debounceMs: 0 },
+  );
+  try {
+    for (const [sender, group] of [
+      ["123", "501"],
+      ["111", "502"],
+    ]) {
+      const original = groupMessage("original", "The delivery is Thursday.", 0, sender, group);
+      original.key.fromMe = sender === "123";
+      sock.ev.emit("messages.upsert", { type: "notify", messages: [original] });
+      await waitForInboundWorkDrained();
+      const edit = async (day: string, participant = original.key.participant) => {
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [
+            {
+              ...original,
+              key: { ...original.key, participant, id: "edit-" + day },
+              message: {
+                editedMessage: {
+                  message: {
+                    protocolMessage: {
+                      type: 14,
+                      key: original.key,
+                      editedMessage: day.includes("@123") ? tagged(day) : { conversation: day },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        });
+        await waitForInboundWorkDrained();
+      };
+      await edit("The delivery is Friday.");
+      const sent = await listener.sendMessage(group + "@g.us", "Gateway outbound text");
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...groupMessage(sent.messageId!, "Gateway outbound text", 1, "123", group),
+            key: {
+              id: sent.messageId!,
+              remoteJid: group + "@g.us",
+              participant: "123@s.whatsapp.net",
+              fromMe: true,
+            },
+          },
+        ],
+      });
+      await waitForInboundWorkDrained();
+      expect(turns).toHaveLength(group === "501" ? 0 : 1);
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...groupMessage("mention-" + group, "", 2, "222", group),
+            message: tagged("@123 what is the delivery day?"),
+          },
+        ],
+      });
+      await waitForInboundWorkDrained();
+      if (group === "502") {
+        await edit("Removed group");
+        expect([
+          read(),
+          lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body,
+        ]).toEqual(["The delivery is Friday.", "The delivery is Friday."]);
+        await edit("Denied");
+        await edit("Wrong sender", "222@s.whatsapp.net");
+        expect(read()).toBe("The delivery is Friday.");
+        await edit("Saturday");
+        expect(read()).toBe("Saturday");
+        await edit("Monday @123");
+        expect(read()).toBe("Monday @123");
+        until.abort();
+        await edit("Sunday");
+        expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body).toBe(
+          "Monday @123",
+        );
+      }
+    }
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns).toEqual([
+    ["mention-501", ["The delivery is Friday."]],
+    ["mention-502", ["The delivery is Friday."]],
+    ["original", []],
+  ]);
+});
+
+it("delivers shared contacts and ad referrals with follow-up text in the same batch", async () => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const followUpPrepared = createDeferred<void>();
+  const { listener, sock } = await startInboxMonitor(onMessage, {
+    debounceMs: 60_000,
+    shouldDebounce: (message) => {
+      if (message.event.id === "follow-up") {
+        followUpPrepared.resolve();
+      }
+      return true;
+    },
+  });
+  const chat = { remoteJid: "999@s.whatsapp.net", fromMe: false };
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        {
+          key: { ...chat, id: "first-card" },
+          message: { contactMessage: { displayName: "Ada Example" } },
+          messageTimestamp: 1_700_000_000,
+        },
+        {
+          key: { ...chat, id: "contact-list" },
+          message: { contactsArrayMessage: { contacts: [{ displayName: "Bo Example" }] } },
+          messageTimestamp: 1_700_000_001,
+        },
+        {
+          key: { ...chat, id: "ad-reply" },
+          message: {
+            extendedTextMessage: {
+              text: "I saw this ad",
+              contextInfo: {
+                externalAdReply: {
+                  title: "Example offer",
+                  body: "Book a visit",
+                  sourceUrl: "https://example.com/offer",
+                },
+              },
+            },
+          },
+          messageTimestamp: 1_700_000_002,
+        },
+        {
+          key: { ...chat, id: "follow-up" },
+          message: { conversation: "please introduce them" },
+          messageTimestamp: 1_700_000_003,
+        },
+      ],
+    });
+    await followUpPrepared.promise;
+  } finally {
+    await listener.close();
+  }
+  expect(onMessage).toHaveBeenCalledTimes(1);
+  const [message] = onMessage.mock.calls[0]!;
+  expect(message.event).toMatchObject({ id: "follow-up", isBatched: true });
+  expect(message.payload.body).toBe(
+    "<contact>\n<contacts: 1 contact>\nI saw this ad\nplease introduce them",
+  );
+  expect(message.payload.channelStructuredContext).toMatchObject([
+    { type: "contact", payload: { contacts: [{ name: "Ada Example" }] } },
+    { type: "contacts", payload: { contacts: [{ name: "Bo Example" }] } },
+    {
+      type: "external_ad_reply",
+      payload: {
+        title: "Example offer",
+        body: "Book a visit",
+        sourceUrl: "https://example.com/offer",
+      },
+    },
+  ]);
+});
 
 it("updates WhatsApp timing and drains batches enabled after socket attachment", async () => {
   let cfg: OpenClawConfig = {

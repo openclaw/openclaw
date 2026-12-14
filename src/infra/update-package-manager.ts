@@ -12,13 +12,8 @@ export function resolvePnpmCandidateEnv(
   env: NodeJS.ProcessEnv | undefined,
   virtualStoreDir: string,
 ): NodeJS.ProcessEnv {
-  // A shared project store lets candidate installation prune the serving generation.
-  // Set every spelling: inherited lower-case keys can win over upper-case overrides.
   return {
     ...env,
-    // pnpm 12 selects the global graph independently of virtualStoreDir. Its
-    // hoisted/global materializer can also emit unpatched registry bytes while
-    // recording the patch hash. Candidates need the project materializer.
     PNPM_CONFIG_VIRTUAL_STORE_TYPE: "project",
     pnpm_config_virtual_store_type: "project",
     NPM_CONFIG_VIRTUAL_STORE_TYPE: "project",
@@ -77,7 +72,6 @@ export function parsePnpmPackageManagerVersion(pin: string | null): string | und
 function pnpmCommandEnv(env: NodeJS.ProcessEnv | undefined, root: string): Record<string, string> {
   return {
     ...filterStringRecord(env ?? process.env),
-    // Bind pnpm's manifest and lock owners even when inherited options name another checkout.
     NPM_CONFIG_WORKSPACE_DIR: root,
     npm_config_workspace_dir: root,
     PNPM_CONFIG_LOCKFILE_DIR: root,
@@ -112,8 +106,6 @@ export async function resolveUpdateBuildManager(
       const probeEnv = pnpmCommandEnv(baseEnv, tempRoot);
       const probeCommand: PackageManagerCommandRunner = (argv, options) =>
         commandRunner(argv, { ...options, cwd: tempRoot });
-      // An ambient pnpm can rewrite a lockfile before switching versions, even for --version.
-      // Keep its probe unpinned and outside any ancestor pnpm workspace.
       await fs.writeFile(path.join(tempRoot, "package.json"), JSON.stringify({ private: true }));
       await fs.writeFile(path.join(tempRoot, "pnpm-workspace.yaml"), "packages: []\n");
       if (await isManagerAvailable(probeCommand, "pnpm", timeoutMs, probeEnv, pnpmVersion)) {
@@ -129,7 +121,6 @@ export async function resolveUpdateBuildManager(
           );
           const env = { ...targetEnv };
           applyPathPrepend(env, [tempRoot]);
-          // This owned shim selects the checkout's full pin before executing pnpm.
           if (
             enabled.code === 0 &&
             (await isManagerAvailable(runCommand, "pnpm", timeoutMs, env, pnpmVersion))
@@ -137,14 +128,11 @@ export async function resolveUpdateBuildManager(
             retained = true;
             return { kind: "resolved", manager: "pnpm", fallback: false, env, cleanup };
           }
-        } catch {
-          // An unavailable Corepack download can still use the npm bootstrap below.
-        }
+        } catch {}
       }
 
       if (pnpmVersion && (await isManagerAvailable(probeCommand, "npm", timeoutMs, probeEnv))) {
         reason = "pnpm-npm-bootstrap-failed";
-        // npm 11.16+ requires project policy for the pinned tool's provisioning script.
         await fs.writeFile(
           path.join(tempRoot, "package.json"),
           JSON.stringify({ private: true, allowScripts: { [`pnpm@${pnpmVersion}`]: true } }),
@@ -170,7 +158,6 @@ export async function resolveUpdateBuildManager(
         }
       }
     } catch {
-      // Preparation failures keep the existing visible failure result and cleanup owner.
     } finally {
       if (!retained) {
         await cleanup?.();

@@ -1,17 +1,24 @@
 import fs from "node:fs";
 import { Worker } from "node:worker_threads";
-import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
-import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
 
-// Watch errors can block this event loop in native FSEvents cleanup. The separate
-// thread still ends the helper if its caller dies while the input pipes stay open.
-const parentMonitor = resolveRuntimeProcessEntrypointUrl("directoryWatchParent");
-new Worker(parentMonitor, {
-  execArgv: resolveRuntimeWorkerThreadExecArgv(parentMonitor),
-  workerData: { caller: Number(process.argv[2]) },
-})
-  .on("error", () => {})
-  .unref();
+const caller = Number(process.argv[2]);
+if (process.platform === "linux") {
+  setInterval(() => {
+    if (process.ppid !== caller) {
+      process.kill(process.pid, "SIGKILL");
+    }
+  }, 1_000).unref();
+} else {
+  const [{ resolveRuntimeProcessEntrypointUrl }, { resolveRuntimeWorkerThreadExecArgv }] =
+    await Promise.all([import("./runtime-process-url.js"), import("./runtime-worker-url.js")]);
+  const parentMonitor = resolveRuntimeProcessEntrypointUrl("directoryWatchParent");
+  new Worker(parentMonitor, {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(parentMonitor),
+    workerData: { caller },
+  })
+    .on("error", () => {})
+    .unref();
+}
 
 type Request = { id: number; path?: string; recursive?: boolean };
 const live = new Map<number, fs.FSWatcher>();
@@ -32,11 +39,9 @@ process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
       continue;
     }
     try {
-      // Node's Linux recursive fallback accepts missing roots without reporting failure.
       if (recursive) {
         fs.accessSync(path, fs.constants.R_OK);
       }
-      // Windows short-name watch events can abort libuv when their long form arrives.
       const watchPath =
         process.platform === "win32" && path.includes("~") ? fs.realpathSync.native(path) : path;
       const watcher = fs
@@ -47,12 +52,10 @@ process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
         })
         .on("error", () => live.delete(id) && send({ id }));
       live.set(id, watcher);
-      // Invalidate once registration is live to cover its asynchronous startup.
       send({ id, event: "change" });
     } catch {
       send({ id });
     }
   }
 });
-// Skip FSEvents cleanup without entering V8's forced-exit worker join.
 process.stdin.on("end", () => process.kill(process.pid, "SIGKILL"));

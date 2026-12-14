@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { importSqliteSessionRowsBatch } from "../config/sessions/session-accessor.sqlite-import.js";
+import {
+  importSqliteSessionRowsBatch,
+  restoreColdSessionTranscriptsForImport,
+} from "../config/sessions/session-accessor.sqlite-import.js";
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { prepareLegacyAcpMigrationSource } from "../infra/legacy-acp-migration-source.js";
@@ -25,7 +28,7 @@ import {
 import {
   countTranscriptEventsForPath,
   createTranscriptEventReader,
-  readOnlySqliteValidationSnapshot,
+  readSessionImportValidationSnapshot,
   readTranscriptFingerprint,
   resolveTargetSqlitePath,
   type ReadOnlySqliteValidationSnapshot,
@@ -43,11 +46,13 @@ export async function importLegacySessionRecords(
   {
     target,
     env,
+    assertCurrent,
     expectedIndexIdentity,
     recoveryInventory,
   }: {
     target: SessionStoreTarget;
     env: NodeJS.ProcessEnv;
+    assertCurrent?: () => void;
     expectedIndexIdentity?: MigrationArtifactIdentity;
     recoveryInventory?: ReturnType<typeof collectRecoveryInventory>;
   },
@@ -82,47 +87,55 @@ export async function importLegacySessionRecords(
       return;
     }
     const importedTranscriptSources = new Set<string>();
-    const existingSnapshot = readOnlySqliteValidationSnapshot(target);
+    const existingSnapshot = readSessionImportValidationSnapshot(target, env);
     if (!existingSnapshot.ok) {
       report.issues.push({
         code: "legacy_import_deferred",
-        message: `Cannot verify the destination for ${target.storePath}: ${formatErrorMessage(existingSnapshot.error)}. Originals retained; repair the named SQLite destination before retrying openclaw doctor --fix.`,
+        message: `Cannot verify the destination for ${target.storePath}: ${formatErrorMessage(existingSnapshot.error)}. Originals retained; repair the named destination before retrying openclaw doctor --fix.`,
       });
       return;
     }
     for (let offset = 0; offset < records.length; offset += SESSION_IMPORT_BATCH_SIZE) {
-      const pending = records
-        .slice(offset, offset + SESSION_IMPORT_BATCH_SIZE)
-        .flatMap((record) => {
-          // Unreadable history cannot authorize replay of a current node's metadata or generation.
-          record.preserveCurrentSession ||=
-            recoveryHistoryUnverified || Boolean(assertRestoredIndexCurrent);
-          try {
-            const prepared = prepareLegacySessionImport(
-              target,
-              record,
-              report,
-              importedTranscriptSources,
-              existingSnapshot.snapshot,
-              env,
-              recoveryHistoryUnverified,
-            );
-            return prepared ? [{ ...prepared, params: { ...prepared.params, env }, record }] : [];
-          } catch (error) {
-            report.issues.push({
-              code: "legacy_import_deferred",
-              sessionKey: record.sessionKey,
-              message: `${record.transcriptPath ?? target.storePath}: ${formatErrorMessage(error)}. Original retained; verify this source against a backup and rerun openclaw doctor --fix.`,
-            });
-            return [];
-          }
-        });
+      assertCurrent?.();
+      const batch = records.slice(offset, offset + SESSION_IMPORT_BATCH_SIZE);
+      const assertSourceCurrent = () => {
+        assertCurrent?.();
+        assertRestoredIndexCurrent?.();
+      };
+      await restoreColdSessionTranscriptsForImport({
+        agentId: target.agentId,
+        assertCurrent: assertSourceCurrent,
+        env,
+        sessionIds: batch.map((record) => record.entry.sessionId),
+        storePath: target.sqlitePath ?? target.storePath,
+      });
+      const pending = batch.flatMap((record) => {
+        record.preserveCurrentSession ||=
+          recoveryHistoryUnverified || Boolean(assertRestoredIndexCurrent);
+        try {
+          const prepared = prepareLegacySessionImport(
+            target,
+            record,
+            report,
+            importedTranscriptSources,
+            existingSnapshot.snapshot,
+            env,
+            recoveryHistoryUnverified,
+          );
+          return prepared ? [{ ...prepared, params: { ...prepared.params, env }, record }] : [];
+        } catch (error) {
+          report.issues.push({
+            code: "legacy_import_deferred",
+            sessionKey: record.sessionKey,
+            message: `${record.transcriptPath ?? target.storePath}: ${formatErrorMessage(error)}. Original retained; verify this source against a backup and rerun openclaw doctor --fix.`,
+          });
+          return [];
+        }
+      });
       const imported = await importSqliteSessionRowsBatch(
         pending.map((entry, index) => ({
           ...entry.params,
-          ...(index === 0 && assertRestoredIndexCurrent
-            ? { beforePersistentApply: assertRestoredIndexCurrent }
-            : {}),
+          ...(index === 0 ? { beforePersistentApply: assertSourceCurrent } : {}),
         })),
       );
       for (const [index, result] of imported.entries()) {
@@ -192,8 +205,6 @@ function prepareRestoredSessionIndex(
       }
       const artifact = ref.move.artifact;
       if (!artifact) {
-        // Pre-artifact receipts identify paths, not the file now occupying them.
-        // A distinct surviving archive proves a new index; otherwise preserve current nodes.
         assertSafeSessionSqliteMigrationMove(ref.move, ref.target);
         if (statMigrationPath(ref.move.archivePath)) {
           const archiveIdentity = readMigrationArtifactIdentity(ref.move.archivePath);
@@ -206,7 +217,6 @@ function prepareRestoredSessionIndex(
           evidence.set(ref.move.archivePath, archiveIdentity);
         }
       }
-      // A newly created legacy index is a different source, even at the same path.
       if (
         artifact &&
         (artifact.identity.dev !== expectedIndexIdentity.dev ||
@@ -214,8 +224,6 @@ function prepareRestoredSessionIndex(
       ) {
         continue;
       }
-      // Shared originals have several owners; explicit restore admission also covers
-      // custom stores outside automatic cleanup discovery.
       const selectedOwner = filterRestoreManifestTargets(ref.run.manifest, [
         { agentId: target.agentId, storePath, sqlitePath },
       ]).includes(ref.target);
@@ -248,8 +256,6 @@ function prepareRestoredSessionIndex(
   if (!hasSelectedOwner) {
     throw new Error(`Restored session index evidence cannot be verified: ${storePath}`);
   }
-  // A per-file restore can succeed during a partial or failed run. It proves provenance,
-  // not permission to replace the current node; the import transaction preserves that owner.
   const assertCurrent = () => {
     for (const filePath of [storePath, sqlitePath, ...evidence.keys()]) {
       if (hasSymbolicLinkInDirectoryPath(path.dirname(filePath))) {

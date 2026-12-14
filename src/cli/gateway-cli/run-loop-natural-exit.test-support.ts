@@ -172,8 +172,6 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
         let outputFailures = 0;
         let feedbackLoop = false;
         f.gatewayLog.info.mockImplementation(() => {
-          // A closed pipe reports another failure for each attempted shutdown log.
-          // Bound the fixture so the original feedback loop can finish and fail.
           if (++outputFailures > 20) {
             feedbackLoop = true;
             return;
@@ -198,7 +196,7 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
   });
 
   it.each(["running", "restarting", "stopping", "updating-close", "updating-handoff"] as const)(
-    "records an unhandled rejection stop reason while %s",
+    "settles unhandled rejection without rewriting a retired boot while %s",
     async (phase) => {
       const { exitAfterSignalExitBarriers } = await import("../signal-exit-barrier.js");
       const closeGate = createLifecycleGate();
@@ -240,10 +238,14 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
           closeGate.release();
           handoffFinished.resolve({ respawn: true });
           await expect(exited).resolves.toBe(1);
-          expect(completeBoot).toHaveBeenCalledWith({
-            outcome: "clean_stop",
-            reason: "stop (process exit: unhandled rejection)",
-          });
+          expect(completeBoot).toHaveBeenCalledWith(
+            phase === "updating-handoff"
+              ? expect.objectContaining({ outcome: "planned_restart" })
+              : {
+                  outcome: "clean_stop",
+                  reason: "stop (process exit: unhandled rejection)",
+                },
+          );
         });
       } finally {
         closeGate.release();
@@ -337,7 +339,6 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
     const initial = createSignaledStart(close);
     const start = initial.start;
     if (phase === "restart-startup") {
-      // Vitest reuses existing mocks; queue the implementation, not the mock itself.
       const initialStart = start.getMockImplementation()!;
       start.mockImplementationOnce(initialStart).mockImplementationOnce(async () => {
         await phaseGate.wait();

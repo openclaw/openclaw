@@ -18,9 +18,9 @@ import { projectGateway, projectOverlays } from "../lib/reactive/application.ts"
 import { projectAgents } from "../lib/reactive/domain-capabilities.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
+import { createSessionSnoozeWake } from "../lib/reactive/session-snooze-wake.ts";
 import { activeSessionAgentStatus, sessionRowAttention } from "../lib/session-attention.ts";
 import { uiConversationMatches } from "../lib/sessions/session-key.ts";
-import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import {
   summarizeSidebarSessionAttention,
   type SidebarSessionAttention,
@@ -33,7 +33,6 @@ type SessionAttentionResolver = (
 
 export type SessionAttention = ReturnType<typeof createSessionAttention>;
 
-/** Question records outlive a view root; subscriptions and display deadlines do not. */
 export function createSessionAttention(
   context: ApplicationContext,
   questions: ReturnType<typeof createQuestionPromptState>,
@@ -51,14 +50,13 @@ export function createSessionAttention(
   let resolverMemo = new SidebarProjectionMemo<SessionAttentionResolver>();
   let agentStatusExpiryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let agentStatusExpiryAt = Infinity;
-  let snoozeWakeTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  let snoozeWakeAt: number | null = null;
   const invalidateDeadline = () => {
     if (host.isConnected) {
       resolverMemo = new SidebarProjectionMemo<SessionAttentionResolver>();
       setClock((revision) => revision + 1);
     }
   };
+  const wake = createSessionSnoozeWake(invalidateDeadline);
   onSettled(() => {
     let client: ApplicationContext["gateway"]["snapshot"]["client"] | undefined;
     const synchronize = () => {
@@ -88,7 +86,6 @@ export function createSessionAttention(
         );
       }
     };
-    // Retire the old question client before replacement-connection events arrive.
     const stopGateway = context.gateway.subscribe(synchronize);
     const stopEvents = context.gateway.subscribeEvents((event) => {
       if (host.isConnected) {
@@ -101,7 +98,7 @@ export function createSessionAttention(
       stopEvents();
       disposeQuestionPromptState(questions);
       globalThis.clearTimeout(agentStatusExpiryTimer);
-      globalThis.clearTimeout(snoozeWakeTimer);
+      wake([]);
     };
   });
 
@@ -112,7 +109,6 @@ export function createSessionAttention(
     if (status && host.isConnected && status.expiresAt < agentStatusExpiryAt) {
       globalThis.clearTimeout(agentStatusExpiryTimer);
       agentStatusExpiryAt = status.expiresAt;
-      // Gateway owns expiry; this timer retires an otherwise-idle display at its timestamp.
       agentStatusExpiryTimer = globalThis.setTimeout(
         () => {
           agentStatusExpiryAt = Infinity;
@@ -127,21 +123,7 @@ export function createSessionAttention(
   function scheduleSessionSnoozeWake(
     rows: Iterable<Pick<GatewaySessionRow, "snoozedUntil">>,
   ): void {
-    const wakeAt = host.isConnected ? nextSessionSnoozeWakeAt(rows, Date.now()) : null;
-    if (wakeAt === snoozeWakeAt) {
-      return;
-    }
-    globalThis.clearTimeout(snoozeWakeTimer);
-    snoozeWakeAt = wakeAt;
-    if (wakeAt !== null) {
-      snoozeWakeTimer = globalThis.setTimeout(
-        () => {
-          snoozeWakeAt = null;
-          invalidateDeadline();
-        },
-        Math.min(2_147_483_647, Math.max(0, wakeAt - Date.now() + 1)),
-      );
-    }
+    wake(host.isConnected ? rows : []);
   }
 
   function readResolver(): SessionAttentionResolver {

@@ -9,7 +9,6 @@ import { recordUpdateRunMutationAsync } from "./update-run-mutation.async.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
-/** Save cleanup custody before npm or candidate validation can be killed. */
 export async function recordManagedUpdatePackageStage(
   stage: { prefix: string; packageRoot: string },
   env: NodeJS.ProcessEnv = process.env,
@@ -39,7 +38,6 @@ export async function recordManagedUpdatePackageStage(
   );
 }
 
-/** Only disposable, never-activated npm stages belong to orphan cleanup. */
 export async function cleanupTerminatedHandoffStage(
   run: UpdateRunRecord,
   options: UpdateRunLedgerOptions,
@@ -55,7 +53,6 @@ export async function cleanupTerminatedHandoffStage(
     return;
   }
   try {
-    // Recheck live drivers after the ledger transaction, before filesystem effects.
     if (inspectUpdateRunAbandonment({ ...run, status: "running" }) !== "handoff-terminated") {
       return;
     }

@@ -49,7 +49,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkEmail, syncGitHubIdentity } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { withOperatorToolGatewayAuthority } from "../server-plugin-in-process-dispatch.js";
 import {
@@ -67,7 +67,6 @@ installGatewayTestHooks();
 registerAgentSessionLoopTestLifecycle();
 const temporaryDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
-    // External store leases must retire before the per-case Gateway home.
     for (const dir of temporaryDirs.dirs) {
       await releaseGatewaySessionStoreFixture(dir);
     }
@@ -161,7 +160,6 @@ async function createHostedChildFixture({
   const signal = new AbortController();
   const beforeInputCommit = vi.fn(() => {});
   const registry = getTestPluginRegistry();
-  // Keep the real input commit hook so origin closure must fence the write itself.
   registry.typedHooks.push({
     pluginId: "child-custody-fixture",
     hookName: "before_message_write",
@@ -180,7 +178,6 @@ async function createHostedChildFixture({
     await releaseDispatch.promise;
     if (toolInvocation && !system) {
       const allow = ["read"];
-      // Reply tool-policy preparation runs before the child binds its own tool caller.
       renamePolicy(
         prepareSandboxSessionTools({
           policy: { allow, deny: [], [SANDBOX_DEFAULT_TOOL_ALLOW]: allow },
@@ -189,10 +186,9 @@ async function createHostedChildFixture({
         }),
       );
     }
-    // Committed input survives origin closure, but later effects still need live authority.
     const input = expectDefined(readReplySourceInput(replyOptions), "accepted child source");
     input.abortSignal.throwIfAborted();
-    expectDefined(input.sourceAdapter?.authority, "accepted child authority").assertCurrent();
+    input.sourceAdapter?.authority?.assertCurrent?.();
     const persisted = await recorder.persistApproved();
     persistenceResult(persisted);
     if (!persisted) {
@@ -220,7 +216,7 @@ async function createHostedChildFixture({
     );
   const captured = system
     ? undefined
-    : await captureGatewayOperatorRunAuthority({
+    : await prepareGatewayOperatorRunAuthority({
         client: identifiedClient(profile.id),
         context,
         sourceAuthority: { assertCurrent: guard("source", "original operator source revoked") },
@@ -239,7 +235,6 @@ async function createHostedChildFixture({
     );
   const parent = prepareParent("parent-run", captured?.authority);
   const admitted = await parent.admit("embedded");
-  // Only the parent, and later the accepted child, retain the issued source.
   captured?.release();
   bindGatewayContextResolver(admitted, () => (current.gateway ? context : undefined));
   const caller = expectDefined(
@@ -275,7 +270,6 @@ async function createHostedChildFixture({
         parentSessionKey: requesterSessionKey,
         spawnDepth,
         task: "Continue independently.",
-        // Automatic naming has its own lifecycle tests; custody must not await a title model.
         displayName: "Custody fixture",
       },
       {
@@ -365,11 +359,9 @@ async function createHostedChildFixture({
           throw new Error("public source revoked");
         }
       });
-      admitChildSessionPublication(ingressContext, admitted.operationalRunInstance, () => {
-        if (caller.receiptAuthority?.() === false) {
-          throw new Error("public source run closed");
-        }
-      });
+      admitChildSessionPublication(ingressContext, admitted.operationalRunInstance, () =>
+        caller.receiptAuthority?.(),
+      );
     },
     send,
     sendNested,
@@ -563,15 +555,14 @@ describe("hosted creation transfers accepted child input", () => {
     {
       name: "verified requester from a channel parent",
       options: { humanParent: false, channelParent: true },
-      human: true,
     },
-    { name: "canonical historical alias", options: { mergedParentCreator: true }, human: true },
-    { name: "different human owner", options: { mismatchedParentOwner: true }, human: true },
-  ])("assigns child ownership for a $name", async ({ options, human }) => {
+    { name: "canonical historical alias", options: { mergedParentCreator: true } },
+    { name: "different human owner", options: { mismatchedParentOwner: true } },
+  ])("assigns child ownership for a $name", async ({ options }) => {
     await using fixture = await createHostedChildFixture(options);
     await fixture.send();
     const owner = loadSessionEntry(fixture.scope())?.owner;
-    const actor = { type: human ? "human" : "agent", id: human ? fixture.profileId : "main" };
+    const actor = { type: "human", id: fixture.profileId };
     expect(owner?.actor).toEqual(actor);
   });
 
@@ -604,7 +595,7 @@ describe("hosted creation transfers accepted child input", () => {
     { system: false, toolInvocation: true },
     { system: true, toolInvocation: true },
   ])(
-    "continues after parent closure (system=$system, inherited invocation=$toolInvocation)",
+    "continues after parent closure and source permission changes (system=$system, inherited invocation=$toolInvocation)",
     async (options) => {
       await using fixture = await createHostedChildFixture(options);
       const accepted = await fixture.send();
@@ -613,6 +604,7 @@ describe("hosted creation transfers accepted child input", () => {
         fixture.closeInvocation();
       }
       fixture.closeParent();
+      fixture.revoke.source();
       await fixture.finish();
       expect(fixture.provider).toHaveBeenCalledOnce();
       expect(userMessages(fixture.scope())).toHaveLength(1);
@@ -626,35 +618,16 @@ describe("hosted creation transfers accepted child input", () => {
     },
   );
 
-  it.each([
-    ["invocation", false],
-    ["invocation", true],
-    ["parent", false],
-    ["parent", true],
-  ] as const)(
-    "retains %s authority through child input COMMIT (system=%s)",
-    async (boundary, system) => {
-      await using fixture = await createHostedChildFixture({
-        system,
-        toolInvocation: boundary === "invocation",
+  it.each([false, true])(
+    "retains invocation authority through child input COMMIT (system=%s)",
+    async (system) => {
+      await using fixture = await createHostedChildFixture({ system, toolInvocation: true });
+      fixture.beforeInputCommit.mockImplementation(fixture.closeInvocation);
+      await expect(fixture.send()).resolves.toMatchObject({
+        ok: true,
+        runStarted: false,
+        runError: { code: "UNAVAILABLE", message: "Error: inherited tool invocation closed" },
       });
-      fixture.beforeInputCommit.mockImplementation(
-        boundary === "invocation" ? fixture.closeInvocation : fixture.closeParent,
-      );
-      const creating = fixture.send();
-      if (boundary === "invocation") {
-        await expect(creating).resolves.toMatchObject({
-          ok: true,
-          runStarted: false,
-          runError: { code: "UNAVAILABLE", message: "Error: inherited tool invocation closed" },
-        });
-      } else {
-        await expect(creating).rejects.toThrow(
-          system
-            ? "agent tool caller authority is no longer active"
-            : "operator execution authority is no longer active",
-        );
-      }
       expect(fixture.beforeInputCommit).toHaveBeenCalledOnce();
       expect(await listSessionPendingInputs(fixture.scope())).toEqual({ items: [], total: 0 });
       expect(userMessages(fixture.scope())).toEqual([]);
@@ -663,8 +636,8 @@ describe("hosted creation transfers accepted child input", () => {
     },
   );
 
-  it.each(["source", "host", "signal", "gateway", "replacement"] as const)(
-    "retains the original %s boundary after child ACK and parent closure",
+  it.each(["host", "signal", "gateway", "replacement"] as const)(
+    "finishes admitted input after %s changes unless its physical target is replaced",
     async (change) => {
       await using fixture = await createHostedChildFixture();
       const accepted = await fixture.send();
@@ -676,10 +649,10 @@ describe("hosted creation transfers accepted child input", () => {
         fixture.revoke[change]();
       }
       await fixture.finish();
-      expect(fixture.provider).not.toHaveBeenCalled();
+      expect(fixture.provider).toHaveBeenCalledTimes(change === "replacement" ? 0 : 1);
       expect(userMessages(scope)).toEqual(transcript);
       expect(await listSessionPendingInputs(scope)).toEqual({ total: 0, items: [] });
-      expect(fixture.persistenceResult).not.toHaveBeenCalled();
+      expect(fixture.persistenceResult).toHaveBeenCalledTimes(change === "replacement" ? 0 : 1);
       if (change === "replacement") {
         expect(loadSessionEntry(scope)?.sessionId).toBe("successor-child");
         expect(userMessages({ ...scope, sessionId: "successor-child" })).toEqual([]);

@@ -14,7 +14,7 @@ import {
   sessionToolsStorePath,
   seedSessionToolsEntry,
 } from "./local-request-context.session-tools.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import * as sessionRowProjection from "./session-row-projection.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
@@ -42,7 +42,6 @@ async function withSlowProjectionStartup(run: () => Promise<void>) {
       pending,
       "Notification settled before projection startup",
     );
-    // Slow fixture initialization must not spend the real router's 10-second request budget.
     await vi.advanceTimersByTimeAsync(10_001);
     vi.useRealTimers();
     resume.resolve();
@@ -92,7 +91,7 @@ async function withNotification(
     const context = sessionToolsContext();
     const source = new AbortController();
     const captured = expectDefined(
-      await captureGatewayOperatorRunAuthority({
+      await prepareGatewayOperatorRunAuthority({
         client,
         context,
         sourceAuthority: {
@@ -165,7 +164,9 @@ describe("session notification authority", () => {
       await withSlowProjectionStartup(() =>
         withNotification(scope, async ({ notify, revoke }) => {
           if (!allowed) {
-            await expect(notify(sessionKey)).rejects.toThrow(/own session|not allowed/);
+            await expect(notify(sessionKey)).rejects.toThrow(
+              "session is shared for this connection",
+            );
             expect(drainSystemEvents(sessionKey)).toEqual([]);
             return;
           }
@@ -189,7 +190,7 @@ describe("session notification authority", () => {
   );
 
   it.each(["source revoked", "role changed", "target deleted"] as const)(
-    "keeps admitted policy but honors source and target fences (%s)",
+    "keeps admitted policy but honors target deletion (%s)",
     async (change) => {
       await withNotification(
         "operator.sessions.write",
@@ -202,7 +203,6 @@ describe("session notification authority", () => {
           const spy = vi
             .spyOn(delivery, "notifySessionsSendSession")
             .mockImplementationOnce((params) => {
-              // Pause the real router after tool visibility checks, before mutation admission.
               context.ensureSessionRowProjection = async () => {
                 await prepare?.();
                 entered.resolve();
@@ -227,14 +227,10 @@ describe("session notification authority", () => {
               await deleteTarget();
             }
             resume.resolve();
-            if (change === "role changed") {
+            if (change !== "target deleted") {
               await expect(pending).resolves.toMatchObject({ details: { status: "queued" } });
             } else {
-              await expect(pending).rejects.toThrow(
-                change === "source revoked"
-                  ? /notification source revoked/
-                  : /session target is unavailable/i,
-              );
+              await expect(pending).rejects.toThrow(/session target is unavailable/i);
             }
           } finally {
             resume.resolve();
@@ -243,7 +239,7 @@ describe("session notification authority", () => {
             spy.mockRestore();
           }
           expect(drainSystemEvents(TARGET)).toEqual(
-            change === "role changed"
+            change !== "target deleted"
               ? [expect.stringContaining("Inspect the prepared change.")]
               : [],
           );

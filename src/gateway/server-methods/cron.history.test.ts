@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { CronHistoryResult } from "../../../packages/gateway-protocol/src/index.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -260,7 +261,6 @@ it("pages the exact archived Cron generation for a limited caller without main-t
       const stored = runOpenClawStateWriteTransaction(
         ({ db }) => readCronRunRecordsInDatabase(db, job.id, record.runId)[0],
       );
-      // Existing clients retain cursors across upgrades; the ordered identity bytes stay stable.
       const expectedBinding = createHash("sha256")
         .update(
           JSON.stringify([
@@ -438,7 +438,6 @@ it("refuses ambiguous timestamps and cursors moved to another recorded run", () 
     ] as const) {
       expect((await query(selector)).ok).toBe(ok);
     }
-    // An incomplete duplicate must not make an otherwise ambiguous public run selectable.
     const { sessionId: _sessionId, ...incompleteDetail } = detail;
     persistHistory([
       {
@@ -568,6 +567,35 @@ it.each([false, true])(
       }
     }),
 );
+
+it("reads retained history while the successor's root write is pending", () =>
+  withCronTranscript(async ({ latest, query }) => {
+    const readBinding = cronReadOnly.readCronRunHistoryBinding;
+    let write: ReturnType<typeof upsertSessionEntryCore> | undefined;
+    const binding = vi
+      .spyOn(cronReadOnly, "readCronRunHistoryBinding")
+      .mockImplementationOnce(readBinding)
+      .mockImplementationOnce(async (...args) => {
+        const selected = await readBinding(...args);
+        const granted = createDeferred();
+        write = upsertSessionEntryCore(
+          latest,
+          { sessionId: "queued-successor", updatedAt: 3 },
+          { assertCommitAllowed: granted.resolve },
+        );
+        await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
+        return selected;
+      });
+    try {
+      const result = await query({ runId: "public-old-run" });
+      expect(await write).toMatchObject({ sessionId: "queued-successor" });
+      expect(result.ok, JSON.stringify(result.calls)).toBe(true);
+      expectMessages(result, "Old first", "Old second", "Old last");
+    } finally {
+      binding.mockRestore();
+      await write;
+    }
+  }));
 
 it.each([false, true])(
   "reads retained history after sharing preparation rollover (revoke sharing: %s)",

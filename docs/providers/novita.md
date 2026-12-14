@@ -87,6 +87,10 @@ Both families accept remote image URLs and local image files, sent as data URIs.
 Hailuo supports 1080P only for 6-second videos; use 768P for 10 seconds. Video
 reference inputs are unsupported.
 
+The table lists examples. Other Novita video model ids go out unchanged with the
+Hailuo-style request body (Wan-style when the id starts with `wan`); Novita's own
+error reaches you if it does not serve one.
+
 Wan defaults to silent output; set `audio: true` to generate audio. It also accepts
 one remote HTTP(S) audio reference. Text-to-video supports `16:9`, `9:16`, `1:1`,
 `4:3`, and `3:4`; image-to-video inherits the source aspect ratio. Wan options are
