@@ -229,7 +229,7 @@ it("replays a missing unconfirmed invite only with the confirmed role", async ()
   ]);
 });
 
-it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action) => {
+it.each(["Mention them", "Close", "Claim"])("recovers the same invite: %s", async (action) => {
   const link = await ownerLink();
   const authority: Record<string, unknown>[] = [];
   let retries = 0;
@@ -246,7 +246,7 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
         details: { code: "invite_publication_pending" },
       });
     }
-    return action !== "Close" && ++retries === 1
+    return action === "Mention them" && ++retries === 1
       ? { status: "pending" }
       : { status: "ready", profileId: "placeholder-dana" };
   });
@@ -271,22 +271,39 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
-  if (action === "Close") {
+  const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
+  if (action !== "Mention them") {
+    if (action === "Claim") {
+      resolvePerson.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
+    }
     button("Retry")!.click();
     const close = button("Close")!;
     close.focus();
-    await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
-    expect(document.activeElement).toBe(close);
-    const copy = () => document.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]');
-    expect(copy()).not.toBeNull();
+    await vi.waitFor(() => expect(copy()).not.toBeNull());
     const reserved = {
       ...link,
       invites: [{ inviteId: authority[1]!.inviteId, status: "pending" }],
     };
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: () => writeText() } });
-    request.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
     const previousCopy = copy()!;
+    if (action === "Claim") {
+      const lookup = Promise.withResolvers<typeof dana>();
+      resolvePerson.mockImplementationOnce(() => lookup.promise);
+      request.mockResolvedValueOnce({ link: reserved });
+      button("Update list")!.click();
+      previousCopy.click();
+      expect(writeText).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("already in use"));
+      expect(copy()).toBeNull();
+      button("Close")!.click();
+      lookup.resolve(dana);
+      await expect(done).resolves.toBeUndefined();
+      return;
+    }
+    expect(button("Mention them")).toBeDefined();
+    expect(document.activeElement).toBe(close);
+    request.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
     publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
     previousCopy.click();
     expect(writeText).not.toHaveBeenCalled();
@@ -359,6 +376,11 @@ it.each(["Mention them", "Close"])("recovers the same invite: %s", async (action
   button("Update list")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(authority).toHaveLength(3);
+  copy()!.focus();
+  publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+  await vi.waitFor(() => expect(copy()).toBeNull());
+  expect(document.activeElement).toBe(button("Mention them"));
+  await vi.waitFor(() => expect(copy()).not.toBeNull());
   const writeText = vi.fn();
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   clock.mockReturnValue(new Date(2026, 11, 8, 12).getTime());

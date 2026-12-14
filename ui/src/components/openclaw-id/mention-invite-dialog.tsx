@@ -72,13 +72,13 @@ export function showMentionInviteDialog(params: {
       const [error, setError] = createSignal<PeopleError | null>(null);
       const [created, setCreated] = createSignal<{
         invite: CreatedInvite;
-        person: MentionPerson | undefined;
-        lookupError?: PeopleError;
+        person?: MentionPerson;
+        lookup?: PeopleError | "refreshing";
       }>();
       const [peopleState, setPeopleState] = createSignal<PeopleError | "refreshing" | null>(null);
       const readError = () => {
-        const state = peopleState();
-        return state === "refreshing" ? null : (state ?? created()?.lookupError);
+        const state = peopleState() ?? created()?.lookup;
+        return state === "refreshing" ? null : state;
       };
       let emailInput: HTMLInputElement | undefined;
       let closeButton: HTMLButtonElement | undefined;
@@ -136,31 +136,33 @@ export function showMentionInviteDialog(params: {
         return true;
       };
       const read = async (isCurrent: () => boolean) => {
+        if (latest(created)?.lookup) {
+          peopleCurrent = undefined;
+          setPeopleState("refreshing");
+        }
         try {
           const { link: next } = await host.request<{ link: Link }>("openclawId.people");
           const own = await thisOwnerDevice(next).catch(() => undefined);
           if (!isCurrent()) {
             return;
           }
-          const invite = latest(created)?.invite;
+          const made = latest(created);
+          const invite = made?.invite;
           if (invite && (!own || !matchesInviteTarget(invite, next, params.client.gatewayUrl))) {
             modal.finish(undefined);
             return;
           }
-          if (latest(ownerBrowser) === null || latest(created)?.lookupError) {
-            if (invite?.publication === "ready") {
-              await retainInvite(invite, isCurrent);
-              if (!isCurrent()) {
-                return;
-              }
-            } else if (!invite) {
-              emailInput?.focus();
-            }
-          }
+          const resume = latest(ownerBrowser) === null;
           peopleCurrent = isCurrent;
           setOwnerBrowser(Boolean(own));
           setLink(next);
           setPeopleState(null);
+          if (invite?.publication === "ready" && (resume || made?.lookup)) {
+            setCreated({ invite, lookup: "refreshing" });
+            await retainInvite(invite, isCurrent);
+          } else if (resume && !invite) {
+            emailInput?.focus();
+          }
         } catch (failure) {
           if (isCurrent()) {
             if (latest(created) && !isUnconfirmedInviteError(peopleErrorCode(failure))) {
@@ -200,7 +202,7 @@ export function showMentionInviteDialog(params: {
           }
         }
         if (isCurrent()) {
-          setCreated({ invite, person, lookupError });
+          setCreated({ invite, person, lookup: lookupError });
         }
       };
       const finishAttempt = () => {
@@ -381,7 +383,11 @@ export function showMentionInviteDialog(params: {
                   <Show when={shareable()}>
                     <div
                       class="ocid-access__link-copy"
-                      ref={elementRef(inviteLink.restoreOnRemoval)}
+                      ref={elementRef((row) => () => {
+                        if (!modal.settled && row.contains(document.activeElement)) {
+                          completionButton?.focus();
+                        }
+                      })}
                     >
                       <code class="ocid-access__url" title={made().invite.url}>
                         {made().invite.url}
@@ -395,7 +401,7 @@ export function showMentionInviteDialog(params: {
                     <p class="ocid-access__hint">
                       {t("chat.mentions.inviteShare", { date: formatDay(made().invite.expiresAt) })}
                     </p>
-                    <Show when={!made().person && !made().lookupError}>
+                    <Show when={!made().person && !made().lookup}>
                       <p class="ocid-access__role-notice" role="alert">
                         {t("chat.mentions.inviteNotMentionable")}
                       </p>
