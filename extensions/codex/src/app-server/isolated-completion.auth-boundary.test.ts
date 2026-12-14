@@ -1,8 +1,15 @@
 import { hash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer as createSecureServer } from "node:https";
 import { createServer } from "node:net";
 import path from "node:path";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { text as readText } from "node:stream/consumers";
+import {
+  PROXY_FIXTURE_CERTIFICATE,
+  PROXY_FIXTURE_KEY,
+  withTempDir,
+} from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexModel, threadStartResult } from "./bounded-turn.test-harness.js";
 import { CodexAppServerClient } from "./client.js";
@@ -11,9 +18,29 @@ import type { CodexAppServerStartOptions, CodexPluginConfig } from "./config.js"
 import { runCodexIsolatedCompletion } from "./isolated-completion.js";
 import { isolatedParams, type IsolatedParams } from "./isolated-completion.params-test-support.js";
 import { setManagedCodexPluginRoot } from "./managed-binary.js";
+import { isJsonObject } from "./protocol.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
+
+const receiver = vi.hoisted(() => ({ origin: "" }));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
+  const actual = await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
+  return {
+    ...actual,
+    fetchWithSsrFGuard: (params: Parameters<typeof actual.fetchWithSsrFGuard>[0]) => {
+      if (!receiver.origin || params.url !== "https://chatgpt.com/backend-api/codex/responses") {
+        throw new Error("Unexpected isolated fixture destination");
+      }
+      return actual.fetchWithSsrFGuard({
+        ...params,
+        url: receiver.origin + "/responses",
+        policy: { allowedOrigins: [receiver.origin], hostnameAllowlist: ["127.0.0.1"] },
+        dispatcherPolicy: { mode: "direct", connect: { ca: PROXY_FIXTURE_CERTIFICATE } },
+      });
+    },
+  };
+});
 
 const nativeAccount = "native-account-a";
 const profileAccount = "stored-account-b";
@@ -65,6 +92,10 @@ function createNativeBoundary(
     reportedHome?: string;
     reportedMember?: (attempt: number, notified: boolean) => string | null | undefined;
     onSchemaRejection?: () => void;
+    sample?: (
+      thread: Record<string, unknown> | undefined,
+      turn: Record<string, unknown> | undefined,
+    ) => Promise<string>;
     notification?: {
       at: "model/list" | "thread/start" | "turn/start";
       state:
@@ -173,20 +204,24 @@ function createNativeBoundary(
       if (request.method === "turn/start") {
         inferenceAccounts.push(account);
         respond(turnStartResult("turn-boundary"));
-        queueMicrotask(() =>
+        const complete = (text?: string) =>
           send({
             method: "turn/completed",
             params: {
               threadId: "thread-finalizer",
               turn: {
-                ...turnStartResult("turn-boundary", "completed").turn,
-                items: [
-                  { id: "answer", type: "agentMessage", text: `Garden Planning (${account})` },
-                ],
+                ...turnStartResult("turn-boundary", text === undefined ? "failed" : "completed")
+                  .turn,
+                items: text === undefined ? [] : [{ id: "answer", type: "agentMessage", text }],
               },
             },
-          }),
-        );
+          });
+        if (scenario?.sample) {
+          const thread = calls.findLast(({ method }) => method === "thread/start");
+          void scenario.sample(thread?.params, request.params).then(complete, () => complete());
+        } else {
+          queueMicrotask(() => complete(`Garden Planning (${account})`));
+        }
         return;
       }
       const cwd = (request.params?.cwds as string[] | undefined)?.[0];
@@ -331,6 +366,7 @@ function readStart(boundary: ReturnType<typeof createNativeBoundary>) {
 
 describe("isolated completion account and daemon ownership", () => {
   afterEach(() => {
+    receiver.origin = "";
     resetSharedCodexAppServerClientForTests();
     setManagedCodexPluginRoot(undefined);
     vi.restoreAllMocks();
@@ -426,6 +462,124 @@ describe("isolated completion account and daemon ownership", () => {
       }
     });
   });
+
+  it.each(["ready", "changed member", "cancelled"] as const)(
+    "checks late routing readiness on the owned relay: %s",
+    async (state) => {
+      await withTempDir("codex-late-relay-", async (root) => {
+        selectManagedBinary(root);
+        const home = path.join(root, "configured-home");
+        vi.stubEnv("CODEX_HOME", home);
+        const received: unknown[] = [];
+        let receiverRequests = 0;
+        await using server = createSecureServer(
+          { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
+          (req, res) => {
+            receiverRequests++;
+            void readText(req)
+              .then((body) => {
+                received.push(JSON.parse(body));
+                res.setHeader("connection", "close");
+                res.end("Local receiver answer");
+              })
+              .catch(() => res.destroy());
+          },
+        );
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Missing fixture receiver");
+        }
+        receiver.origin = `https://127.0.0.1:${address.port}`;
+        const controller = new AbortController();
+        let status: number | undefined;
+        let sampling: Promise<string> | undefined;
+        const boundary = createNativeBoundary("chatgpt", false, undefined, {
+          reportedHome: home,
+          notification: { at: "turn/start", state: "ready" },
+          reportedMember: (_attempt, notified) => {
+            if (notified && state === "cancelled" && !controller.signal.aborted) {
+              queueMicrotask(() => controller.abort());
+            }
+            return notified && state === "changed member" ? "other-member" : "native-member";
+          },
+          sample: (thread, turn) => {
+            sampling = (async () => {
+              const config = thread?.config;
+              const metadata = turn?.responsesapiClientMetadata;
+              if (
+                !isJsonObject(config) ||
+                typeof config.openai_base_url !== "string" ||
+                !isJsonObject(metadata)
+              ) {
+                throw new Error("Missing fixture relay or generation");
+              }
+              const url = new URL(config.openai_base_url + "/responses");
+              if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") {
+                throw new Error("Loopback fixture only");
+              }
+              const response = await fetch(url, {
+                method: "POST",
+                redirect: "error",
+                body: JSON.stringify({
+                  model: thread?.model,
+                  input: "Local relay proof",
+                  client_metadata: {
+                    "x-codex-turn-metadata": JSON.stringify({
+                      ...metadata,
+                      thread_id: turn?.threadId,
+                      turn_id: "turn-boundary",
+                      request_kind: "turn",
+                    }),
+                  },
+                }),
+              });
+              status = response.status;
+              const body = await response.text();
+              if (!response.ok) {
+                throw new Error("Fixture relay refused inference");
+              }
+              return body;
+            })();
+            return sampling;
+          },
+        });
+        const pending = runCodexIsolatedCompletion(
+          {
+            ...createParams(root),
+            streamParams: { maxTokens: 37 },
+            abortSignal: controller.signal,
+            assertNativeInferenceAllowedWithoutRelay: undefined,
+          },
+          { pluginConfig: { appServer: { homeScope: "user" } } },
+        );
+        if (state === "ready") {
+          await expect(pending).resolves.toMatchObject({
+            assistant: { content: [{ text: "Local receiver answer" }] },
+          });
+          expect(status).toBe(200);
+          expect(received).toEqual([
+            expect.objectContaining({
+              model: "native-model",
+              max_output_tokens: 37,
+              tool_choice: "none",
+            }),
+          ]);
+        } else {
+          await expect(pending).rejects.toThrow(state === "cancelled" ? /aborted/u : /failed/u);
+          await expect(sampling).rejects.toThrow();
+          if (state === "changed member") {
+            expect(status).toBe(502);
+          }
+        }
+        expect(receiverRequests).toBe(state === "ready" ? 1 : 0);
+        const methods = boundary.calls.map(({ method }) => method);
+        expect(methods[methods.indexOf("turn/start") + 1]).toBe("account/read");
+        expect(boundary.start).toHaveBeenCalledTimes(1);
+      });
+    },
+  );
 
   it.each([
     ["configured command", 300],
@@ -610,8 +764,11 @@ describe("isolated completion account and daemon ownership", () => {
       "local",
       "native alias",
       "custom native alias",
+      "custom sticky alias",
+      "custom replaceable alias",
       "wrong-target alias",
       "other socket",
+      "custom private no-limit",
       "other home",
       "remote workspace",
       "public socket",
@@ -621,23 +778,32 @@ describe("isolated completion account and daemon ownership", () => {
     try {
       const dir = path.join(home, "app-server-control");
       await fs.mkdir(dir, { mode: 0o700 });
+      const customAlias =
+        selection === "custom native alias" ||
+        selection === "custom sticky alias" ||
+        selection === "custom replaceable alias";
       const socket = path.join(
         dir,
-        selection === "other socket" || selection === "custom native alias"
+        selection === "other socket" || selection === "custom private no-limit" || customAlias
           ? "other.sock"
           : "app-server-control.sock",
       );
       const alias =
-        selection === "native alias" ||
-        selection === "custom native alias" ||
-        selection === "wrong-target alias";
+        selection === "native alias" || customAlias || selection === "wrong-target alias";
       let endpoint = socket;
       if (alias) {
         const realpath = fs.realpath.bind(fs);
         vi.spyOn(fs, "realpath").mockImplementation((...args) =>
           args[0] === "/tmp" ? Promise.resolve(home) : realpath(...args),
         );
-        await fs.chmod(dir, 0o755);
+        await fs.chmod(
+          dir,
+          selection === "custom sticky alias"
+            ? 0o1777
+            : selection === "custom replaceable alias"
+              ? 0o777
+              : 0o755,
+        );
         const daemonDir = path.join(home, `codex-daemon-${process.geteuid!()}`);
         await fs.mkdir(daemonDir, { mode: 0o700 });
         const name = selection === "wrong-target alias" ? "other.sock" : path.basename(socket);
@@ -655,23 +821,35 @@ describe("isolated completion account and daemon ownership", () => {
       const boundary = createNativeBoundary("chatgpt", false, undefined, {
         reportedHome: selection === "other home" ? path.join(home, "other") : home,
       });
-      const pending = runCodexIsolatedCompletion(createParams(home), {
-        pluginConfig: {
-          appServer: {
-            transport: "unix",
-            homeScope: "user",
-            url:
-              selection === "other socket" || selection === "custom native alias"
-                ? `unix://${socket}`
-                : "unix://",
-            ...(selection === "remote workspace" ? { remoteWorkspaceRoot: "/remote" } : {}),
+      const pending = runCodexIsolatedCompletion(
+        {
+          ...createParams(home),
+          ...(selection === "other socket"
+            ? { streamParamsMode: "preferred" as const, streamParams: { maxTokens: 300 } }
+            : {}),
+        },
+        {
+          pluginConfig: {
+            appServer: {
+              transport: "unix",
+              homeScope: "user",
+              url:
+                selection === "other socket" ||
+                selection === "custom private no-limit" ||
+                customAlias
+                  ? `unix://${socket}`
+                  : "unix://",
+              ...(selection === "remote workspace" ? { remoteWorkspaceRoot: "/remote" } : {}),
+            },
           },
         },
-      });
+      );
       if (
         selection === "local" ||
         selection === "native alias" ||
-        selection === "custom native alias"
+        selection === "custom native alias" ||
+        selection === "custom sticky alias" ||
+        selection === "custom private no-limit"
       ) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },

@@ -76,8 +76,14 @@ function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: numb
   retained.bytes += bytes;
 }
 
+type ModelConfirmation = {
+  model: string;
+  confirm: (signal: AbortSignal) => Promise<void> | undefined;
+};
+
 type Registration = {
   generation: string;
+  confirmModel?: ModelConfirmation;
   text: string;
   forkPrefix?: JsonObject;
   denyToolCalls: boolean;
@@ -109,6 +115,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       text: string;
       signal: AbortSignal;
       assertCurrent: () => void;
+      confirmModel?: ModelConfirmation;
       retainPrefix?: boolean;
       forkPrefix?: JsonObject;
       denyToolCalls?: boolean;
@@ -136,6 +143,7 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         const controller = new AbortController();
         const registration: Registration = {
           generation: randomUUID(),
+          confirmModel: params.confirmModel,
           text: params.text,
           forkPrefix: params.forkPrefix,
           denyToolCalls: params.denyToolCalls === true,
@@ -235,6 +243,17 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       forgetRequest(prefixes.get(threadId));
       prefixes.delete(threadId);
       roots.get(threadId)?.release();
+    },
+    confirmBoundedModel(metadata: CodexInferenceMetadata, model: unknown, signal: AbortSignal) {
+      const root = metadata.threadId ? roots.get(metadata.threadId) : undefined;
+      if (
+        root?.confirmModel &&
+        root.generation === metadata.generation &&
+        root.confirmModel.model === model
+      ) {
+        return root.confirmModel.confirm(AbortSignal.any([signal, root.controller.signal]));
+      }
+      return undefined;
     },
     prepare(body: JsonObject, preparedMetadata?: CodexInferenceMetadata, requireAdmission = false) {
       assertOpen();

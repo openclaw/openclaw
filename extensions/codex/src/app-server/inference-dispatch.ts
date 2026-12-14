@@ -36,6 +36,16 @@ export type CodexInferenceModelRequest = Readonly<{
   signal: AbortSignal;
 }>;
 
+function isBoundedTurn(path: string, metadata: CodexInferenceMetadata) {
+  return (
+    path === "/responses" &&
+    metadata.requestKind === "turn" &&
+    !metadata.parentThreadId &&
+    !metadata.subagent &&
+    !metadata.subagentKind
+  );
+}
+
 export function createCodexBoundedInferenceModelBinding(params: {
   model: string;
   assertCurrent: () => void;
@@ -43,14 +53,7 @@ export function createCodexBoundedInferenceModelBinding(params: {
   return (request: CodexInferenceModelRequest): CodexInferenceModelExecution => {
     params.assertCurrent();
     request.signal.throwIfAborted();
-    if (
-      request.path !== "/responses" ||
-      request.body.model !== params.model ||
-      request.metadata.requestKind !== "turn" ||
-      request.metadata.parentThreadId ||
-      request.metadata.subagent ||
-      request.metadata.subagentKind
-    ) {
+    if (request.body.model !== params.model || !isBoundedTurn(request.path, request.metadata)) {
       throw new CodexInferenceAuthorizationError("owner");
     }
     return { assertCurrent: params.assertCurrent, release: () => {} };
@@ -336,6 +339,15 @@ export function createCodexInferenceDispatch(params: {
             throw new CodexInferenceAuthorizationError("owner");
           }
           throw error;
+        }
+        if (
+          isBoundedTurn(path, metadata) &&
+          (transport === "http" || value.type === "response.create")
+        ) {
+          const confirmation = context.confirmBoundedModel(metadata, value.model, signal);
+          if (confirmation) {
+            await confirmation;
+          }
         }
         execution = await params.bindModelExecution?.({
           path,

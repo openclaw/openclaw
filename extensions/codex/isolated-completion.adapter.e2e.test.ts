@@ -24,7 +24,13 @@ function unexpectedSessionBinding(): never {
   throw new Error("Isolated completion must not access session bindings");
 }
 
-async function runAdapterProof(admitted: boolean) {
+async function runAdapterProof(
+  access: "prepared" | "unrestricted" | "restricted" | "lost binding",
+  sampling?: "preferred" | "strict",
+) {
+  const allowed =
+    (access === "prepared" && sampling === undefined) ||
+    (access === "unrestricted" && sampling !== "strict");
   const root = dirs.make("isolated-adapter-proof-");
   for (const key of ["HOME", "CODEX_HOME", "OPENCLAW_STATE_DIR"]) {
     vi.stubEnv(key, root);
@@ -68,7 +74,10 @@ async function runAdapterProof(admitted: boolean) {
   const fixture = await createIsolatedCompletionBoundaryFixture({
     config,
     root,
-    operatorProfileId: admitted ? "adapter-operator" : undefined,
+    operatorProfileId:
+      access === "unrestricted" || access === "restricted" ? "adapter-operator" : undefined,
+    missingOperatorBinding: access === "lost binding",
+    operatorModelAllowlist: access === "restricted" ? ["openai/gpt-test"] : undefined,
     catalog: { entries: [platform], routeVariants: [platform, subscription] },
     authStore: {
       version: 1,
@@ -99,15 +108,23 @@ async function runAdapterProof(admitted: boolean) {
       agentDir: root,
       workspaceDir: root,
       timeoutMs: 20000,
+      ...(sampling ? { streamParams: { maxTokens: 300, temperature: 0 } } : {}),
+      ...(sampling === "preferred" ? { streamParamsMode: "preferred" as const } : {}),
       authProfileId: "openai:allowed",
     });
-    if (admitted) {
+    if (allowed) {
       expect((await completion).text).toBe("Completed as synthetic-allowed-account");
     } else {
-      await expect(completion).rejects.toThrow("requires an owned inference relay");
+      await expect(completion).rejects.toThrow(
+        access === "lost binding" ? "lost its caller binding" : "requires an owned inference relay",
+      );
     }
   } finally {
     await harness.dispose?.();
+  }
+  if (access === "lost binding") {
+    expect(fs.existsSync(log)).toBe(false);
+    return;
   }
   const messages: Array<{ method?: string; params?: unknown }> = fs
     .readFileSync(log, "utf8")
@@ -128,7 +145,7 @@ async function runAdapterProof(admitted: boolean) {
   expect(account).toBeGreaterThan(login);
   const thread = messages.findIndex(({ method }) => method === "thread/start");
   const turn = messages.findIndex(({ method }) => method === "turn/start");
-  if (admitted) {
+  if (allowed) {
     expect(thread).toBeGreaterThan(account);
     expect(turn).toBeGreaterThan(thread);
   } else {
@@ -137,5 +154,16 @@ async function runAdapterProof(admitted: boolean) {
   }
 }
 
-it("preserves the selected account through the real Codex adapter", () => runAdapterProof(true));
-it("refuses unrelayed inference without an admitted operator", () => runAdapterProof(false));
+it("preserves the selected account through the real Codex adapter without limits or an operator", () =>
+  runAdapterProof("prepared"));
+it("uses native defaults on the operator-admitted preferred route", () =>
+  runAdapterProof("unrestricted", "preferred"));
+it("refuses unrelayed advisory sampling without an admitted operator", () =>
+  runAdapterProof("prepared", "preferred"));
+it("does not omit strict sampling limits for an admitted operator", () =>
+  runAdapterProof("unrestricted", "strict"));
+it("keeps a relay mandatory for a restricted operator even without limits", () =>
+  runAdapterProof("restricted"));
+
+it("does not reinterpret a lost operator binding as a prepared no-limit request", () =>
+  runAdapterProof("lost binding"));

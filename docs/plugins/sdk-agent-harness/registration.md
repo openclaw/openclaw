@@ -162,19 +162,23 @@ Callers can mark internal sampling defaults with `streamParamsMode: "preferred"`
 On the Codex ChatGPT token-sharing route, this lets Codex omit unsupported token
 and temperature limits. Without that opt-in, Codex rejects explicit limits on
 that route before inference. Native Codex subscription calls apply preferences
-through an owned inference relay. Without a relay, native defaults are allowed
-only for the prepared standard subscription endpoint and a current, unrestricted
-operator grant for that attempt. The host supplies
-`assertNativeInferenceAllowedWithoutRelay` for this check; call it before native
-thread and turn dispatch, including retries. A forwarded profile must have been
-applied to the same native client. A missing grant, an unknown route, explicit
-sampling limits, or API-key auth requires the relay. A relay failure is not retried directly.
-Omitting sampling limits does not grant direct access. A caller with a selected
-ChatGPT profile but no admitted operator can still run on that account through
-the owned relay: use the managed local stdio app-server without a command override,
-with a compatible proxy and trust configuration. A configured command that cannot
-establish a relay requires a host-admitted unrestricted operator for native
-defaults. Do not add a synthetic grant or switch credentials to recover the call.
+through an owned inference relay. To omit requested preferences on the standard
+native route, the host must admit an unrestricted operator for that attempt.
+A missing grant does not authorize advisory defaults.
+
+A no-limit native call is different: no token budget, temperature, or preference
+was requested. A host-prepared Codex subscription attempt can use its selected
+native account without an additional operator grant. The prepared model and
+credential plan, caller binding, and attempt must still be current. A restricted
+operator still requires the relay. A missing expected caller binding is not an
+authorization, and a profile ID alone is not an admission.
+
+Use the host's `assertNativeInferenceAllowedWithoutRelay` before native thread
+and turn writes, including retries. Only the no-limit path supplies `"no-limits"`;
+it cannot be used to discard a requested setting. A forwarded profile must have
+been applied to that same native client. Unknown routes, explicit numeric limits,
+and API-key auth still require the owned relay. Relay errors never become direct
+inference.
 The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves

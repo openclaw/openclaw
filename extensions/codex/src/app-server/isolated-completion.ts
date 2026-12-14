@@ -34,6 +34,11 @@ export async function runCodexIsolatedCompletion(
   let baseUrl: string | undefined;
   let authRequirement: "api-key" | "subscription" | undefined;
   let subscriptionRoute: CodexBoundedSubscriptionRoute | undefined;
+  const noLimits =
+    params.streamParamsMode !== "preferred" &&
+    params.streamParams?.maxTokens === undefined &&
+    params.streamParams?.temperature === undefined;
+  const assertNative = params.assertNativeInferenceAllowedWithoutRelay;
   let modelId = params.modelId;
   let supportedReasoningEfforts: readonly string[] | undefined;
   if (authorization.owner === "host") {
@@ -80,14 +85,16 @@ export async function runCodexIsolatedCompletion(
     if (route?.authRequirement === "subscription" && route.baseUrl) {
       subscriptionRoute = {
         subscriptionBaseUrl: route.baseUrl,
+        ...(noLimits ? { preparedNoLimits: true } : {}),
         forwardedProfileId: authorization.plan.forwardedAuthProfileId,
         assertNativeInferenceAllowedWithoutRelay:
           handoff.nativeAuthProfile &&
           route.provider === "openai" &&
           route.provider === params.provider &&
           route.api === "openai-chatgpt-responses" &&
-          route.requestTransportOverrides === "none"
-            ? params.assertNativeInferenceAllowedWithoutRelay
+          route.requestTransportOverrides === "none" &&
+          assertNative
+            ? () => assertNative(noLimits ? "no-limits" : undefined)
             : undefined,
       };
     }

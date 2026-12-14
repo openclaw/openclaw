@@ -130,11 +130,13 @@ daemon must resolve the same Codex home. For a custom socket, set
 `appServer.url` to `"unix:///absolute/path/to/codex.sock"`. OpenClaw connects to
 the running server; it does not start or stop that daemon.
 
-For relay-free isolated subscription calls, the host must also admit the request.
-Use the private rendezvous created by the pinned Codex daemon at that URL.
-OpenClaw verifies and connects to its protected physical socket. Merely naming
-another process's socket is not sufficient. These extra checks concern isolated
-inference, not ordinary supervision of a configured daemon.
+For isolated subscription calls, use the private rendezvous the pinned Codex
+daemon creates at the configured URL. OpenClaw verifies the alias and connects to
+its protected physical socket. A host-prepared call with no sampling limits may
+also use its configured, user-owned direct socket in a private directory. That
+legacy path does not authorize omission of preferred or explicit sampling settings.
+OpenClaw still checks the reported Codex home, account, and selected route. These
+checks concern isolated inference, not ordinary supervision of a configured daemon.
 
 To let native Codex select the model and provider, open a stored or idle session
 from the **Codex** sidebar and send a message from its session viewer. The resulting

@@ -593,17 +593,73 @@ async function runIsolatedCompletionOwned(
             const operator = input.operatorAuthority;
             operator?.signal?.throwIfAborted();
             let attemptActive = true;
-            const assertNativeInferenceAllowedWithoutRelay =
-              operator &&
+            const nativeSubscription =
               modelForAuthorization &&
               authorization.owner === "harness" &&
-              authorization.plan.modelRoute?.authRequirement === "subscription" &&
-              !requiresOperatorModelExecutionPolicy(operator)
-                ? () => {
+              authorization.plan.modelRoute?.authRequirement === "subscription";
+            const noLimits =
+              request.streamParamsMode !== "preferred" &&
+              request.answerTokenBudget === undefined &&
+              request.streamParams?.temperature === undefined &&
+              request.streamParams?.maxTokens === undefined;
+            let assertPreparedSourceCurrent: (() => void) | undefined;
+            if (
+              !operator &&
+              nativeSubscription &&
+              noLimits &&
+              harness.id === "codex" &&
+              attempt &&
+              authorization.owner === "harness" &&
+              authorization.plan === attempt.plan &&
+              ((attempt.kind === "profile" &&
+                authorization.plan.forwardedAuthProfileId === attempt.profileId &&
+                authorization.authProfileStore.profiles[attempt.profileId]) ||
+                (attempt.kind === "implicit" &&
+                  !request.authProfileId &&
+                  !authorization.plan.forwardedAuthProfileId &&
+                  authorization.plan.harnessAuthProvider === provider))
+            ) {
+              const { captureAmbientGatewayOperatorAuthority } =
+                await import("../gateway/operator-invocation-authority.js");
+              const source = await captureAmbientGatewayOperatorAuthority({
+                missingBindingError: () => new Error("Native completion lost its caller binding."),
+              });
+              try {
+                source.assertInvocationCurrent?.();
+                if (source.authority) {
+                  throw new Error("Native completion must retain its operator binding.");
+                }
+                assertPreparedSourceCurrent = source.assertInvocationCurrent;
+              } finally {
+                source.release?.();
+              }
+            }
+            const assertNativeInferenceAllowedWithoutRelay =
+              nativeSubscription &&
+              (operator
+                ? !requiresOperatorModelExecutionPolicy(operator)
+                : assertPreparedSourceCurrent)
+                ? (intent?: "no-limits") => {
                     execution.assertCurrent();
-                    operator.signal?.throwIfAborted();
-                    if (!attemptActive || requiresOperatorModelExecutionPolicy(operator)) {
+                    operator?.signal?.throwIfAborted();
+                    if (
+                      !attemptActive ||
+                      (intent === "no-limits" && !noLimits) ||
+                      (operator && requiresOperatorModelExecutionPolicy(operator))
+                    ) {
                       throw new Error("Unrelayed native inference is no longer admitted.");
+                    }
+                    if (!operator) {
+                      if (
+                        intent !== "no-limits" ||
+                        !assertPreparedSourceCurrent ||
+                        !hasAuthCandidate(attempt)
+                      ) {
+                        throw new Error(
+                          "Native completion is not admitted for this sampling request.",
+                        );
+                      }
+                      assertPreparedSourceCurrent();
                     }
                   }
                 : undefined;
