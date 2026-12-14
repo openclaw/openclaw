@@ -793,7 +793,32 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  it.each(["delivery", "provider", "early", "timer"])("checks reset on %s edit", async (edit) => {
+  it("advances the completed interval after an automatic task replacement", async () => {
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(true),
+      runIsolatedAgentJob: async ({ job }) => {
+        await h.cron.update(job.id, messageEdit);
+        return { status: "ok" };
+      },
+    });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "fire", once: true },
+        schedule: { kind: "every", everyMs: 60_000 },
+        delivery: { mode: "none" },
+      }),
+    );
+    await onTimer(h.state);
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      ...messageEdit,
+      enabled: true,
+      state: { lastRunStatus: "ok", nextRunAtMs: Date.now() + 60_000 },
+    });
+    await onTimer(h.state);
+    expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
+  });
+
+  it.each(["delivery", "provider", "early", "timer", "repeat"])("reset on %s", async (edit) => {
     const reset = Date.now() + 3_600_000;
     let nextCheck: number | undefined;
     const h = await createHarness({
@@ -803,7 +828,10 @@ describe("cron trigger evaluation", () => {
           job.id,
           edit === "delivery"
             ? { delivery: { to: "new-room" } }
-            : { payload: { kind: "agentTurn", model: "second/test" } },
+            : {
+                payload: { kind: "agentTurn", model: "second/test" },
+                ...(edit === "repeat" ? { trigger: { script: "fire", once: false } } : {}),
+              },
         );
         nextCheck = saved.state.nextRunAtMs;
         return { status: "error", error: "429 rate limited", rateLimitResetAt: reset };
@@ -816,7 +844,7 @@ describe("cron trigger evaluation", () => {
         delivery: { mode: "announce", channel: "matrix", to: "old-room" },
       }),
     );
-    if (edit === "timer") {
+    if (edit === "timer" || edit === "repeat") {
       vi.setSystemTime(job.state.nextRunAtMs!);
       await onTimer(h.state);
     } else if (edit === "early") {

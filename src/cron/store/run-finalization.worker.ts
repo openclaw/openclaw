@@ -9,6 +9,7 @@ import {
   cronRunRecordToScriptEvidence,
 } from "../run-history-detail.js";
 import { selectCronRunHistoryPage } from "../run-history.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { compareCronJobWithScript, MAX_COMPARED_RUNS } from "../script-offer.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
@@ -189,6 +190,13 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
+            const completedSlot =
+              completed.activeJobMarker?.scheduleMutated === true &&
+              completed.job.trigger?.once === true &&
+              job.state.nextRunAtMs !== undefined &&
+              job.state.nextRunAtMs <= completed.startedAt &&
+              job.state.nextRunAtMs === completed.job.state.nextRunAtMs &&
+              cronSchedulingInputsEqual(completed.job, job);
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -208,17 +216,15 @@ export function finalizeCronRunsInWorker(
                 outcome.removedJobs.push(job);
               } else {
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
+                  if (completedSlot) {
+                    delete job.state.runningScheduleChangeId;
+                  }
                   recomputeSingleJobForMaintenance(
                     state,
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired:
-                        Boolean(completed.request) ||
-                        (completed.status === "error" &&
-                          completed.activeJobMarker?.scheduleMutated === true &&
-                          job.trigger?.once === true &&
-                          job.state.runningScheduleChangeId === undefined),
+                      recomputeExpired: Boolean(completed.request) || completedSlot,
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },
