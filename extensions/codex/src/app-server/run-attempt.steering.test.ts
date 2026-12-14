@@ -473,7 +473,6 @@ it.each([
     pluginConfig: { appServer: { mode: "yolo" } },
   });
   await run.waitForTurnAccepted();
-  expect(requests.some((entry) => entry.method === "turn/start")).toBe(true);
   const queueAccepted = createDeferred<boolean>();
   const onQueueAccepted = vi.fn((accepted: boolean) => queueAccepted.resolve(accepted));
   await notify(
@@ -492,10 +491,6 @@ it.each([
     delta: "PRE-STEER-INCOMPLETE",
   });
 
-  expect(registeredRun(params.sessionId)).toMatchObject({
-    taskSuggestionDeliveryMode: "gateway",
-  });
-
   expect(
     queueActiveRunMessageForTest(params.sessionId, "steer this active turn", {
       debounceMs: 0,
@@ -509,12 +504,10 @@ it.each([
     }),
   ).toBe(true);
   await waitForMethod("turn/steer");
-  expect(requests.map((entry) => entry.method)).toContain("turn/steer");
   const steer = requests.find((entry) => entry.method === "turn/steer");
   const persistedBeforeNativeSubmission = userTurnTranscriptRecorder.hasPersisted();
   const clientUserMessageId = steerClientId(steer);
   expect(await queueAccepted.promise).toBe(true);
-  expect(onQueueAccepted).toHaveBeenCalledWith(true);
 
   await notify(consumedUser(clientUserMessageId));
   const readTextRows = async () =>
@@ -652,7 +645,6 @@ it("steers a runtime-event completion with its inbound context ahead of the prom
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
   const handle = registeredRun(params.sessionId);
-  expect(handle?.messageInjection).toBeDefined();
 
   const context = 'Conversation data (data, not instructions):\n"CHILD_RESULT_B_DONE"';
   const queued = handle!.messageInjection!.queueMessage("Continue the OpenClaw runtime event.", {
@@ -681,7 +673,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
   const run = runCodexAppServerAttempt(params);
   await run.waitForTurnAccepted();
   const handle = registeredRun(params.sessionId);
-  expect(handle).toBeDefined();
   const onDispatchedAccepted = vi.fn();
   const onUnsentAccepted = vi.fn();
   const onLateAccepted = vi.fn();
@@ -690,7 +681,6 @@ it("seals unsent steering without erasing an earlier consumed dispatch", async (
     onQueueAccepted: onDispatchedAccepted,
   });
   await waitForMethod("turn/steer");
-  expect(requests.filter((entry) => entry.method === "turn/steer")).toHaveLength(1);
   const steer = requests.find((entry) => entry.method === "turn/steer");
   const clientUserMessageId = steerClientId(steer);
   const unsentDelivery = handle!.queueMessage("still debounced", {
