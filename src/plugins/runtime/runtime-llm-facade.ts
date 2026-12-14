@@ -65,7 +65,10 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
           const running = complete(execRequestAbortSignal(owners, params.signal));
           retainExecRequestProcess(
             owners,
-            running.then(() => undefined),
+            running.then(
+              () => undefined,
+              () => undefined,
+            ),
           );
           return await running;
         });
