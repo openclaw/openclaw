@@ -16,7 +16,7 @@ import {
   queuedSendThreadMessage,
   readPendingSendStatus,
 } from "./chat-thread-items.ts";
-import { followingChatInput, selectChatInputDisplay } from "./history-merge.ts";
+import { chatInputSuccessors, selectChatInputDisplay } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
@@ -103,74 +103,33 @@ export function placeChatInputs(
     }
     previousStoppedKey = inputItems.at(-1)!.key;
   }
+  if (unstartedRunIds.size > 0) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
+        items.splice(index, 1);
+      }
+    }
+  }
+
   const acceptedBlocks = new Map(
     blocks.flatMap((block) => (block.runId ? [[block.runId, block] as const] : [])),
   );
   const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
   const historyItems = new Map(items.map((item) => [item.key, item]));
-  if (unstartedRunIds.size || displayed.length !== history.length) {
-    let nextKey: string | undefined;
-    for (let index = items.length - 1; index >= 0; index--) {
-      const item = items[index]!;
-      const block = acceptedKeys.get(item.key);
-      if (block && item.kind === "message" && isPendingSendMessage(item.message)) {
-        block.beforeKey = nextKey;
-        items.splice(index, 1);
-      } else if (
-        item.kind === "notice" &&
-        item.runError &&
-        unstartedRunIds.has(item.runError.runId)
-      ) {
-        items.splice(index, 1);
-        historyItems.delete(item.key);
-      } else {
-        nextKey = item.key;
-      }
-    }
-  }
-  const observedKeys = blocks.length ? new Set(orderState.keys) : undefined;
-  const lastObservedHistory = observedKeys
-    ? items.findLastIndex((item) => !historicalKeys.has(item.key) && observedKeys.has(item.key))
-    : -1;
-  const observedOnlyCustody =
-    observedKeys &&
-    orderState.keys.every(
-      (key) =>
-        historicalKeys.has(key) ||
-        blocks.some((block) => block.items.some((item) => item.key === key)),
-    );
-  const newInputs = observedKeys
-    ? items
-        .filter((item, index) => {
-          const identity =
-            item.kind === "message" ? readSessionMessageIdentity(item.message) : null;
-          return (
-            identity?.role === "user" &&
-            !identity.isImported &&
-            !historicalKeys.has(item.key) &&
-            !observedKeys.has(item.key) &&
-            ((identity.sendId && identity.id === null && identity.sequence === null) ||
-              ((identity.id !== null || identity.sequence !== null) &&
-                (observedOnlyCustody || (lastObservedHistory >= 0 && index > lastObservedHistory))))
-          );
-        })
-        .map((item) => item.key)
-    : [];
-  for (const block of blocks) {
-    const key = block.items[0]!.key;
-    if (historyItems.has(key)) {
-      continue;
-    }
-    block.beforeKey = followingChatInput(
+  if (blocks.length) {
+    const followingChatInput = chatInputSuccessors(
       orderState.keys,
-      key,
-      block.targetRunId,
-      (candidate) => {
-        const item = historyItems.get(candidate);
-        return item?.kind === "message" ? item.message : undefined;
-      },
-      newInputs,
+      historyItems,
+      (item) =>
+        item.kind === "message" && !historicalKeys.has(item.key)
+          ? readSessionMessageIdentity(item.message)
+          : null,
+      (key) => historicalKeys.has(key) || acceptedKeys.has(key),
     );
+    for (const block of blocks) {
+      block.beforeKey = followingChatInput(block.items[0]!.key, block.targetRunId);
+    }
   }
   for (const queued of queue) {
     if (!shouldRenderQueuedSendInThread(queued)) {
@@ -224,6 +183,15 @@ export function placeChatInputs(
 
   let insertionCeiling = items.length;
   for (const block of blocks.toReversed()) {
+    const key = block.items[0]!.key;
+    const existing = historyItems.get(key);
+    if (!block.local && existing?.kind === "message" && isPendingSendMessage(existing.message)) {
+      const index = items.indexOf(existing);
+      items.splice(index, 1, ...block.items);
+      insertionCeiling = Math.min(insertionCeiling, index);
+      pendingKeys.add(key);
+      continue;
+    }
     let index = block.initial ? 0 : insertionCeiling;
     let hasOwnedOutput = false;
     for (const [at, item] of items.entries()) {
@@ -261,7 +229,7 @@ export function placeChatInputs(
       block.initial || (block.bypassesQueue && hasOwnedOutput)
         ? insertionCeiling + block.items.length
         : index;
-    pendingKeys.add(block.items[0]!.key);
+    pendingKeys.add(key);
   }
   orderState.keys = [];
   for (const item of items) {

@@ -344,9 +344,13 @@ describe("transcript input order", () => {
   );
 
   it.each([
-    ["A", ["A", "local B"]],
-    ["B", ["local A", "B"]],
-  ] as const)("keeps cached correction order when only %s has reached history", (id, expected) => {
+    [["A"], ["A", "local B"]],
+    [["B"], ["local A", "B"]],
+    [
+      ["B", "A"],
+      ["A", "B"],
+    ],
+  ] as const)("keeps cached correction order when history returns %j", (ids, expected) => {
     const messages = ["A", "B"].map((name) =>
       nativeMessage("user", "local " + name, 1, {
         idempotencyKey: name + ":user",
@@ -354,9 +358,10 @@ describe("transcript input order", () => {
         state: "sending",
       }),
     );
-    const pendingInputs = [
-      { ...acceptedInput(id, 2), steerNow: { status: "blocked" as const, tools: [] } },
-    ];
+    const pendingInputs = ids.map((id) => ({
+      ...acceptedInput(id, 2),
+      steerNow: { status: "blocked" as const, tools: [] },
+    }));
     expect(visibleRows({ messages, pendingInputs }, buildCachedChatItems)).toEqual(expected);
   });
 

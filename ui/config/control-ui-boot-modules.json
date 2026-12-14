@@ -1508,6 +1508,7 @@
   "ui/src/lib/sessions/swarm-roster.ts",
   "ui/src/lib/sessions/unread.ts",
   "ui/src/lib/sessions/workspace.ts",
+  "ui/src/lib/shortest-suffix-labels.ts",
   "ui/src/lib/strip-thinking-tags.ts",
   "ui/src/lib/text-diff.ts",
   "ui/src/lib/text-direction.ts",
