@@ -600,7 +600,8 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "unsupported-format",
       label: "settings.toml",
-      reason: "This file type can’t be attached here. Ask the agent for a different format.",
+      reason:
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
     },
     {
       code: "file-too-large",

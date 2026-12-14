@@ -438,7 +438,7 @@ suite.define(() => {
       expect(
         await bubble
           .getByText(
-            "Not sent · This file type can’t be attached here. Ask the agent for a different format.",
+            "Not sent · OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
           )
           .count(),
       ).toBe(5);

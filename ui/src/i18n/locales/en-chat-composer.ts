@@ -368,7 +368,7 @@ const catalog = {
         "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
       failureFileNotFound: "File not found. Check the path and try again.",
       failureUnsupportedFormat:
-        "This file type can’t be attached here. Ask the agent for a different format.",
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
       history: "History",
       image: "Image",
       notSent: "Not sent",
