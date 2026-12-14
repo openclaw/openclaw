@@ -1,11 +1,3 @@
-/**
- * Linked-workspace Git discovery (owner-only; no Gateway or production state):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-root-measure.ts \
- *   --owner src/agents/workspace-write-scope.ts --iterations 2000
- * Run base/candidate alternately. Add --allocations for separate heap sampling,
- * or --delay-ms 2000 for one delayed .git read; both arms must incur that delay.
- * Counts cover Git content reads; fs-safe prefix traversal remains synchronous.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -16,6 +8,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -118,12 +111,7 @@ try {
   await nextTurn();
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoad = loadavg();
   const memoryBefore = process.memoryUsage();

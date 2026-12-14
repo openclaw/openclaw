@@ -10,7 +10,7 @@ import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import {
   looksLikeSecretSentinel,
   mintSecretSentinel,
@@ -117,7 +117,6 @@ describe("runBtwSideQuestion", () => {
       );
     try {
       await started.promise;
-      // Let the failed stream settle without a timed delay or polling.
       await nextTurn();
       expect(settled).toBe(false);
     } finally {
@@ -168,11 +167,6 @@ describe("runBtwSideQuestion", () => {
   ])(
     "retains the selected global agent for $harness with policy $sandboxSessionKey",
     async ({ harness, sandboxSessionKey }) => {
-      // Gateway startup publishes configured owners with allowGatewaySubagentBinding
-      // (server-startup-post-attach.ts), and that flag is part of the owner key
-      // (prepared-model-runtime.owner.ts). A gateway-hosted BTW request that omits
-      // it matches no owner, and standalone activation is refused while the gateway
-      // lifecycle is active, so the side question fails with "owner was not published".
       btw.mockDoneAnswer("Final answer.");
       btw.resolveSessionAgentIdMock.mockImplementation(
         (await vi.importActual<typeof import("./agent-scope.js")>("./agent-scope.js"))
@@ -208,9 +202,6 @@ describe("runBtwSideQuestion", () => {
   );
 
   it("keeps gateway subagent binding off for local callers such as the embedded TUI", async () => {
-    // The embedded TUI calls runBtwSideQuestion directly and must not borrow the
-    // active registry's subagent and node capabilities, so the flag stays unset
-    // unless a gateway-hosted caller opts in.
     btw.mockDoneAnswer("Final answer.");
 
     await btw.runSideQuestion();
@@ -808,16 +799,13 @@ describe("runBtwSideQuestion", () => {
     expect(btw.registerProviderStreamForModelMock).not.toHaveBeenCalled();
   });
 
-  it("rejects CLI session forks before backend preparation or provider I/O", async () => {
+  it("hands CLI session forks to the fork owner instead of the CLI side question", async () => {
     btw.mockCliOutput({ text: "CLI side answer." });
-    const params = {
-      cfg: btw.createCliRuntimeConfig(),
-      model: "claude-opus-4-7",
-    };
-
-    await expect(btw.runSideQuestion({ ...params, toolCalls: "deny" })).rejects.toThrow(
-      "Session forks are not supported for CLI runtime claude-cli",
-    );
+    const params = { cfg: btw.createCliRuntimeConfig(), model: "claude-opus-4-7" };
+    const sessionFork = async () => ({ text: "fork owner answer" });
+    await expect(btw.runSideQuestion({ ...params, sessionFork })).resolves.toEqual({
+      text: "fork owner answer",
+    });
     expect(btw.prepareCliRunContextMock).not.toHaveBeenCalled();
     expect(executePreparedCliRunMock).not.toHaveBeenCalled();
     expect(btw.streamSimpleMock).not.toHaveBeenCalled();
@@ -1385,6 +1373,8 @@ describe("runBtwSideQuestion", () => {
     expect(btw.listSessionEntriesCoreMock).toHaveBeenCalledWith({
       agentId: "main",
       storePath: markerStorePath,
+      sessionId: "session-1",
+      fields: [],
     });
     expect(btw.loadSessionEntryMock).toHaveBeenCalledWith({
       agentId: "main",
@@ -1552,4 +1542,3 @@ describe("runBtwSideQuestion", () => {
     btw.expectNoAssistantMessages(context);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

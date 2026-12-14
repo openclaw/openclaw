@@ -1,4 +1,3 @@
-/** Worker entrypoint for transcript parsing and active-branch resolution only. */
 import { MessagePort } from "node:worker_threads";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { serveWorkerTasks } from "../../infra/worker-task-server.js";
@@ -185,7 +184,6 @@ async function streamPreparedProjection(
     }
     rows.push(row);
     bytes += rowBytes;
-    // An oversized row stays whole, but never shares its transport batch.
     if (
       (rows.length >= FTS_ROWS_PER_CHUNK || bytes >= FTS_TEXT_BYTES_PER_CHUNK) &&
       !(await flush())
@@ -216,7 +214,7 @@ async function run(
     }
   };
   if (input.mode === "release") {
-    releaseLease(input, port);
+    releaseLease(input, port, true);
     return;
   }
   const reconcileInput = input;
@@ -239,7 +237,6 @@ async function run(
           coordination.reconciliation.identity,
         );
       }
-      // The parent knows this identity before admission, even if native exit prevents a reply.
       claimOpenClawAgentDatabaseLease(options, reconcileInput.leaseId);
       const opened = openOpenClawAgentDatabaseReadOnly(options);
       if (!opened.found) {
@@ -268,9 +265,7 @@ async function run(
   }
 
   port.postMessage(terminalMessage);
-  // The final parent write must finish before this independent deletion fence is released.
   await waitForMessage(port);
-  // Cleanup uses the handles and lease opened by this task, even after retirement.
   closeDatabase?.();
   releaseLease(reconcileInput, port, closeDatabase !== undefined);
 }

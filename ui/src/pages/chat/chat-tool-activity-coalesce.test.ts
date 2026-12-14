@@ -119,3 +119,58 @@ it.each(["text", "thinking"])("keeps %s apart from its calls and prepared activi
   expect(cards.map((list) => list.map((card) => card.callId))).toEqual([[], ["active"], [], ["b"]]);
   expect(rows.flatMap(readPreparedActivity)).toEqual([activity()]);
 });
+
+it("keeps a persisted call after its narration when an earlier live echo is present", () => {
+  const prose = { type: "text", text: "Inspecting the project." };
+  const position = { source: "source", rawSeq: 5 };
+  const persisted = execution([prose, activeCall], {
+    __openclaw: { id: "same-assistant", runId: "run", transcriptPosition: position },
+  });
+  const rows = messages([call("completed", true), persisted]);
+  expect(rows.map((row) => extractToolCardsCached(row).map((card) => card.callId))).toEqual([
+    [],
+    ["active"],
+  ]);
+});
+
+it("reads a batch's prepared items once and keeps each call's ordered activity", () => {
+  const ids = Array.from({ length: 16 }, (_, i) => `call-${i}`);
+  let reads = 0;
+  const prepared = ids.map((id) => ({ ...activity(), itemId: id, toolCallId: id }));
+  const tracked = new Proxy(prepared, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        reads++;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const batch = assistant(
+    ids.map((id) => toolCall(id)),
+    { activity: tracked },
+  );
+  const results = ids.map((id) => item({ role: "toolResult", content: [result(id)] }, id));
+  const rows = messages([item(batch), ...results]);
+  expect(rows).toHaveLength(1);
+  expect(rows.flatMap(readPreparedActivity)).toEqual(prepared);
+  expect(reads).toBe(ids.length);
+  expect(extractToolCardsCached(batch).map((card) => card.activity)).toEqual(prepared);
+});
+
+it("keeps hidden siblings and clears only the call with an unmatched prepared result", () => {
+  const first = { ...activity(), hideFromChannelProgress: true };
+  const second = { ...activity(), itemId: "second" };
+  const suppressed = { ...activity(), itemId: "suppressed", suppressChannelProgress: true };
+  const fallback = { ...activity(), toolCallId: undefined, itemId: "b" };
+  const batch = assistant([activeCall, toolCall("b")], {
+    activity: [first, suppressed, second, fallback, null],
+  });
+  const output = { role: "toolResult", content: [result("b")] };
+  expect(outcomes([item(batch), item(output, "result")])).toEqual([first, second, fallback]);
+  for (const projection of [[], [first]]) {
+    expect(outcomes([item(batch), item({ ...output, activity: projection }, "result")])).toEqual([
+      first,
+      second,
+    ]);
+  }
+});

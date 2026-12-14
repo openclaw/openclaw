@@ -54,7 +54,6 @@ export function createClaudeCliGatewayConfig(
   } satisfies OpenClawConfig;
 }
 
-// Synthetic Claude executable for the Gateway account-continuity scenarios.
 export const createClaudeAuthFixture = (workspaceDir: string, projectDir: string) => String.raw`
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
@@ -65,7 +64,7 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const nativeRoot = process.env.CLAUDE_CONFIG_DIR;
 const nativeLogin = existsSync(join(nativeRoot, ".credentials.json"));
 if (process.argv.includes("--version")) {
-  process.stdout.write("2.1.226 (Claude Code fixture)\n");
+  process.stdout.write("2.1.299 (Claude Code)\n");
   process.exit(0);
 }
 if (process.argv.includes("auth")) {

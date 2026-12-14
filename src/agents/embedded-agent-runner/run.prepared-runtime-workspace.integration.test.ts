@@ -26,7 +26,7 @@ const providerPluginId = "scripted-anthropic";
 const siblingPluginId = "registration-rollback";
 const sessionId = "prepared-runtime-workspace";
 
-it("admits a second workspace turn through real prepared runtime after registration rollback", async () => {
+it("admits real prepared turns after registration rollback", async () => {
   await withOpenClawTestState({ label: "prepared-workspace-turns" }, async (state) => {
     const bundled = state.path("bundled");
     await fs.mkdir(bundled);
@@ -85,7 +85,7 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
   ${
     pluginId === siblingPluginId
       ? 'if (turn === 1) throw new Error("Synthetic registration rollback");'
-      : 'api.registerProvider({ id: "anthropic", label: "Scripted Anthropic", auth: [], wrapStreamFn: () => (model, context, options) => bridge.stream(model, context, options) });'
+      : `api.registerProvider({ id: "anthropic", label: "Scripted Anthropic", auth: [], wrapStreamFn: () => (model, context, options) => bridge.stream(model, context, options) });`
   }
 } };
 `,
@@ -172,6 +172,12 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
             expect(registrations).toContain(`${siblingPluginId}:0`);
             expect(registrations).toContain(`${siblingPluginId}:1`);
             expect(requests).toHaveLength(2);
+            for (const request of requests) {
+              const carriers = request.messages.filter(
+                (message) => message.role === "user" && message.runtimeContext !== undefined,
+              );
+              expect(carriers.length).toBeGreaterThan(0);
+            }
             expect(requests[0]?.systemPrompt).toContain("Original workspace instruction.");
             expect(requests[1]?.systemPrompt).toBe(requests[0]?.systemPrompt);
             expect(requests[1]?.systemPrompt).not.toContain("Updated workspace instruction.");

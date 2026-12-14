@@ -1,11 +1,9 @@
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import type { MediaKind } from "@openclaw/media-core/constants";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { RuntimeMsgContext as MsgContext } from "../auto-reply/templating.js";
 import { normalizeMediaFacts, resolveMediaFactKind } from "../media/media-facts.js";
 import type { MediaAttachment } from "./types.js";
 
-/** Normalizes a local attachment path while rejecting remote file URLs and Windows UNC paths. */
 export function normalizeAttachmentPath(raw?: string | null): string | undefined {
   const value = normalizeOptionalString(raw);
   if (!value) {
@@ -26,9 +24,10 @@ export function normalizeAttachmentPath(raw?: string | null): string | undefined
   return value;
 }
 
-/** Converts ordered media facts into indexed attachment records. */
-export function normalizeAttachments(ctx: MsgContext): MediaAttachment[] {
-  return normalizeMediaFacts(ctx.media)
+export function normalizeAttachments(
+  media: Parameters<typeof normalizeMediaFacts>[0],
+): MediaAttachment[] {
+  return normalizeMediaFacts(media)
     .map((fact, index) => {
       const attachment: MediaAttachment = {
         path: fact.path,
@@ -52,7 +51,6 @@ export function normalizeAttachments(ctx: MsgContext): MediaAttachment[] {
     .filter((entry) => Boolean(entry.path ?? entry.url));
 }
 
-/** Classifies an attachment by authoritative kind, MIME, then canonical filename metadata. */
 export function resolveAttachmentKind(attachment: MediaAttachment): Exclude<MediaKind, "sticker"> {
   const kind = resolveMediaFactKind({
     path: attachment.path,
@@ -63,12 +61,10 @@ export function resolveAttachmentKind(attachment: MediaAttachment): Exclude<Medi
   return kind === "sticker" ? "image" : kind === "document" ? "unknown" : (kind ?? "unknown");
 }
 
-/** Returns true when the attachment is classified as audio media. */
 export function isAudioAttachment(attachment: MediaAttachment): boolean {
   return resolveAttachmentKind(attachment) === "audio";
 }
 
-/** Returns true when the attachment is classified as image media. */
 export function isImageAttachment(attachment: MediaAttachment): boolean {
   return resolveAttachmentKind(attachment) === "image";
 }

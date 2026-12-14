@@ -122,11 +122,18 @@ suite.define(() => {
         await page.keyboard.press("Escape");
       }
       const thread = page.locator(".chat-thread");
-      await thread.focus();
-      await page.keyboard.press("ControlOrMeta+A");
-      const allText = await selection();
-      await thread.dblclick({ position: { x: 100, y: 400 } });
-      expect.soft(await selection(), "blank double-click preserves the native range").toBe(allText);
+      const bounds = await thread.boundingBox();
+      if (!bounds) {
+        throw new Error("Transcript has no visible bounds");
+      }
+      for (const x of [70, bounds.width - 30]) {
+        await thread.focus();
+        await page.keyboard.press("ControlOrMeta+A");
+        expect(await selection()).toContain(prompt);
+        expect(await selection()).toContain(reply);
+        await thread.click({ position: { x, y: 400 } });
+        expect.soft(await selection(), "clicking either blank side clears selection").toBe("");
+      }
       const from = await user.boundingBox();
       const outside = await page.locator(".agent-chat__composer-combobox textarea").boundingBox();
       if (!from || !outside) {
@@ -293,7 +300,6 @@ suite.define(() => {
         if (await work.count()) {
           await work.click();
         }
-        // Collapsed reasoning is a one-line preview; its prose is selectable once opened.
         await pane.getByRole("button", { name: "Reasoning", exact: true }).click();
         const reasoning = pane.locator(".chat-thinking").getByText(reasoningText, { exact: true });
         await reasoning.waitFor();

@@ -2,10 +2,10 @@ import Foundation
 
 /// App-private node enrollment state. Never opens or upgrades a Gateway or client-credential database.
 public enum OpenClawIDNodeStateSchema {
-    public static let version: Int64 = 1
-    public static let migrationID = "apple-node-enrollments-v1"
+    public static let version: Int64 = 2
+    public static let migrationID = "apple-node-enrollments-v2"
 
-    private static let tableSQL = """
+    private static let legacyTableSQL = """
     CREATE TABLE openclaw_id_node_targets (
       hostname TEXT NOT NULL PRIMARY KEY,
       claw_id TEXT NOT NULL,
@@ -19,6 +19,10 @@ public enum OpenClawIDNodeStateSchema {
         AND snapshot_binding_sequence >= 1)
     ) STRICT
     """
+
+    private static let tableSQL = legacyTableSQL.replacingOccurrences(
+        of: "snapshot_gateway_key TEXT,",
+        with: "snapshot_gateway_key TEXT, binding_gateway_key TEXT,")
 
     private static let enrollmentTableSQL = """
     CREATE TABLE openclaw_id_node_enrollments (
@@ -45,7 +49,15 @@ public enum OpenClawIDNodeStateSchema {
                 else { throw OpenClawNativeStateError("Unrecognized node enrollment database; use its owning app") }
                 try database.execute(Self.tableSQL)
                 try database.execute(Self.enrollmentTableSQL)
-                try database.execute("PRAGMA user_version = 1")
+                try database.execute("PRAGMA user_version = 2")
+            case 1:
+                try Self.validate(database, definitions: [Self.enrollmentTableSQL, Self.legacyTableSQL])
+                try database.execute("ALTER TABLE openclaw_id_node_targets ADD COLUMN binding_gateway_key TEXT")
+                try database.execute("""
+                UPDATE openclaw_id_node_targets SET binding_gateway_key = snapshot_gateway_key
+                  WHERE snapshot_binding_sequence = binding_sequence AND snapshot_gateway_key IS NOT NULL;
+                PRAGMA user_version = 2;
+                """)
             case Self.version:
                 try Self.validate(database, definitions: [Self.enrollmentTableSQL, Self.tableSQL])
             default:

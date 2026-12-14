@@ -1,8 +1,8 @@
-/** Tests context command behavior, token reporting, and generated report files. */
 import { mkdtemp, readFile, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -12,14 +12,24 @@ import { persistSessionTranscriptTurn } from "../../config/sessions/session-acce
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
+import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { buildContextReply } from "./commands-context-report.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { commandFixture } from "./commands-handler-fixture.test-support.js";
+import type * as CostRuntime from "./commands-session-cost.runtime.js";
+import { loadCurrentSessionCostSummary } from "./commands-session-cost.runtime.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { stripStructuralPrefixes } from "./mentions.js";
 import { buildTestCtx } from "./test-ctx.js";
+
+vi.mock("./commands-session-cost.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof CostRuntime>()),
+  loadCurrentSessionCostSummary: vi.fn<typeof CostRuntime.loadCurrentSessionCostSummary>(
+    async () => null,
+  ),
+}));
 
 function makeParams(
   commandBodyNormalized: string,
@@ -222,6 +232,7 @@ describe("buildContextReply", () => {
     "projects session window (resolved=%s authored=%s harness=%s)",
     async (resolved, authored, persistedHarness, expected) => {
       const params = makeParams("/context json", false, { contextTokens: 200_000 });
+      const model = expectDefined(params.model, "context fixture model");
       params.sessionEntry = {
         ...params.sessionEntry,
         sessionId: "local-context",
@@ -232,9 +243,7 @@ describe("buildContextReply", () => {
         contextTokens: 32_768,
         contextTokensSource: "resolved-v1",
       };
-      params.thinkingCatalog = [
-        { provider: params.provider, id: params.model, contextWindow: resolved },
-      ];
+      params.thinkingCatalog = [{ provider: params.provider, id: model, contextWindow: resolved }];
       if (authored !== undefined) {
         params.cfg = {
           models: {
@@ -243,7 +252,7 @@ describe("buildContextReply", () => {
                 baseUrl: "http://127.0.0.1:11434",
                 models: [
                   {
-                    id: params.model,
+                    id: model,
                     name: "Qwen 2.5 7B",
                     reasoning: false,
                     input: ["text"],
@@ -264,15 +273,133 @@ describe("buildContextReply", () => {
     },
   );
 
-  it("describes compactable chat history counts in help output", async () => {
-    const result = await buildContextReply(makeParams("/context", false));
-    expect(result.text).toContain(
-      "/context detail (per-file + per-tool + per-skill + system prompt size + compactable chat history counts)",
+  it("measures the card against the last run's validated prompt budget, like the Control UI", async () => {
+    const usage = { input: 100, output: 5, cacheRead: 900, cacheWrite: 0, totalTokens: 1_005 };
+    await withTranscript(
+      [
+        { role: "user", content: "hi", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: "a" }], usage, timestamp: 2 },
+        { role: "assistant", content: [{ type: "text", text: "b" }], usage, timestamp: 3 },
+      ],
+      async (target) => {
+        const params = makeParams("/context", false, {
+          contextTokens: 8_192,
+          totalTokens: 4_000,
+          ...target,
+        });
+        const status: NonNullable<SessionEntry["contextBudgetStatus"]> = {
+          schemaVersion: 1,
+          source: "pre-prompt-estimate",
+          updatedAt: Date.now(),
+          provider: "ollama",
+          model: "qwen2.5:7b",
+          route: "fits",
+          shouldCompact: false,
+          estimatedPromptTokens: 4_000,
+          contextTokenBudget: 8_192,
+          promptBudgetBeforeReserve: 5_000,
+          reserveTokens: 3_192,
+          effectiveReserveTokens: 3_192,
+          remainingPromptBudgetTokens: 1_000,
+          overflowTokens: 0,
+          toolResultReducibleChars: 0,
+          messageCount: 2,
+          unwindowedMessageCount: 2,
+        };
+        const entry = expectDefined(params.sessionEntry, "session entry");
+
+        entry.contextBudgetStatus = { ...status, sessionId: target.sessionId };
+        const lines = (await buildContextReply(params)).text?.split("\n");
+        expect(lines?.[0]).toBe("🧠 Prompt budget · 4k / 5k · 80%");
+        expect(lines).toContain("Latest run: 90.00% cache");
+        entry.contextBudgetStatus = { ...status, sessionId: target.sessionId, model: "other" };
+        expect((await buildContextReply(params)).text?.split("\n")[0]).toBe(
+          "🧠 Prompt budget · 4k / 8.2k · 49%",
+        );
+      },
     );
   });
 
+  it("shows latest-run and whole-session cache and cost like the Control UI", async () => {
+    const usage = (overrides: Partial<SessionCostSummary>): SessionCostSummary => ({
+      input: 500,
+      output: 0,
+      cacheRead: 9_000,
+      cacheWrite: 500,
+      totalTokens: 10_000,
+      totalCost: 154.52,
+      inputCost: 0,
+      outputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+      missingCostEntries: 0,
+      cacheUnmeasuredInput: 0,
+      ...overrides,
+    });
+    const call = (callUsage: Record<string, unknown>) => ({
+      role: "assistant",
+      content: [],
+      usage: callUsage,
+    });
+    const recentMessages = [
+      { role: "user", content: "older" },
+      call({ input: 1_000, cacheRead: 0, cacheWrite: 0 }),
+      { role: "user", content: "latest" },
+      call({ input: 100, cacheRead: 900, cacheWrite: 0 }),
+      call({ input: 500, cacheRead: 0, cacheTelemetry: { state: "unavailable" } }),
+      call({ input: 100, cacheRead: 900, cacheWrite: 0 }),
+    ];
+    await withTranscript(recentMessages, async (target) => {
+      const params = makeParams("/context", false, {
+        contextTokens: 8_192,
+        totalTokens: 4_000,
+        ...target,
+      });
+      expectDefined(params.sessionEntry, "session entry").estimatedCostUsd = 0.306;
+      const lines = async (sessionUsage: SessionCostSummary | null) => {
+        vi.mocked(loadCurrentSessionCostSummary).mockResolvedValueOnce(sessionUsage);
+        const result = await buildContextReply(params);
+        return (result.text ?? "")
+          .split("\n")
+          .filter((line) => /^(Latest run|Session total):/.test(line));
+      };
+
+      expect(await lines(usage({}))).toEqual([
+        "Latest run: 90.00% cache · $0.31",
+        "Session total: 90.00% cache · $154.52",
+      ]);
+      expect((await lines(usage({ missingCostEntries: 2 })))[1]).toBe(
+        "Session total: 90.00% cache · ≥ $154.52",
+      );
+      expect((await lines(usage({ totalCost: 0, missingCostEntries: 3 })))[1]).toBe(
+        "Session total: 90.00% cache · unpriced",
+      );
+      expect((await lines(usage({ input: 10_500, cacheUnmeasuredInput: 10_000 })))[1]).toBe(
+        "Session total: 90.00% cache · $154.52",
+      );
+      expect(await lines(null)).toEqual(["Latest run: 90.00% cache · $0.31"]);
+    });
+  });
+
+  it("does not invent a message share when cached usage is stale", async () => {
+    const result = await buildContextReply(
+      makeParams("/context", false, { contextTokens: 8_192, totalTokensFresh: false }),
+    );
+    expect(result.text?.split("\n")[0]).toBe("🧠 Prompt budget · ? / 8.2k");
+    expect(result.text).toContain("🟦 Messages & other · unknown");
+  });
+
   it("shows bootstrap truncation warning in list output when context exceeds configured limits", async () => {
-    const result = await buildContextReply(makeParams("/context list", true));
+    const params = makeParams("/context list", true, { layeredAgents: true });
+    const skipped = expectDefined(
+      params.sessionEntry?.systemPromptReport?.injectedWorkspaceFiles[1],
+      "second workspace file",
+    );
+    skipped.injectionStatus = "overridden";
+    skipped.injectedChars = 0;
+    const result = await buildContextReply(params);
+    expect(result.text).toContain("Codex used AGENTS.override.md instead");
+    expect(result.text).toContain("200,000 raw chars -> 12,000 injected chars");
     expect(result.text).toContain("Bootstrap max/total: 60,000 chars");
     expect(result.text).toContain("⚠ Bootstrap context is over configured limits");
     expect(result.text).toContain("Causes: 1 file(s) exceeded max/file.");
@@ -282,17 +409,13 @@ describe("buildContextReply", () => {
 
   it("reports native Codex project docs as unverified without OpenClaw limit advice", async () => {
     const params = makeParams("/context detail", false, { nativeUnverified: true });
-    // Codex base instructions taken from configuration rather than the loaded thread.
     params.sessionEntry!.systemPromptReport!.systemPrompt.estimatedChars = 400;
     const result = await buildContextReply(params);
 
     expect(result.text).toContain("(Project Context 500 chars (~125 tok); estimated 400 chars");
     expect(result.text).toContain(
-      "- AGENTS.md: NATIVE/UNVERIFIED | raw(local) 10,000 chars (~2,500 tok) | injected unknown",
+      "- AGENTS.md: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded. If instructions seem missing, check the file in your project folder.",
     );
-    expect(result.text).toContain("one aggregate root-to-CWD byte budget");
-    expect(result.text).toContain("later AGENTS.md files can be partial");
-    expect(result.text).toContain("read the relevant scoped file directly");
     expect(result.text).not.toContain("Bootstrap context is over configured limits");
     expect(result.text).not.toContain("agents.entries.*.bootstrapMaxChars");
   });
@@ -311,8 +434,6 @@ describe("buildContextReply", () => {
   });
 
   it("tells same-named files apart on context map tiles", async () => {
-    // Moving a file changes only its path, so the image can change only through its tile label.
-    // Real workspace paths are longer than a tile, so the distinguishing directory must survive clipping.
     const root = "/home/operator/.openclaw/workspace-root";
     const image = async (layeredAgents: boolean, movedPath: string) => {
       const params = makeParams("/context map", false, { layeredAgents });

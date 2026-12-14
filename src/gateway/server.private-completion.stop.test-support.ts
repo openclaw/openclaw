@@ -254,7 +254,6 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
       });
       expect(f.pending()).toEqual([]);
       expect(await observed).toMatchObject(stopped);
-      // Retire only this run's process projection to exercise the durable receipt.
       f.kernel.gatewayRequestContext.dedupe.delete(`agent:${runId}`);
       expect(await f.dispatch()).toMatchObject({ status: "error", stopReason: "rpc" });
       await f.restart();
@@ -274,7 +273,7 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
     "preserves executing private timeout facts (%s)",
     async (kind) => {
       const f = getFixture();
-      const { kernel, sessionKey, runId } = f;
+      const { kernel, runId } = f;
       const consumed = createDeferred<UserTurnTranscriptRecorder>();
       const release = createDeferred();
       let producerReturned = false;
@@ -287,8 +286,6 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
         await inputRecorder.persistApproved();
         inputRecorder.markSentToProvider?.();
         consumed.resolve(inputRecorder);
-        // Hold the producer after abort so lifecycle projection cannot stand
-        // in for execution settlement; abandoned work also outlives the grace.
         await release.promise;
         producerReturned = true;
         if (kind === "rejected") {
@@ -327,8 +324,8 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
           : undefined;
       expect(
         chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+          diagnosticReason: "timeout",
           runId,
-          sessionKey,
           expectedEntry: expectDefined(f.source(runId), "private source"),
           stopReason: "timeout",
         }),
@@ -352,7 +349,6 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
         expect(f.source(runId)).toBe(active);
         expect(f.completions()).toEqual([]);
         if (kind === "abandoned") {
-          // Keep terminal projection and execution pending beyond the old abort grace.
           await terminalWrites.accepted;
           terminalWrite = active.adapter.projectSessionTerminalPersistence;
           expect(terminalWrite).toBeInstanceOf(Promise);

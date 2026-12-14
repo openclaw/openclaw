@@ -1,10 +1,3 @@
-// Warm public shell explanation, including parsing, argv/risk extraction and wrapper offsets.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/shell-extract-bench.ts
-//   --mode timing --iterations 2000 [--module /absolute/path/to/extract.ts]
-// Run baseline/candidate in alternating order; use a separate --mode allocation pass.
-// Allocation sampling includes collected objects. The corpus fingerprint covers complete
-// outputs (argv, spans, risks, operators), while the timed loop only consumes counts.
-// Synthetic exec-tool inputs only; this measures the owner, not Gateway RPC latency.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -15,6 +8,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { CommandExplanation } from "../../src/infra/command-explainer/types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -77,12 +71,7 @@ const observer = new PerformanceObserver((list) => {
 const inspector = new Session();
 try {
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

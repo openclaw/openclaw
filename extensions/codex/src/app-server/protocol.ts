@@ -1,10 +1,15 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CodexCommandExecParams, CodexCommandExecResponse } from "./command-exec-protocol.js";
+import type {
+  CodexCommandExecParams,
+  CodexCommandExecResponse,
+  CodexSandboxPolicy,
+} from "./command-exec-protocol.js";
 import type * as Control from "./protocol-control-plane.js";
 import type { CodexCursorPage, JsonObject, JsonValue } from "./protocol-json.js";
 import type * as CodexMcpProtocol from "./protocol-mcp.js";
 import type { CodexSessionSource, CodexThreadSourceKind } from "./protocol-session-source.js";
 
+export type { CodexSandboxPolicy } from "./command-exec-protocol.js";
 export type {
   CodexConfigReadResponse,
   CodexConfigRequirementsReadResponse,
@@ -106,7 +111,6 @@ export type CodexDynamicToolFunctionSpec = JsonObject & {
   deferLoading?: boolean;
 };
 
-/** Namespace Codex keeps directly model-visible without exposing it to Code Mode guests. */
 export const CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE = "openclaw_direct";
 
 export type CodexDynamicToolSpec =
@@ -170,6 +174,7 @@ export type CodexThreadResumeParams = CodexThreadConfigurationParams & {
 };
 
 export type CodexThreadStartResponse = {
+  instructionSources?: string[];
   thread: CodexThread;
   model: string;
   modelProvider?: string | null;
@@ -262,7 +267,6 @@ export type CodexTurnStartParams = JsonObject & {
   threadId: string;
   turnTrigger?: string | null;
   input: CodexUserInput[];
-  /** Native 0.153.4 flattens these entries into its Responses turn-metadata object. */
   responsesapiClientMetadata?: Record<string, string> | null;
   additionalContext?: Record<string, { kind: "untrusted" | "application"; value: string }>;
   cwd?: string;
@@ -285,18 +289,6 @@ export type CodexTurnStartParams = JsonObject & {
     };
   } | null;
 };
-
-export type CodexSandboxPolicy =
-  | { type: "dangerFullAccess" }
-  | { type: "readOnly"; networkAccess: boolean }
-  | { type: "externalSandbox"; networkAccess: "restricted" | "enabled" }
-  | {
-      type: "workspaceWrite";
-      writableRoots: string[];
-      networkAccess: boolean;
-      excludeTmpdirEnvVar: boolean;
-      excludeSlashTmp: boolean;
-    };
 
 export type CodexTurnStartResponse = {
   turn: CodexTurn;
@@ -339,10 +331,8 @@ export type CodexThread = {
       )
     | null;
   canAcceptDirectInput?: boolean | null;
-  /** Codex 0.153+: current loaded selection, otherwise latest persisted model. */
   model?: string | null;
   modelProvider?: string | null;
-  /** Native creation-time provenance; unavailable on older or incomplete records. */
   originator?: string | null;
   cwd?: string | null;
   source?: CodexSessionSource | null;
@@ -419,9 +409,6 @@ export type CodexDynamicToolCallOutputContentItem =
     }
   | JsonObject;
 
-// Mirrors v2 ErrorNotification/TurnError (codex-rs app-server-protocol
-// notification.rs + thread_data.rs). `message` is required upstream; other
-// TurnError fields stay open because CodexErrorInfo is a wide enum.
 export type CodexErrorNotification = {
   error: {
     message?: string;
@@ -465,6 +452,7 @@ export type CodexGetAccountResponse = {
     | { type: "apiKey" }
     | { type: "chatgpt"; email: string | null; planType: string }
     | { type: "amazonBedrock"; usesCodexManagedCredentials?: boolean }
+    | { type: "gcp" }
     | null;
   requiresOpenaiAuth: boolean;
 };
@@ -504,7 +492,6 @@ export declare namespace v2 {
 
 type CodexRequestContract<Params, Result> = { params: Params; result: Result };
 
-// Each wire method owns its request and response together. Unmodeled params remain unknown.
 type CodexAppServerRequests = {
   "thread/backgroundTerminals/list": CodexRequestContract<
     { threadId: string; limit?: number },

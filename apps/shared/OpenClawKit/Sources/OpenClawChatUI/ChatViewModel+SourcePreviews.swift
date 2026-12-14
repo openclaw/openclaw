@@ -31,8 +31,8 @@ final class ChatSourcePreviewState {
         }
     }
 
+    /// Favicon leaves key their loads on this value, so it changes only when the context does.
     private(set) var context: OpenClawChatSourceContext?
-    private(set) var revision = UUID()
     private(set) var previews: [UUID: [ChatSourcePreview]] = [:]
     @ObservationIgnored private var projector = ChatSourcePreviewProjector()
     @ObservationIgnored private var messages: [OpenClawChatMessage] = []
@@ -47,9 +47,9 @@ final class ChatSourcePreviewState {
         self.partLinks = self.partLinks.filter { self.previews[$0.value.messageID]?.isEmpty == false }
     }
 
-    func previews(for message: OpenClawChatMessage) -> [ChatSourcePreview] {
-        let previews = self.previews[message.id] ?? []
-        guard message.presentationBlockIndex != nil, !previews.isEmpty else { return previews }
+    func previews(for message: OpenClawChatMessage, isVisible: () -> Bool = { true }) -> [ChatSourcePreview] {
+        guard let previews = self.previews[message.id], isVisible() else { return [] }
+        guard message.presentationBlockIndex != nil else { return previews }
         let links: [URL]
         if let cached = self.partLinks[message.presentationID], cached.matches(message) {
             links = cached.links
@@ -60,35 +60,45 @@ final class ChatSourcePreviewState {
         return previews.filter { preview in links.contains(where: preview.represents) }
     }
 
-    func refresh(transport: any OpenClawChatTransport) {
-        self.invalidate()
+    /// The current context stays in place until the new one lands, so a refresh that finds the
+    /// same context changes nothing and one that finds a new context changes it once.
+    func refresh(_ load: @escaping @MainActor @Sendable () async -> OpenClawChatSourceContext?) {
+        self.task?.cancel()
         self.task = Task { [weak self] in
-            let context = await transport.loadSourceContext()
+            let context = await load()
             guard !Task.isCancelled, let self else { return }
-            self.context = context
-            self.update(self.messages)
             self.task = nil
+            self.apply(context)
         }
     }
 
+    /// The connection that served the context is gone; cards and favicons drop it now.
     func invalidate() {
         self.task?.cancel()
         self.task = nil
-        self.revision = UUID()
-        self.context = nil
+        self.apply(nil)
+    }
+
+    private func apply(_ context: OpenClawChatSourceContext?) {
+        guard context != self.context else { return }
+        self.context = context
         self.update(self.messages)
     }
 }
 
 extension OpenClawChatViewModel {
+    public var sourceLinkContext: OpenClawChatSourceContext? {
+        self.sourcePreviewState.context
+    }
+
     func refreshSourceContext() {
-        self.sourcePreviewState.refresh(transport: self.transport)
+        self.sourcePreviewState.refresh { [transport = self.transport] in
+            await transport.loadSourceContext()
+        }
     }
 
     func sourcePreviews(for message: OpenClawChatMessage) -> [ChatSourcePreview] {
-        guard let runID = message.transcriptRunID,
-              !self.liveLocalRunIDs.contains(runID), !self.liveAdvertisedRunIDs.contains(runID)
-        else { return [] }
-        return self.sourcePreviewState.previews(for: message)
+        guard let runID = message.transcriptRunID else { return [] }
+        return self.sourcePreviewState.previews(for: message) { !self.ownsLiveTelemetryRun(runID) }
     }
 }

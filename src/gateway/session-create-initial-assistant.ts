@@ -1,6 +1,6 @@
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
-import type { SessionEntry } from "../config/sessions.js";
 import { prepareInitialAssistantTranscript } from "../config/sessions/session-accessor.sqlite-transcript-message-append.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
 import {
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
   isAgentHarnessSessionKey,
@@ -9,7 +9,6 @@ import {
 import type { CreateGatewaySessionParams } from "./session-create-service.types.js";
 import { invalidSessionRequest, unavailableSessionRequest } from "./session-request-error.js";
 
-/** Reject reserved harness targets before preparation and again at commit. */
 export function validateSessionCreateTarget(
   key: string | undefined,
   entry: Pick<SessionEntry, "modelSelectionLocked"> | undefined,
@@ -44,7 +43,6 @@ type FreshSessionConstraints = {
   hasSpawnToolPolicy: boolean;
 };
 
-/** Validate creation-only state before an existing session can be adopted. */
 export function validateFreshSessionConstraints(input: FreshSessionConstraints) {
   const { params, existingEntry } = input;
   if (!params.initialEntry && existingEntry?.initializationPending === true) {
@@ -90,13 +88,27 @@ export function validateFreshSessionConstraints(input: FreshSessionConstraints) 
   return undefined;
 }
 
-/** Keep the first assistant message in the same transcript transaction as the new row. */
-export function withInitialAssistantTranscript<T extends object>(
+export function withInitialSessionTranscript<T extends object>(
   result: T,
   entry: SessionEntry,
-  message: CreateGatewaySessionParams["initialAssistantMessage"],
-  cwd: string | undefined,
+  params: Pick<
+    CreateGatewaySessionParams,
+    "initialEntry" | "initialAssistantMessage" | "initialCatalogContinuation"
+  >,
+  options: { cwd: string | undefined; isNew: boolean },
 ) {
+  const message = params.initialAssistantMessage;
+  if (
+    options.isNew &&
+    !entry.initializationPending &&
+    !params.initialEntry &&
+    !message &&
+    !params.initialCatalogContinuation
+  ) {
+    entry.totalTokens = 0;
+    entry.totalTokensFresh = true;
+    entry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
+  }
   return {
     ...result,
     entry,
@@ -105,14 +117,13 @@ export function withInitialAssistantTranscript<T extends object>(
           transcriptEvents: prepareInitialAssistantTranscript({
             ...message,
             sessionId: entry.sessionId,
-            cwd,
+            cwd: options.cwd,
           }),
         }
       : {}),
   };
 }
 
-/** Trusted initial state must come from the owner of its reserved session namespace. */
 export function resolveSessionCreateTrustedOwners(
   params: CreateGatewaySessionParams,
   explicitTargetKey: string | undefined,

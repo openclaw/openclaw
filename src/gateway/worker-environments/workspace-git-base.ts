@@ -53,7 +53,6 @@ export async function prepareWorkerProjectSnapshot(params: {
   };
   const gitAdmin = await fsp.lstat(path.join(root, ".git")).catch(ignoreMissingPath);
   if (!gitAdmin) {
-    // Linked checkouts can retain their committed seed in a bare primary repository.
     const bare = await runGit(root, ["rev-parse", "--is-bare-repository"], options);
     params.signal?.throwIfAborted();
     if (bare.code !== 0 || bare.stdout.trim() !== "true") {
@@ -92,8 +91,6 @@ export async function prepareWorkerProjectSnapshot(params: {
     throw new Error("Worker workspace Git base is not a commit id");
   }
   if ((await requireGit(root, ["cat-file", "-s", `${baseCommit}^{tree}`], options)) === "0") {
-    // Only a committed empty tree admits runtime-only preparation. Undefined
-    // remains unavailable/unborn; session Git metadata still travels through sync.
     return null;
   }
   const { canonicalRoot, commonDir } = await resolveGitRepositoryPaths(root, options);
@@ -102,8 +99,6 @@ export async function prepareWorkerProjectSnapshot(params: {
     (origin.code === 0 ? normalizeCloudRepo(origin.stdout) : undefined) ??
     path.basename(canonicalRoot);
   params.signal?.throwIfAborted();
-  // Linked session worktrees share the repository cache; their pinned commits and
-  // mutable overlays must not create a new project identity.
   const key = workerLocalProjectKey(params.namespace, commonDir);
   return { key, root: canonicalRoot, baseCommit, label };
 }
@@ -112,6 +107,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
   root: string;
   baseCommit: string;
   retainedCommit?: string;
+  idleIoPriority?: boolean;
   temporaryRoot: string;
   signal: AbortSignal;
   baseEnv?: NodeJS.ProcessEnv;
@@ -135,6 +131,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
       const donor = requireGitCommandOutput(
         "git cat-file",
         await executeGitCommand(root, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
+          idleIoPriority: params.idleIoPriority,
           input: `${retainedCommit}\n`,
           baseEnv: params.baseEnv,
           env: gitEnvironment({ GIT_NO_LAZY_FETCH: "1" }),
@@ -142,8 +139,6 @@ export async function prepareWorkerWorkspaceGitPack(params: {
           timeoutMs: GIT_TIMEOUT_MS,
         }),
       ).trim();
-      // An image can outlive rewritten Gateway history. Missing local donor data
-      // uses the existing full snapshot path; corrupt or invalid objects still fail.
       if (donor === `${retainedCommit} missing`) {
         retainedCommit = undefined;
       } else if (donor !== `${retainedCommit} commit`) {
@@ -151,14 +146,13 @@ export async function prepareWorkerWorkspaceGitPack(params: {
       }
     }
     if (retainedCommit) {
-      // A retained snapshot owns its commit and tree, not its source-side ancestors.
-      // Bound both walks so a thin pack never borrows an unadvertised ancestor object.
       await fsp.writeFile(
         objectListPath,
         `--shallow ${baseCommit}\n--shallow ${retainedCommit}\n${baseCommit}\n^${retainedCommit}\n`,
       );
     } else {
       await runWorkspaceInventoryCommandToFile({
+        idleIoPriority: params.idleIoPriority,
         argv: [
           "git",
           "-C",
@@ -177,6 +171,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
       await fsp.appendFile(objectListPath, `${baseCommit}\n`);
     }
     await runWorkspaceInventoryCommandToFile({
+      idleIoPriority: params.idleIoPriority,
       argv: [
         "git",
         "-C",
@@ -194,7 +189,6 @@ export async function prepareWorkerWorkspaceGitPack(params: {
     });
     return packPath;
   } catch (error) {
-    // Exclusive output creation must be retryable after a failed download.
     await fsp.rm(objectListPath, { force: true });
     await fsp.rm(packPath, { force: true });
     throw error;

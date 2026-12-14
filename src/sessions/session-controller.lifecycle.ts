@@ -16,7 +16,6 @@ import {
 } from "../process/gateway-work-admission.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import {
   agentWorkAdmissionIdentity,
   type AgentWorkAdmissionTarget,
@@ -32,7 +31,10 @@ import type {
   SessionControllerInput,
 } from "./session-controller.contracts.js";
 import { createSessionControllerPhaseLogger } from "./session-controller.diagnostics.js";
-import { assertAgentControllerAdmissionOpen } from "./session-controller.lifecycle-agent.js";
+import {
+  assertAgentControllerAdmissionOpen,
+  assertAgentControllerDeletionAdmissionOpen,
+} from "./session-controller.lifecycle-agent.js";
 import {
   createLifecycleDiagnosticOperation,
   type SessionLifecycleDiagnosticLabel,
@@ -101,10 +103,12 @@ export {
   collectSessionControllerTargets,
   captureGatewaySessionControllerWork,
   getSessionControllerWorkCount,
+  listSessionControllerWorkHolders,
   getSessionMutationCount,
   isSessionMutationActive,
   hasOnlySessionMutationKindActive,
   collectSessionMutationIdentities,
+  collectDeliveryFencingMutationKinds,
   observeSessionControllerProtectionReleases,
 } from "./session-controller.lifecycle-projections.js";
 export { SessionMutationPreemptTimeoutError } from "./session-controller.mutation-preemption.js";
@@ -122,7 +126,6 @@ export {
 } from "./session-controller.lifecycle-work.js";
 export { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "./session-controller.contracts.js";
 
-/** Queues a mutation on canonical entries; ingress closes before awaited preemption or drain. */
 export async function runSessionMutation<T>(
   params: {
     requiredSessionId?: string;
@@ -317,7 +320,6 @@ export async function runSessionMutation<T>(
         signal: params.signal,
         assertCurrent,
       });
-      // Only started effects can write; pending validators stay owned through their real return.
       const effects = new Set(
         entries.flatMap((entry) =>
           [...(entry.lifecycle?.effects ?? [])].filter(
@@ -351,13 +353,10 @@ export async function runSessionMutation<T>(
             }
           }
         } catch (error) {
-          // Revocation stops further effects, but already interrupted producers still own cleanup.
           await Promise.allSettled(interrupted.map((effect) => effect.ref.released));
           throw error;
         }
       }
-      // Preserved source preparation must finish its writer barrier, but its
-      // acquired admission lasts until the queued turn can run after this fence.
       pendingEffects = diagnostic ? new Set(effects) : undefined;
       const effectsSettled = Promise.all(
         [...effects].map((effect) => {
@@ -378,7 +377,6 @@ export async function runSessionMutation<T>(
           run: runObserved,
         });
       }
-      // Only the caller's signal cancels this wait; an inherited turn signal may be the target.
       await waitUnlessAborted(effectsSettled, params.signal);
       if (waitForCompetitors) {
         return await runAfterRetiringSessionSources(
@@ -404,7 +402,6 @@ export async function runSessionMutation<T>(
   });
 }
 
-/** Subordinate physical-effect custody. This never reserves or serializes a turn. */
 export async function beginSessionEffect(
   params: TargetInput & {
     agent?: AgentWorkAdmissionTarget;
@@ -413,9 +410,10 @@ export async function beginSessionEffect(
     env?: NodeJS.ProcessEnv;
     run?: SessionWorkRun;
     owner?: symbol;
-    /** Serialize preparation by the existing producer identity, not by a second turn queue. */
     serializeOwner?: boolean;
     isSettling?: () => boolean;
+    producer?: Effect["producer"];
+    inspectAwaitedOperation?: Effect["inspectAwaitedOperation"];
     getAbortReason?: () => unknown;
     storeWriterIdentities?: Iterable<string | undefined>;
     resolveGatewayContext?: GatewayContextResolver;
@@ -547,6 +545,9 @@ export async function beginSessionEffect(
       : undefined);
   const effect: Effect = {
     diagnostic,
+    producer: params.producer,
+    inspectCallbacks: () => ({ activeCallbacks: running, releaseRequested }),
+    inspectAwaitedOperation: params.inspectAwaitedOperation,
     sourceInput: params.sourceInput ?? current?.claim?.inputs[0],
     ref,
     entry,
@@ -580,16 +581,7 @@ export async function beginSessionEffect(
     );
     signal.throwIfAborted();
     if (effect.agent) {
-      const journal = await readAgentDeletionJournalStatusInWorker(
-        effect.agent.agentId,
-        { path: effect.agent.statePath, env: params.env },
-        signal,
-      );
-      if (journal !== "absent") {
-        throw new Error(
-          "Agent " + effect.agent.agentId + " deletion is in progress; new work is unavailable.",
-        );
-      }
+      await assertAgentControllerDeletionAdmissionOpen(effect.agent, params.env, signal);
       assertAgentControllerAdmissionOpen(effect);
       signal.throwIfAborted();
     }
@@ -598,7 +590,6 @@ export async function beginSessionEffect(
       interruptSessionEffect(effect, closure.reason);
       throw closure.reason;
     }
-    // Source preparation owns no turn; the mailbox still fences execution behind the predecessor.
     while (!admission().allowed) {
       const pendingClosure = state.closures.values().next().value;
       if (pendingClosure) {
@@ -614,7 +605,6 @@ export async function beginSessionEffect(
     diagnostic?.mark("prepare");
     effect.phase = "validating";
     logAdmission("waiting", "validation");
-    // Once validator I/O starts, custody is retained until it and the writer barrier settle.
     if (params.revalidateAllowed) {
       await waitUnlessAborted(
         ref.run(async () => await params.assertAllowed?.(signal)),
@@ -631,7 +621,6 @@ export async function beginSessionEffect(
     await runExclusiveSessionStoreWrite(
       target.storeScope,
       async () => {
-        // A withdrawn queue callback has no writer capability or user work left.
         signal.throwIfAborted();
         writerStarted = true;
         assertAgentControllerAdmissionOpen(effect);
@@ -673,7 +662,6 @@ export async function beginSessionEffect(
   }
 }
 
-/** Ingress consumes this before reserving a receipt, before asynchronous preparation can yield. */
 export function readSessionControllerAdmissionError(params: TargetInput): Error | undefined {
   for (const entry of matchingEntries(targetFrom(params))) {
     const closure = entry.lifecycle?.closures.values().next().value;

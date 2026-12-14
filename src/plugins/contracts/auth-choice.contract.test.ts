@@ -1,4 +1,3 @@
-// Auth choice contract tests cover provider auth choice metadata and setup behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../../agents/auth-profiles/runtime-snapshots.js";
 import { resolvePreferredProviderForAuthChoice } from "../../plugins/provider-auth-choice-preference.js";
@@ -9,21 +8,14 @@ type ResolvePluginProviders =
   typeof import("../../plugins/provider-auth-choice.runtime.js").resolvePluginProviders;
 type ResolveProviderPluginChoice =
   typeof import("../../plugins/provider-auth-choice.runtime.js").resolveProviderPluginChoice;
-type RunProviderModelSelectedHook =
-  typeof import("../../plugins/provider-auth-choice.runtime.js").runProviderModelSelectedHook;
 const resolvePluginProvidersMock = vi.hoisted(() => vi.fn<ResolvePluginProviders>(() => []));
-const resolvePluginSetupProviderMock = vi.hoisted(() => vi.fn(() => undefined));
 const resolveProviderPluginChoiceMock = vi.hoisted(() => vi.fn<ResolveProviderPluginChoice>());
-const runProviderModelSelectedHookMock = vi.hoisted(() =>
-  vi.fn<RunProviderModelSelectedHook>(async () => {}),
-);
 const runAuthMethodMock = vi.hoisted(() => vi.fn(async () => ({ profiles: [] })));
 
+// mock-isolation: Exercise fallback selection without discovering or loading installed providers.
 vi.mock("../../plugins/provider-auth-choice.runtime.js", () => ({
   resolvePluginProviders: resolvePluginProvidersMock,
-  resolvePluginSetupProvider: resolvePluginSetupProviderMock,
   resolveProviderPluginChoice: resolveProviderPluginChoiceMock,
-  runProviderModelSelectedHook: runProviderModelSelectedHookMock,
 }));
 
 describe("provider auth-choice contract", () => {
@@ -54,7 +46,6 @@ describe("provider auth-choice contract", () => {
     resolvePluginProvidersMock.mockReturnValue([]);
     resolveProviderPluginChoiceMock.mockReset();
     resolveProviderPluginChoiceMock.mockReturnValue(null);
-    runProviderModelSelectedHookMock.mockReset();
     clearRuntimeAuthProfileStoreSnapshots();
   });
 

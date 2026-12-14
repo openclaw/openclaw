@@ -40,9 +40,9 @@ function source(
   );
 }
 
-function routeEnqueuer(queueKey: string, route: Partial<Parameters<typeof createRun>[0]>) {
+function routeEnqueuer(route: Partial<Parameters<typeof createRun>[0]>) {
   return (prompt: string, overrides: Partial<Parameters<typeof createRun>[0]>) =>
-    enqueueFollowupRun(queueKey, source(prompt, { ...route, ...overrides }), settings);
+    enqueueFollowupRun(key, source(prompt, { ...route, ...overrides }), settings);
 }
 
 beforeEach(() => {
@@ -50,7 +50,7 @@ beforeEach(() => {
   resetRecentQueuedMessageIdDedupe();
 });
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 
@@ -137,9 +137,8 @@ describe("followup queue deduplication", () => {
   );
 
   it("deduplicates messages with same Discord message_id", async () => {
-    const queueKey = `test-dedup-message-id-${Date.now()}`;
     const { calls, done, runFollowup } = createDrainRecorder();
-    const enqueue = routeEnqueuer(queueKey, {
+    const enqueue = routeEnqueuer({
       originatingChannel: "discord",
       originatingTo: "channel:123",
     });
@@ -148,14 +147,13 @@ describe("followup queue deduplication", () => {
       false,
     );
     expect(enqueue("[Discord Guild #test channel id:123] World", { messageId: "m2" })).toBe(true);
-    scheduleFollowupDrain(queueKey, runFollowup);
+    scheduleFollowupDrain(key, runFollowup);
     await done.promise;
     expect(calls[0]?.prompt).toContain("[Queued messages while agent was busy]");
   });
 
   it("deduplicates message ids when numeric and string thread ids share a route", () => {
-    const queueKey = `test-dedup-thread-normalized-${Date.now()}`;
-    const enqueue = routeEnqueuer(queueKey, {
+    const enqueue = routeEnqueuer({
       originatingChannel: "telegram",
       originatingTo: "-100123",
     });
@@ -163,17 +161,45 @@ describe("followup queue deduplication", () => {
     expect(enqueue("second", { originatingThreadId: "42" })).toBe(false);
   });
 
+  it("keeps different implicit reply policies separate when collecting the same target", async () => {
+    const enqueue = routeEnqueuer({
+      originatingChannel: "telegram",
+      originatingTo: "123",
+      originatingThreadId: "42",
+    });
+    for (const policy of ["allow", "deny"] as const) {
+      expect(
+        enqueue(policy, {
+          messageId: undefined,
+          originatingReplyThreading: { implicitCurrentMessage: policy },
+        }),
+      ).toBe(true);
+    }
+    const settlements = getExistingFollowupQueue(key)?.entries.map(
+      (entry) => entry.settlement.promise,
+    );
+    expect(settlements).toHaveLength(2);
+    const { calls, runFollowup } = createDrainRecorder();
+    scheduleFollowupDrain(key, runFollowup);
+    await Promise.all(settlements ?? []);
+    expect(
+      calls.map((run) => [run.prompt, run.originatingReplyThreading?.implicitCurrentMessage]),
+    ).toEqual([
+      ["allow", "allow"],
+      ["deny", "deny"],
+    ]);
+  });
+
   it("deduplicates redelivery after reply policy changes", async () => {
-    const queueKey = `test-dedup-policy-change-${Date.now()}`;
     const { calls, done, runFollowup } = createDrainRecorder();
-    const enqueue = routeEnqueuer(queueKey, {
+    const enqueue = routeEnqueuer({
       originatingChannel: "slack",
       originatingTo: "U123",
       originatingReplyToId: "101.001",
       originatingChatType: "direct",
     });
     expect(enqueue("first", { originatingReplyToMode: "off" })).toBe(true);
-    scheduleFollowupDrain(queueKey, runFollowup);
+    scheduleFollowupDrain(key, runFollowup);
     await done.promise;
 
     expect(enqueue("redelivery", { originatingReplyToMode: "first" })).toBe(false);
@@ -204,7 +230,7 @@ describe("followup queue deduplication", () => {
 
   it("does not collide recent message-id keys when routing contains delimiters", async () => {
     const { done, runFollowup } = createDrainRecorder();
-    const enqueue = routeEnqueuer(key, {});
+    const enqueue = routeEnqueuer({});
     expect(enqueue("first", { originatingChannel: "signal|group", originatingTo: "peer" })).toBe(
       true,
     );
@@ -216,12 +242,11 @@ describe("followup queue deduplication", () => {
   });
 
   it.each([
-    { storage: "pending", cap: 2, siblings: 1 },
-    { storage: "retained-summary", cap: 1, siblings: 1 },
-    { storage: "elided-summary", cap: 1, siblings: 2 },
+    { storage: "pending", cap: 2 },
+    { storage: "retained-summary", cap: 1 },
   ])(
     "releases an aborted $storage source while the reply queue stays dormant",
-    async ({ storage, cap, siblings }) => {
+    async ({ storage, cap }) => {
       const controller = new AbortController();
       const onAbandoned = vi.fn();
       const onSettled = vi.fn();
@@ -235,20 +260,9 @@ describe("followup queue deduplication", () => {
       first.abortSignal = controller.signal;
       first.turnAdoptionLifecycle = { onAdopted: () => {}, onAbandoned, onSettled };
       expect(enqueue(first)).toBe(true);
-      for (let index = 0; index < siblings; index += 1) {
-        expect(enqueue(source(`healthy sibling ${index}`, { messageId: `healthy-${index}` }))).toBe(
-          true,
-        );
-      }
+      expect(enqueue(source("healthy sibling 0", { messageId: "healthy-0" }))).toBe(true);
       const queue = getExistingFollowupQueue(key);
-      const sources =
-        storage === "pending"
-          ? queue?.items
-          : storage === "retained-summary"
-            ? queue?.summaryEntries.map((entry) => entry.source)
-            : queue?.summaryElisions.flatMap((entry) =>
-                entry.entries.map((summary) => summary.source),
-              );
+      const sources = storage === "pending" ? queue?.items : queue?.summarySources;
       expect(
         sources?.some((run) => run.turnAdoptionLifecycle === first.turnAdoptionLifecycle),
       ).toBe(true);
@@ -257,7 +271,6 @@ describe("followup queue deduplication", () => {
       controller.abort(new Error("ingress watchdog released claim"));
       const retry = source("retry me");
       retry.turnAdoptionLifecycle = { onAdopted: () => {} };
-      // Retrying ingress must not need a drain or an owner-clear event.
       expect(enqueue(retry, settings)).toBe(true);
       expect(onAbandoned).toHaveBeenCalledOnce();
       await first.controllerInput!.settlement.promise;
@@ -279,7 +292,7 @@ describe("followup queue deduplication", () => {
     for (const messageId of ["m2", "m3"]) {
       expect(enqueueFollowupRun(key, source(messageId, { messageId }), capped)).toBe(true);
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     expect(onAbandoned).toHaveBeenCalledOnce();
     const retry = source("first");
     retry.turnAdoptionLifecycle = { onAdopted: () => {} };
@@ -298,7 +311,7 @@ describe("followup queue deduplication", () => {
     expect(enqueueFollowupRun(key, first, settings)).toBe(true);
     const admission = admitFollowupRunLifecycle(first);
     await vi.advanceTimersByTimeAsync(0);
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     const replacement = source("replacement");
     replacement.turnAdoptionLifecycle = { onAdopted: () => {} };
@@ -317,7 +330,7 @@ describe("followup queue deduplication", () => {
     await admitFollowupRunLifecycle(run);
     completeFollowupRunLifecycle(run);
     expect(onAbandoned).not.toHaveBeenCalled();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     expect(enqueueFollowupRun(key, source("redelivery"), settings)).toBe(false);
   });
 });

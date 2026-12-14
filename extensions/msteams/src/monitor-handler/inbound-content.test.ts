@@ -1,3 +1,4 @@
+import { createChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../attachments/download.js", async (importOriginal) => ({
@@ -54,6 +55,7 @@ function prepare({ attachments = markedHtml, serviceUrl, ...options }: ContentOp
       }),
       rawText: options.rawBody ?? "hello",
       text: options.rawBody ?? "hello",
+      commandSource: createChannelCommandSource(options.rawBody ?? "hello"),
       attachments,
       wasMentioned: false,
       implicitMentionKinds: [],

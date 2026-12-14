@@ -1,5 +1,9 @@
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
-import { decodeOpenAICodexJwtPayload } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import {
+  decodeOpenAICodexJwtPayload,
+  isFailedOAuthRefreshFence,
+  resolveOpenAICodexAuthIdentity,
+} from "openclaw/plugin-sdk/provider-oauth-runtime";
 import {
   asNonArrayRecord,
   normalizeOptionalString,
@@ -25,20 +29,20 @@ const matchesTokenSharingAccount: NonNullable<
   ) {
     return false;
   }
-  // Issuance verified these ID tokens; decoding here only compares persisted subjects.
   const current = decodeOpenAICodexJwtPayload(credential.idToken);
   const previous = decodeOpenAICodexJwtPayload(existing.idToken);
   return Boolean(current?.sub && current.sub === previous?.sub && current.iss === previous?.iss);
 };
 
-function accountSubject(access: string): { accountId: string; userId: string } | undefined {
+function accountSubject(token: string | undefined) {
   const claims = asNonArrayRecord(
-    decodeOpenAICodexJwtPayload(access)?.["https://api.openai.com/auth"],
+    token && decodeOpenAICodexJwtPayload(token)?.["https://api.openai.com/auth"],
   );
-  const accountId = normalizeOptionalString(claims.chatgpt_account_id);
-  const userId =
-    normalizeOptionalString(claims.chatgpt_user_id) ?? normalizeOptionalString(claims.user_id);
-  return accountId && userId ? { accountId, userId } : undefined;
+  return {
+    accountId: normalizeOptionalString(claims.chatgpt_account_id),
+    userId:
+      normalizeOptionalString(claims.chatgpt_user_id) ?? normalizeOptionalString(claims.user_id),
+  };
 }
 
 const matchesPersonalAccount: NonNullable<
@@ -52,12 +56,76 @@ const matchesPersonalAccount: NonNullable<
   ) {
     return false;
   }
-  // A ChatGPT account is a workspace, not a person. Reconnect also requires
-  // the exact user; missing claims must not replace any owned credential.
   const subject = accountSubject(credential.access);
   const previous = accountSubject(existing.access);
   return Boolean(
-    subject && previous?.accountId === subject.accountId && previous.userId === subject.userId,
+    subject.accountId &&
+    subject.userId &&
+    previous.accountId === subject.accountId &&
+    previous.userId === subject.userId,
+  );
+};
+
+const matchesSharedAccount: NonNullable<ProviderPlugin["auth"][number]["matchesSharedAccount"]> = (
+  credential,
+  existing,
+) => {
+  if (
+    credential.type !== "oauth" ||
+    existing.type !== "oauth" ||
+    credential.provider !== "openai" ||
+    existing.provider !== credential.provider ||
+    isSIWCAuthFlow(credential.authFlow) ||
+    isSIWCAuthFlow(existing.authFlow)
+  ) {
+    return false;
+  }
+  const incoming = accountSubject(credential.access);
+  const savedAccess = accountSubject(existing.access);
+  const savedId = accountSubject(existing.idToken);
+  const workspaces = [
+    savedAccess.accountId,
+    savedId.accountId,
+    normalizeOptionalString(existing.accountId),
+  ];
+  const users = [savedAccess.userId, savedId.userId];
+  return Boolean(
+    incoming.accountId &&
+    incoming.userId &&
+    workspaces.includes(incoming.accountId) &&
+    workspaces.every((id) => !id || id === incoming.accountId) &&
+    users.includes(incoming.userId) &&
+    users.every((id) => !id || id === incoming.userId),
+  );
+};
+
+const canReplaceGeneratedProfile: NonNullable<
+  ProviderPlugin["auth"][number]["canReplaceGeneratedProfile"]
+> = (credential, existing) => {
+  if (
+    credential.type !== "oauth" ||
+    existing.type !== "oauth" ||
+    existing.provider !== credential.provider ||
+    isSIWCAuthFlow(existing.authFlow)
+  ) {
+    return false;
+  }
+  if (matchesSharedAccount(credential, existing)) {
+    return true;
+  }
+  if (!isFailedOAuthRefreshFence(existing)) {
+    return false;
+  }
+  const incoming = resolveOpenAICodexAuthIdentity({ access: credential.access });
+  const claims = asNonArrayRecord(
+    decodeOpenAICodexJwtPayload(credential.access)?.["https://api.openai.com/profile"],
+  );
+  return Boolean(
+    incoming.accountId &&
+    incoming.accountId === normalizeOptionalString(existing.accountId) &&
+    claims.email_verified === true &&
+    incoming.email &&
+    incoming.email === normalizeOptionalString(existing.email),
   );
 };
 
@@ -67,6 +135,10 @@ export function createOpenAIProvider(): ProviderPlugin {
     if (method.kind === "oauth" || method.kind === "device_code") {
       method.matchesPersonalAccount =
         method.id === "siwc" ? matchesTokenSharingAccount : matchesPersonalAccount;
+      if (method.id !== "siwc") {
+        method.matchesSharedAccount = matchesSharedAccount;
+        method.canReplaceGeneratedProfile = canReplaceGeneratedProfile;
+      }
     }
   }
   return { ...provider, resolveFastModeSupport, resolveServiceTiers };

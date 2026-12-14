@@ -50,6 +50,9 @@ export function createClient(
       scopes,
       ...(deviceId ? { device: { id: deviceId } } : {}),
     },
+    ...(deviceId
+      ? { internal: { operatorDeviceTokenIdentity: { deviceId: deviceId.trim(), key: "key" } } }
+      : {}),
   } as never;
 }
 

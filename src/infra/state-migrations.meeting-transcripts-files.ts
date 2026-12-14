@@ -1,4 +1,3 @@
-// Filesystem preflight and archive helpers for legacy meeting transcripts.
 import fsSync, { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -7,13 +6,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { TRANSCRIPT_EXPORT_FILE_NAMES } from "../transcripts/store-artifacts.js";
+import { renderTranscriptsMarkdown } from "../transcripts/summary.js";
 import type {
   TranscriptSessionDescriptor,
   TranscriptUtterance,
-} from "../transcripts/provider-types.js";
-import { TRANSCRIPT_EXPORT_FILE_NAMES } from "../transcripts/store-artifacts.js";
-import type { TranscriptsSummary } from "../transcripts/summary.js";
-import { renderTranscriptsMarkdown } from "../transcripts/summary.js";
+  TranscriptsSummary,
+} from "../transcripts/types.js";
 import { sha256File, sha256FileSync, sha256Hex } from "./crypto-digest.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { decodeUtf8Chunks, decodeUtf8Input } from "./utf8-input.js";
@@ -198,12 +197,6 @@ export function openLegacyMeetingTranscriptStage(databasePath: string): Database
   return database;
 }
 
-/**
- * Disposes the stage this module opened. The stage holds only rebuildable
- * scratch bytes, so its disposal is advisory: every failure is returned as a
- * warning for the caller to report next to the migration's real outcome instead
- * of replacing it.
- */
 export function disposeLegacyMeetingTranscriptStage(params: {
   database?: DatabaseSync;
   databasePath?: string;
@@ -215,7 +208,6 @@ export function disposeLegacyMeetingTranscriptStage(params: {
     warnings.push(
       `Could not close the meeting transcript migration stage database: ${String(error)}. Left stage files in place${params.databasePath ? ` at ${params.databasePath}` : ""}; remove them only after this process exits.`,
     );
-    // A failed native close can leave the WAL-index mapped.
     return warnings;
   }
   if (!params.databasePath) {
@@ -535,8 +527,6 @@ export async function archivePartialMeetingTranscriptArtifacts(params: {
     }
     throw error;
   }
-  // Artifact moves are already committed; empty-directory cleanup is best effort
-  // so an unremovable harmless directory cannot hide the reported recovery move.
   for (const sourceDir of [...sourceDirs].toSorted((a, b) => b.length - a.length)) {
     await fs.rmdir(sourceDir).catch(() => undefined);
   }

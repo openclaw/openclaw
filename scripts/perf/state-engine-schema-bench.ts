@@ -1,12 +1,3 @@
-/**
- * Measure schema-owner evaluation with warm dependencies and fresh module instances.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/state-engine-schema-bench.ts
- * Add --owner-source <saved-state-db-engine.ts> for a baseline; alternate launch order.
- * Run --allocation separately for sampled allocation; --iterations defaults to 100.
- * --expected-schema-sha256 pins the fully materialized schema contract before capture.
- * This reads static schema definitions only, never opens a database, and does not
- * measure cold dependency loading or whole-Gateway startup. ESM retains each instance.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,6 +9,7 @@ import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -50,7 +42,6 @@ const hooks = registerHooks({
 });
 const inspector = new Session();
 try {
-  // Materialize once outside capture; this also warms the exact dependency graph.
   const warm = await import(`${ownerUrl.href}?schema-bench=warm`);
   const serialized = JSON.stringify(warm.stateEngineSchema);
   const schemaSha256 = hash(serialized);
@@ -63,12 +54,7 @@ try {
   const heapBefore = process.memoryUsage().heapUsed;
   const hostLoadBefore = loadavg();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   let gcMs = 0;
   let gcCount = 0;

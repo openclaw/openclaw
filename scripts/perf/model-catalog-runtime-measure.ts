@@ -1,13 +1,3 @@
-/**
- * Status-shaped catalog projection, including one fresh view per reply.
- * Run on a synthetic benchmark host, alternating baseline/candidate launch order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-catalog-runtime-measure.ts \
- *   --mode baseline --iterations 1000 [--allocations] [--owner /path/to/model-catalog-view.ts]
- * Repeat with --mode candidate. Allocation sampling is a separate pass; its CPU is not a gate.
- * Baseline uses the existing single-entry selector; candidate uses the view's grouped selector.
- * Defaults: 500 logical models, 1,000 API/native variants, 40 synthetic providers.
- * This measures catalog projection, not a Gateway or full status reply.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -15,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -88,12 +79,7 @@ for (let i = 0; i < warmup; i++) {
 global.gc?.();
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const loadStart = os.loadavg();
 const memoryStart = process.memoryUsage();

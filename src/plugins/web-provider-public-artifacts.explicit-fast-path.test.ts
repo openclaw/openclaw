@@ -27,7 +27,6 @@ vi.mock("./public-surface-loader.js", async (importOriginal) => ({
   loadBundledPluginPublicArtifactModuleFromCandidatesSync: loadCandidates,
 }));
 
-import { resolveBundledExplicitRuntimeWebFetchProvidersFromPublicArtifacts as resolveRuntimeFetch } from "./web-provider-public-artifacts.explicit.js";
 import {
   resolveBundledWebFetchProvidersFromPublicArtifacts as resolveFetch,
   resolveBundledWebSearchProvidersFromPublicArtifacts as resolveSearch,
@@ -81,19 +80,8 @@ it("throws when every matching bundled web provider factory fails", () => {
   expect(warn).not.toHaveBeenCalled();
 });
 
-it.each([
-  { resolve: resolveFetch, artifact: "web-fetch-contract-api.js", executable: false },
-  { resolve: resolveRuntimeFetch, artifact: "web-fetch-provider.js", executable: true },
-])("resolves explicit $artifact without manifest scans", ({ resolve, executable }) => {
-  const providers = resolve({ onlyPluginIds: ["firecrawl"] });
+it("resolves explicit web-fetch-contract-api.js without manifest scans", () => {
+  const providers = resolveFetch({ onlyPluginIds: ["firecrawl"] });
   expect(providers).toEqual([expect.objectContaining({ pluginId: "firecrawl" })]);
-  const tool = providers?.[0]?.createTool({ config: {} as never });
-  if (!executable) {
-    expect(tool).toBeNull();
-    return;
-  }
-  expect(tool).not.toBeNull();
-  expect(loadCandidates.mock.calls.flatMap(([params]) => params.artifactCandidates)).not.toContain(
-    "web-fetch-contract-api.js",
-  );
+  expect(providers?.[0]?.createTool({ config: {} as never })).toBeNull();
 });

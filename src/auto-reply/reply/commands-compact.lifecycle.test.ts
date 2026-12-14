@@ -1,4 +1,3 @@
-// Tests compact-command authority and settlement through the real session controller.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -118,9 +117,7 @@ describe("handleCompactCommand lifecycle authority", () => {
 
   it.each([
     ["adoption", "caller"],
-    ["adoption", "channel owner"],
     ["adoption", "plugin owner"],
-    ["adoption", "operator"],
     ["adoption", "writer"],
     ["wait", "invocation"],
     ["wait", "caller"],
@@ -149,17 +146,10 @@ describe("handleCompactCommand lifecycle authority", () => {
         sessionEntry: entry,
         compactionSessionEntry: entry,
         commandInvocationSignal: authority === "invocation" ? controller.signal : undefined,
-        opts: {
-          abortSignal: authority === "caller" ? controller.signal : undefined,
-          operatorAuthority:
-            authority === "operator" ? { profileId: "test", scopes: [], assertCurrent } : undefined,
-        },
+        opts: { abortSignal: authority === "caller" ? controller.signal : undefined },
       },
       stage === "adoption" ? async () => revoke() : undefined,
     );
-    if (authority === "channel owner") {
-      params.command.assertOwnerCurrent = assertCurrent;
-    }
     const running =
       stage === "wait" || authority === "writer" ? startCompactActiveRun(params) : undefined;
     if (running) {

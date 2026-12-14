@@ -48,7 +48,6 @@ it("keeps the accepted event result independent of persistence", async () => {
   const respond = await h.send(client, stats, "node.host.stats");
 
   const result = { ok: true, event: "node.host.stats", handled: true, reason: "updated" };
-  // The RPC has already completed while its store write is still pending.
   expect(respond).toHaveBeenCalledExactlyOnceWith(true, result, undefined);
   expect(recordHostStatsMock).toHaveBeenCalledExactlyOnceWith({
     nodeId: "node-1",
@@ -124,7 +123,6 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
           handle: async (request) => {
             const answer = await handleQuestion(request);
             answerReady.resolve(answer);
-            // Exercise retirement after the user answers, while the node still awaits delivery.
             await deliverAnswer.promise;
             return answer;
           },
@@ -200,7 +198,6 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
     });
     async function callTool() {
       if (route === "worker") {
-        // The Gateway may retire the turn before the worker receives its cancellation.
         const workerLifetime = new AbortController();
         onTestFinished(() => workerLifetime.abort());
         const descriptor = createWorkerLaunchDescriptorForTest({
@@ -329,7 +326,9 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
       });
     } else {
       const reason =
-        scenario === "pairing replaced" ? "MCP elicitation authority changed" : "AbortError";
+        scenario === "pairing replaced"
+          ? "MCP elicitation connection or request changed"
+          : "AbortError";
       await expect(receivedByServer.promise).resolves.toMatchObject({
         message: expect.stringContaining(reason),
       });

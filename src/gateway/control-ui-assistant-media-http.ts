@@ -4,6 +4,7 @@ import { kindFromMime } from "@openclaw/media-core/mime";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { extractCanvasShortcodes } from "../chat/canvas-render.js";
+import { isPendingInputVisibleToProfile } from "../config/sessions/session-pending-input-audience.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { sameTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
@@ -134,7 +135,6 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
   return resolved && path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
 }
 
-/** Bind narrow session readers to an existing visible message and its current media references. */
 async function prepareAssistantMessageMedia(
   source: string,
   policy: MediaPolicy,
@@ -169,9 +169,8 @@ async function prepareAssistantMessageMedia(
   };
   if (messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
     const inputId = messageId.slice(CHAT_PENDING_INPUT_MESSAGE_PREFIX.length);
-    // Attachment association needs visibility and media, not forwarded sender labels.
     const project = (input: Awaited<ReturnType<typeof readSessionPendingInput>>) =>
-      input
+      input && isPendingInputVisibleToProfile(input, policy.profileId)
         ? projectPendingInputMessage(input, MAX_PAYLOAD_BYTES, undefined, () => undefined)
         : undefined;
     assertAssociation(project(await readSessionPendingInput(scope, inputId)));
@@ -211,8 +210,6 @@ async function prepareAssistantMessageMedia(
   assertAssociation(selected.message);
   return async (publish) => {
     let published = false;
-    // Media enrichment can rewrite an existing message ID. The transcript owner
-    // checks its anchor and holds write ordering until response publication starts.
     await readSessionTranscriptAnchorsAsync(scope, selection, signal, (current) => {
       if (!sameTranscriptEntryAnchor(anchor, current.anchors[0])) {
         throw new FsSafeError("path-mismatch", "Message attachment changed");
@@ -259,7 +256,6 @@ export async function handleControlUiAssistantMediaRequest(
   const messageId = sessionKey ? url.searchParams.get("messageId")?.trim() || undefined : undefined;
   const agentId = sessionKey ? url.searchParams.get("agentId")?.trim() || undefined : opts?.agentId;
   const relativeSource = !path.isAbsolute(source) && !/^[a-z][a-z0-9+.-]*:/iu.test(source);
-  // Relative tickets bind the resolved path; authenticate their reader before resolving the cwd.
   const ticketCandidate = verifyAssistantMediaTicket(
     url.searchParams.get("mediaTicket"),
     relativeSource ? undefined : source,
@@ -277,7 +273,7 @@ export async function handleControlUiAssistantMediaRequest(
         req,
         res,
         cfg: opts?.cfg ?? opts?.config,
-        allowQueryToken: !explicitAllow,
+        allowQueryToken: false,
         requiredOperatorMethod: messageId ? "chat.message.get" : "assistant.media.get",
       })
     : undefined;
@@ -298,7 +294,6 @@ export async function handleControlUiAssistantMediaRequest(
   ) {
     if (
       !(await prepareHttpUserProfileCatalog(res)) ||
-      requestAuth?.hasCurrentClientAuthority?.() === false ||
       (!isMetaRequest &&
         ticketCandidate &&
         !verifyAssistantMediaTicket(
@@ -313,7 +308,13 @@ export async function handleControlUiAssistantMediaRequest(
       return true;
     }
   }
-  const policyParams = { config: opts?.config ?? {}, sessionKey, agentId, messageId };
+  const policyParams = {
+    config: opts?.config ?? {},
+    auth: opts?.getResolvedAuth?.() ?? opts?.auth,
+    sessionKey,
+    agentId,
+    messageId,
+  };
   const policy = await resolveAssistantMediaPolicy({
     ...policyParams,
     requestAuth: requestAuth ?? undefined,
@@ -353,12 +354,7 @@ export async function handleControlUiAssistantMediaRequest(
       : undefined;
   const assertCurrentPolicy = () => {
     assertRemoteControlUiIngressCurrent(getRemoteControlUiIngressContext(req));
-    return assertAssistantMediaPolicyCurrent(
-      policyParams,
-      mediaPolicy,
-      Boolean(allowance),
-      requestAuth ?? undefined,
-    );
+    return assertAssistantMediaPolicyCurrent(policyParams, mediaPolicy, Boolean(allowance));
   };
   const requestAbort = createHttpRequestAbortSignal(res.req, res);
   using _ = { [Symbol.dispose]: requestAbort.cleanup };
@@ -420,7 +416,6 @@ export async function handleControlUiAssistantMediaRequest(
           )
         : path.basename(media.reference.path);
     const mediaKind = kindFromMime(contentType);
-    // Local assistant-media previews retain their original animation bytes.
     if (
       media.reference.kind === "inbound" &&
       mediaKind === "image" &&
@@ -434,14 +429,17 @@ export async function handleControlUiAssistantMediaRequest(
       );
       await byteStream.close();
       await publishResponse(() => {
-        res.setHeader("Content-Type", "image/webp");
-        res.setHeader("Content-Length", String(thumbnail.byteLength));
+        res.setHeader("Content-Type", thumbnail.mimeType);
+        res.setHeader("Content-Length", String(thumbnail.data.byteLength));
         res.setHeader("Cache-Control", "private, no-cache");
         res.setHeader(
           "Content-Disposition",
-          buildAssistantMediaContentDisposition(`${filename}-preview.webp`, "image/webp"),
+          buildAssistantMediaContentDisposition(
+            `${filename}-preview${thumbnail.extension}`,
+            thumbnail.mimeType,
+          ),
         );
-        res.end(req.method === "HEAD" ? undefined : thumbnail);
+        res.end(req.method === "HEAD" ? undefined : thumbnail.data);
       });
       return true;
     }
@@ -481,7 +479,6 @@ export async function handleControlUiAssistantMediaRequest(
       }
     }
     const byteResponse = resolveByteResponse({
-      // Allowed paths are mutable; matching size and mtime cannot prove unchanged bytes.
       file: { size: opened.stat.size },
       method: req.method,
       request: req,
@@ -497,7 +494,6 @@ export async function handleControlUiAssistantMediaRequest(
     const stream = byteStream;
     await publishResponse(() => {
       media.assertSourceCurrent();
-      // Allowed roots authorize file reads, not active document content.
       if (mediaKind === "image") {
         applyHttpImageContentSecurityPolicy(res);
       }

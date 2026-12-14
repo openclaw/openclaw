@@ -137,6 +137,34 @@ describe("ClawRouter plugin", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps explicit model policy denials separate from shared-key failures", () => {
+    const denied = JSON.stringify({ error: { code: "model_not_allowed", message: "Denied" } });
+    const classify = (
+      overrides: Partial<Parameters<NonNullable<typeof provider.classifyFailoverReason>>[0]>,
+    ) =>
+      provider.classifyFailoverReason?.({
+        provider: "clawrouter",
+        status: 403,
+        errorMessage: "",
+        ...overrides,
+      });
+    expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
+    expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
+    for (const overrides of [
+      { code: "proxy_key_revoked" },
+      { code: "403", errorMessage: "403 Forbidden" },
+      { code: "403", errorMessage: '403: {"error":{"code":"proxy_key_revoked"}}' },
+      { code: "403", errorMessage: `403: {"attempts":[${denied}]}` },
+      { code: "403", errorMessage: `403: ${denied.slice(0, -1)}` },
+      { code: "403", errorMessage: "model_not_allowed" },
+      { code: "proxy_key_revoked", errorMessage: `403: ${denied}` },
+      { code: "model_not_allowed", status: 401 },
+      { code: "model_not_allowed", provider: "google" },
+    ]) {
+      expect(classify(overrides)).toBeUndefined();
+    }
+  });
+
   it("resolves authoritative catalog thinking profiles without inventing minimal", () => {
     const efforts = ["none", "low", "medium", "high", "xhigh", "max"];
     const catalogLevels = ["off", "low", "medium", "high", "xhigh", "max"];
@@ -229,7 +257,6 @@ describe("ClawRouter plugin", () => {
       { apiKey: "synthetic-router-key", cacheRetention: "none" },
     );
     await stream.result();
-    // Omitted strictness makes OpenAI require every optional input.
     expect(payloads[0]?.tools).toEqual([
       {
         type: "function",
@@ -586,20 +613,30 @@ describe("ClawRouter plugin", () => {
     }
   });
 
-  it("surfaces catalog refresh failures", async () => {
+  it("keeps turns on their published model row while the catalog is unreachable", async () => {
     providerAuthRuntimeMocks.resolveApiKeyForProvider
-      .mockResolvedValueOnce({ apiKey: "decoy-token" })
-      .mockResolvedValueOnce({ apiKey: "changeme" });
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(Response.json(LIVE_CATALOG))
-        .mockRejectedValueOnce(new Error("catalog unavailable")),
-    );
+      .mockResolvedValueOnce({ apiKey: "proxy-key" })
+      .mockResolvedValueOnce({ apiKey: "other-key" })
+      .mockResolvedValue({ apiKey: "proxy-key" });
+    const retry = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(LIVE_CATALOG))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"))
+      .mockReturnValueOnce(retry.promise);
+    vi.stubGlobal("fetch", fetchMock);
     const context = dynamicModelContext();
     await expectPrepared(context);
-    await expect(prepare(context)).rejects.toThrow("catalog unavailable");
+    await expect(prepare(context)).resolves.toBeUndefined();
+    clearLiveCatalogCacheForTests();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    retry.resolve(Response.json(LIVE_CATALOG));
+    await vi.waitFor(expectPrepared);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it.each([
@@ -622,6 +659,17 @@ describe("ClawRouter plugin", () => {
       provider.buildReplayPolicy?.({ provider: "clawrouter", modelApi, modelId } as never),
     ).toMatchObject(expected);
   });
+
+  it("uses native reasoning for Gemini GenerateContent only", () => {
+    const context = { provider: "clawrouter", modelId: "google/gemini-4-neon" };
+    expect(
+      provider.resolveReasoningOutputMode?.({ ...context, modelApi: "google-generative-ai" }),
+    ).toBe("native");
+    expect(
+      provider.resolveReasoningOutputMode?.({ ...context, modelApi: "openai-completions" }),
+    ).toBeUndefined();
+  });
+
   function toolSchema(name: string, parameters: unknown) {
     return [{ name, description: "Test tool", parameters }];
   }

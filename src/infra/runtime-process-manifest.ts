@@ -1,4 +1,5 @@
-// Keep subprocess metadata independent of executable launcher declarations.
+import { posix } from "node:path";
+
 export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
   const runtimeProcessEntrypoint = (
     path: string,
@@ -10,13 +11,15 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       currentModuleUrl,
       sourceModulePath: `src/${path}${sourceExtension ?? ".ts"}`,
       sourceExtension,
-      sourceWorkerName: path.startsWith("infra/") ? path.slice("infra/".length) : `../${path}`,
+      sourceWorkerName: posix.relative("/infra", `/${path}`),
       distWorkerPath: `${distModulePath}${extension}`,
     }) as const;
   const loaderFreeEntrypoint = (modulePath: string) =>
     runtimeProcessEntrypoint(modulePath, undefined, undefined, ".mjs");
 
   return {
+    workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
@@ -39,6 +42,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     backupDatabaseDiscovery: runtimeProcessEntrypoint("infra/backup-database-discovery.worker"),
     sqliteHeaderProbe: runtimeProcessEntrypoint("infra/sqlite-header-probe.worker"),
     databaseBackup: runtimeProcessEntrypoint("snapshot/database-backup.worker"),
+    backupGzip: runtimeProcessEntrypoint("infra/backup-gzip.worker"),
     managedHandoffEngine: runtimeProcessEntrypoint(
       "infra/update-managed-service-handoff-engine.worker",
     ),
@@ -88,6 +92,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     cronReadOnly: runtimeProcessEntrypoint("cron/store/read-only.worker"),
     stateRead: runtimeProcessEntrypoint("state/openclaw-state-read.worker"),
     workerNativeLifecycle: runtimeProcessEntrypoint("infra/worker-native-lifecycle.worker"),
+    sharedWorkerHost: runtimeProcessEntrypoint("infra/shared-worker-host.worker"),
     spawnBroker: runtimeProcessEntrypoint("process/spawn-broker/worker"),
     cronStreamMatcher: runtimeProcessEntrypoint("gateway/cron-stream-matcher.worker"),
     controlUiFile: runtimeProcessEntrypoint("gateway/control-ui-file.worker"),
@@ -115,12 +120,16 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     authProfileInlineUsage: runtimeProcessEntrypoint("agents/auth-profiles/inline-usage.worker"),
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
+    pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
+    pluginMetadataReaders: runtimeProcessEntrypoint(
+      "plugins/plugin-metadata-readers.runtime",
+      "plugin-metadata-readers.runtime",
+    ),
+    containerEnvFileResource: runtimeProcessEntrypoint("infra/container-env-file.resource"),
     pluginGenerationPreparation: runtimeProcessEntrypoint(
       "plugins/plugin-generation-preparation.worker",
     ),
     agentDatabaseExecution: runtimeProcessEntrypoint("state/openclaw-agent-execution.worker"),
-    // dist/worker is the sealed portable-deploy graph and is excluded from npm.
-    // Local workspace subprocesses must remain directly launchable after installation.
     workspaceMemory: runtimeProcessEntrypoint(
       "worker/memory-worker-entry",
       "agents/workspace-memory.worker",
@@ -216,13 +225,10 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     serviceChildWindowsJobAnchor: runtimeProcessEntrypoint(
       "process/supervisor/service-child-windows-job-anchor",
     ),
-    // Not a launcher: the daemon runtime probe requires this module inside candidate Bun
-    // executables so they select the same SQLite library the Gateway will run with.
     bunSqliteLibrary: runtimeProcessEntrypoint("infra/bun-sqlite-library"),
   } as const;
 }
 
-// Plugin workers retain package-local paths while build tools share their target inventory.
 function pluginRuntimeProcess<
   const Plugin extends string,
   const Owner extends string,
@@ -245,6 +251,10 @@ export const pluginRuntimeProcessManifest = {
   browserRelayDaemon: {
     ...pluginRuntimeProcess("browser", "native-host-entry", "relay-daemon-entry"),
     package: { name: "@openclaw/browser-plugin", distWorkerPath: "relay-daemon-entry.js" },
+  },
+  browserProfileFilesystem: {
+    ...pluginRuntimeProcess("browser", "profile-filesystem", "profile-filesystem.worker"),
+    package: { name: "@openclaw/browser-plugin", distWorkerPath: "profile-filesystem.worker.js" },
   },
   browserSetup: {
     ...pluginRuntimeProcess("browser", "setup-entry", "setup-entry"),
@@ -282,6 +292,17 @@ export const pluginRuntimeProcessManifest = {
     package: {
       name: "@openclaw/document-extract-plugin",
       distWorkerPath: "document-extractor.worker.js",
+    },
+  },
+  webReadability: {
+    ...pluginRuntimeProcess(
+      "web-readability",
+      "web-content-extractor-worker.runtime",
+      "web-content-extractor.worker",
+    ),
+    package: {
+      name: "@openclaw/web-readability-plugin",
+      distWorkerPath: "web-content-extractor.worker.js",
     },
   },
   fileTransferDirFetch: {
@@ -462,10 +483,13 @@ export function createPluginRuntimeProcessEntrypoint<
   return { ...pluginRuntimeProcessManifest[name], currentModuleUrl };
 }
 
-// Sealed deployment entries have different bootstrap wrappers, but the same target owner.
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
   "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-quickjs.worker": {
+    source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+    split: false,
+  },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
     split: false,
@@ -476,12 +500,14 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
-  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
+  "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
+  "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: true },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
     split: false,
@@ -509,7 +535,6 @@ export const runtimeProcessHelperManifest = {
   },
 } as const;
 
-// Each sealed bootstrap selects only the sibling entries it owns.
 export const runtimeProcessSealedManifest = {
   managedHandoff: {
     ownerSource: "src/infra/update-managed-service-handoff-sealed.ts",
@@ -529,6 +554,7 @@ export const runtimeProcessSealedManifest = {
       ["githubExec", "github-exec-launcher"],
       ["imageProcessor", "image-processor.worker"],
       ["serviceChildRelay", "service-child-relay"],
+      ["sessionTranscript", "session-transcript.worker"],
       ["sqliteSourceRevision", "sqlite-source-revision.worker"],
       ["sqliteStore", "sqlite-store.worker"],
       ["sharedStateStore", "sqlite-store.worker"],
@@ -536,7 +562,10 @@ export const runtimeProcessSealedManifest = {
   },
   serviceChildRelay: {
     ownerSource: "src/process/supervisor/service-child-relay.ts",
-    entries: [["serviceChildGroupAnchor", "service-child-group-anchor"]],
+    entries: [
+      ["serviceChildRelay", "service-child-relay"],
+      ["serviceChildGroupAnchor", "service-child-group-anchor"],
+    ],
   },
 } as const satisfies Record<
   string,
@@ -553,7 +582,6 @@ export const runtimeProcessSealedManifest = {
   }
 >;
 
-/** Source-only build workers are declared without entering the packaged runtime graph. */
 export const runtimeProcessToolingEntrypoints = {
   kyselyTypes: "scripts/generate-kysely-types.mts",
   npmPackageLock: "scripts/generate-npm-package-lock.worker.mts",
@@ -566,7 +594,6 @@ export function resolveRuntimeToolingEntrypointUrl(
   return new URL(`../../${runtimeProcessToolingEntrypoints[name]}`, import.meta.url);
 }
 
-// These programs belong to the selected external installation, not the running image.
 export const runtimeProcessExternalPackageEntrypoints = {
   sourceCli: "src/entry.ts",
   sourceUiBuild: "scripts/ui.js",
@@ -582,35 +609,6 @@ export const runtimeProcessExternalPackageEntrypoints = {
   fsSafePrebuild: "scripts/lib/fs-safe-prebuild.mjs",
 } as const;
 
-/** Dependency programs retain their installed package topology and disk runtime. */
-export const runtimeProcessDependencyEntrypoints = {
-  npm: {
-    specifier: "npm/bin/npm-cli.js",
-    packageJsonSpecifier: "npm/package.json",
-    relativePath: "bin/npm-cli.js",
-    execution: "external-disk",
-    kind: "standalone-package-manager",
-  },
-  npx: {
-    specifier: "npm/bin/npx-cli.js",
-    packageJsonSpecifier: "npm/package.json",
-    relativePath: "bin/npx-cli.js",
-    execution: "external-disk",
-    kind: "standalone-package-manager",
-  },
-  chromeDevtoolsMcp: {
-    specifier: "chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js",
-    execution: "external-disk",
-    kind: "package",
-  },
-  matrixCryptoDownload: {
-    specifier: "@matrix-org/matrix-sdk-crypto-nodejs/download-lib.js",
-    execution: "external-disk",
-    kind: "package",
-  },
-} as const;
-
-// Keep installed CLI recovery compatible with the supported historical entry order.
 export const runtimeProcessGatewayEntrypointNames = [
   "gatewayIndex",
   "gatewayIndexModule",
@@ -618,7 +616,7 @@ export const runtimeProcessGatewayEntrypointNames = [
   "gatewayEntryModule",
 ] as const satisfies readonly (keyof typeof runtimeProcessExternalPackageEntrypoints)[];
 
-const runtimeProcessStandaloneModules = [
+const standaloneModulePaths = [
   "../runtime-process-scripts.generated.mjs",
   "../openclaw.mjs",
   "../node-compile-cache.mjs",
@@ -627,14 +625,11 @@ const runtimeProcessStandaloneModules = [
   "tooling/managed-windows-job-launcher.js",
 ] as const;
 
-// These dependency entries are emitted by the portable worker build. Only the
-// filesystem watcher is itself a Worker; the highlighter is a lazy module.
 export const runtimeProcessWorkerDependencies = {
   "worker-chunk-highlight": "node_modules/highlight.js/lib/index.js",
   "worker-chunk-fs-safe-watch-io": "node_modules/@openclaw/fs-safe/dist/watch-io-worker.js",
 } as const;
 
-/** The selected artifact is a projection of declarations, never filename discovery. */
 export function createStandaloneRuntimeProcessEntrypoints(
   currentModuleUrl: string,
   pluginDirectories: readonly string[],
@@ -649,17 +644,14 @@ export function createStandaloneRuntimeProcessEntrypoints(
   ];
   return {
     ...createRuntimeProcessEntrypoints(currentModuleUrl),
-    ...Object.fromEntries(plugins.map(([name, entry]) => [`plugin:${name}`, entry])),
-    ...Object.fromEntries(
-      deploy.map((name) => [`deploy:${name}`, { distWorkerPath: `worker/${name}.mjs` }]),
-    ),
-    ...Object.fromEntries(
-      runtimeProcessStandaloneModules.map((name) => [`module:${name}`, { distWorkerPath: name }]),
-    ),
+    ...Object.fromEntries<{ distWorkerPath: string }>([
+      ...plugins.map(([name, entry]) => [`plugin:${name}`, entry] as const),
+      ...deploy.map((key) => [`deploy:${key}`, { distWorkerPath: `worker/${key}.mjs` }] as const),
+      ...standaloneModulePaths.map((id) => [`module:${id}`, { distWorkerPath: id }] as const),
+    ]),
   };
 }
 
-// Script assets execute in their destination runtime rather than a worker thread.
 export const runtimeProcessScriptEntrypoints = {
   bunSqliteLibraryProbe: {
     buildSource: "src/infra/bun-sqlite-library-probe.entry.ts",

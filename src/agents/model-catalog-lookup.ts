@@ -1,6 +1,3 @@
-/**
- * Looks up model catalog entries and input capability support.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -14,6 +11,7 @@ import {
   resolveProviderModelCatalogId,
   resolveProviderModelPolicySurface,
 } from "../plugins/provider-model-routes.js";
+import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import type { ModelCatalogEntry, ModelInputType } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -32,18 +30,18 @@ type ModelRunCapabilityEntry = {
   baseUrl?: string;
   input?: readonly ModelInputType[];
   compat?: unknown;
+  catalogReasoningEfforts?: boolean;
 };
 
 export type PreparedModelThinkingCapability = Readonly<{
   provider: string;
   modelId: string;
   agentRuntime: string;
-  /** Present only when the capability came from a physical provider route. */
   route?: Readonly<{ api: string; baseUrl: string }>;
+  catalogReasoningEfforts?: boolean;
   compat: ModelThinkingCompat;
 }>;
 
-/** Projects only thinking policy fields from broader model compatibility metadata. */
 export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
   const record = asOptionalRecord(compat);
   if (!record) {
@@ -61,7 +59,6 @@ export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat
   return Object.keys(projected).length > 0 ? projected : undefined;
 }
 
-/** Freezes thinking capability from the selected prepared catalog row. */
 function prepareModelThinkingCapability(params: {
   entry: ModelRunCapabilityEntry | undefined;
   route?: Pick<ModelRunCapabilityEntry, "api" | "baseUrl">;
@@ -85,11 +82,11 @@ function prepareModelThinkingCapability(params: {
     modelId,
     agentRuntime,
     ...(api && baseUrl ? { route: { api, baseUrl } } : {}),
+    ...(params.entry?.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
     compat,
   };
 }
 
-/** Resolves prepared thinking metadata only for the exact final model route and harness. */
 export function resolvePreparedModelThinkingCompat(params: {
   capability?: PreparedModelThinkingCapability;
   model: Pick<Model, "provider" | "id" | "api" | "baseUrl"> & {
@@ -115,13 +112,16 @@ export function resolvePreparedModelThinkingCompat(params: {
   if (efforts === undefined) {
     return compat;
   }
-  // "none" disables reasoning; it is not an enabled effort tier. Harness-wide
-  // tiers may cross auth routes, but only the selected route can allow "none".
   const routeEfforts = projectModelThinkingCompat(params.model.compat)?.supportedReasoningEfforts;
+  if (capability.catalogReasoningEfforts && routeEfforts !== undefined) {
+    return {
+      ...compat,
+      supportedReasoningEfforts: routeEfforts === null ? undefined : routeEfforts.slice(),
+    };
+  }
   const enabledEfforts = efforts?.filter((effort) => effort !== "none");
   return {
     ...compat,
-    // Unknown metadata clears earlier capabilities; runtime arrays belong to this model.
     supportedReasoningEfforts: capability.route
       ? efforts?.slice()
       : routeEfforts?.includes("none")
@@ -130,7 +130,6 @@ export function resolvePreparedModelThinkingCompat(params: {
   };
 }
 
-/** Projects the prepared capabilities needed by one selected run candidate. */
 export function prepareModelRunCapabilities(
   [catalog, configuredCatalog]: readonly [
     readonly ModelRunCapabilityEntry[] | undefined,
@@ -150,7 +149,6 @@ export function prepareModelRunCapabilities(
   };
 }
 
-/** Returns whether a catalog entry declares support for an input modality. */
 export function modelSupportsInput(
   entry: { input?: readonly ModelInputType[] } | undefined,
   input: ModelInputType,
@@ -158,7 +156,22 @@ export function modelSupportsInput(
   return entry?.input?.includes(input) ?? false;
 }
 
-/** Prefers canonical identity; the shipped SDK's case-insensitive fallback must be unique. */
+export function createCapturedModelLookup(
+  source?: readonly ModelCatalogEntry[] | ReadonlyMap<string, ModelCatalogEntry>,
+) {
+  const keyOf = createModelCatalogIdentityKeyResolver();
+  const byIdentity =
+    source && "get" in source
+      ? source
+      : source?.length
+        ? indexFirstByKey(source, keyOf)
+        : undefined;
+  if (!byIdentity?.size) {
+    return undefined;
+  }
+  return (provider: string, id: string) => byIdentity.get(keyOf({ provider, id }));
+}
+
 export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" | "id">>(
   catalog: readonly T[],
   provider: string,
@@ -166,6 +179,9 @@ export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" 
 ): T | undefined {
   const normalizedProvider = normalizeProviderId(provider);
   const trimmedModelId = modelId.trim();
+  if (!normalizedProvider || !trimmedModelId) {
+    return undefined;
+  }
   const providerCatalog: T[] = [];
   let literal: T | undefined;
   catalog.some((entry) => {
@@ -182,7 +198,6 @@ export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" 
   if (literal) {
     return literal;
   }
-  // One synchronous lookup uses one policy owner instead of reloading it for every row.
   const surface = resolveProviderModelPolicySurface(normalizedProvider);
   const identityOf = (id: string) =>
     resolveProviderModelCatalogId({
@@ -202,10 +217,6 @@ export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" 
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/**
- * Finds the row a CLI-native selector (for example Claude Code's `fable`)
- * resolves to, as published by the CLI's own model menu in `params.nativeModelAliases`.
- */
 export function findModelByNativeAlias<
   T extends Pick<ModelCatalogEntry, "provider" | "id" | "params">,
 >(catalog: readonly T[], provider: string, alias: string): T | undefined {
@@ -222,7 +233,6 @@ export function findModelByNativeAlias<
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Finds a model entry, requiring uniqueness when provider is omitted. */
 export function findModelCatalogEntry(
   catalog: ModelCatalogEntry[],
   params: { provider?: string; modelId: string },
@@ -248,9 +258,6 @@ export function findModelCatalogEntry(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/**
- * Check if a model supports image input based on its catalog entry.
- */
 export function modelSupportsVision(entry: ModelCatalogEntry | undefined): boolean {
   return modelSupportsInput(entry, "image");
 }

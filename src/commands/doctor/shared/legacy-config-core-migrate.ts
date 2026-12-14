@@ -5,7 +5,7 @@ import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agen
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "../../../plugins/doctor-contract-registry.js";
 import { runPluginSetupConfigMigrations } from "../../../plugins/setup-registry.js";
 import { migrateLegacyCommandOwners } from "../../doctor-command-owner.js";
 import { LegacyHeartbeatSchema } from "../../doctor-heartbeat-legacy.js";
@@ -41,7 +41,6 @@ function reportInvalidHeartbeatActiveHours(cfg: OpenClawConfig, warnings: string
     if (result.success) {
       return;
     }
-    // Removing an invalid override exposes inherited hours or unrestricted execution.
     for (const issue of result.error.issues) {
       const field = issue.path.map(String);
       const value = JSON.stringify(getConfigValueAtPath(heartbeat, field));
@@ -71,7 +70,6 @@ function repairNullAgentWorkspaces(cfg: OpenClawConfig, changes: string[]): void
   }
 }
 
-/** Normalize pre-admission config through core, plugin setup, channel, and secret-ref migrations. */
 export async function normalizeCompatibilityConfigValues(
   raw: unknown,
   options: {
@@ -90,7 +88,6 @@ export async function normalizeCompatibilityConfigValues(
   const warnings: string[] = [];
   const reserved = migrateReservedMcpServerNames(raw, options.sourceRaw);
   changes.push(...reserved.changes);
-  // Account promotion creates the private candidate used by the mutable core passes.
   let next = seedMissingDefaultAccountsFromSingleAccountBase(reserved.config, changes);
   const setup = await runPluginSetupConfigMigrations({ config: next });
   next = setup.config;
@@ -114,9 +111,14 @@ export async function normalizeCompatibilityConfigValues(
   normalizeLegacyOllamaNativeNumCtxParams(next, changes);
   normalizeLegacyMistralModelDefaults(next, changes);
   stripRetiredTuningKnobs(next, changes);
-  await preparePluginDoctorContractModules({ config: next, surfaces: ["configRepair"] });
+  const contracts = await readPluginDoctorContracts({
+    config: next,
+    surface: "configRepair",
+    historicalWebhookListeners: true,
+  });
   const channels = applyChannelDoctorCompatibilityMigrations(next, {
     historicalWebhookListeners: true,
+    pluginCompatibility: contracts,
   });
   warnings.push(...(channels.warnings ?? []));
   if (channels.changes.length) {

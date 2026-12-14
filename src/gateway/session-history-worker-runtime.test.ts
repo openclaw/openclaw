@@ -692,7 +692,6 @@ it.each([
     queued[0]!.prepare();
     const cancelled = new Error("caller closed");
     controller.abort(cancelled);
-    // The cancelled callback remains retained by the shared promise until its job settles.
     await expect(readSessionHistoryPageInWorker(request())).rejects.toMatchObject({
       code: "overloaded",
     });
@@ -711,9 +710,10 @@ it.each([
           activity,
           messagesBytes: bytes.byteLength,
           responseHistoryBytes: 1024,
-          omission: { omittedCount: 1, normalizedBytes: 2048 },
+          omission: { omittedCount: 1 },
         };
         reply.page.encodedMessagesDeflate = deflated;
+        reply.page.messageModelIndex = { byteLength: bytes.byteLength, rowCount: 1, ranges: [] };
       }
       queued[0]!.result.resolve(reply);
       const results = await settled;
@@ -728,11 +728,13 @@ it.each([
           result.status === "fulfilled" ? [result.value] : [],
         );
         for (const result of pages) {
-          // A coalesced page transfers its immutable wire buffer only once.
           expect(result.encodedResponse?.messages).toBe(bytes);
           expect(result.encodedResponse?.activity).toBe(activity);
           expect(result.encodedMessagesDeflate).toBe(deflated);
+          expect(result.messageModelIndex).toEqual(reply.page.messageModelIndex);
         }
+        pages[0]!.messageModelIndex!.ranges.push(1, 2);
+        expect(pages[1]!.messageModelIndex!.ranges).toEqual([]);
         pages[0]!.encodedResponse!.omission!.omittedCount = 9;
         expect(pages[1]!.encodedResponse!.omission!.omittedCount).toBe(1);
       }

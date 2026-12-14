@@ -244,10 +244,7 @@ function sourceParams(
   const source = {
     repoRoot: fixture.root,
     candidateSha: fixture.candidateSha,
-    candidateRef:
-      intent === "diagnostic" || intent === "main-qualification"
-        ? fixture.candidateSha
-        : fixture.candidateRef,
+    candidateRef: intent === "main-qualification" ? fixture.candidateSha : fixture.candidateRef,
     toolingSha: fixture.toolingSha,
     toolingFullRef: fixture.toolingFullRef,
     runGh: trustedToolingGh(fixture.toolingFullRef, fixture.toolingSha),
@@ -310,19 +307,12 @@ type YamlPackageHarnessParams = {
 function runYamlPackageSubprocess(
   options: {
     inventory?: boolean;
-    admission?:
-      | "valid"
-      | "candidate"
-      | "qualification"
-      | "inputs"
-      | "descriptor"
-      | "authority"
-      | "ancestry";
+    admission?: "valid" | "candidate" | "qualification" | "inputs" | "descriptor" | "authority";
     version?: string;
     toolingFullRef?: string;
     identityResponse?: (params: YamlPackageHarnessParams) => string;
     main?: {
-      intent: "diagnostic" | "main-qualification";
+      intent: "main-qualification";
       validationIntent?: MainQualificationValidationIntent;
       comparisonStatus: string;
     };
@@ -369,14 +359,16 @@ function runYamlPackageSubprocess(
     if (options.admission === "authority") {
       admission.authority.permission = "read";
     }
-    if (options.admission === "ancestry") {
-      admission.authority.qualificationAncestry = "diverged";
-    }
     for (const endpoint of new Set(admission.calls)) {
       admissionResponses[endpoint] = admission.runGh(["api", endpoint]);
     }
-    admissionResponses["repos/openclaw/openclaw/compare/" + fixture.toolingSha + "...main"] =
-      JSON.stringify({ status: admission.authority.qualificationAncestry });
+    if (options.admission === "qualification") {
+      // The requested Q exists, but the sealed admission selected a different Q.
+      const prefix =
+        "repos/openclaw/openclaw/contents/scripts/lib/release-validation-waivers.json?ref=";
+      admissionResponses[prefix + fixture.toolingSha] =
+        admissionResponses[prefix + admission.selected.qualificationSha]!;
+    }
     if (options.admission === "descriptor") {
       admission.descriptor.artifactName = "wrong-admission-artifact";
     }
@@ -492,7 +484,61 @@ function yamlTempEntries(root: string) {
 }
 
 describe("release plan producer", () => {
-  it("produces admitted inventory with independent C, Q, and P through the verified wrapper", () => {
+  it.skipIf(process.platform === "win32")(
+    "retains GitHub failure diagnostics in the producer CLI",
+    () => {
+      const bin = tempDirs.make("release-plan-gh-failure-");
+      const requests = join(bin, "requests");
+      writeFileSync(
+        join(bin, "gh"),
+        `#!/bin/sh
+printf '%s\n' "$@" > "$REQUESTS"
+printf 'sensitive-response-body\n'
+printf 'gh: API rate limit exceeded (HTTP 403)\nX-GitHub-Request-Id: RRI451-SYNTHETIC\nX-RateLimit-Reset: 1794910200\n' >&2
+exit 1
+`,
+        { mode: 0o755 },
+      );
+      const sha = "a".repeat(40);
+      const result = spawnSync(
+        process.execPath,
+        [
+          resolve("scripts/release-plan-producer.mts"),
+          "--intent",
+          "main-qualification",
+          "--validation-intent",
+          "main-weekly",
+          "--candidate-sha",
+          sha,
+          "--candidate-ref",
+          "refs/heads/main",
+          "--tooling-sha",
+          sha,
+          "--tooling-full-ref",
+          "refs/heads/main",
+        ],
+        { encoding: "utf8", env: { PATH: bin, REQUESTS: requests, GH_TOKEN: "synthetic-token" } },
+      );
+
+      expect(readFileSync(requests, "utf8").trim().split("\n")).toEqual([
+        "api",
+        `repos/openclaw/openclaw/compare/${sha}...main`,
+        "--method",
+        "GET",
+        "--jq",
+        "{status}",
+      ]);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("main release tooling ancestry could not be verified");
+      expect(result.stderr).toContain("HTTP 403");
+      expect(result.stderr).toContain("X-GitHub-Request-Id: RRI451-SYNTHETIC");
+      expect(result.stderr).toContain("X-RateLimit-Reset: 1794910200");
+      expect(result.stderr).not.toContain("sensitive-response-body");
+      expect(result.stderr).not.toContain("synthetic-token");
+    },
+  );
+  it("produces admitted inventory with off-main Q and independent C and P through the verified wrapper", () => {
     const { result, fixture } = runYamlPackageSubprocess({ inventory: true, admission: "valid" });
     expect(result.status, result.stderr).toBe(0);
     expect(new Set([fixture.candidateSha, fixture.toolingSha, "b".repeat(40)]).size).toBe(3);
@@ -518,7 +564,6 @@ describe("release plan producer", () => {
     ["inputs", "Qualification evidence differs from the authenticated operator request"],
     ["descriptor", "Invalid qualification admission artifact identity"],
     ["authority", "Qualification operator no longer has repository qualification authority"],
-    ["ancestry", "main release tooling SHA is not reachable"],
   ] as const)("rejects admitted inventory with invalid %s", (admission, message) => {
     const { result } = runYamlPackageSubprocess({ inventory: true, admission });
     expect(result.status).toBe(1);
@@ -533,13 +578,17 @@ describe("release plan producer", () => {
         inventory: true,
         ...(route === "main"
           ? {
-              main: { intent: "diagnostic", comparisonStatus: "identical" },
+              main: {
+                intent: "main-qualification",
+                validationIntent: "main-weekly",
+                comparisonStatus: "identical",
+              },
             }
           : {}),
       });
       expect(result.status, result.stderr).toBe(0);
       const inventory = JSON.parse(result.stdout) as VerifiedReleaseInventory;
-      const params = sourceParams(fixture, "diagnostic");
+      const params = sourceParams(fixture, "main-qualification", "main-weekly");
       if (route === "main") {
         params.toolingFullRef = "refs/heads/main";
         params.runGh = () => JSON.stringify({ status: "identical" });
@@ -580,7 +629,10 @@ describe("release plan producer", () => {
         "tooling",
         "version",
       ]);
-      const params = { ...sourceParams(fixture, "diagnostic"), toolingFullRef };
+      const params = {
+        ...sourceParams(fixture, "main-qualification", "main-weekly"),
+        toolingFullRef,
+      };
       for (const operation of ["produce", "produce-lock", "verify-lock"] as const) {
         expect(() => runCoreOperation({ operation, params, lockJson: "{}" })).toThrow(
           "release tooling identity is not trusted main, a protected tag, or a prevalidated branch",
@@ -796,20 +848,12 @@ describe("release plan producer", () => {
       tag: "v2026.8.1",
     });
     expect(deriveReleasePlanPolicy("postpublish-confidence", "2026.8.1-beta.2")).toEqual({
-      intent: "diagnostic-full",
+      intent: "postpublish-full",
       profile: "full",
       publishable: false,
       purpose: "postpublish-confidence",
       soak: true,
       tag: "v2026.8.1-beta.2",
-    });
-    expect(deriveReleasePlanPolicy("diagnostic", "2026.8.1-beta.2")).toEqual({
-      intent: "diagnostic-full",
-      profile: "full",
-      publishable: false,
-      purpose: "diagnostic",
-      soak: true,
-      tag: null,
     });
     expect(() => deriveReleasePlanPolicy("main-qualification", "2026.8.1-beta.2")).toThrow(
       "requires an explicit validation intent",
@@ -1044,18 +1088,20 @@ describe("release plan producer", () => {
       purpose: "postpublish-confidence",
       target_context_ref: fixture.candidateRef,
       validation: {
-        intent: "diagnostic-full",
+        intent: "postpublish-full",
         profile: "full",
         soak: true,
       },
     });
   });
 
-  it("produces tagless diagnostics from protected tooling", () => {
+  it("produces tagless main qualification from protected tooling", () => {
     const fixture = createFixtureRepo();
-    expect(produceReleasePlan(sourceParams(fixture, "diagnostic"))).toMatchObject({
+    expect(
+      produceReleasePlan(sourceParams(fixture, "main-qualification", "main-weekly")),
+    ).toMatchObject({
       candidate_sha: fixture.candidateSha,
-      purpose: "diagnostic",
+      purpose: "main-qualification",
       tag: null,
       target_context_ref: fixture.candidateSha,
       tooling: {
@@ -1063,7 +1109,7 @@ describe("release plan producer", () => {
         sha: fixture.toolingSha,
       },
       validation: {
-        intent: "diagnostic-full",
+        intent: "main-weekly",
         profile: "full",
         soak: true,
       },
@@ -1071,7 +1117,6 @@ describe("release plan producer", () => {
   });
 
   it.each([
-    ["diagnostic", undefined, "ahead", "diagnostic-full", "full", true],
     ["main-qualification", "main-daily", "identical", "main-daily", "beta", false],
     ["main-qualification", "main-weekly", "ahead", "main-weekly", "full", true],
   ] as const)(
@@ -1100,7 +1145,11 @@ describe("release plan producer", () => {
 
   it("rejects diverged main ancestry before the verified child", () => {
     const { result } = runYamlPackageSubprocess({
-      main: { intent: "diagnostic", comparisonStatus: "diverged" },
+      main: {
+        intent: "main-qualification",
+        validationIntent: "main-weekly",
+        comparisonStatus: "diverged",
+      },
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("main release tooling SHA is not reachable from current main");
@@ -1777,7 +1826,12 @@ mutateModule.syncBuiltinESMExports();
     execFileSync("git", ["update-ref", "refs/heads/main", toolingSha], { cwd: root });
     expect(candidateSha).not.toBe(toolingSha);
     expect(existsSync(join(root, "src"))).toBe(false);
-    expect(collectExtensionPackageJsonCandidates(root)).toEqual(candidates);
+    // Directory enumeration order is not part of the inventory contract.
+    const byId = (left: { extensionId: string }, right: { extensionId: string }) =>
+      left.extensionId < right.extensionId ? -1 : left.extensionId > right.extensionId ? 1 : 0;
+    expect(collectExtensionPackageJsonCandidates(root).toSorted(byId)).toEqual(
+      candidates.toSorted(byId),
+    );
     expect(
       listDirectoryTreeStrictSync(join(root, "extensions"))
         .map((walkEntry) => walkEntry.dirent)

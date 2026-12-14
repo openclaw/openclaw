@@ -229,7 +229,6 @@ describe("Buzz profile lifecycle", () => {
         }
       });
       if (phase === "relay close") {
-        // nostr-tools rejects pending publish acknowledgements synchronously in close().
         relayMocks.close.mockImplementationOnce(() => {
           acknowledgement.reject(new Error("relay connection closed by us"));
         });

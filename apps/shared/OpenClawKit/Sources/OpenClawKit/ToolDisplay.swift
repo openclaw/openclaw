@@ -16,7 +16,7 @@ public struct ToolDisplaySummary: Sendable, Equatable {
 
 public enum ToolDisplayRegistry {
     private static let resourceBundleName = "OpenClawKit_OpenClawKit"
-    private static let resourceBundle = locateResourceBundle()
+    static let resourceBundle = locateResourceBundle()
 
     private struct ToolDisplayActionSpec: Decodable {
         let label: String?
@@ -41,15 +41,55 @@ public enum ToolDisplayRegistry {
 
     /// Presentation only; invocation identity and stored tool names stay raw.
     public static func displayCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        // A tool bridged over MCP arrives as mcp__<server>__<tool>; show the tool, not the bridge.
+        // Existing native identity is also the icon lookup. Text-only parity must not change that mapping.
         if let name, name.hasPrefix("mcp__"),
            let separator = name.range(of: "__", range: name.index(name.startIndex, offsetBy: 5)..<name.endIndex),
            separator.upperBound < name.endIndex
         {
             return (String(name[separator.upperBound...]), args)
         }
-        guard let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              ["dispatch_action", "tool_call"].contains(key),
+        return self.unwrapDispatcher(name: name, args: args)
+    }
+
+    /// src/agents/tool-display-call.ts: only OpenClaw's loopback bridges share its operation wording.
+    public static func operationCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
+        self.unwrapDispatcher(name: self.localName(name), args: self.decodedArguments(args))
+    }
+
+    package static func operationName(name: String?, args: AnyCodable?) -> String? {
+        let name = self.localName(name)
+        guard self.isDispatcher(name) else { return name }
+        return self.unwrapDispatcher(name: name, args: self.decodedArguments(args)).name
+    }
+
+    private static func isDispatcher(_ name: String?) -> Bool {
+        let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return key == "dispatch_action" || key == "tool_call"
+    }
+
+    private static func localName(_ name: String?) -> String? {
+        name.map { raw in
+            for prefix in ["mcp__openclaw__", "mcp_openclaw_"] where raw.hasPrefix(prefix) {
+                return String(raw.dropFirst(prefix.count))
+            }
+            return raw
+        }
+    }
+
+    private static func decodedArguments(_ args: AnyCodable?) -> AnyCodable? {
+        // Some runtimes retain a JSON string rather than an argument object (web tool-cards.ts:coerceArgs).
+        var args = args
+        if let raw = args?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           raw.first == "{" || raw.first == "[",
+           let value = try? JSONDecoder().decode(AnyCodable.self, from: Data(raw.utf8))
+        {
+            args = value
+        }
+        return args
+    }
+
+    private static func unwrapDispatcher(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
+        guard self.isDispatcher(name),
               let arguments = args?.dictionaryValue,
               let id = arguments["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !id.isEmpty
@@ -63,7 +103,14 @@ public enum ToolDisplayRegistry {
     }
 
     public static func resolve(name: String?, args: AnyCodable?, meta: String? = nil) -> ToolDisplaySummary {
-        let call = self.displayCall(name: name, args: args)
+        self.summary(of: self.displayCall(name: name, args: args), meta: meta)
+    }
+
+    public static func operationSummary(name: String?, args: AnyCodable?) -> ToolDisplaySummary {
+        self.summary(of: self.operationCall(name: name, args: args), meta: nil)
+    }
+
+    private static func summary(of call: (name: String?, args: AnyCodable?), meta: String?) -> ToolDisplaySummary {
         let args = call.args
         let trimmedName = call.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "tool"
         let key = trimmedName.lowercased()
@@ -196,9 +243,7 @@ public enum ToolDisplayRegistry {
         return cleaned
             .split(separator: " ")
             .map { part in
-                let upper = part.uppercased()
-                if part.count <= 2, part == upper { return String(part) }
-                return String(upper.prefix(1)) + String(part.lowercased().dropFirst())
+                part.prefix(1).uppercased() + part.dropFirst()
             }
             .joined(separator: " ")
     }

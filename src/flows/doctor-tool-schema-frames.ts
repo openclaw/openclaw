@@ -5,7 +5,6 @@ import {
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
@@ -49,7 +48,6 @@ function modelContextFinding(agentId: string, reason: string, deferred = false):
   };
 }
 
-/** Prepare each agent's local facts before acquiring the operation's tool registrations. */
 export async function prepareDoctorToolSchemaFrames(
   cfg: OpenClawConfig,
   options: DoctorToolSchemaOptions = {},
@@ -72,6 +70,9 @@ export async function prepareDoctorToolSchemaFrames(
         agentId,
         allowPluginNormalization: !standalone,
       });
+      if (!modelRef) {
+        return;
+      }
       let model: ProviderRuntimeModel;
       if (standalone) {
         const { resolveModelAsync } = await import("../agents/embedded-agent-runner/model.js");
@@ -97,7 +98,6 @@ export async function prepareDoctorToolSchemaFrames(
         }
         model = resolution.model;
       } else {
-        // Lint and shipped updater passes retain their saved, read-only catalog contract.
         const catalog = await readPreparedModelCatalog({
           config: cfg,
           agentId,
@@ -106,8 +106,8 @@ export async function prepareDoctorToolSchemaFrames(
           providerDiscoveryProviderIds: [],
         });
         const entry = findModelInCatalog(catalog, modelRef.provider, modelRef.model);
-        const provider = modelRef.provider || DEFAULT_PROVIDER;
-        const id = modelRef.model || DEFAULT_MODEL;
+        const provider = modelRef.provider;
+        const id = modelRef.model;
         const api = entry?.api ?? (provider === "openai" ? "openai-responses" : undefined);
         const baseUrl =
           entry?.baseUrl ??

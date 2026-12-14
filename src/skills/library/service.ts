@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import {
   validateSkillsLibrarySaveParams,
   type SkillsLibraryListParams,
@@ -25,7 +27,6 @@ import {
 import { captureSkillLibraryAccess } from "./store-access.js";
 import { assertSkillLibraryRevision, type SkillLibraryAuthority } from "./store.js";
 export { skillLibraryReceipt } from "./receipt.js";
-/** Prepared at human ingress without host database access. */
 export async function resolveSkillLibraryPresentation(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -39,7 +40,7 @@ export async function listSkillLibrary(
   params: SkillsLibraryListParams = {},
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<SkillsLibraryListResult> {
-  return (await captureSkillLibraryAccess(authority, options).read("list", params)).value;
+  return (await captureSkillLibraryAccess(authority, options).read("list", { ...params })).value;
 }
 
 export async function readSkillLibrary(
@@ -63,7 +64,6 @@ export async function readSkillLibrary(
     result.manifestJson,
     result.entry.revision,
   );
-  // Revocation or transfer during filesystem work must not return a private artifact.
   prepared.assertCurrent();
   selected?.assertSessionAccess();
   return {
@@ -103,6 +103,17 @@ export async function saveSkillLibrary(
     ...(params.files ?? []),
   ]);
   const skillId = params.skillId ?? uploadId ?? randomUUID();
+  if (
+    !previous &&
+    (await access.read("list", { scope: "mine" })).value.entries.some(
+      (entry) => entry.slug === params.slug && entry.skillId !== skillId,
+    )
+  ) {
+    throw new SkillLibraryError(
+      "NAME_CONFLICT",
+      `A skill named "${params.slug}" already exists in this library. Choose a different slug; existing skills were preserved.`,
+    );
+  }
   const scan = scanSkillBundle(
     params.content,
     bundle.files
@@ -152,6 +163,12 @@ export async function saveSkillLibrary(
         filesJson: JSON.stringify(bundle.files.map(({ bytes: _bytes, ...file }) => file)),
       },
     });
+  } catch (error) {
+    if (!previous && error instanceof SkillLibraryError && error.code === "NAME_CONFLICT") {
+      const revisionDir = skillLibraryRevisionDir(skillId, bundle.revision, access.options.env);
+      await fs.rm(path.dirname(path.dirname(revisionDir)), { recursive: true, force: true });
+    }
+    throw error;
   } finally {
     await staged.cleanup();
   }

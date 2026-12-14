@@ -4,24 +4,27 @@ import type { PluginHookChannelContext } from "./hook-channel-context.types.js";
 import type { MemoryAudience } from "./memory-provider-types.js";
 
 export type PluginHookContextWindow = {
-  /** Resolved effective context-token budget after model/config/agent caps. */
   contextTokenBudget?: number;
-  /** Source that supplied the resolved context-token budget. */
   contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
-  /** Native/configured reference window when a lower cap wins. */
   contextWindowReferenceTokens?: number;
 };
 
+export type PluginHookToolRoute = "direct" | "dispatch" | { readonly callableName: string };
+
 export type PluginHookToolAuthority = {
-  /** Opaque host fingerprint for the exact turn, route, policy, and active tool surface. */
   readonly fingerprint: string;
-  /** Checks whether the finalized turn surface contains this exact tool. */
   allows(toolName: string): boolean;
-  /** Lists only the frozen canonical tool names checked by allows(); absent on older hosts. */
+  routeForPluginTool?(pluginId: string, toolName: string): PluginHookToolRoute | undefined;
   list?(): readonly string[];
-  /** Rejects retained or timed-out capabilities after the host dispatch closes. */
   assertActive(): void;
 };
+
+export type PluginHookExecRequestOwner = Readonly<{
+  runId: string;
+  sessionKey?: string;
+  sessionId?: string;
+  ownerDeviceId?: string;
+}>;
 
 export type PluginHookAgentContext = PluginHookContextWindow & {
   runId?: string;
@@ -30,46 +33,35 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
-  /** Host-resolved memory partition for this turn. */
   memoryAudience?: MemoryAudience;
-  /** Rejects the audience after any captured session incarnation changes. */
   assertMemoryAudienceCurrent?: () => void;
-  /** Whether this turn's tool/runtime surface is sandboxed. */
   sandboxed?: boolean;
   workspaceDir?: string;
-  /** Run-prepared repository identities; empty when the turn is outside a repository. */
+  workspaceMemoryPath?: string;
   activeProjectKeys?: string[];
   modelProviderId?: string;
   modelId?: string;
   messageProvider?: string;
-  /** Channel/plugin id for channel-originated runs, e.g. `discord`. */
   channel?: string;
-  /** Channel account used by the agent when multiple accounts are configured. */
   accountId?: string;
-  /** Conversation target id for channel-originated runs. Mirrors `channelId` for compatibility. */
   chatId?: string;
-  /** Sender identity for channel-originated runs when available. */
   senderId?: string;
   trigger?: string;
-  /**
-   * OpenClaw tool names the model could call this turn, after policy. Set on `agent_end`
-   * by runtimes that know them; runtime-native tools (such as Codex shell) are not listed.
-   */
   toolNames?: readonly string[];
-  /**
-   * The transcript entry that ended this turn, set on `agent_end` when the runtime recorded one.
-   * Pass it as `through` to `api.runtime.subagent.runForkedTurn` to fork the finished turn.
-   */
   completedTurn?: { sessionId: string; entryId: string };
   channelId?: string;
-  /** Typed origin of the turn's user-role input when supplied by the producer. */
   inputProvenance?: InputProvenance;
+  readonly turnTainted?: boolean | "unknown";
   /** @deprecated Use `channelContext.sender` for channel-specific identities. */
   senderExternalId?: string;
-  /** Channel-owned sender/chat details. Plugins may augment the nested interfaces. */
   channelContext?: PluginHookChannelContext;
-  /** Present only for post-policy prompt enrichment hooks that requested tool authority. */
+  requesterDeviceId?: string;
+  execRequestOwners?: readonly PluginHookExecRequestOwner[];
   toolAuthority?: PluginHookToolAuthority;
-  /** Checks this prompt hook handler's result-acceptance lifetime. */
-  readonly hookInvocation?: Readonly<{ assertActive(): void }>;
+  readonly hookInvocation?: Readonly<{
+    assertActive(): void;
+    cacheOnly?: boolean;
+    signal?: AbortSignal;
+  }>;
+  reportProgress?: (detail?: string) => void;
 };

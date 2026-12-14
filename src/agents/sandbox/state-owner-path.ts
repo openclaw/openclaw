@@ -1,7 +1,7 @@
 import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
-} from "../../infra/boundary-path.js";
+} from "../../infra/path-existence.js";
 import { normalizeWindowsPathForComparison } from "../../infra/path-guards.js";
 
 export type SandboxStateOwnerPath = { path: string; canonicalPath: string };
@@ -31,7 +31,6 @@ function assertCanonicalPath(evidence: SandboxStateOwnerPath, current: string): 
   }
 }
 
-/** Worker-side physical selection; the host grants live custody after this can block. */
 export function assertSandboxStateOwnerPathCurrent(evidence: SandboxStateOwnerPath): void {
   assertCanonicalPath(evidence, resolveIdentityPathViaExistingAncestorSync(evidence.path));
 }

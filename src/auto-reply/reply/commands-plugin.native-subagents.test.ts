@@ -13,7 +13,6 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-// This deprecated public entrypoint is the caller-controlled registrar under test.
 import { registerPluginCommand } from "../../plugin-sdk/plugin-runtime.js";
 import {
   initializeGlobalHookRunner,
@@ -78,9 +77,6 @@ type Fixture = {
   revokeOwner: () => void;
 };
 
-// The fixture is a third-party plugin loaded from disk, not an injected registry record.
-// Only its application handler crosses this bridge; registration, selection, authority,
-// native tool policy, and command lifetime all use their production owners.
 async function withCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: { commands?: CommandMetadata[]; manifestCapabilities?: unknown } = {},
@@ -131,7 +127,7 @@ async function withCommandPlugin(
         }
       } };`,
     );
-    cfg.agents = { defaults: { workspace: state.workspaceDir } };
+    cfg.agents = { defaults: { workspace: state.workspaceDir, model: "openai/gpt-6-astra" } };
     cfg.commands = { ...cfg.commands, text: true };
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     cfg.session = { ...cfg.session, store: storePath };
@@ -291,7 +287,6 @@ describe("command-scoped native subagent boundary", () => {
       expect(await commandInvocation(fixture, "/spoofed-review").run()).toBeNull();
       expect(fixture.handler).not.toHaveBeenCalled();
 
-      // The deprecated registrar remains usable for ordinary commands, without authority grants.
       expect(
         registerPluginCommand(pluginId, {
           name: "legacy-command",
@@ -313,7 +308,6 @@ describe("command-scoped native subagent boundary", () => {
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false, args: "/review-panel" }) },
       });
-      // Older command surfaces cannot obtain authority from an ambient hook facade.
       expect(await handlePluginCommand(fixture.params(), true)).toEqual({
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false }) },
@@ -348,7 +342,6 @@ describe("command-scoped native subagent boundary", () => {
       });
       expect(await invocation.run()).toEqual({ shouldContinue: true, reply: undefined });
       const receipt = invocation.recorder.getAdmissionReceipt();
-      // The continuing agent uses the same request recorder, not a second logical user input.
       await invocation.recorder.persistApproved({ expectedSessionId: "command-parent" });
       await invocation.recorder.persistFallback();
       expect(invocation.recorder.getAdmissionReceipt()).toEqual(receipt);
@@ -540,93 +533,77 @@ describe("command-scoped native subagent boundary", () => {
     });
   });
 
-  it.each(["owner", "registry"] as const)(
-    "revokes %s authority while a real admitted command awaits",
-    async (change) => {
-      await withCommandPlugin(async (fixture) => {
-        const entered = createDeferredCore();
-        const resume = createDeferredCore();
-        fixture.handler.mockImplementation(async (ctx) => {
-          const native = expectDefined(ctx.runtimeContext?.subagents, "native capability");
-          entered.resolve();
-          await resume.promise;
-          try {
-            await native.spawn(spawnRequest);
-            return { text: "unexpected child", continueAgent: true };
-          } catch (error) {
-            return { text: String(error) };
-          }
-        });
-        const acceptedBefore = [...subagentRuns.keys()];
-        const pending = commandInvocation(fixture).run();
+  it("revokes registry authority while a real admitted command awaits", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      fixture.handler.mockImplementation(async (ctx) => {
+        const native = expectDefined(ctx.runtimeContext?.subagents, "native capability");
+        entered.resolve();
+        await resume.promise;
         try {
-          expect(
-            await Promise.race([
-              entered.promise.then(() => "entered"),
-              pending.then(() => "finished"),
-            ]),
-          ).toBe("entered");
-          if (change === "owner") {
-            fixture.revokeOwner();
-          } else {
-            setActivePluginRegistry(createEmptyPluginRegistry());
-          }
-          resume.resolve();
-          const result = await pending;
-          expect(result?.reply?.text).toMatch(
-            change === "owner"
-              ? /authority.*changed|authority.*revoked/i
-              : /^Error: Plugin command runtime is no longer active\.$/,
-          );
-          expect(result?.shouldContinue).toBe(false);
-          expect([...subagentRuns.keys()]).toEqual(acceptedBefore);
-        } finally {
-          resume.resolve();
-          await pending;
+          await native.spawn(spawnRequest);
+          return { text: "unexpected child", continueAgent: true };
+        } catch (error) {
+          return { text: String(error) };
         }
       });
-    },
-  );
+      const acceptedBefore = [...subagentRuns.keys()];
+      const pending = commandInvocation(fixture).run();
+      try {
+        expect(
+          await Promise.race([
+            entered.promise.then(() => "entered"),
+            pending.then(() => "finished"),
+          ]),
+        ).toBe("entered");
+        setActivePluginRegistry(createEmptyPluginRegistry());
+        resume.resolve();
+        const result = await pending;
+        expect(result?.reply?.text).toMatch(
+          /^Error: Plugin command runtime is no longer active\.$/,
+        );
+        expect(result?.shouldContinue).toBe(false);
+        expect([...subagentRuns.keys()]).toEqual(acceptedBefore);
+      } finally {
+        resume.resolve();
+        await pending;
+      }
+    });
+  });
 
-  it.each(["owner", "registry"] as const)(
-    "rejects %s changes during real command preparation before entering the handler",
-    async (change) => {
-      await withCommandPlugin(async (fixture) => {
-        const prepared = createDeferredCore();
-        const release = createDeferredCore();
-        const invocation = commandInvocation(fixture);
-        invocation.state.assertCurrentBindingRoute = async () => {
-          prepared.resolve();
-          await release.promise;
-        };
-        const pending = invocation.run();
-        try {
-          expect(
-            await Promise.race([
-              prepared.promise.then(() => "prepared"),
-              pending.then(() => "finished"),
-            ]),
-          ).toBe("prepared");
-          if (change === "owner") {
-            fixture.revokeOwner();
-          } else {
-            setActivePluginRegistry(createEmptyPluginRegistry());
-          }
-          release.resolve();
-          expect(await pending).toEqual({
-            shouldContinue: false,
-            reply: { text: "⚠️ Command failed. Please try again later." },
-          });
-          expect(fixture.handler).not.toHaveBeenCalled();
-          expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
-          expect(await fixture.userInputs()).toEqual([]);
-        } finally {
-          release.resolve();
-          await pending;
-        }
-      });
-    },
-  );
+  it("rejects registry changes during real command preparation before entering the handler", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const prepared = createDeferredCore();
+      const release = createDeferredCore();
+      const invocation = commandInvocation(fixture);
+      invocation.state.assertCurrentBindingRoute = async () => {
+        prepared.resolve();
+        await release.promise;
+      };
+      const pending = invocation.run();
+      try {
+        expect(
+          await Promise.race([
+            prepared.promise.then(() => "prepared"),
+            pending.then(() => "finished"),
+          ]),
+        ).toBe("prepared");
+        setActivePluginRegistry(createEmptyPluginRegistry());
+        release.resolve();
+        expect(await pending).toEqual({
+          shouldContinue: false,
+          reply: { text: "⚠️ Command failed. Please try again later." },
+        });
+        expect(fixture.handler).not.toHaveBeenCalled();
+        expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
+        expect(await fixture.userInputs()).toEqual([]);
+      } finally {
+        release.resolve();
+        await pending;
+      }
+    });
+  });
 
   it("rejects a selected command after its registry is replaced", async () => {
     await withCommandPlugin(async (fixture) => {

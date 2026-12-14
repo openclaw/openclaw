@@ -7,10 +7,10 @@ import type { ApplicationNavigationOptions, ApplicationContext } from "../../app
 import type { BoardFace } from "../board/settings.ts";
 import { catalogSessionSearch, parseCatalogSessionKey } from "./catalog-key.ts";
 import {
-  areUiSessionKeysEquivalent,
   buildAgentMainSessionKey,
   isUiGlobalSessionKey,
   normalizeAgentId,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
   resolveUiConfiguredMainKey,
   resolveUiDefaultAgentId,
@@ -29,11 +29,11 @@ type SessionNavigationTargetOptions = {
   exactKey?: boolean;
   preferenceDerivedFace?: boolean;
   focusComposer?: boolean;
+  draft?: string;
   navigationKey?: string;
 };
 
 export function isSessionKeyAddressable(sessionKey: string, globalScope: boolean): boolean {
-  // Home addresses raw global only in global scope; raw unknown has no exact URL.
   return sessionKey !== "unknown" && (sessionKey !== "global" || globalScope);
 }
 
@@ -43,20 +43,39 @@ export function resolveSessionPreferredFace(
   return row?.boardFace === "dashboard" ? "dashboard" : "chat";
 }
 
+const navigationRowsByRoster = new WeakMap<
+  readonly GatewaySessionRow[],
+  ReadonlyMap<string, GatewaySessionRow>
+>();
+
 export function findUiSessionRow<TRouteId extends string>(
   context: Pick<ApplicationContext<TRouteId>, "sessions" | "agents" | "agentSelection" | "gateway">,
   sessionKey: string,
   agentId?: string | null,
 ): GatewaySessionRow | undefined {
-  const row = context.sessions.state.result?.sessions.find((candidate) =>
-    areUiSessionKeysEquivalent(candidate.key, sessionKey),
-  );
+  const state = context.sessions.state;
+  const roster = state.result?.sessions;
+  const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
+  if (!roster || !key) {
+    return undefined;
+  }
+  let index = navigationRowsByRoster.get(roster);
+  if (!index) {
+    const rows = new Map<string, GatewaySessionRow>();
+    for (const row of roster) {
+      const rowKey = normalizeDefaultMainSessionAliasForUi(row.key);
+      if (!rows.has(rowKey)) {
+        rows.set(rowKey, row);
+      }
+    }
+    navigationRowsByRoster.set(roster, rows);
+    index = rows;
+  }
+  const row = index.get(key);
   if (!row || !isUiGlobalSessionKey(row.key)) {
     return row;
   }
-  // A canonical global row carries no owner in its key. Only reuse it while
-  // the list's scope matches the navigation owner or its board face can leak across agents.
-  const resultAgentId = context.sessions.state.agentId?.trim();
+  const resultAgentId = state.agentId?.trim();
   const navigationAgentId = resolveSessionNavigationAgentId(context, agentId);
   return resultAgentId && normalizeAgentId(resultAgentId) === normalizeAgentId(navigationAgentId)
     ? row
@@ -118,7 +137,7 @@ export function sessionNavigationTarget<TRouteId extends string>(
         >;
         agentId?: string;
         fallbackAgentId?: never;
-        row?: never;
+        row?: Pick<GatewaySessionRow, "displayName" | "key"> | null;
         mainKey?: never;
       })
     | (SessionNavigationTargetOptions & {
@@ -146,7 +165,10 @@ export function sessionNavigationTarget<TRouteId extends string>(
     fallbackAgentId = resolveSessionNavigationAgentId(context, params.agentId);
     basePath = params.basePath ?? context.basePath;
     mainKey = resolveUiConfiguredMainKey(defaults);
-    row = findUiSessionRow(context, sessionKey, fallbackAgentId);
+    row =
+      params.row === undefined
+        ? findUiSessionRow(context, sessionKey, fallbackAgentId)
+        : (params.row ?? undefined);
   } else {
     fallbackAgentId = params.fallbackAgentId;
     basePath = params.basePath ?? "";
@@ -169,16 +191,6 @@ export function sessionNavigationTarget<TRouteId extends string>(
   });
   const pathname = sessionPath ?? pathForRoute(params.face, basePath);
   const search = catalogKey ? catalogSessionSearch(catalogKey) : undefined;
-  // A cached row carries the authoritative boardFace, so the caller's face is already
-  // correct. Only an uncached key made it a guess: mark the in-app navigation so the
-  // chat loader re-derives the face from the gateway and replaces the URL.
-  //
-  // The marker stays out of `href` on purpose. That string is what users hover, copy,
-  // and share, and it must not carry an internal parameter. The accepted cost is that
-  // alternate activation (middle-click, open-in-new-tab, modified click) follows the
-  // clean guessed path and can land on the other face for an uncached session, exactly
-  // as every open did before gateway resolution existed. Opening another face
-  // does not change the session's shared default.
   const navigationParams = new URLSearchParams(search ?? "");
   if (params.preferenceDerivedFace && !row) {
     navigationParams.set(SESSION_FACE_PREFERENCE_PARAM, "1");
@@ -186,13 +198,14 @@ export function sessionNavigationTarget<TRouteId extends string>(
   if (params.focusComposer) {
     navigationParams.set(SESSION_COMPOSER_FOCUS_PARAM, "1");
   }
+  if (params.draft) {
+    navigationParams.set("draft", params.draft);
+  }
   const navigationKey = params.navigationKey?.trim() || row?.key;
   if (
     navigationKey &&
     sessionRefFromPath(pathname, basePath, mainKey ?? undefined)?.kind === "short"
   ) {
-    // Sidebar navigation already owns the full row. Carry its key only through the
-    // in-app location so the short route never has to rediscover it from sessions.list.
     navigationParams.set(SESSION_NAVIGATION_KEY_PARAM, navigationKey);
   }
   const serializedNavigation = navigationParams.toString();

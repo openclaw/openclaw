@@ -1,4 +1,3 @@
-// Config writer for OpenAI chat tools E2E scenarios.
 import fs from "node:fs";
 import path from "node:path";
 import { readPositiveIntEnv, readTcpPortEnv } from "../env-limits.mjs";
@@ -77,7 +76,6 @@ const config = {
   },
   plugins: {
     enabled: true,
-    // Recall must restore its own cold history, not a background memory indexing pass.
     slots: { memory: "none" },
     allow: ["openai"],
     entries: { openai: { enabled: true } },

@@ -48,8 +48,6 @@ const graph = vi.hoisted(() => ({
   acquireToken: vi.fn<() => Promise<string>>(),
 }));
 
-// Only token acquisition and the physical Graph origin are fixtures. Target
-// selection, authorization, Graph reads, and response decoding remain real.
 vi.mock("../extensions/msteams/src/sdk.js", () => ({
   async loadMSTeamsSdkWithAuth() {
     return { app: {} };
@@ -298,7 +296,11 @@ async function createFixture(
     {
       ...capabilityParams,
       operationalRunInstance,
-      receiptAuthority: () => validateAgentRunDelegatedAuthority(delegatedAuthority),
+      receiptAuthority: () => {
+        if (!validateAgentRunDelegatedAuthority(delegatedAuthority)) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      },
     },
   );
   function retain<T>(operation: () => Promise<T>): Promise<T> {
@@ -427,7 +429,6 @@ describe("Teams message CLI", () => {
       import("../src/plugins/loader.js"),
       import("../src/cli/one-shot-exit.js"),
     ]);
-    // The harness owns config and registry admission; production owns parsed action dispatch.
     const spies = [
       vi.spyOn(configGuard, "ensureConfigReady").mockResolvedValue(undefined),
       vi

@@ -1,10 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  makeTool,
+  toolResultMessages,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { isToolResultError } from "../tool-result-error.js";
-import { createSessionsYieldTool } from "./sessions-yield-tool.js";
+import {
+  createSessionsYieldTool,
+  isResumingAlreadyPendingSessionsYieldResult,
+} from "./sessions-yield-tool.js";
 
-function setup(options: Parameters<typeof createSessionsYieldTool>[0] = {}) {
+function setup(options: Parameters<typeof createSessionsYieldTool>[0]) {
   const onYield = vi.fn();
   const tool = createSessionsYieldTool({ sessionId: "test-session", onYield, ...options });
   return { onYield, tool, execute: (args = {}) => tool.execute("call-1", args) };
@@ -96,8 +106,8 @@ describe("sessions_yield tool", () => {
   });
 
   it.each([
-    [undefined, "test-session", "did not pause the turn or schedule a continuation"],
-    ["message", "root", "eligible active native task"],
+    [undefined, "test-session", "Reply to the user now"],
+    ["message", "root", "No active native task registered this message wait"],
   ] as const)(
     "keeps an ineligible turn active with intent %s",
     async (waitFor, sessionId, message) => {
@@ -163,6 +173,33 @@ describe("sessions_yield tool", () => {
     expect(onYield).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["running", true, "yielded"],
+    ["running", false, "already_pending"],
+    ["paused", true, "already_pending"],
+  ] as const)(
+    "preserves a waiting acknowledgment only for an active armed completion (%s, %s)",
+    async (state, wakeArmed, status) => {
+      const pendingChildren = [
+        { runId: "earlier-child", childSessionKey: "agent:helper:child", state, wakeArmed },
+      ];
+      const acknowledgment = "The existing task is still running; I will report its result.";
+      const message = "PRIVATE_PENDING_WORK_CONTEXT";
+      const { onYield, execute } = setup({ claimYield: () => ({ pendingChildren }) });
+
+      const result = await execute({ message, acknowledgment });
+
+      expect(result.details).toMatchObject({ status, pendingChildren });
+      expect(JSON.stringify(result)).not.toContain(message);
+      if (status === "yielded") {
+        expect(result.details).toHaveProperty("acknowledgment", acknowledgment);
+        expect(onYield).toHaveBeenCalledExactlyOnceWith(message, acknowledgment, undefined);
+      } else {
+        expect(onYield).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("reports when waitFor was not applied because the turn yielded for its own children", async () => {
     const { tool } = setup({ sessionId: "runner-session", claimYield: () => true });
     const childWait = await tool.execute("child-wait", { waitFor: "message" });
@@ -193,5 +230,116 @@ describe("sessions_yield tool", () => {
     expect(invalid.details).toMatchObject({ status: "error" });
     expect(claimYield).toHaveBeenCalledTimes(2);
     expect(onYield).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("isResumingAlreadyPendingSessionsYieldResult", () => {
+  const result = (status: string, children: unknown[]) => ({
+    content: [],
+    details: { status, pendingChildren: children },
+  });
+  const child = (state: string, wakeArmed: boolean) => ({
+    runId: "earlier-child",
+    childSessionKey: "agent:main:subagent:child",
+    state,
+    wakeArmed,
+  });
+
+  it.each([
+    ["an active armed child", [child("running", true)], true],
+    ["an armed child among paused ones", [child("paused", false), child("completing", true)], true],
+    ["only an unarmed child", [child("running", false)], false],
+    ["only a paused child", [child("paused", true)], false],
+    ["no children", [], false],
+  ])("requires a child that wakes the session: %s", (_name, children, expected) => {
+    expect(
+      isResumingAlreadyPendingSessionsYieldResult(
+        "sessions_yield",
+        result("already_pending", children),
+      ),
+    ).toBe(expected);
+  });
+
+  it("ignores other statuses and tools", () => {
+    const armed = [child("running", true)];
+    expect(
+      isResumingAlreadyPendingSessionsYieldResult("sessions_yield", result("yielded", armed)),
+    ).toBe(false);
+    expect(
+      isResumingAlreadyPendingSessionsYieldResult("message", result("already_pending", armed)),
+    ).toBe(false);
+  });
+});
+
+describe("sessions_yield under the tool repeat guard", () => {
+  const answer = [{ type: "text" as const, text: "done" }];
+  const nothingPendingYield = (index: number) => [
+    { ...makeCall("sessions_yield", `yield-${index}`), arguments: { waitFor: "message" } },
+  ];
+
+  it.each([
+    { status: "nothing_pending", batched: false, executed: 19 },
+    { status: "nothing_pending", batched: true, executed: 0 },
+    { status: "already_pending", batched: false, executed: 19 },
+    { status: "already_pending", batched: true, executed: 0 },
+  ])("bounds $status yields (batched: $batched)", async ({ status, batched, executed }) => {
+    const claims = vi.fn(() =>
+      status === "nothing_pending"
+        ? false
+        : {
+            pendingChildren: [
+              {
+                runId: "earlier-child",
+                childSessionKey: "agent:main:subagent:child",
+                state: "running" as const,
+                wakeArmed: true,
+              },
+            ],
+          },
+    );
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const calls = Array.from({ length: 25 }, (_, index) => nothingPendingYield(index));
+    const { agent, events } = captureAgent([tool], {}, [
+      ...(batched ? [calls.flat()] : calls),
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    // Batch preflight blocks every matching call once that batch reaches the limit.
+    expect(claims).toHaveBeenCalledTimes(executed);
+    expect(onYield).not.toHaveBeenCalled();
+    const results = toolResultMessages(events);
+    expect(results).toHaveLength(batched ? 25 : 20);
+    for (const result of results.slice(0, executed)) {
+      expect(result).toMatchObject({ details: { status } });
+    }
+    for (const result of results.slice(executed)) {
+      expect(result).toMatchObject({
+        details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: 20 },
+      });
+    }
+    expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
+  });
+
+  it("preserves a later tool's repeat streak across mixed-batch result finalization", async () => {
+    const claims = vi.fn(() => false);
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield: vi.fn(), claimYield: claims });
+    const executed: string[] = [];
+    const { agent } = captureAgent([tool, makeTool("read", executed)], {}, [
+      [
+        ...nothingPendingYield(0),
+        ...Array.from({ length: 19 }, (_, index) => makeCall("read", `read-${index}`)),
+      ],
+      [makeCall("read", "read-20")],
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(claims).toHaveBeenCalledTimes(1);
+    expect(executed).toHaveLength(19);
+    expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 });

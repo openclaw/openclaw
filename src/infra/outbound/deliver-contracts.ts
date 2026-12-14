@@ -6,12 +6,13 @@ import type {
   ChannelOutboundAdapter,
   ChannelOutboundTargetRef,
 } from "../../channels/plugins/types.adapters.js";
-import type { SessionDeliveryGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { BackgroundSessionResultProvenance } from "../../sessions/background-session-result.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import type {
   DeliveryQueueCompletionRetention,
   DeliveryQueueStateContext,
@@ -35,6 +36,12 @@ import type { NormalizedOutboundPayload } from "./payloads.js";
 import type { PreparedOutboundBatch } from "./prepared-batch.js";
 import type { OutboundSendDeps } from "./send-deps.js";
 import type { OutboundSessionContext } from "./session-context.js";
+
+type PublicQueuedDeliveryOwner = Omit<QueuedDeliveryOwner, "ack"> & {
+  ack(
+    options?: Omit<NonNullable<Parameters<QueuedDeliveryOwner["ack"]>[0]>, "confirmedDelivery">,
+  ): Promise<void>;
+};
 
 type ConversationDeliveryAttemptAuthority = Omit<
   Extract<DurableDeliveryCompletion, { kind: "conversation" }>,
@@ -93,7 +100,6 @@ export type ChannelHandler = {
     payload: ReplyPayload,
     sourcePresentation?: MessagePresentation,
   ) => Promise<ReplyPayload | null>;
-  /** Resolved for the delivery's account when the adapter declares an account-aware resolver. */
   presentationCapabilities?: ChannelOutboundAdapter["presentationCapabilities"];
   pinDeliveredMessage?: (params: {
     target: ChannelOutboundTargetRef;
@@ -176,9 +182,7 @@ type OutboundChannelContext = {
 };
 
 export type ChannelHandlerParams = OutboundChannelContext & {
-  /** Admitted run owner for agent-scoped channel runtime discovery. */
   agentId?: string;
-  /** Originating runtime session; never replaced by the delivery policy session. */
   sessionKey?: string;
   replyToId?: string | null;
   replyToMode?: ReplyToMode;
@@ -187,7 +191,6 @@ export type ChannelHandlerParams = OutboundChannelContext & {
 
 export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   payloads: ReplyPayload[];
-  /** Admitted run correlation copied into the prepared durable batch. */
   runId?: string;
   /** @internal Exact admitted execution provenance copied into durable custody. */
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
@@ -211,7 +214,7 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   completionRetention?: DeliveryQueueCompletionRetention;
   /** @internal Producer-specific durable recovery attempt budget. */
   maxRetries?: number;
-  /** @internal Marks an ordinary agent final; the channel's durableFinal adapter grants bounded text replay. */
+  /** @internal Marks an agent final; ordinary text may be resent once when its send is unconfirmed. */
   retryAmbiguousFinalText?: true;
   /** @internal Retry this producer's pending intent only when no platform send began. */
   reusePendingDeliveryIntent?: boolean;
@@ -225,23 +228,15 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   onDeliveryAttempt?: () => Promise<void>;
   /** @internal Caller preflight explicitly required provider unknown-send reconciliation. */
   requireUnknownSendReconciliation?: boolean;
-  /** Session/agent context used for hooks and media local-root scoping. */
   session?: OutboundSessionContext;
-  /** Known destination conversation route; `null` when the caller proved there is none. */
   transcriptRoute?: OutboundSessionRoute | null;
-  /** @internal Another owner records this send's destination history. */
-  skipDestinationHistory?: boolean;
   /** @internal Stable delivery identity, independent of provider reconciliation markers. */
   transcriptDeliveryId?: string;
   /** @internal State root captured for this delivery; history never follows a later ambient root. */
   transcriptStateDir?: string;
-  /** Pins destination history to the conversation incarnation the caller observed. */
-  transcriptExpectedGeneration?: { sessionKey?: string; lifecycleRevision?: string };
-  /** Background producer recorded on destination history rows. */
+  transcriptExpectedGeneration?: { sessionKey?: string };
   transcriptProvenance?: BackgroundSessionResultProvenance;
-  /** Receives warnings when a confirmed send could not be added to history. */
   onTranscriptDiagnostic?: (message: string) => void;
-  /** Revalidates the producer before destination history is written. */
   assertTranscriptCurrent?: () => void;
 };
 
@@ -259,7 +254,7 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
   skipQueue?: boolean;
   /** @internal Fence recovery ownership at the same provider boundary as live sends. */
   deliveryProducerClaimId?: string;
-  deliveryQueueOwner?: QueuedDeliveryOwner;
+  deliveryQueueOwner?: PublicQueuedDeliveryOwner;
   /** @internal Keep the exact live producer claim alive during platform preparation. */
   deliveryProducerLeaseRequired?: boolean;
   /** @internal Recovery already ran provider admission after its pending-row re-read. */
@@ -273,10 +268,14 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
   onDeliveryIntent?: (intent: OutboundDeliveryIntent) => void;
 };
 
-/** Private owner facts excluded from SDK delivery parameters and stored payloads. */
-export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
-  /** Host-captured session generation retained independently by this delivery intent. */
-  sessionGeneration?: SessionDeliveryGeneration;
+export type InternalDeliverOutboundPayloadsParams = Omit<
+  DeliverOutboundPayloadsParams,
+  "deliveryQueueOwner"
+> & {
+  deliveryQueueOwner?: QueuedDeliveryOwner;
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
+  cronRunReceipt?: CronRunDeliveryReceipt;
+  sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;
   deliveryQueueStateContext?: DeliveryQueueStateContext;
 };

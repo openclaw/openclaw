@@ -59,14 +59,12 @@ function resolveToolCallKind(
       return kind;
     }
   }
-  // Arg-shape fallback for harness-specific command tools.
   if (args && typeof args.command === "string" && Object.keys(args).length <= 3) {
     return "command";
   }
   return "generic";
 }
 
-/** File identity and tool kind are available before detailed output rendering loads. */
 export function resolveToolCallInput(name: string, args: Record<string, unknown> | null) {
   const key = name.trim().toLowerCase();
   const editorCommand = TEXT_EDITOR_TOOL_NAMES.has(key)
@@ -75,6 +73,11 @@ export function resolveToolCallInput(name: string, args: Record<string, unknown>
   return {
     editorCommand,
     kind: resolveToolCallKind(key, args, editorCommand),
+    pattern:
+      readNonBlankString(args?.pattern) ??
+      readNonBlankString(args?.query) ??
+      readNonBlankString(args?.glob),
+    url: readNonBlankString(args?.url),
     path:
       readNonBlankString(args?.path) ??
       readNonBlankString(args?.file_path) ??

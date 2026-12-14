@@ -15,6 +15,7 @@ import {
   normalizeTelegramChatId,
   normalizeTelegramLookupTarget,
   parseTelegramTarget,
+  replaceTelegramTargetChatId,
 } from "./targets.js";
 
 const writebackLogger = createSubsystemLogger("telegram/target-writeback");
@@ -87,14 +88,7 @@ export async function maybePersistResolvedTelegramTarget(params: {
     return;
   }
   const sourceTarget = raw;
-  const resolvedTarget =
-    parsed.directMessagesTopicId != null
-      ? `${resolvedChatId}:direct-topic:${parsed.directMessagesTopicId}`
-      : parsed.messageThreadId == null
-        ? resolvedChatId
-        : raw.includes(":topic:")
-          ? `${resolvedChatId}:topic:${parsed.messageThreadId}`
-          : `${resolvedChatId}:${parsed.messageThreadId}`;
+  const resolvedTarget = replaceTelegramTargetChatId(raw, resolvedChatId);
   const hasGatewayAdminScope = params.gatewayClientScopes?.includes(TELEGRAM_ADMIN_SCOPE) === true;
   const trustedInternalWriteback =
     params.gatewayClientScopes === undefined && params.trustedInternalWriteback === true;

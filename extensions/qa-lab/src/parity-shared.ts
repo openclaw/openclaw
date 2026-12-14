@@ -116,9 +116,7 @@ function countParityTranscriptRecords(transcriptBytes: string, mode?: "lines" | 
       ) {
         count += 1;
       }
-    } catch {
-      // Ignore malformed QA transcript rows and keep parity classification deterministic.
-    }
+    } catch {}
   }
   return count;
 }

@@ -1,6 +1,7 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { Accessor } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import {
@@ -13,7 +14,12 @@ import {
   isStandaloneToolMessageForDisplay,
   normalizeRoleForGrouping,
 } from "../../../lib/chat/message-normalizer.ts";
-import { extractToolCardsCached, isToolCardError } from "../../../lib/chat/tool-cards.ts";
+import { transcriptSkillReferences } from "../../../lib/chat/skill-references.ts";
+import {
+  resolveToolCardOutcome,
+  extractToolCardsCached,
+  isToolCardError,
+} from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
@@ -49,7 +55,6 @@ function messageVideoSlots(
   );
 }
 
-/** Image tiles in transcript order; in-order replies render unpositioned images first. */
 function messageImageSlots(projection: MessageMediaProjection, renderInOrder: boolean) {
   return renderInOrder
     ? [
@@ -75,7 +80,6 @@ function rendersMediaInOrder(params: {
   );
 }
 
-/** Mirrors the rendered message, including inline Markdown and positioned media. */
 function preparedImageSlots(
   preparation: ChatMessageRenderPreparation,
   opts: MessageMediaOptions,
@@ -110,7 +114,6 @@ function preparedImageSlots(
       orderedContent: projection.orderedContent,
     });
   const slots = messageImageSlots(projection, inOrder);
-  // The parser remains lazy; ordinary text and attachment-only replies need no Markdown render.
   if (
     asyncQuestions ||
     !markdown.includes("![") ||
@@ -135,7 +138,6 @@ function preparedImageSlots(
   };
 }
 
-/** Spans the loaded thread when one is projected; otherwise the opened message. */
 function threadMediaGallery<Slot, Item>(
   messageKey: string,
   opts: MessageMediaOptions,
@@ -200,13 +202,11 @@ export type MessageMediaOptions = Pick<
 > &
   Partial<Pick<GroupedMessageOptions, "isStreaming" | "assistantMessageDisclosure">>;
 
-/** Shared by transcript bubbles and read-only attachment catalogs. */
 export function createMessageMediaOptions(
   message: unknown,
   messageKey: string,
   opts: MessageMediaOptions,
   projection: MessageMediaProjection,
-  /** The mounted bubble's layout; catalogs derive it like an unmounted sibling. */
   renderInOrder?: boolean,
   markdown?: string | null,
 ) {
@@ -219,12 +219,10 @@ export function createMessageMediaOptions(
       renderInOrder,
       markdown ?? undefined,
       opts.isStreaming,
-      // Recovery belongs to this message, never its lazily projected siblings.
       opts.assistantMessageDisclosure,
     ));
   const messageId = readSessionMessageIdentity(message)?.id ?? undefined;
   const options: ImageRenderOptions & { openInlineImage: (index: number, src: string) => void } = {
-    // Galleries read membership on open; layout and sibling projection stay off the render path.
     galleryImages: (selected: ImageBlock) =>
       threadMediaGallery(
         messageKey,
@@ -277,7 +275,10 @@ export function messageMarkdownRenderOptions(
   role: string,
   preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
   markdown: string | null,
-  opts: Pick<GroupedMessageOptions, "onOpenImage" | "fetchLinkFavicon" | "isStreaming">,
+  opts: Pick<
+    GroupedMessageOptions,
+    "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
+  >,
 ): MarkdownRenderOptions {
   return {
     assistantTranscriptRoleHeaders: role === "assistant",
@@ -286,6 +287,10 @@ export function messageMarkdownRenderOptions(
       role === "assistant" ? "interactive" : role === "user" ? "wrap" : "static",
     fileLinks: true,
     humanMentions: markdown === preparation.displayMarkdown ? preparation.humanMentions : undefined,
+    skillReferences: transcriptSkillReferences(
+      markdown,
+      role === "user" ? opts.skillCommands : undefined,
+    ),
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",
@@ -315,10 +320,9 @@ export function prepareGroupedMessage(
 
   const voiceTranscript = isProviderVoiceTranscript(message);
   const isToolShell = normalizedRole === "tool";
-  const isStandaloneToolMessage = isStandaloneToolMessageForDisplay(message);
+  const standaloneToolSource = isStandaloneToolMessageForDisplay(message);
 
   const toolCards = (opts.showToolCalls ?? true) ? extractToolCardsCached(message) : [];
-  // Nested cards moved under their parent must not leave empty message shells.
   const hasToolCards = toolCards.some((card) => opts.toolCardOverrides?.get(card) !== null);
   const {
     images,
@@ -345,12 +349,17 @@ export function prepareGroupedMessage(
   const omittedMedia = normalizedMessage.content.filter((item) => item.type === "omitted_media");
   const assistantViewBlocks = normalizedMessage.content.filter((item) => item.type === "canvas");
   const inlineViewBlocks = normalizedMessage.content.filter((item) => item.type === "plugin_view");
+  const automationPlan = normalizedMessage.content.find(
+    (item) => item.type === "automation_creation_card",
+  )?.plan;
   const hasImagesOrNotices = hasImages || expiredPairingQrCount !== 0 || omittedMedia.length !== 0;
   const hasMediaContent =
     hasImagesOrNotices ||
+    automationPlan !== undefined ||
     visibleAttachments.length !== 0 ||
     assistantViewBlocks.length !== 0 ||
     inlineViewBlocks.length !== 0;
+  const isStandaloneToolMessage = standaloneToolSource && (hasToolCards || !hasMediaContent);
   const clawHubCards = normalizedMessage.content.filter((item) => item.type === "clawhub");
   const templatePluginCards = normalizedMessage.content.filter(
     (item) => item.type === "template_plugin_install",
@@ -362,7 +371,6 @@ export function prepareGroupedMessage(
     (displayMarkdown || null);
   const markdownRenderOptions = messageMarkdownRenderOptions(role, selected, markdown, opts);
 
-  // Classify completed bare JSON before Markdown can interpret its literal values.
   const jsonResult = markdown && !opts.isStreaming ? parseMarkdownJson(markdown) : null;
 
   const inlineComments =
@@ -407,7 +415,6 @@ export function prepareGroupedMessage(
     opts.isStreaming ? "streaming" : "",
   ];
 
-  // Suppress bubbles with no visible content, including relocated tool cards.
   const empty =
     !markdown &&
     !asyncQuestions &&
@@ -422,11 +429,13 @@ export function prepareGroupedMessage(
   const toolMessageExpanded =
     opts.isToolMessageExpanded?.(toolMessageDisclosureId, toolCards[0]) ?? false;
   const singleToolCard = toolCards.length === 1 ? toolCards[0] : null;
+  const singleImageTool =
+    singleToolCard && unwrapToolCallForDisplay(singleToolCard).name === "view_image";
   const standaloneToolPayload =
     isStandaloneToolMessage &&
     Boolean(markdown) &&
     !jsonResult &&
-    !hasImages &&
+    (!hasImages || singleImageTool) &&
     singleToolCard?.outputText?.trim() === markdown?.trim();
   const bodyMarkdown = standaloneToolPayload ? null : markdown;
   const renderInOrder = rendersMediaInOrder({
@@ -444,14 +453,12 @@ export function prepareGroupedMessage(
     renderInOrder,
     bodyMarkdown,
   );
-  // One expanded card already closes with its own outcome line; every other
-  // shape renders inline rows only, so the message body records the failure.
   const expandsSingleToolCard =
-    Boolean(singleToolCard) && (!markdown || standaloneToolPayload) && !hasImages;
+    Boolean(singleToolCard) &&
+    (!markdown || standaloneToolPayload) &&
+    (!hasImages || singleImageTool);
   const failedToolCard = expandsSingleToolCard ? undefined : toolCards.find(isToolCardError);
 
-  // Pure tool messages (no text/images/attachments) skip the "Tool output"
-  // shell and render as flat kind-aware rows, one disclosure level deep.
   const onlyToolCards =
     isStandaloneToolMessage && hasToolCards && !markdown && !hasMediaContent && !reasoningMarkdown;
 
@@ -485,6 +492,7 @@ export function prepareGroupedMessage(
     inlineViewBlocks,
     clawHubCards,
     templatePluginCards,
+    automationPlan,
     reasoningMarkdown,
     markdown,
     markdownRenderOptions,
@@ -493,6 +501,13 @@ export function prepareGroupedMessage(
     empty,
     toolMessageDisclosureId,
     toolMessageExpanded,
+    inspectedImage:
+      toolMessageExpanded &&
+      singleImageTool &&
+      hasImages &&
+      resolveToolCardOutcome(singleToolCard, opts.runActive) === "succeeded"
+        ? singleToolCard
+        : null,
     singleToolCard,
     bodyMarkdown,
     renderInOrder,

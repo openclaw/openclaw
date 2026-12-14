@@ -24,28 +24,27 @@ it.each([
       : action === "toggle"
         ? cron.toggleCronJob(state, alpha, false)
         : cron.removeCronJob(state, alpha);
-  expect(state.cronBusy).toBe(true);
+  expect(state.cronMutations.size).toBe(1);
   if (selection === "other") {
     cron.startCronEdit(state, beta);
   } else if (selection === "overview") {
     cron.cancelCronEdit(state, null);
   }
   const { cronEditingJob: selected, cronForm: form } = state;
-  // A paged list refresh can remove the originating row before the reply arrives.
   state.cronJobs = [beta];
   response.reject(new Error("Synthetic action unavailable"));
   const outcome = await mutation;
   if (action === "run") {
-    expect(outcome).toBe(state.cronError);
+    expect(outcome).toBe(cron.getCronFeedback(state, "cronError"));
   }
-  expect(state.cronError).toBe(
+  expect(cron.getCronFeedback(state, "cronError")).toBe(
     selection === "same"
       ? "Synthetic action unavailable"
       : "alpha display name: Synthetic action unavailable",
   );
   expect(state.cronEditingJob).toBe(selected);
   expect(state.cronForm).toBe(form);
-  expect(state.cronBusy).toBe(false);
+  expect(state.cronMutations.size).toBe(0);
 });
 
 const outcomes = [
@@ -54,7 +53,7 @@ const outcomes = [
   ["stopped", "The scheduler is stopped.", false, "cronError"],
   [
     "invalid-spec",
-    "Couldn’t start this automation. Check its schedule and instructions.",
+    "OpenClaw couldn’t start this automation with its saved settings.",
     true,
     "cronError",
   ],
@@ -74,9 +73,11 @@ it.each(outcomes)("reports %s with history refresh", async (reason, message, ref
   });
   const state = createStateWithRequest(request, { cronRunsScope: "job", cronRunsJobId: "job" });
   expect(await cron.runCronJob(state, "job")).toBeUndefined();
-  expect(state.cronError).toBe(field === "cronError" ? `job: ${message}` : null);
+  expect(cron.getCronFeedback(state, "cronError")).toBe(
+    field === "cronError" ? `job: ${message}` : null,
+  );
   if (field === "cronNotice") {
-    expect(state.cronNotice).toBe(`job: ${message}`);
+    expect(cron.getCronFeedback(state, "cronNotice")).toBe(`job: ${message}`);
   }
   expect(request).toHaveBeenCalledWith("cron.run", { id: "job", mode: "force" });
   if (refresh) {

@@ -1,5 +1,3 @@
-/** Immutable decision facts for action boundaries without an owner-native record. */
-
 import { sql, type Selectable } from "kysely";
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
@@ -187,29 +185,27 @@ function pruneDecisionFactsAfterInsert(
   if (remaining === 0) {
     return;
   }
-  // The first overflow tuple bounds a range scan without materializing retained IDs.
-  const overflowBoundary = kysely
-    .selectFrom("execution_decision_facts")
-    .select(["occurred_at", "receipt_id"])
-    .orderBy("occurred_at", "desc")
-    .orderBy("receipt_id", "desc")
-    .offset(limits.maxRows)
-    .limit(1)
-    .$asTuple("occurred_at", "receipt_id");
+  const rowCount =
+    normalizeSqliteNumber(
+      executeSqliteQueryTakeFirstSync(
+        db,
+        kysely
+          .selectFrom("execution_decision_facts")
+          .select((eb) => eb.fn.countAll<number>().as("count")),
+      )?.count ?? null,
+    ) ?? 0;
   const overflowIds = kysely
     .selectFrom("execution_decision_facts")
     .select("receipt_id")
-    .where((eb) => eb(eb.refTuple("occurred_at", "receipt_id"), "<=", overflowBoundary))
     .orderBy("occurred_at", "asc")
     .orderBy("receipt_id", "asc")
-    .limit(remaining);
+    .limit(Math.min(remaining, Math.max(0, rowCount - limits.maxRows)));
   executeSqliteQuerySync(
     db,
     kysely.deleteFrom("execution_decision_facts").where("receipt_id", "in", overflowIds),
   );
 }
 
-/** Record one immutable fact only when its action owner has no native durable record. */
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
   options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
@@ -415,7 +411,6 @@ function projectDecisionMetadata(
     : unknownDecisionReceipt(metadata, "decision_fact_record_corrupt", "decision.fact.valid");
 }
 
-/** Summarize at most 128 owner rows; the 129th makes coverage explicitly unknown. */
 export function summarizeExecutionDecisionFactsForContextInDatabase(
   db: EngineConnection,
   params: {
@@ -440,8 +435,6 @@ export function summarizeExecutionDecisionFactsForContextInDatabase(
   if (count === 0) {
     return { count: 0, missingEvidence: [] };
   }
-  // Whole-set coverage stays conservative without parsing an unbounded
-  // collection of retained JSON receipts on the Gateway event loop.
   if (count > EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS) {
     return {
       count,
@@ -536,7 +529,6 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   };
 }
 
-/** Delete one bounded batch without creating the optional table. */
 export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };

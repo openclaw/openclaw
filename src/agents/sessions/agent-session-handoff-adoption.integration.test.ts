@@ -300,7 +300,7 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     ownerReleased.resolve();
     activeOperation.complete();
     clearActiveEmbeddedRun(sessionId, queueHandle, queueKey);
-    clearFollowupQueue(queueKey);
+    clearFollowupQueue(queueKey, "reset");
     embeddedRunsTesting.resetActiveEmbeddedRuns();
     replyRunTesting.resetSessionControllerForTest();
     resetRecentQueuedMessageIdDedupe();

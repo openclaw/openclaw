@@ -63,6 +63,27 @@ was already called. Returning `undefined` leaves completion to `respond(...)`.
 
 Gateway methods default to `profileAccess: "required"`, so a request is rejected before plugin dispatch if authenticated-profile verification fails. Set `profileAccess: "independent"` only for an audited method that neither reads nor mutates durable user or session state. Operator scope remains a separate authorization requirement.
 
+### Gateway access-policy lifetime
+
+`registerGatewayAccessPolicy` accepts a version-2 policy with the existing
+`authorize` and optional `resume` handlers, plus `version: 2` and
+`bindLifetime(lifetime)`. The host calls `bindLifetime` once with a version-1
+capability whose `terminateGrant(grantId)` method returns a bounded promise. After
+the policy commits a definitive revocation or expiration, await it to request
+Stop for started work carrying that policy's durable grant ID. Its result is
+`{ status: "stopped" }` when selected owners settled, or
+`{ status: "unconfirmed", workerIds?: string[] }` when termination could not be
+confirmed. The latter does not undo a committed access change. A worker ID
+identifies an affected worker, not a known command count. The host does not
+persist or automatically retry this Stop across restart. The capability is
+bound to the registering plugin and Gateway; retained copies reject new calls
+after the plugin closes. It cannot select another plugin or an arbitrary person.
+
+Uninterrupted renewal keeps its grant ID and does not terminate work. Provider
+unavailability or plugin replacement is not definitive grant termination. The
+original registration shape remains supported for third-party policies; policies
+that own durable grant revocation should adopt version 2.
+
 Read-only methods may opt into WebSocket response sharing with registration options
 `shareKey(caller, params)`, `shareInvalidationEvents`, and `shareMaxAgeMs`.
 Return `null` when a request cannot share. The key must include every caller and
@@ -98,6 +119,15 @@ depth. The strict API detects nonempty directories beyond its depth budget inste
 of treating them as a complete inventory.
 These inventories do not authorize later reads or writes against concurrent path
 replacement; use the root-bound file APIs for that boundary.
+
+### Root-scoped file errors
+
+`describeRootFileOpenFailure({ failure, subject, boundaryLabel, filePath })` from
+`openclaw/plugin-sdk/file-access-runtime` describes an unsuccessful `openRootFile`
+result as missing, unreadable, or rejected by boundary/alias checks. It does not
+authorize access. If outside-path existence must stay private, first compare the
+requested path with the authorized root using `isPathInside` and reject outside
+paths uniformly before opening them or describing the failure.
 
 ### File-watch capacity errors
 
@@ -748,6 +778,15 @@ the user can retry after the blocking condition changes. This result field is
 Telegram-specific; other channels keep their own interactive result contracts.
 
 ### Doctor plugin-state repairs
+
+`runtime-doctor-migrations` also exports `PluginDoctorRecoveryCliRegistrar` and
+`PluginDoctorRecoveryCliContext` for optional explicit recovery commands that
+must stay reachable during a pending migration. Declare the owned command paths
+in [the manifest](/plugins/manifest/surfaces#explicit-recovery-cli-subtrees) and
+export `registerRecoveryCli` from the separate Doctor artifact. It receives the
+mounted command, selected config/environment/state directory, and a plugin-bound
+keyed-store adapter. It receives no Gateway runtime. This registration never
+participates in automatic state migration or implies recovery consent.
 
 `PluginDoctorStateMigrationContext.repairPluginStateEntries(namespace, replacements)`
 is available during the offline `after-session-repair` phase. Each replacement

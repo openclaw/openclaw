@@ -1,4 +1,5 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
@@ -109,9 +110,7 @@ export async function handleFeishuCardAction(params: {
           return resolvedChatType;
         }
       }
-    } catch {
-      // Unknown classification must not select DM policy for a possible group.
-    }
+    } catch {}
     log(`feishu[${account.accountId}]: card action chat type unavailable; action refused`);
     await sendNotice(
       "⚠️ Could not verify this chat's conversation type, so this action was not run. Try clicking again later.",
@@ -130,8 +129,6 @@ export async function handleFeishuCardAction(params: {
     }
     function buildSyntheticMessageEvent(knownChatType: "p2p" | "group"): FeishuMessageEvent {
       const replyTargetMessageId = event.context.open_message_id ?? event.open_message_id;
-      // card-action-c-* IDs are temporary callback tokens, not valid Feishu message IDs.
-      // Using them as reply targets causes "Invalid ids" errors from the streaming reply API.
       const isTemporaryCardActionId = replyTargetMessageId?.startsWith("card-action-c-");
       const validReplyTargetId =
         replyTargetMessageId && !isTemporaryCardActionId ? replyTargetMessageId : undefined;
@@ -273,7 +270,7 @@ export async function handleFeishuCardAction(params: {
           await sendInvalidInteractionNotice("malformed");
           return;
         }
-        await dispatchSyntheticCommand(command, envelope.c?.t);
+        await dispatchSyntheticCommand(agentControlText(command) ?? command, envelope.c?.t);
         return;
       }
 
@@ -283,7 +280,6 @@ export async function handleFeishuCardAction(params: {
 
     await dispatchSyntheticCommand(decoded.text);
   } catch (error) {
-    // Message handling owns post-dispatch failures; direct sends can safely retry.
     if (claim.kind === "claimed" && !commandDispatched) {
       claim.handle.release({ error });
     }

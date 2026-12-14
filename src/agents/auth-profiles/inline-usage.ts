@@ -20,7 +20,7 @@ import type {
 } from "./inline-usage-kernel.js";
 import { publishInlineAuthFailure } from "./inline-usage-publication.js";
 import {
-  assertAuthProfileMigrationCandidates,
+  prepareAuthProfileMigrationCandidates,
   assertAuthProfileMigrationStateAtDatabasePath,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
@@ -47,7 +47,6 @@ function inlineAuthFailureError(payload: OpenClawStateWorkerErrorPayload): Error
   return hydrateOpenClawStateWorkerError(error, { includeOrdinary: true });
 }
 
-/** The retry controller's inline failure belongs to its explicit agent database. */
 export async function persistInlineAuthFailure(
   agentDir: string,
   input: Omit<InlineAuthFailureInput, "expectedCredentials" | "inheritedUsageStats">,
@@ -130,7 +129,6 @@ async function persistPreparedInlineAuthFailure(
   });
   let durableReceipt: InlineAuthFailureReceipt | undefined;
   let failure: { error: unknown } | undefined;
-  let hasCredentials: boolean | undefined;
   const assertCurrent = () => {
     execution.assertCurrent();
     if (
@@ -140,13 +138,6 @@ async function persistPreparedInlineAuthFailure(
       throw new Error("Auth profile shared owner changed before write admission");
     }
     assertAuthProfileMigrationStateAtDatabasePath(owner.databasePath);
-    if (hasCredentials !== undefined) {
-      assertAuthProfileMigrationCandidates({
-        databasePath: owner.databasePath,
-        candidates,
-        hasCredentials: () => hasCredentials === true,
-      });
-    }
   };
   const runWithAdmission = async (): Promise<InlineAuthFailureReceipt | null> => {
     try {
@@ -168,7 +159,12 @@ async function persistPreparedInlineAuthFailure(
                   scope.execute({ type: "authProfiles.inlineSnapshot", input: undefined });
                 const rows = await readTarget();
                 const store = loadPersistedAuthProfileStoreFromRows(rows, owner.databasePath);
-                hasCredentials = Object.keys(store?.profiles ?? {}).length > 0;
+                await prepareAuthProfileMigrationCandidates({
+                  databasePath: owner.databasePath,
+                  candidates,
+                  hasCredentials: Object.keys(store?.profiles ?? {}).length > 0,
+                  assertCurrent,
+                });
                 assertCurrent();
                 const result = await scope.execute({
                   type: "authProfiles.inlineFailure",
@@ -183,7 +179,6 @@ async function persistPreparedInlineAuthFailure(
                 }
                 const { receipt } = result;
                 durableReceipt = receipt;
-                // Publication failure cannot turn a known commit into a retryable failed write.
                 try {
                   await publishInlineAuthFailure(owner, receipt, readTarget, assertCurrent);
                 } catch (error) {
@@ -229,7 +224,6 @@ async function persistPreparedInlineAuthFailure(
       );
     } catch (error) {
       if (durableReceipt) {
-        // Retirement cannot prevent invalidation of a completed write's derived views.
         invalidateRuntimeAuthProfileStoreSnapshotsForOwner(owner);
         reportCommittedInlineAuthFailure(
           "auth usage committed before publication or cleanup failed",

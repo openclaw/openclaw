@@ -37,11 +37,14 @@ vi.spyOn(tmpDirModule, "resolvePreferredOpenClawTmpDir").mockImplementation(
 );
 const mod = await import("./pw-tools-core.downloads.js");
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const strictPolicy = { dangerouslyAllowPrivateNetwork: false };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function waitForDownload(
-  options: Omit<Parameters<typeof mod.waitForDownloadViaPlaywright>[0], "cdpUrl" | "targetId"> = {},
+  options: Omit<
+    Parameters<typeof mod.waitForDownloadViaPlaywright>[0],
+    "cdpUrl" | "targetId" | "cdpPolicy"
+  > = {},
 ) {
   return mod.waitForDownloadViaPlaywright({ ...target, timeoutMs: 1000, ...options });
 }

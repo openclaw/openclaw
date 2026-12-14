@@ -37,10 +37,14 @@ import { createConfigFileSnapshot } from "./io.snapshot-shared.js";
 import { loggedConfigWarningFingerprints, loggedInvalidConfigs } from "./io.state.js";
 import { logConfigWarningsOnce, warnIfConfigFromFuture } from "./io.warnings.js";
 import { materializeRuntimeConfig } from "./materialize.js";
-import type { OpenClawConfig } from "./types.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 
-type ConfigLoadOptions = { skipSuspiciousRecovery?: boolean; assertCurrent?: () => void };
+type ConfigLoadOptions = {
+  skipSuspiciousRecovery?: boolean;
+  assertCurrent?: () => void;
+  projectInvalidConfig?: (snapshot: ConfigFileSnapshot) => OpenClawConfig | undefined;
+};
 
 export function loadConfigFromContext(
   context: ConfigIoContext,
@@ -53,7 +57,6 @@ export async function loadConfigFromContextAsync(
   context: ConfigIoContext,
   options: ConfigLoadOptions = {},
 ): Promise<OpenClawConfig> {
-  // SDK callers already inside a worker use the same effects without a host broker.
   if (!isMainThread) {
     return loadConfigFromContext(context, options);
   }
@@ -82,9 +85,6 @@ function* loadConfigWithEffects(
     });
     if (raw === undefined) {
       loggedConfigWarningFingerprints.delete(configPath);
-      // A missing config is the fresh-install default path: materialize the
-      // same runtime defaults an empty {} config gets, or out-of-box behavior
-      // (compaction safeguard, session/cron defaults) silently diverges.
       const config = coerceConfig(applyImplicitAgentRosterDefaults({}));
       const metadata = context.createValidationPluginMetadataSnapshotLoader({
         env: deps.env,
@@ -119,9 +119,6 @@ function* loadConfigWithEffects(
         `Config (${configPath}): missing env var "${warning.varName}" at ${warning.configPath} - feature using this value will be unavailable`,
       );
     }
-    // A scalar/null root (truncated or clobbered file) must fail validation
-    // below like any invalid config — never load as an empty config marked
-    // valid, which would run with defaults and poison lastKnownGood.
     if (typeof effectiveConfigRaw === "object" && effectiveConfigRaw !== null) {
       const duplicates = findDuplicateAgentDirs(
         effectiveConfigRaw as OpenClawConfig,
@@ -177,6 +174,10 @@ function* loadConfigWithEffects(
         resolutionFacts: readResolution.resolutionFacts,
         legacyIssues: [],
       });
+      const projected = !deps.observe ? options.projectInvalidConfig?.(invalidSnapshot) : undefined;
+      if (projected) {
+        return materializeRuntimeConfig(projected, pathResolution);
+      }
       yield* resolveConfigIoEffect({
         sync: () => context.observeLoadConfigSnapshot(invalidSnapshot),
         async: () => context.observeLoadConfigSnapshotAsync(invalidSnapshot, options.assertCurrent),
@@ -256,8 +257,6 @@ function* loadConfigWithEffects(
         context.finalizeLoadedRuntimeConfigAsync(cfg, pluginMetadata, options.assertCurrent),
     });
   } catch (error) {
-    // Failed reads must not publish env.vars. The snapshot stays undefined only
-    // when dotenv loading fails before config-owned environment mutation begins.
     if (envBeforeRead) {
       restoreEnvChangesIfUnchanged({
         env: deps.env,

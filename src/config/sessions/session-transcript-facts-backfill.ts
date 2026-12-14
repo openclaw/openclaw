@@ -11,17 +11,15 @@ import type {
   TranscriptActiveFactsBackfillOperations,
   TranscriptActiveFactsBackfillSession,
 } from "./session-transcript-active-facts-backfill.worker.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
-// Admitted execution includes reply pickup, so startup or main-thread contention can
-// inflate one charge to seconds; 20x of that would park the pass for minutes.
 const MAX_YIELD_MS = 30_000;
 
 function yieldAfter(executionMs: number, minimumMs = 250): number {
   return Math.min(MAX_YIELD_MS, Math.max(minimumMs, 20 * executionMs));
 }
 
-// Covered-window probes take no writer reservation, so a restart can skip finished
-// sessions quickly; reply-pickup charges still stretch this under main-thread load.
 const PROBE_MIN_YIELD_MS = 25;
 
 export type SessionTranscriptFactsBackfill = {
@@ -29,7 +27,6 @@ export type SessionTranscriptFactsBackfill = {
   close(): Promise<void>;
 };
 
-/** The scheduler owns cadence; background writer admission yields to the foreground FIFO. */
 export function createSessionTranscriptFactsBackfill(params: {
   database: OpenClawAgentDatabaseOptions;
   assertCurrent: () => void;
@@ -40,7 +37,6 @@ export function createSessionTranscriptFactsBackfill(params: {
   let sessions: TranscriptActiveFactsBackfillSession[] | undefined;
   let sessionIndex = 0;
   let afterPosition = -1;
-  // Probe at each session start and after an all-covered write batch.
   let probeNext = true;
   let sessionsSkipped = 0;
   let rowsFilled = 0;
@@ -50,7 +46,6 @@ export function createSessionTranscriptFactsBackfill(params: {
   let lastReport = 0;
   let contentionDelayMs = 250;
   let writeExecutionMs = 0;
-  // Per-report maxima and totals let operators line batches up with foreground write holds.
   let intervalBatches = 0;
   let intervalBatchMs = 0;
   let intervalWriteMs = 0;
@@ -69,7 +64,6 @@ export function createSessionTranscriptFactsBackfill(params: {
     await (await client)?.close();
   };
   const abortListener = addAbortListener(params.signal, () => {
-    // Database lifecycle ownership also joins this idempotent close during shutdown.
     void close().catch((error: unknown) =>
       params.log.warn(`Transcript facts backfill cleanup failed: ${String(error)}`),
     );
@@ -106,29 +100,16 @@ export function createSessionTranscriptFactsBackfill(params: {
     }
     try {
       assertCurrent();
-      client ??= openOpenClawAgentSqliteWorkerStoreV2<TranscriptActiveFactsBackfillOperations>(
-        params.database,
-        { version: 2, assertCurrent },
-        {
-          moduleUrl: resolveRuntimeWorkerUrl(
-            runtimeProcessEntrypoints.sessionTranscriptActiveFactsBackfill,
-          ),
-          input: undefined,
-          readCustody: params.readCustody,
-          priority: "background",
-          observeWriteExecution: (elapsedMs) => {
-            writeExecutionMs = elapsedMs;
-            intervalWriteMs += elapsedMs;
-            intervalMaxWriteMs = Math.max(intervalMaxWriteMs, elapsedMs);
-          },
-        },
-      );
-      const store = await client;
       if (!sessions) {
-        const discovery = await store.execute(
-          { type: "discover", input: undefined },
-          assertCurrent,
-          { signal: params.signal },
+        const started = performance.now();
+        const discovery = await withSessionHistoryWorkerDatabase(
+          { ...params.database, readCustody: params.readCustody },
+          (reader) =>
+            reader.discoverTranscriptFacts(
+              { env: params.database.env ?? process.env },
+              params.signal,
+            ),
+          sessionStoreLane,
         );
         if (!discovery.supported) {
           params.log.info(
@@ -146,7 +127,7 @@ export function createSessionTranscriptFactsBackfill(params: {
         }
         return {
           complete: sessions.length === 0,
-          delayMs: yieldAfter(writeExecutionMs),
+          delayMs: yieldAfter(performance.now() - started),
         };
       }
       const session = sessions[sessionIndex];
@@ -155,10 +136,18 @@ export function createSessionTranscriptFactsBackfill(params: {
         return { complete: true, delayMs: 250 };
       }
       if (probeNext) {
-        const probe = await store.execute(
-          { type: "probe", input: { sessionId: session.sessionId, afterPosition } },
-          assertCurrent,
-          { signal: params.signal },
+        const started = performance.now();
+        const probe = await withSessionHistoryWorkerDatabase(
+          { ...params.database, readCustody: params.readCustody },
+          (reader) =>
+            reader.probeTranscriptFacts(
+              {
+                env: params.database.env ?? process.env,
+                cursor: { sessionId: session.sessionId, afterPosition },
+              },
+              params.signal,
+            ),
+          sessionStoreLane,
         );
         afterPosition = probe.afterPosition;
         if (!probe.uncovered) {
@@ -177,18 +166,35 @@ export function createSessionTranscriptFactsBackfill(params: {
           }
           return {
             complete,
-            delayMs: yieldAfter(Math.max(probe.elapsedMs, writeExecutionMs), PROBE_MIN_YIELD_MS),
+            delayMs: yieldAfter(performance.now() - started, PROBE_MIN_YIELD_MS),
           };
         }
         probeNext = false;
       }
+      client ??= openOpenClawAgentSqliteWorkerStoreV2<TranscriptActiveFactsBackfillOperations>(
+        params.database,
+        { version: 2, assertCurrent },
+        {
+          moduleUrl: resolveRuntimeWorkerUrl(
+            runtimeProcessEntrypoints.sessionTranscriptActiveFactsBackfill,
+          ),
+          input: undefined,
+          readCustody: params.readCustody,
+          priority: "background",
+          observeWriteExecution: (elapsedMs) => {
+            writeExecutionMs = elapsedMs;
+            intervalWriteMs += elapsedMs;
+            intervalMaxWriteMs = Math.max(intervalMaxWriteMs, elapsedMs);
+          },
+        },
+      );
+      const store = await client;
       const batch = await store.execute(
         { type: "batch", input: { sessionId: session.sessionId, afterPosition } },
         assertCurrent,
         { signal: params.signal },
       );
       contentionDelayMs = batch.busy ? Math.min(5_000, contentionDelayMs * 2) : 250;
-      // Charge preparation and reply delivery while holding the writer, not foreground FIFO wait.
       const delayMs = Math.max(
         yieldAfter(Math.max(batch.elapsedMs, writeExecutionMs)),
         contentionDelayMs,
@@ -205,7 +211,6 @@ export function createSessionTranscriptFactsBackfill(params: {
         afterPosition = -1;
         probeNext = true;
       } else if (!batch.busy && batch.rowsFilled + batch.rowsSkipped === 0) {
-        // A fully covered write window: hand the rest of the stretch back to the probe.
         probeNext = true;
       }
       const complete = sessionIndex === sessions.length;
