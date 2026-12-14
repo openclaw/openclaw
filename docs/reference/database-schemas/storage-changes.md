@@ -3106,23 +3106,26 @@ The `session-cost-usage-fork-recount` scope holds one row per agent database
 sessions finished. Earlier builds charged a fork again for the history it
 copied from its source. Until the row exists, each full usage refresh finds,
 with one read per agent database that joins each session to its first event by
-primary key, the live sessions with warm history whose header lists
-`inheritedThrough`, and recounts them, replacing their month partitions and usage
-rows through the normal rollup write, including rows that transcript appends
-own. Sessions archived in place are skipped like cold-stored ones. Appends
-committed during the recount rejoin the chain in the same write.
+primary key, forks with intact warm transcripts whose headers list
+`inheritedThrough`. This includes sessions archived in place. The normal rollup
+write replaces each fork's month partitions and usage rows, including rows
+owned by transcript appends. Appends committed during the recount rejoin the
+chain in the same write.
+
 Fork recounts keep the refresh's file and time budget; forks beyond a batch
-travel with the batches that continue it. The row is written as soon as every
-listed fork's recount has committed, before the rest of that batch finishes, so
-a later failure in the same refresh keeps it. A refresh that fails or is
-cancelled before the last fork commits leaves it absent, and the next full
-refresh lists and recounts every fork again with the same result.
-Other targeted refreshes neither recount nor write it. Once the
-row exists, refreshes read only that key. PostgreSQL agent databases keep no
-usage rows, so there the recount replaces only the fork's rollup and month
-partitions. Deleted, archived and cold-stored sessions and JSONL transcripts keep
-their stored totals. No
-table, index or schema version changes; older builds ignore the scope.
+travel with the batches that continue it. The row is written once the batch
+that recounts the last listed fork has scanned and committed all of its files,
+before it prunes stale rollups. A failure or cancellation before that point
+leaves the row absent, and the next full refresh lists and recounts every fork
+again with the same result; a failure while pruning keeps it.
+Other targeted refreshes neither recount nor write it. Once the row exists,
+refreshes check only that key.
+
+PostgreSQL agent databases keep no usage rows, so the recount replaces only the
+fork's rollup and month partitions. Deleted and cold-stored sessions and JSONL
+transcripts keep their stored totals. No table, index or schema version changes.
+Older builds ignore the completion row. If a downgrade inflates totals again,
+the row prevents another automatic recount on upgrade.
 
 The Usage overview (`sessions.usage` with `projection: "overview"`) and the
 `usage.cost` summary read rollup envelopes and quarter rows only. One worker pass

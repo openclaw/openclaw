@@ -163,6 +163,7 @@ it.skipIf(!connection)(
               values: ["session-cost-usage-fork-recount"],
             });
             expect(await markerRows()).toEqual([]);
+            await upsertSessionEntryCore(childScope, { archivedAt: at + 6_000 });
             const parentRollup = await rollupRow(scope.sessionId);
             await refresh();
             expect(await totals()).toEqual([110, 7]);
@@ -170,8 +171,10 @@ it.skipIf(!connection)(
             expect(await rollupRow(childScope.sessionId)).not.toEqual(stale);
             expect(await markerRows()).toEqual([["inherited-history-v1"]]);
 
-            await child.appendMessageAsync(makeUserMessage("again", at + 7_000));
-            await child.appendMessageAsync(usageMessage(5, at + 8_000));
+            await upsertSessionEntryCore(childScope, { archivedAt: undefined });
+            const restored = await SessionManager.openAsync(childScope);
+            await restored.appendMessageAsync(makeUserMessage("again", at + 7_000));
+            await restored.appendMessageAsync(usageMessage(5, at + 8_000));
             await refresh();
             expect(await totals()).toEqual([110, 12]);
             const settled = await rollupRow(childScope.sessionId);

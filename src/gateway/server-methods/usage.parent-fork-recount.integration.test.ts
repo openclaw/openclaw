@@ -23,6 +23,7 @@ import {
   type UsageTablesDatabase,
 } from "../../state/openclaw-agent-session-usage-schema.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
@@ -42,7 +43,7 @@ const PARENT = sum(turn(100), turn(10));
 const CHILD_TURN = turn(7);
 const NEW_TURN = turn(5);
 
-it("recounts each live fork once after an upgrade and keeps other usage", async () => {
+it.each(["archived", "live"])("recounts %s forks once after an upgrade", async (kind) => {
   const label = "parent-fork-recount";
   const sessionRows = createResidentSessionRowReader();
   onTestFinished(() => sessionRows.dispose());
@@ -181,38 +182,62 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       return totals;
     };
 
+    const clearMarker = () => {
+      executeSqliteQuerySync(
+        db,
+        kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+      );
+      expect(readForkRecountCompleteInDatabase(db)).toBe(false);
+    };
     const parent = await SessionManager.openAsync(scope);
     await parent.appendMessageAsync(makeUserMessage("first", at));
     await parent.appendMessageAsync(usageMessage(100, at + 1_000));
     await parent.appendMessageAsync(makeUserMessage("second", at + 2_000));
     await parent.appendMessageAsync(usageMessage(10, at + 3_000));
+    if (kind === "archived") {
+      const archived = await fork("archived", at + 4_000);
+      expect(await refresh()).toEqual(PARENT);
+      const header = headerJson(archived.sessionId);
+      expect(await countAsEarlierBuild([archived.sessionId])).toEqual(sum(PARENT, PARENT));
+      writeHeader(archived.sessionId, header);
+      await upsertSessionEntryCore(archived, { archivedAt: at + 5_000 });
+      expect((await readSessionEntryReadOnlyInWorker(archived))?.archivedAt).toBe(at + 5_000);
+      clearMarker();
+      const afterSweep = await refresh();
+      expect(readForkRecountCompleteInDatabase(db)).toBe(true);
+      await upsertSessionEntryCore(archived, { archivedAt: undefined });
+      const restored = await SessionManager.openAsync(archived);
+      await restored.appendMessageAsync(makeUserMessage("restored", at + 6_000));
+      await restored.appendMessageAsync(usageMessage(7, at + 7_000));
+      expect(await report()).toEqual(sum(PARENT, CHILD_TURN));
+      expect(await refresh()).toEqual(sum(PARENT, CHILD_TURN));
+      expect(afterSweep).toEqual(PARENT);
+      await cleanupSessionStateForTest({ stateDir: state.stateDir });
+      const reopened = openOpenClawAgentDatabase({ agentId: "main" });
+      expect(readForkRecountCompleteInDatabase(reopened.db)).toBe(true);
+      expect(await refresh()).toEqual(sum(PARENT, CHILD_TURN));
+      return;
+    }
     const childScope = await fork("child", at + 4_000);
     const child = await SessionManager.openAsync(childScope);
     await child.appendMessageAsync(makeUserMessage("child", at + 4_000));
     await child.appendMessageAsync(usageMessage(7, at + 5_000));
     const deletedScope = await fork("deleted", at + 6_000);
     const siblingScope = await fork("sibling", at + 6_500);
-    const archivedScope = await fork("archived", at + 6_700);
     expect(await refresh()).toEqual(sum(PARENT, CHILD_TURN));
     const parentSource = source(scope.sessionId);
     expect(parentSource).not.toEqual([]);
 
-    const liveForks = [childScope, siblingScope, archivedScope];
+    const liveForks = [childScope, siblingScope];
     const headers = liveForks.map((forkScope) => headerJson(forkScope.sessionId));
     const earlier = await countAsEarlierBuild([
       childScope.sessionId,
       siblingScope.sessionId,
       deletedScope.sessionId,
-      archivedScope.sessionId,
     ]);
-    const inflated = sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT, PARENT);
+    const inflated = sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT);
     expect(earlier).toEqual(inflated);
     liveForks.forEach((forkScope, index) => writeHeader(forkScope.sessionId, headers[index]!));
-    await upsertSessionEntryCore(archivedScope, {
-      sessionId: archivedScope.sessionId,
-      updatedAt: at + 6_800,
-      archivedAt: at + 6_800,
-    });
     await deleteSessionEntryLifecycle({
       agentId: "main",
       storePath,
@@ -220,11 +245,7 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       archiveTranscript: true,
       deleteTranscriptWithoutArchive: false,
     });
-    executeSqliteQuerySync(
-      db,
-      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
-    );
-    expect(readForkRecountCompleteInDatabase(db)).toBe(false);
+    clearMarker();
     expect(await report()).toEqual(inflated);
 
     await refreshCostUsageCacheForAgent({
@@ -251,7 +272,7 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       },
     });
     expect(continuation.forks).toHaveLength(1);
-    expect(await report()).toEqual(sum(PARENT, PARENT, CHILD_TURN, PARENT, PARENT));
+    expect(await report()).toEqual(sum(PARENT, PARENT, CHILD_TURN, PARENT));
     expect(readForkRecountCompleteInDatabase(db)).toBe(false);
     await refreshCostUsageCacheForAgent({
       config: getRuntimeConfig(),
@@ -260,7 +281,7 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       forkRecount: continuation.forks,
       waitForRefresh: true,
     });
-    const repaired = sum(PARENT, CHILD_TURN, PARENT, PARENT);
+    const repaired = sum(PARENT, CHILD_TURN, PARENT);
     expect(await report()).toEqual(repaired);
     expect(source(scope.sessionId)).toEqual(parentSource);
     expect(readForkRecountCompleteInDatabase(db)).toBe(true);

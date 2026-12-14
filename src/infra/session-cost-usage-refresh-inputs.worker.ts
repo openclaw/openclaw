@@ -366,17 +366,6 @@ export function createUsageCostCollectionAccess(params: {
                 )
                 .select(["window.session_id", "header.event_json"])
                 .where("cold.session_id", "is", null)
-                .where((eb) =>
-                  eb.not(
-                    eb.exists(
-                      eb
-                        .selectFrom("session_nodes as archived")
-                        .select("archived.session_key")
-                        .whereRef("archived.current_session_id", "=", "window.session_id")
-                        .where("archived.archived_at", "is not", null),
-                    ),
-                  ),
-                )
                 .where("header.event_json", "like", '%"inheritedThrough"%');
               return everySession
                 ? executeSqliteQuerySync(opened.db, query).rows
