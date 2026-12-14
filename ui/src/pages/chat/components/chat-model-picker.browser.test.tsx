@@ -764,7 +764,9 @@ it("bounds combined reads of saved and live provider IDs when rendering the rail
     });
   const loadOrder = vi.mocked(loadModelProviderOrder);
   loadOrder.mockReturnValueOnce(counted(saved));
-  onTestFinished(() => loadOrder.mockReset());
+  onTestFinished(() => {
+    loadOrder.mockReset();
+  });
   expect(renderProviderOrder(counted(live))).toEqual(saved);
   expect(reads).toBeLessThanOrEqual(2 * (saved.length + live.length));
 });
