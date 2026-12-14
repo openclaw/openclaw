@@ -110,6 +110,21 @@ export async function snapshotRoleViaPlaywright(opts: {
               .catch(() => null);
           },
           sensitive,
+          async () => {
+            // AI snapshots can omit the ref of a visible, non-actionable field.
+            // Remember password controls without fetching any extra values.
+            await Promise.all(
+              page.frames().map((frame) =>
+                frame.locator('input[type="password" i]:visible').evaluateAll((inputs, marker) => {
+                  for (const input of inputs) {
+                    if (!input.closest('[aria-hidden="true"]') && !input.hasAttribute(marker)) {
+                      input.setAttribute(marker, "");
+                    }
+                  }
+                }, SNAPSHOT_FIELD_POLICY.passwordMarker),
+              ),
+            );
+          },
         );
         const built = buildRoleSnapshotFromAiSnapshot(snapshot, opts.options);
         if (opts.options === undefined) {

@@ -317,6 +317,7 @@ export async function redactAiSnapshotFieldValues(
   aiSnapshot: string,
   describeRef: (ref: string) => Promise<FieldDescriptor | null>,
   sensitive = new SensitiveSnapshotValues(),
+  observeUnreferencedPasswords?: () => Promise<void>,
 ): Promise<string> {
   const lines = aiSnapshot.split("\n");
   const fields: Array<{
@@ -348,9 +349,10 @@ export async function redactAiSnapshotFieldValues(
     }
     // Observe empty password inputs before autofill. Playwright can also
     // merge a single text child into an identical accessible name.
-    if (parsed.ref || values.length || parsed.nameToken) {
-      fields.push({ ref: parseAiSnapshotRef(parsed.ref), nameToken: parsed.nameToken, values });
-    }
+    fields.push({ ref: parseAiSnapshotRef(parsed.ref), nameToken: parsed.nameToken, values });
+  }
+  if (fields.some(({ ref }) => !ref)) {
+    await observeUnreferencedPasswords?.();
   }
   await Promise.all(
     fields.map(async ({ ref, nameToken, values }) => {

@@ -455,9 +455,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             '<input type=password><input type=email value="visible@example.test"><button>Copy</button>',
           );
           const capture = () => snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, refsMode });
+          const password = page.locator("input[type=password]");
+          await password.evaluate((input) => input.setAttribute("style", "pointer-events:none"));
           const initial = await capture();
           expect(initial.snapshot).not.toContain("[redacted]");
-          const password = page.locator("input[type=password]");
+          if (refsMode === "aria") {
+            expect(initial.snapshot).toMatch(/- textbox$/m);
+          }
+          await password.evaluate((input) => input.removeAttribute("style"));
           await password.fill("SECRET-PIN");
           await password.evaluate((input) => input.setAttribute("type", "text"));
           await page
