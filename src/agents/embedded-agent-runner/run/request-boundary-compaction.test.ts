@@ -619,6 +619,7 @@ describe("warm text compaction at the request boundary", () => {
   });
 
   it("keeps the summary warm when only the retry guidance would put it over the window", async () => {
+    const hooks = vi.spyOn(await import("../compaction-hooks.js"), "runCompactionHooks");
     const retryModel = { ...model, contextWindow: 15_164, maxTokens: 4_000 };
     const plain = await fixture({ boundary: false, model: retryModel });
     await plain.submit();
@@ -634,6 +635,10 @@ describe("warm text compaction at the request boundary", () => {
     await f.submit();
     expect(requests).toHaveLength(1);
     const warm = requests[0]!;
+    expect(hooks.mock.calls[0]?.[0]).toMatchObject({
+      phase: "before",
+      metrics: { tokenCountOriginal: 10_614, tokenCountBefore: 10_614 },
+    });
     expect(isSummaryRequest(warm)).toBe(true);
     const { messages: warmMessages, ...warmParams } = warm;
     const { messages: normalMessages, ...normalParams } = normal!;

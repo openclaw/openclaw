@@ -245,7 +245,21 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
+    const summaryAnchor =
+      requestAnchor && requestAnchor.messageCount <= historyMessages.length
+        ? requestAnchor
+        : undefined;
+    const estimateHistoryTokens = () =>
+      historyMessages === context.messages
+        ? outgoing.estimatedPromptTokens
+        : estimateProjectedRequestTokenPressure({
+            model,
+            fixedTokenPressure,
+            context: { ...context, messages: historyMessages },
+            previousRequest: summaryAnchor,
+          }).estimatedPromptTokens;
     const compact = async (
+      historyTokens: number,
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
     ): Promise<void> => {
@@ -258,8 +272,8 @@ export function createRequestBoundaryCompaction(params: {
           metrics: {
             messageCountOriginal: historyMessages.length,
             messageCountBefore: historyMessages.length,
-            tokenCountOriginal: outgoing.estimatedPromptTokens,
-            tokenCountBefore: outgoing.estimatedPromptTokens,
+            tokenCountOriginal: historyTokens,
+            tokenCountBefore: historyTokens,
           },
         });
       }
@@ -368,7 +382,7 @@ export function createRequestBoundaryCompaction(params: {
         );
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
-        await compact(undefined, idle);
+        await compact(estimateHistoryTokens(), undefined, idle);
         await reconcile();
       }
     }
@@ -430,20 +444,9 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    const summaryAnchor =
-      requestAnchor && requestAnchor.messageCount <= historyMessages.length
-        ? requestAnchor
-        : undefined;
-    const summaryPrefixTokens =
-      historyMessages === context.messages
-        ? outgoing.estimatedPromptTokens
-        : estimateProjectedRequestTokenPressure({
-            model,
-            fixedTokenPressure,
-            context: { ...context, messages: historyMessages },
-            previousRequest: summaryAnchor,
-          }).estimatedPromptTokens;
+    const summaryPrefixTokens = estimateHistoryTokens();
     await compact(
+      summaryPrefixTokens,
       summaryPrefixTokens > windowTokens
         ? undefined
         : async (instructions, signal, onProgress) => {
