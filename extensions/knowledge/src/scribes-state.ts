@@ -384,14 +384,13 @@ async function memoryReport(
     return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
   };
   const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
-  const retry =
-    !session.activeRunIds?.length && session.lastRunId?.startsWith(key)
-      ? messages[lastSent(messages)]
-      : undefined;
+  const lastPrompt = messages[lastSent(messages)];
+  const lastWasImport = !session.activeRunIds?.length && session.lastRunId?.startsWith(key);
   const isPrompt = (sent: unknown, page = history) =>
     isImport(sent) ??
     (sent !== undefined &&
-      (sent === retry || (!page.olderCursor && sent === page.messages?.find(isUser))));
+      ((lastWasImport && (lastPrompt === undefined || sent === lastPrompt)) ||
+        (!page.olderCursor && sent === page.messages?.find(isUser))));
   const answer = parseScribeResult(
     messages,
     (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent)),

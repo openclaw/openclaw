@@ -1066,6 +1066,34 @@ it("recognizes only the untagged opening prompt across a page boundary", async (
   expect((await render()).textContent).not.toContain("One file read.");
 });
 
+it.each(["failed", "done", "tagged"])("keeps a paged Memory retry result (%s)", async (kind) => {
+  const label = "Scribe · Learn from Memory";
+  const lastRunId = "knowledge:scribe:memory:memory:retry";
+  const session = { key: "memory", sessionId: "s", displayName: label, lastRunId, status: "done" };
+  const failed = kind === "failed";
+  const report = { ...statusLine(failed ? "failed" : "done", "Retry result."), timestamp: 4000 };
+  if (kind === "tagged") {
+    Object.assign(report, { __openclaw: { runId: lastRunId } });
+  }
+  const { ui, render, invoke } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [report] },
+    olderHistory: {
+      messages: [
+        userText("Import"),
+        statusLine("failed", "First attempt."),
+        { ...userText("Retry"), timestamp: 2000 },
+      ],
+    },
+  });
+  invoke.mockResolvedValue({ items: [], nextBefore: null });
+  ui.s.scribe = "memory";
+  const card = await render();
+  expect(card.querySelector(".scribe-status")?.textContent).toBe(failed ? "Failing" : "Done");
+  expect(card.textContent).toContain(failed ? "Retry result." : "No saves found for this run");
+  expect(await countScribesOn(ui.s.context.host, "main")).toBe(failed ? 1 : 0);
+});
+
 it("counts the Memory failure whose prompt is on the previous page", async () => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
