@@ -136,7 +136,6 @@ internal class WearRealtimeTalkController(
       onError = { _, message -> Log.w(TAG, message) },
       onSettled = { activeSession ->
         synchronized(lifecycleStateLock) {
-          // A consult may end without any speech; do not leave "Agent working" behind.
           if (sessionId == activeSession.relaySessionId && _snapshot.value.status == WearRealtimeTalkStatus.THINKING) {
             updateActiveState(ActiveTalkState.Listening)
           }
@@ -652,10 +651,6 @@ internal class WearRealtimeTalkController(
       }
   }
 
-  /**
-   * State once the watch has nothing left to play. While a consult is still running the spoken
-   * part was only the interim filler, so the watch keeps showing "Agent working".
-   */
   private fun updateIdleStateIfCurrent(
     owner: WearRealtimeAttemptOwner,
     activeSessionId: String,

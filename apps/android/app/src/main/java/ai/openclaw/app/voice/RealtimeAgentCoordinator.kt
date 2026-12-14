@@ -78,7 +78,6 @@ internal class RealtimeAgentCoordinator(
     Log.w(TAG, message)
   },
   private val onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
-  /** Runs after a consult ended (result, error or failure) once the session has no consult left. */
   private val onSettled: (RealtimeAgentSession) -> Unit = {},
   private val maxCachedCompletions: Int = MAX_CACHED_COMPLETIONS,
 ) {
@@ -470,7 +469,6 @@ internal class RealtimeAgentCoordinator(
     }
   }
 
-  /** True while a consult of the active session still waits for its run or for the run's result. */
   fun hasPendingConsult(relaySessionId: String): Boolean =
     synchronized(lock) {
       val session = activeSession?.takeIf { it.relaySessionId == relaySessionId } ?: return@synchronized false

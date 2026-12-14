@@ -784,7 +784,6 @@ class WearRealtimeTalkControllerTest {
       runCurrent()
       assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
 
-      // "One moment" plays to its end on the watch while the agent run is still working.
       controller.handleGatewayEvent("talk.event", interimAudio)
       runCurrent()
       assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
@@ -792,13 +791,11 @@ class WearRealtimeTalkControllerTest {
       assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
       assertFalse(controller.snapshot.value.listening)
 
-      // A barge-in clear during the consult must not claim the turn is over either.
       controller.handleGatewayEvent("talk.event", interimAudio)
       controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear"}""")
       runCurrent()
       assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
 
-      // The result is handed to the provider; even without any speech the watch listens again.
       controller.handleGatewayEvent(
         "chat",
         """{"sessionKey":"session-a","runId":"run-1","state":"final","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}""",
@@ -1181,7 +1178,6 @@ private suspend fun WearRealtimeTalkController.start(
     language = language,
   )
 
-/** Lets the estimated watch playback run out so the controller leaves the speaking state. */
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun TestScope.finishWatchPlayback() {
   ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
