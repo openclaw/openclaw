@@ -1,15 +1,3 @@
-/**
- * Trusted snapshot owner cost, including a replica-style republished participant
- * array with one new tail, fresh decoded entries, and retained-root cache hits.
- * node --expose-gc scripts/perf/trusted-snapshot-freeze-measure.mjs \
- *   --owner ./src/shared/immutable-data.ts --mode timing --operations 5000
- * Repeat base/candidate then candidate/base, five times; repeat --mode allocation
- * separately (collected allocations included). Use unchanged tooling in both arms.
- * Accept less allocation/CPU with identical deep immutability, cycle handling,
- * and identity. Fresh decode must not regress. This measures the freezer, not RPC
- * latency or whole-Gateway throughput. Fixtures use 64 retained participant facts
- * and a 32 KiB skills prompt; setup and warmup are excluded from measurement.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

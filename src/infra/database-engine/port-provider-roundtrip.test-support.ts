@@ -25,7 +25,6 @@ export async function runProviderRoundtrip(client: Client, directory: string) {
       .update(await fs.readFile(source))
       .digest("hex");
 
-  // The one source exercises the owner migration on its private copy.
   {
     using db = openNodeSqliteDatabase(sourcePath);
     db.exec(
@@ -126,7 +125,6 @@ export async function runProviderRoundtrip(client: Client, directory: string) {
         { engine: "postgres", store_id: storeId, schema: restored.namespace },
       );
     }
-    // Exact captures from builds before typed row digests record JSON digests without an id.
     assert.equal(manifest.verification.digest, "typed-v1");
     const legacyTables = await (async () => {
       using image = openNodeSqliteDatabase(file("backup/database.sqlite"), {

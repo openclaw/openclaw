@@ -1,4 +1,3 @@
-// Imessage tests cover monitor.last route plugin behavior.
 import path from "node:path";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -1060,8 +1059,6 @@ describe("iMessage monitor last-route updates", () => {
                 }
               ).maxRowid,
           );
-          // Match imsg's MessageWatcher.start contract: cursor 0 self-fences to
-          // the subscribe-time maximum, while any other explicit cursor is kept.
           effectiveWatcherCursor =
             requestedCursor === 0
               ? maxRowid

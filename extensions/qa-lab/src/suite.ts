@@ -76,8 +76,6 @@ export async function createQaSuiteTransportAdapter(params: {
 }
 
 export type QaSuiteRunParams = QaSuiteBaseRunParams & {
-  // Profile runs prove every applicable declared channel. Direct channel lanes
-  // still treat execution.channels as an OR eligibility list.
   expandScenarioChannels?: boolean;
 };
 
@@ -190,6 +188,7 @@ export async function runQaFlowSuiteCleanupPlan(params: {
   cleanupTransportAfterGatewayStop: () => Promise<void>;
   stopGateway: () => Promise<QaGatewayStopResult>;
   disposeAgentHarnesses: () => Promise<void>;
+  captureProviderArtifacts?: () => Promise<void>;
   stopProvider?: () => Promise<void>;
   finishLab: () => Promise<void>;
 }) {
@@ -211,14 +210,13 @@ export async function runQaFlowSuiteCleanupPlan(params: {
   };
   return runQaSuiteCleanupSteps([
     ...(params.closeWebSessions ? [{ phase: "web sessions", run: params.closeWebSessions }] : []),
-    // Drain transport HTTP work before stopping the gateway; otherwise a completed suite can
-    // emit an unhandled response-close rejection during delivery.
     { phase: "transport before gateway stop", run: params.cleanupTransportBeforeGatewayStop },
     { phase: "gateway stop", run: stopGatewayAndMark },
-    // Never release a credential-backed transport until gateway teardown proves
-    // that the isolated runtime reached its terminal boundary.
     { phase: "transport after gateway stop", run: cleanupTransportAfterGatewayStop },
     { phase: "agent harnesses", run: params.disposeAgentHarnesses },
+    ...(params.captureProviderArtifacts
+      ? [{ phase: "provider artifacts", run: params.captureProviderArtifacts }]
+      : []),
     ...(params.stopProvider ? [{ phase: "provider stop", run: params.stopProvider }] : []),
     { phase: "lab finish", run: params.finishLab },
   ]);
@@ -340,7 +338,6 @@ export function buildQaSuiteRuntimeMetrics(params: {
       gatewayCpuCoreRatio: Math.round((gatewayProcessCpuMs / wallMs) * 1000) / 1000,
     });
   }
-  // Preserve observations independently; derived comparisons still require both endpoints.
   if (params.gatewayProcessRssStartBytes !== null) {
     metrics.gatewayProcessRssStartBytes = params.gatewayProcessRssStartBytes;
   }
@@ -415,8 +412,6 @@ export async function captureGatewayHeapSnapshotCheckpoint(params: {
     return undefined;
   }
 
-  // Node opens the file before synchronous serialization. A same-process RPC after
-  // file appearance cannot respond until the signal handler has closed the writer.
   await params.gateway.call("health", {}, { deadlineMs });
   const { size: bytes } = await fs.stat(snapshotPath);
   const snapshotsDir = path.join(params.outputDir, "artifacts", "gateway-heap-snapshots");

@@ -4,7 +4,6 @@ import { serveWorkerTasks } from "../../infra/worker-task-server.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../../state/openclaw-state-db-readonly.js";
 import { findCronRunRecoveryInDatabase } from "./run-history-recovery.js";
 
-// Recovers one run from a private state database inside a heap-limited worker.
 serveWorkerTasks((input) => {
   assert.ok(isRecord(input));
   const { path, jobId, startedAt, storeKey, receiptId } = input;

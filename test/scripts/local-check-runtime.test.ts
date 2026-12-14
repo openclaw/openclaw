@@ -118,6 +118,30 @@ it("applies tsgo policy for a single CPU", () => {
   expect(result.env.GOMAXPROCS).toBe("1");
 });
 
+it.runIf(resolveTypeCheckTool(process.platform, process.arch, {}) === "tsrs")(
+  "uses the smaller parallel budget only for core tsrs checks",
+  () => {
+    const host = { logicalCpuCount: 12, totalMemoryBytes: 32 * GIB, memoryCapacityBytes: 24 * GIB };
+    const core = "tsconfig.core.json";
+    const policy = (env: NodeJS.ProcessEnv, resources: CheckResources = host, project = core) =>
+      applyLocalTsgoPolicy(["-p", project], env, resources, project === core);
+
+    expect(policy({ CI: "1" }).args).not.toContain("--singleThreaded");
+    for (const result of [
+      policy({}, { ...host, logicalCpuCount: 11 }),
+      policy({}, { ...host, memoryCapacityBytes: 24 * GIB - 1 }),
+      policy({}, { ...host, memoryCapacityBytes: null }),
+      policy({ OPENCLAW_LOCAL_CHECK_MODE: "throttled" }),
+      policy({ OPENCLAW_TYPECHECKER: "tsgo" }),
+      policy({ OPENCLAW_TSGO_PPROF_DIR: ".artifacts/profiles" }),
+      policy({}, host, "tsconfig.ui.json"),
+      applyLocalTsgoPolicy([], {}, host),
+    ]) {
+      expect(result.args).toContain("--singleThreaded");
+    }
+  },
+);
+
 it("sizes compiler workers from unresolved capacity instead of remaining memory", () => {
   const host = {
     logicalCpuCount: 16,
@@ -195,6 +219,33 @@ it("throttles bounded CI admission with unknown available memory", () => {
   const result = bounded([...extensions, "extensions/example"], {}, { memoryLimitBytes: null });
   expect(result.env).toMatchObject(throttledGoEnv);
   expect(result.args).toContain("--threads=1");
+});
+
+it("defaults only serialized npm preflight core lint on roomy CI hosts", () => {
+  const core = ["--tsconfig", "config/tsconfig/oxlint.core.json"];
+  const preflight = { OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE: "1" };
+  const roomy = {
+    logicalCpuCount: 8,
+    totalMemoryBytes: 31 * GIB,
+    memoryCapacityBytes: 31 * GIB,
+    memoryLimitBytes: null,
+  };
+  const defaulted = bounded(core, preflight, roomy);
+  expect(defaulted.args).toContain("--threads=2");
+  expect(defaulted.env).toMatchObject({ GOMAXPROCS: "4", GOMEMLIMIT: "8GiB" });
+
+  const constrained = bounded(core, preflight, { memoryLimitBytes: null });
+  expect(constrained.args).toContain("--threads=1");
+  expect(constrained.env).toMatchObject(throttledGoEnv);
+
+  const tighter = { GOMAXPROCS: "1", GOGC: "20", GOMEMLIMIT: "2GiB" };
+  const tuned = bounded([...core, "--threads=1"], { ...preflight, ...tighter }, roomy);
+  expect(tuned.args.filter((arg) => arg.startsWith("--threads"))).toEqual(["--threads=1"]);
+  expect(tuned.env).toMatchObject(tighter);
+
+  const extension = bounded(extensions, preflight, roomy);
+  expect(extension.args).not.toContain("--threads=2");
+  expect(extension.env).toMatchObject(noGoEnv);
 });
 
 it("keeps prep and oxlint resource policies separate", () => {

@@ -68,7 +68,6 @@ function allUserTexts(body: ProviderRequest): string[] {
 }
 
 function userTexts(body: ProviderRequest): string[] {
-  // The HTTP payload has serialized carrier text, not the internal carrier marker.
   return allUserTexts(body).filter((text) => !isInternalRuntimeContextCarrierText(text));
 }
 
@@ -85,7 +84,6 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
     },
   });
   const challenge = createDeferred<string>();
-  // Acquisition owns failures that can arrive before the socket opens.
   void challenge.promise.catch(() => {});
   const pending = new Map<string, ReturnType<typeof createDeferred<ResponseFrame>>>();
   const fail = (error: Error) => {
@@ -135,7 +133,6 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
       ) {
         throw new Error(`${method}: ${JSON.stringify(result.error)}`);
       }
-      // HTTP readiness does not wait for saved-input recovery to release chat.send.
       await delay(retryAfterMs, undefined, { signal });
     }
   };

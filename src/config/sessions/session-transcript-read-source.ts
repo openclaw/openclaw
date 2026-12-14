@@ -48,7 +48,6 @@ export type SessionTranscriptWorkerReadSource = {
   assertCurrent: () => void;
 };
 
-/** Read through an anchor locator while retaining the requested physical source and its authority. */
 export async function withSessionTranscriptReadSource<T>(
   scope: SessionTranscriptReadScope,
   readInWorker: (source: SessionTranscriptWorkerReadSource) => Promise<T>,
@@ -86,7 +85,6 @@ export async function withSessionTranscriptReadSource<T>(
       {
         ...options,
         requestedPaths,
-        // Missing stores keep their ordered first-creation path; existing reads retain their source.
         ...(expectedIdentity ? { readIdentity: expectedIdentity, readCustody } : {}),
       },
       async (owner) => {
@@ -148,7 +146,6 @@ export async function withSessionTranscriptReadSource<T>(
   const { candidates } = await prepareSessionStoreCandidatesInWorker({ storePath });
   assertCaptured();
   const identities = captureSessionStoreCandidateIdentities(candidates);
-  // Absence is a first-creation fact, not a ban on an exact path's queued creator.
   const locatorCandidates = candidates.map((candidate) =>
     candidate.identity && !candidate.identity.key.startsWith("file:")
       ? { ...candidate, identity: undefined }

@@ -1,4 +1,3 @@
-// Synthetic state only. Prepare sequentially, then serve each side of a paired browser run.
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -93,7 +92,6 @@ if (values.prepare) {
     const directory = path.join(pluginsDir, id);
     const entry = "dist/control-ui/index.js";
     await mkdir(path.dirname(path.join(directory, entry)), { recursive: true });
-    // These authored fixtures are directly runnable browser modules, with no compiler or SDK imports.
     await writeFile(
       path.join(directory, entry),
       `export default {id:${JSON.stringify(id)},activate(host){host.ui.registerPage({id:"overview",label:"Fixture plugin ${index + 1}",mount(container){container.textContent="Synthetic plugin ${index + 1}"}});host.ui.registerNavigation({id:"overview",label:"Fixture plugin ${index + 1}",page:{id:"overview"},icon:"chart"});}};\n`,
@@ -218,7 +216,6 @@ const provider = serviceTierPort
         const tools = Array.isArray(payload?.tools) ? payload.tools : [];
         providerRequests++;
         const responseTier = responseTiers[(providerRequests - 1) % responseTiers.length];
-        // Only tier observations enter the proof log; request content remains private.
         console.log(
           JSON.stringify({
             providerRequest: providerRequests,

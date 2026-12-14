@@ -23,6 +23,7 @@ on:
       - extensions/memory-wiki/control-ui.presentation.json
       - extensions/*/package.json
       - extensions/**/*.ts
+      - extensions/**/*.tsx
       - extensions/**/*.css
       - extensions/**/i18n/locales/en.ts
       - extensions/**/i18n/locales/translated.json
@@ -127,6 +128,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-base.outputs.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /.github/actions/create-generated-pr-tokens/action.yml
+            /.github/actions/publish-generated-pr/action.yml
+            /.github/actions/publish-generated-pr/policy.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           submodules: false
 
@@ -171,6 +179,9 @@ jobs:
             extensions/*/package.json
             extensions/*/openclaw.plugin.json
             extensions/**/*.ts
+            extensions/**/*.tsx
+            :(exclude,glob)extensions/**/*.test.ts
+            :(exclude,glob)extensions/**/*.test.tsx
             extensions/**/*.css
             extensions/**/i18n/locales/translated.json
             scripts/build-plugin-control-ui.mts
@@ -279,6 +290,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 
@@ -296,6 +308,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
           submodules: false
 

@@ -24,6 +24,7 @@ import {
 } from "../routing/resolve-route.js";
 import { parseSessionDeliveryRoute, resolveLinkedDirectPeerId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import type { OpenInboundPolicy } from "./audit-open-inbound.js";
 import { collectMutableToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
@@ -49,13 +50,14 @@ function hasExplicitProviderAccountConfig(
   return Object.hasOwn(accounts, accountId);
 }
 
-export async function collectChannelSecurityFindingsCore(params: {
+export async function collectChannelSecurityAuditCore(params: {
   cfg: OpenClawConfig;
   sourceConfig?: OpenClawConfig;
   plugins: ChannelPlugin[];
   mode?: "audit" | "doctor";
-}): Promise<SecurityAuditFinding[]> {
+}): Promise<{ findings: SecurityAuditFinding[]; openInboundPolicies: OpenInboundPolicy[] }> {
   const findings: SecurityAuditFinding[] = [];
+  const openInboundPolicies: OpenInboundPolicy[] = [];
   const principalRoutes: DmPrincipalRoute[] = [];
   const sourceConfig = params.sourceConfig ?? params.cfg;
   const includeAuditOnly = params.mode !== "doctor";
@@ -146,9 +148,6 @@ export async function collectChannelSecurityFindingsCore(params: {
       };
     }
     const useSourceUnavailableAccount = Boolean(
-      // Secret resolution can replace a configured account with an unresolved
-      // placeholder. Use source config when needed so audits still explain the
-      // originally configured credential surface.
       sourceInspectedAccount &&
       hasConfiguredUnavailableCredentialStatus(sourceInspectedAccount) &&
       (!hasResolvedCredentialValue(resolvedAccount) ||
@@ -158,7 +157,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     const selectedInspection = useSourceUnavailableAccount ? sourceInspection : resolvedInspection;
     const accountRecord = asNullableRecord(account);
     const accountFlags = { enabled: true, configured: true };
-    // Preserve synchronous enabled evaluation and await only the configured hook.
     for (const field of ["enabled", "configured"] as const) {
       const inspected = selectedInspection?.[field];
       if (typeof inspected === "boolean") {
@@ -199,8 +197,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     normalizeEntry?: (raw: string) => string;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
-    // DM allowlist audit may need channel-specific normalization and async
-    // account ownership checks before classifying open/multi-user exposure.
     const auditState = await resolveDmAllowAuditState({
       provider: input.provider,
       accountId: input.accountId,
@@ -289,6 +285,22 @@ export async function collectChannelSecurityFindingsCore(params: {
 
       const accountNote =
         orderedAccountIds.length > 1 || hasExplicitAccountPath ? ` (account: ${accountId})` : "";
+      const accountPath = hasExplicitAccountPath
+        ? `channels.${plugin.id}.accounts.${accountId}`
+        : `channels.${plugin.id}`;
+      const openGroup = includeAuditOnly
+        ? plugin.security.resolveOpenGroupAccess?.({ cfg: params.cfg, accountId, account })
+        : null;
+      if (openGroup) {
+        openInboundPolicies.push({ path: accountPath, kind: "group", resolved: true });
+        findings.push({
+          checkId: `channels.${plugin.id}.group.open`,
+          severity: "warn",
+          title: `${plugin.meta.label ?? plugin.id} group sender access is open${accountNote}`,
+          detail: `${accountPath}: ${openGroup.detail}`,
+          remediation: openGroup.remediation,
+        });
+      }
       const accountConfig =
         (account as { config?: Record<string, unknown> } | null | undefined)?.config ??
         asNullableRecord(account);
@@ -313,7 +325,6 @@ export async function collectChannelSecurityFindingsCore(params: {
         .map(String)
         .filter((raw) => raw.trim() !== "*");
       const mutableEntries = configuredEntries.filter(
-        // Symbolic groups resolve membership separately; they are not identifier entries.
         (raw) =>
           parseAccessGroupAllowFromEntry(raw) === null &&
           dmPolicy?.classifyEntryAuthentication?.(raw) === "mutable",
@@ -367,8 +378,6 @@ export async function collectChannelSecurityFindingsCore(params: {
                 })
               : []),
           ]);
-          // Missing ownership is an audit finding, not an execution request. Keep
-          // checking bound principals and sibling accounts without inventing a route.
           for (const principalId of [
             ...admittedPrincipals,
             ...(auditState.hasWildcard ? [undefined] : []),
@@ -484,8 +493,6 @@ export async function collectChannelSecurityFindingsCore(params: {
           }
           findings.push({
             checkId: `channels.${plugin.id}.warning.${findings.length + 1}`,
-            // The legacy collectWarnings contract records warnings only. Producers that need
-            // critical or informational severity must return a structured audit finding.
             severity: "warn",
             title: `${plugin.meta.label ?? plugin.id} security warning`,
             detail: trimmed.replace(/^-\s*/, ""),
@@ -558,13 +565,22 @@ export async function collectChannelSecurityFindingsCore(params: {
     });
   }
 
-  return dedupeByKey(findings, (finding) =>
-    [
-      finding.checkId,
-      finding.severity,
-      finding.title,
-      finding.detail ?? "",
-      finding.remediation ?? "",
-    ].join("\n"),
-  );
+  return {
+    findings: dedupeByKey(findings, (finding) =>
+      [
+        finding.checkId,
+        finding.severity,
+        finding.title,
+        finding.detail ?? "",
+        finding.remediation ?? "",
+      ].join("\n"),
+    ),
+    openInboundPolicies,
+  };
+}
+
+export async function collectChannelSecurityFindingsCore(
+  params: Parameters<typeof collectChannelSecurityAuditCore>[0],
+): Promise<SecurityAuditFinding[]> {
+  return (await collectChannelSecurityAuditCore(params)).findings;
 }

@@ -43,7 +43,6 @@ function selectTranscriptBinding(
     ) {
       continue;
     }
-    // A matching row without transcript identity still makes the selector ambiguous.
     if (selected) {
       return undefined;
     }
@@ -57,7 +56,6 @@ function selectTranscriptBinding(
     return undefined;
   }
   return {
-    // Keep cursor identity bytes stable, including both internal and public run IDs.
     binding: createHash("sha256")
       .update(
         JSON.stringify([
@@ -96,7 +94,6 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
     return await control.runNativeSection(() =>
       withSqliteReadOnlyWorkerScope(
         async () => {
-          // Copying stays in a separate process; the parent owns every unpublished child artifact.
           const connection = postgres
             ? stateRead!.openOpenClawStateReadConnection(location, location)
             : stagingRoot
@@ -111,7 +108,6 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
                   stagingRoot,
                 )
               : undefined;
-          // The connection owner retains failed-close token custody without imposing a schema gate.
           const db =
             connection?.database.db ?? openNodeSqliteDatabase(location, { readOnly: true });
           try {
@@ -126,7 +122,6 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
               } satisfies CronReadOnlyResult;
             }
             if (input.history && storeKey !== undefined) {
-              // History consumes the canonical released table only after read admission.
               stateRead!.assertStateReadSchema(db, location);
               if (input.history.taskIds) {
                 return {

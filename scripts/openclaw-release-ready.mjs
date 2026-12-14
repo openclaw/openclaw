@@ -324,15 +324,12 @@ async function dispatch(workflow, inputs, tooling, revalidateAuthority) {
   for (const [key, value] of Object.entries(inputs)) {
     args.push("-f", `inputs[${key}]=${value}`);
   }
-  // Dispatch is a mutation: never retry an uncertain response. A new request
-  // could create a second publisher even when the first response was lost.
   verifyReleaseToolingIdentity({
     repository: REPOSITORY,
     workflowRef: tooling.ref,
     workflowFullRef: tooling.fullRef,
     workflowSha: tooling.sha,
   });
-  // Finish remote reads before checking the operator permission that authorizes POST.
   await revalidateAuthority?.();
   const result = api(`actions/workflows/${workflow}/dispatches`, args);
   requireValue(
@@ -533,8 +530,6 @@ export async function prefetchPreparedPlugins(options) {
         }),
     ),
   ];
-  // Drain the current batch before failing; no publication can race a transfer
-  // still being verified, and complete archives remain available for re-entry.
   for (let index = 0; index < tasks.length; index += 4) {
     const results = await Promise.allSettled(tasks.slice(index, index + 4).map((task) => task()));
     const failure = results.find((result) => result.status === "rejected");
@@ -782,8 +777,6 @@ async function main() {
     }
     writeJson(requestPath, request);
     if (values.request === undefined) {
-      // npm bytes are already qualified by FRV. Persist before the remaining
-      // mutation so an uncertain ClawHub dispatch is never repeated blindly.
       request.clawhubRunId = (
         await dispatch(
           "plugin-clawhub-release.yml",
@@ -806,8 +799,6 @@ async function main() {
       isDeepStrictEqual(request.tooling, tooling),
       "Preparation tooling moved before sealing.",
     );
-    // Retrying a failed seal job may follow an explicit rerun of the original
-    // producers. Resolve each current attempt once, never fall back to an older success.
     const clawhubAttempt = api(`actions/runs/${request.clawhubRunId}`).run_attempt;
     const clawhubRun = await waitForRun(
       request.clawhubRunId,
@@ -886,8 +877,6 @@ async function main() {
     );
     const descriptor = readJson(values.artifact);
     const { ready, revalidateAuthority } = await readReady(descriptor, directory, tooling, token);
-    // Recovery changes only the existing owner's resume selector. The parent
-    // verifies its authority and canonical core bytes before starting writers.
     const inputs = publicationInputs(ready, resumeRunId, process.env.FAST_TRACK_REQUEST_JSON ?? "");
     const request = {
       schema: "openclaw.release-dispatch/v1",
@@ -914,8 +903,6 @@ async function main() {
       "Publication requires an exact initiating button run.",
     );
     const requestPath = join(directory, "dispatch.json");
-    // A retained unknown is intentional: a crash even before POST cannot prove
-    // non-execution. Existing intent never authorizes another mutation.
     writeJson(requestPath, request);
     try {
       request.releaseRunId = (
@@ -972,7 +959,6 @@ async function main() {
       request.releaseRunAttempt,
       PUBLISH_WORKFLOW,
       tooling,
-      // The publish job alone may run 270 minutes with hour-long npm readbacks.
       { allowFailure: true, timeoutMinutes: 330 },
     );
     await verifyPublicationOutcome(run, request, tooling, token, directory);

@@ -117,7 +117,6 @@ it.each([
       git(state.root, "clone", "--bare", "--quiet", source, bare);
       git(state.root, "clone", "--quiet", bare, cloud);
       const url = "https://github.com/example/handoff-fixture.git";
-      // The fork's upstream and the origin share one local bare remote.
       const toBare = (arg: string) =>
         arg === url || arg === "https://github.com/upstream/handoff-fixture.git" ? bare : arg;
       git(source, "remote", "add", "origin", url);
@@ -254,7 +253,6 @@ it.each([
           headCommit: publishedHead,
         });
       };
-      // "unsettled": the push landed but its row has not recorded it yet.
       if (scenario !== "unsettled") {
         settlePrior();
       }

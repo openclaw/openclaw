@@ -1,4 +1,3 @@
-// Canonicalizes retired Node and Swift identity payloads for Doctor import.
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -16,8 +15,6 @@ import {
 export type NormalizedLegacyDeviceIdentity = StoredDeviceIdentity;
 
 function normalizeLegacyCreatedAtMs(value: unknown): number {
-  // Shipped file readers accepted valid keypairs even when this metadata was
-  // missing or invalid. Doctor preserves that upgrade path without weakening SQLite.
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
     : Date.now();
@@ -33,8 +30,6 @@ function normalizeLegacyKeyPair(params: {
     const privateKeyRaw = deriveEd25519PrivateKeyRaw(params.privateKeyPem);
     const publicKeyPem = ed25519PublicKeyPemFromRaw(publicKeyRaw);
     const privateKeyPem = ed25519PrivateKeyPemFromRaw(privateKeyRaw);
-    // Legacy deviceId was derived metadata. Preserve the authoritative key bytes and
-    // recompute the fingerprint so stale metadata never rotates a shipped identity.
     const normalized = {
       deviceId: createHash("sha256").update(publicKeyRaw).digest("hex"),
       publicKeyPem,
@@ -48,7 +43,6 @@ function normalizeLegacyKeyPair(params: {
   }
 }
 
-/** Normalize a retired Node PEM or Swift raw-key payload for Doctor import. */
 export function normalizeLegacyDeviceIdentity(
   value: unknown,
 ): NormalizedLegacyDeviceIdentity | null {

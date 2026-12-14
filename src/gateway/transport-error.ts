@@ -76,7 +76,6 @@ export function createGatewayCloseTransportError(params: {
   const suffix = hint ? ` ${hint}` : "";
   let message = `gateway closed (${code}${suffix}): ${reason}\n${connectionDetails.message}`;
   if (code === 1006) {
-    // A completed handshake cannot explain a close after request dispatch.
     const connectionHints = requestDispatched
       ? "- Connection dropped without a close frame (check network and gateway load)"
       : "- Connection dropped without a close frame (retry; check network and gateway load)" +
@@ -136,11 +135,8 @@ export function firstGatewayErrorLine(message: string): string {
   return message.split("\n", 1)[0]?.trim() || message;
 }
 
-// Connection-establishment failures where "start the gateway" is the actionable
-// next step; protocol/auth failures keep their own richer messages.
 const GATEWAY_UNREACHABLE_SOCKET_CODES = new Set([
   "ECONNREFUSED",
-  // RST during connect/handshake: the port is not serving a working gateway.
   "ECONNRESET",
   "EHOSTUNREACH",
   "ENETUNREACH",
@@ -153,7 +149,6 @@ export function isGatewayUnreachableSocketError(error: Error): boolean {
   return code !== undefined && GATEWAY_UNREACHABLE_SOCKET_CODES.has(code);
 }
 
-/** Wrap raw socket-level connect failures (ECONNREFUSED etc.) into one actionable message. */
 export function createGatewayUnreachableTransportError(params: {
   cause: Error;
   connectionDetails: GatewayConnectionDetails;

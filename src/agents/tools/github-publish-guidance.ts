@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionGitHubActionResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { jsonResult, textResult } from "./common.js";
 
-/** The github_publish definition: a short summary and one line per offered action. */
 export function describeGitHubPublishTool(options: {
   publicationAvailable: boolean;
   prepareAvailable: boolean;
@@ -10,7 +9,6 @@ export function describeGitHubPublishTool(options: {
   evidenceAvailable: boolean;
   workspacePreparationAvailable: boolean;
 }): string {
-  // One line per action; each result's `next` carries the procedure that applies at that point.
   const lines = [
     "GitHub issues and PRs via Gateway credentials. Follow next.",
     "- readiness: observe only; optional publishingSessionKey and existing requestId. Never resubmit.",
@@ -45,7 +43,6 @@ export function describeGitHubPublishTool(options: {
   return lines.join("\n");
 }
 
-// Guidance the model needs once it holds a result, instead of on every request.
 export const githubActionGuidance = {
   readiness:
     "Pending or unconfirmed work keeps its original requestId: observe it with readiness and that requestId; never resubmit it.",
@@ -90,7 +87,6 @@ export function guidedPrReadResult(
   return guidedResult(`${githubActionGuidance[action]} ${selector}${sessionSelector}`, result);
 }
 
-/** The model reads the guidance in the result text; details keep the Gateway's payload. */
 export function guidedResult<T>(next: string | undefined, payload: T) {
   return next && isRecord(payload) && payload.next === undefined
     ? textResult(JSON.stringify({ ...payload, next }), payload)

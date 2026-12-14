@@ -28,7 +28,6 @@ import type {
   PreparedCodexThreadPrompt,
 } from "./thread-configuration-options.js";
 
-/** Native selection owns the profile; an existing host prompt retains its provider policy. */
 export function prepareCodexThreadPrompt(
   params: CodexThreadPromptContext,
   identity: { provider: string; modelId: string },
@@ -45,6 +44,7 @@ export function prepareCodexThreadPrompt(
   }
   const plan = buildAgentRuntimePlan({
     config: params.config,
+    agentId: params.agentId,
     workspaceDir: params.workspaceDir,
     provider: identity.provider,
     modelId: identity.modelId,
@@ -80,8 +80,6 @@ export type CodexThreadPromptContext = Pick<
 > &
   Partial<Pick<EmbeddedRunAttemptParams, "workspaceDir">>;
 
-// Obligations of Codex's model prompt that outlive it: its channels, steering, compaction,
-// and native tools still exist when OpenClaw's base prompt replaces that text.
 const CODEX_RUNTIME_GUIDANCE = [
   "## Codex Runtime",
   "Commentary is the progress channel. The final message ends your turn and must stand alone, including every answer the user is still waiting for.",
@@ -98,7 +96,6 @@ const CODEX_NATIVE_TOOL_GUIDANCE = [
   "Connected app tools are exposed directly or load through `tool_search`; app mentions look like `[$app-name](app://connector_id)`. Plugins are not invoked directly: use their skills, apps, and `mcp__server__tool` tools.",
 ];
 
-/** Ring-zero threads pin empty base instructions, so their policy stays in the developer carrier. */
 function isCodexRingZeroThread(
   params: Pick<CodexThreadPromptContext, "toolsAllow">,
   hostSystemAgentActive?: boolean,
@@ -116,11 +113,6 @@ function listDynamicToolNames(dynamicTools: readonly CodexDynamicToolSpec[] | un
     .filter(Boolean);
 }
 
-/**
- * Replaces Codex's model prompt with the regular OpenClaw policy. Codex pins this text in
- * the rollout, so it renders from thread-stable facts only: the thread fingerprint
- * covers it, and a changed render reaches an existing thread on its next cold resume.
- */
 function buildCodexBaseInstructions(
   params: CodexThreadPromptContext,
   options: {
@@ -142,8 +134,6 @@ function buildCodexBaseInstructions(
     ...listDynamicToolNames(options.dynamicTools),
     ...(codeModeEnabled ? ["exec"] : []),
   ];
-  // Supervision strips the outer plan because auth and routing stay native. Only this prompt
-  // resolver is used here, so the thread's provider owns its guidance as a regular run's does.
   const promptPlan =
     options.preparedRuntimePrompt && Object.hasOwn(options.preparedRuntimePrompt, "prompt")
       ? options.preparedRuntimePrompt
@@ -151,10 +141,10 @@ function buildCodexBaseInstructions(
         (options.nativeModelProvider
           ? buildAgentRuntimePlan({
               config: params.config,
+              agentId: params.agentId,
               workspaceDir: params.workspaceDir,
               provider: options.nativeModelProvider,
               modelId: params.modelId,
-              // This provisional/standalone render cannot attest to native selection.
               modelProfile: undefined,
             })
           : undefined));
@@ -190,7 +180,6 @@ function buildCodexBaseInstructions(
   );
 }
 
-// Neither key has a Codex default, so a string in the effective config is authored.
 export function hasAuthoredCodexBaseInstructions(
   options: Pick<CodexThreadConfigurationOptions, "config" | "nativeConfig">,
 ): boolean {
@@ -201,10 +190,6 @@ export function hasAuthoredCodexBaseInstructions(
   );
 }
 
-/**
- * OpenClaw's rendered base, whichever carrier holds it. Ring-zero threads have none, and
- * neither do threads whose before_prompt_build `systemPrompt` replaced OpenClaw's policy.
- */
 export function resolveCodexOpenClawBaseInstructions(
   params: CodexThreadPromptContext,
   options: Pick<
@@ -224,18 +209,6 @@ export function resolveCodexOpenClawBaseInstructions(
     : buildCodexBaseInstructions(params, options);
 }
 
-/**
- * A request base outranks `model_instructions_file` and `instructions`
- * (codex-rs/core/src/config/mod.rs), so with either authored OpenClaw omits the base and
- * carries its policy ahead of the developer instructions. Start and resume place it alike,
- * keeping warm reuse and fork snapshots consistent with the creation request.
- *
- * A replaced system prompt replaces the base too: an explicit empty base outranks the
- * rollout's saved one on a cold resume (codex-rs/core/src/session/mod.rs, base priority
- * order), so an existing thread drops OpenClaw's base in place. A loaded thread ignores
- * the override; the base is part of the configuration fingerprint, so the change takes the
- * cold-resume path. An authored base stays the operator's.
- */
 export function placeCodexBaseInstructions(
   params: CodexThreadPromptContext,
   options: CodexThreadConfigurationOptions,
@@ -257,7 +230,6 @@ export function placeCodexBaseInstructions(
   };
 }
 
-/** Move only the exact section annotated by its producer; later policy additions survive. */
 export function splitCodexExtraSystemPrompt(
   params: Pick<CodexThreadPromptContext, "extraSystemPrompt" | "extraSystemPromptTurnContext">,
 ) {
@@ -283,7 +255,6 @@ export function splitCodexExtraSystemPrompt(
   };
 }
 
-/** Complete current snapshot for the existing parent-local inference relay. */
 export function buildCodexConversationTurnInstructions(
   params: Pick<CodexThreadPromptContext, "extraSystemPrompt" | "extraSystemPromptTurnContext">,
   availableDynamicTools: readonly CodexDynamicToolSpec[],
@@ -310,7 +281,6 @@ export function buildDeveloperInstructions(
     nativeCodeModeEnabled?: boolean;
     nativeCodeModeOnlyEnabled?: boolean;
     hostSystemAgentActive?: boolean;
-    /** The lifecycle must select a compaction-safe carrier before omitting this context. */
     omitConversationTurnContext?: boolean;
   } = {},
 ): string {
@@ -351,8 +321,6 @@ export function buildDeveloperInstructions(
     asOptionalRecord(sessionsSpawnTool?.parameters)?.properties,
   );
   const spawnRuntime = asOptionalRecord(spawnProperties?.runtime);
-  // Placed workers omit the runtime selector; ordinary sessions advertise its
-  // allowed values. Do not instruct the model to pass an unsupported selector.
   const managedDelegationTool = sessionsSpawnTool
     ? !spawnProperties || !Object.hasOwn(spawnProperties, "runtime")
       ? `\`${sessionsSpawnTool.name}\``
@@ -360,7 +328,6 @@ export function buildDeveloperInstructions(
         ? `\`${sessionsSpawnTool.name}\` with \`runtime="subagent"\``
         : undefined
     : undefined;
-  // The base prompt owns this policy unless it is empty (ring zero) or identity-only (none).
   const policyInDeveloperCarrier =
     params.promptMode === "none" || isCodexRingZeroThread(params, options.hostSystemAgentActive);
   const delegationGuidanceAvailable =
@@ -395,7 +362,6 @@ export function buildDeveloperInstructions(
             agentId: params.agentId,
             sessionKey: params.sessionKey,
           }),
-          // Subagent/none prompt modes stay lean and must not be told to delegate further.
           isMinimal: params.promptMode === "minimal" || params.promptMode === "none",
           hiddenDelegationTool: sessionsSpawnTool
             ? (managedDelegationTool ?? `\`${sessionsSpawnTool.name}\``)

@@ -11,7 +11,6 @@ import type { UsageCostPendingFile } from "./session-cost-usage-worker.types.js"
 export const USAGE_COST_REFRESH_BATCH_SIZE = 50;
 
 const logger = createSubsystemLogger("usage-cost-cache");
-// Archive names are immutable, so one warning per file and process stays actionable without flooding.
 const reportedUnreadableFiles = new Set<string>();
 
 export async function refreshCostUsageCacheForAgent(params: {
@@ -22,7 +21,10 @@ export async function refreshCostUsageCacheForAgent(params: {
   databasePath?: string;
   background?: true;
   maxFiles?: number;
+  onMissingTranscripts?: () => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
+  forkRecount?: string[];
+  onForkRecount?: (forks: string[] | undefined) => void;
   storePath?: string;
   sessionFiles?: string[];
   startMs?: number;
@@ -35,6 +37,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   try {
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
+    let forkRecount = params.forkRecount;
     do {
       const operation = {
         kind: "refresh",
@@ -46,6 +49,7 @@ export async function refreshCostUsageCacheForAgent(params: {
             : sessionFiles,
         startMs: params.startMs,
         rebuildRows: params.rebuildRows,
+        ...(forkRecount?.length ? { forkRecount } : {}),
       } satisfies Parameters<typeof runUsageCostWorker>[1];
       const result = await runUsageCostWorker(prepared, operation, params.waitForRefresh);
       if (result.kind === "busy") {
@@ -57,6 +61,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.changed) {
         publishSessionCostUsageUpdated(agentId);
       }
+      if (result.missingTranscripts) {
+        params.onMissingTranscripts?.();
+      }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
           reportedUnreadableFiles.add(sessionFile);
@@ -65,13 +72,14 @@ export async function refreshCostUsageCacheForAgent(params: {
           });
         }
       }
+      forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {
+        params.onForkRecount?.(forkRecount);
         if (result.remainingFiles?.length) {
           params.onRemaining?.(result.remainingFiles);
         }
         return "refreshed";
       }
-      // Files a batch could not reach keep their place ahead of files not yet listed.
       sessionFiles ??= [];
       sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);

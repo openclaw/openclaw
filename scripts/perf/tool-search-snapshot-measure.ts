@@ -1,12 +1,3 @@
-/**
- * Measure Tool Search's detached result snapshot, including JSON conversion and freeze.
- * Copy this script unchanged to both revisions and alternate base/candidate order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-search-snapshot-measure.ts timing table 2000
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-search-snapshot-measure.ts allocation table 2000
- * Workloads: table (1,000 Code Mode rows), files (400 file descriptions), large
- * (416 KiB stdout), small (two paths). Run timing separately from sampled allocation,
- * which includes collected objects. These are owner costs, not Gateway throughput.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
