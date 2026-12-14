@@ -169,8 +169,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     finishLoop,
     completeBoot,
     releaseLockIfHeld: () => releaseLockIfHeld(),
+    // A planned restart's boot completion is written after the drain; it settles first.
     boundTeardown: () => {
-      if (!lock) {
+      if (!lock && !pendingRestartCompletion) {
         cleanup.boundTeardownAfterCustodyRelease();
       }
     },

@@ -386,13 +386,13 @@ export function registerShutdownCompletionTests(f: UpdateRespawnFixtures): void 
       await vi.advanceTimersByTimeAsync(0);
       expect(close).toHaveBeenCalledOnce();
       await expect(loopPromise).resolves.toBe(1);
-      // The request deadline, then the short bound once state custody is released, armed
-      // before the final drain so a blocked main thread there cannot outlive it.
+      // The request deadline, then the short bound once state custody is released. A planned
+      // restart still owes its boot completion after the drain, so the bound waits for it.
       expect(f.armShutdownHardExitWatchdog).toHaveBeenCalledTimes(2);
       expect(f.armShutdownHardExitWatchdog).toHaveBeenLastCalledWith(
         expect.objectContaining({ delayMs: 15_000 }),
       );
-      expect(f.armShutdownHardExitWatchdog.mock.invocationCallOrder[1]).toBeLessThan(
+      expect(f.armShutdownHardExitWatchdog.mock.invocationCallOrder[1]).toBeGreaterThan(
         f.flushLogger.mock.invocationCallOrder.at(-1)!,
       );
       expect(f.cancelShutdownHardExitWatchdog).toHaveBeenCalledOnce();

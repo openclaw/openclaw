@@ -425,8 +425,9 @@ persistence keeps the hard deadline and logs
 `state custody release is waiting for restart.close.persistence`; the Gateway never exits
 while it still holds state custody. Once state custody is released and no update handoff can
 still need this process, the native hard-exit watchdog is rearmed for 15 seconds, enough for
-the final drain: unsettled cleanup, a blocked main thread, or a hung exit then ends with
-`SIGKILL`, naming the pending close steps on stderr. A duplicate `SIGTERM` during shutdown is logged once and
+the final drain. A planned restart first writes its boot outcome. Unsettled cleanup, a
+blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names the close
+steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
 ignored. An update request that upgrades a restart already shutting down keeps that
 restart's deadline. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
