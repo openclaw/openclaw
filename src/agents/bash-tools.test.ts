@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { z } from "zod";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
@@ -328,12 +329,10 @@ it("keeps partial output when reply recovery cancels a foreground command", asyn
   });
   await rejected;
   const list = await processAction({ action: "list" });
-  expect(list.details).toMatchObject({ sessions: [{ sessionId: expect.any(String) }] });
-  const session = list.details.sessions?.[0];
-  const log = await processAction({
-    action: "log",
-    sessionId: expectDefined(session, "exec session").sessionId,
-  });
+  const { sessions } = z
+    .object({ sessions: z.tuple([z.object({ sessionId: z.string() })]) })
+    .parse(list.details);
+  const log = await processAction({ action: "log", sessionId: sessions[0].sessionId });
   expect(text(log)).toContain("partial output");
   expect(peekSystemEvents(sessionKey)).toEqual([]);
 });

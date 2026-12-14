@@ -8,6 +8,7 @@ import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import type { ExecToolArgs } from "./bash-tools.exec-request-preparation.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { waitForPendingBridgeSettlement } from "./code-mode-state.js";
@@ -126,7 +127,7 @@ function runningSession(details: ReturnType<typeof resultDetails>) {
 async function yieldExec(
   tool: ReturnType<typeof createLazyExecTool>,
   runId: string,
-  args: Parameters<typeof tool.execute>[1],
+  args: ExecToolArgs,
   signal: AbortSignal,
   codeMode = false,
   scopeKey?: string,
