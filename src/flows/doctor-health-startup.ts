@@ -20,6 +20,7 @@ import {
 } from "../infra/doctor-progress.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import type { UpdatePostInstallDoctorResult } from "../infra/update-doctor-result.js";
 import { createUpdateFailureFact } from "../infra/update-failure-facts.js";
 import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
@@ -134,6 +135,7 @@ export async function prepareDoctorHealthFlow(
     });
   });
   if (
+    options.externallyManaged !== true &&
     resolveIsNixMode() &&
     (options.repair === true || options.yes === true || options.generateGatewayToken === true)
   ) {
@@ -316,6 +318,7 @@ export async function checkDoctorStateDatabaseRepairPending(
 export async function repairDoctorStateDatabase(
   runtime: RuntimeEnv,
   integrityCheck: "quick" | "full" | undefined,
+  onMigration?: (result: MigrationMessages) => void,
 ) {
   const {
     repairOpenClawStateDatabaseIndexesForDoctor,
@@ -327,6 +330,7 @@ export async function repairDoctorStateDatabase(
     repairOpenClawStateDatabaseReadabilityForDoctor,
   ]) {
     const result = await repair({ env: process.env, integrityCheck });
+    onMigration?.(result);
     repairedState ||= result.changes.length > 0;
     if (result.warnings.length > 0) {
       throw new Error(result.warnings.join("\n"));
@@ -380,6 +384,7 @@ export async function prepareDoctorRuntimeChecks(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,
   options: DoctorOptions,
+  onDeletionJournal?: (result: MigrationMessages) => void,
 ) {
   const measure: DoctorProgressMeasure = (label, run) =>
     withDoctorProgress(formatDoctorProgressPhase(label), run, options.json !== true);
@@ -402,6 +407,7 @@ export async function prepareDoctorRuntimeChecks(
     shouldRepair: prompter.shouldRepair,
     options,
     deferUnverifiedOwnership: true,
+    onDeletionJournal,
   });
   const schemas = deletionJournal.schemas;
   const { checkDoctorSqliteNoCowPending, inspectDoctorSqliteNoCow } =
@@ -469,6 +475,7 @@ export async function retryDeferredDoctorDeletionJournal(
   preflightOptions: { preserveSourceArtifacts?: true },
   runtime: RuntimeEnv,
   options: DoctorOptions,
+  onDeletionJournal?: (result: MigrationMessages) => void,
 ) {
   const { prepareDoctorDatabasePreflight } =
     await import("../commands/doctor-database-preflight.js");
@@ -482,6 +489,7 @@ export async function retryDeferredDoctorDeletionJournal(
     runtime,
     shouldRepair: true,
     options,
+    onDeletionJournal,
   });
   const { checkDoctorSqliteNoCowPending, inspectDoctorSqliteNoCow } =
     await import("../commands/doctor-sqlite-nocow.js");
@@ -515,6 +523,7 @@ async function repairDoctorDeletionJournal(params: {
   shouldRepair: boolean;
   options: DoctorOptions;
   deferUnverifiedOwnership?: boolean;
+  onDeletionJournal?: (result: MigrationMessages) => void;
 }): Promise<{ schemas: DoctorDatabasePreflight; warnings: string[]; deferred: boolean }> {
   const measure: DoctorProgressMeasure = (label, run) =>
     withDoctorProgress(formatDoctorProgressPhase(label), run, params.options.json !== true);
@@ -534,6 +543,7 @@ async function repairDoctorDeletionJournal(params: {
   ) {
     return { schemas: params.preflight, warnings: [], deferred: true };
   }
+  params.onDeletionJournal?.(deletionJournal);
   for (const message of [...deletionJournal.changes, ...deletionJournal.warnings]) {
     params.runtime.log(message);
   }

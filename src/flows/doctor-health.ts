@@ -1,6 +1,10 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import type { BackupSqliteSnapshotFact } from "../commands/backup-resource-inventory.js";
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import type {
+  DoctorRepairEvidenceSink,
+  ExternallyManagedDoctorRepairReport,
+} from "../commands/doctor-externally-managed-repair.js";
 import {
   traceDoctorMaintenancePending,
   type DoctorMaintenancePending,
@@ -47,14 +51,27 @@ import {
 } from "./doctor-health-contribution.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contributions.js";
 import * as startup from "./doctor-health-startup.js";
-import { publishDoctorUpdateResult } from "./doctor-health-update-result.js";
+import {
+  createDoctorCompletedResult,
+  publishDoctorUpdateResult,
+} from "./doctor-health-update-result.js";
 
-export async function runDoctorHealthFlow(
+type DoctorHealthFlowResult<T extends DoctorOptions> = T["externallyManaged"] extends true
+  ? ExternallyManagedDoctorRepairReport
+  : void;
+
+export async function runDoctorHealthFlow<TOptions extends DoctorOptions = DoctorOptions>(
   runtime?: RuntimeEnv,
-  options: DoctorOptions = {},
+  requestedOptions?: TOptions,
   delegatedAuthority?: UpdateDoctorWriteAuthority,
   databasePreflight?: DoctorDatabasePreflight,
-) {
+): Promise<DoctorHealthFlowResult<TOptions>> {
+  const options: DoctorOptions = requestedOptions ?? {};
+  const externallyManagedRepair = options.externallyManaged
+    ? (
+        await import("../commands/doctor-externally-managed-repair.js")
+      ).createExternallyManagedDoctorRepairEvidence()
+    : undefined;
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
   const writeAuthority = delegatedAuthority && createDoctorWriteAuthority(delegatedAuthority);
@@ -122,6 +139,7 @@ export async function runDoctorHealthFlow(
             writeAuthority,
             resumeCapture,
             preCaptureRehearsalRoot,
+            externallyManagedRepair?.sink,
           );
         return resultPath
           ? captureUpdateDoctorConfigWrites(resolveConfigPath(), runDoctor, writeAuthority)
@@ -130,16 +148,33 @@ export async function runDoctorHealthFlow(
     });
   const { withPluginGenerationSourceCustody } =
     await import("../plugins/plugin-generation-source-lookup.js");
-  await withPluginGenerationSourceCustody(() =>
-    custody ? withCommandProcessScope(run, undefined, custody) : run(),
-  ).catch(async (error: unknown) => {
-    const { reportDoctorReadOnlyFilesystemError } =
-      await import("../commands/doctor-maintenance-inspection.js");
-    await reportDoctorReadOnlyFilesystemError(error, runtime);
-    throw error;
-  });
-  signal?.throwIfAborted();
-  requestedExit?.();
+  try {
+    await withPluginGenerationSourceCustody(() =>
+      custody ? withCommandProcessScope(run, undefined, custody) : run(),
+    ).catch(async (error: unknown) => {
+      const { reportDoctorReadOnlyFilesystemError } =
+        await import("../commands/doctor-maintenance-inspection.js");
+      await reportDoctorReadOnlyFilesystemError(error, runtime);
+      throw error;
+    });
+    signal?.throwIfAborted();
+    if (!externallyManagedRepair) {
+      requestedExit?.();
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!externallyManagedRepair || error instanceof UpdateSchemaRefusalError) {
+      throw error;
+    }
+    const { DoctorStateMigrationRefusalError } =
+      await import("../infra/state-migrations.messages.js");
+    if (error instanceof DoctorStateMigrationRefusalError) {
+      externallyManagedRepair.sink.receipts(error.stepReceipts);
+    }
+    externallyManagedRepair.fail(error);
+  }
+  // SAFETY: only externally managed options create the report, matching the conditional return type.
+  return externallyManagedRepair?.finish() as DoctorHealthFlowResult<TOptions>;
 }
 
 async function runDoctorHealthFlowWithResult(
@@ -152,12 +187,19 @@ async function runDoctorHealthFlowWithResult(
   writeAuthority?: UpdateDoctorWriteAuthority,
   resumeCapture?: () => void,
   preCaptureRehearsalRoot?: string,
+  repairEvidence?: DoctorRepairEvidenceSink,
 ) {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   const measure = startup.createDoctorProgressMeasure(options);
+  const renderOutro = options.json ? () => {} : startup.showDoctorOutro;
   const { effectiveRuntime, repairRuntime, stateDirExistedAtStart, root } = await measure(
     "doctor.startup",
-    () => startup.prepareDoctorHealthFlow(runtime, options, startup.showDoctorIntro),
+    () =>
+      startup.prepareDoctorHealthFlow(
+        runtime,
+        options,
+        options.json ? () => {} : startup.showDoctorIntro,
+      ),
   );
   let maintenance: Awaited<
     ReturnType<typeof import("../commands/doctor-maintenance.js").beginDoctorMaintenance>
@@ -169,8 +211,10 @@ async function runDoctorHealthFlowWithResult(
   let sqliteReclamationAgents: readonly AgentDatabaseMigrationTarget[] | undefined;
   let exitCode: number | undefined;
   let healthContext: DoctorHealthFlowContext | undefined;
-  const { buffer: startupFindings, reportFindings } =
-    createDoctorHealthFindingBuffer(effectiveRuntime);
+  const { buffer: startupFindings, reportFindings } = createDoctorHealthFindingBuffer(
+    effectiveRuntime,
+    repairEvidence,
+  );
   let preparedArchiveDiscovery: DoctorDatabasePreflight["agentDatabaseMigrationDiscovery"];
   let doctorResult: UpdatePostInstallDoctorResult = { status: "error" };
   const recordRepairRefusal = (ctx: DoctorHealthFlowContext): boolean => {
@@ -192,7 +236,7 @@ async function runDoctorHealthFlowWithResult(
         options,
         databasePreflight,
         root,
-        outro: startup.showDoctorOutro,
+        outro: renderOutro,
       }),
     );
     if (admission !== "accepted") {
@@ -252,6 +296,7 @@ async function runDoctorHealthFlowWithResult(
           rehearsalRoot: preCaptureRehearsalRoot,
           json: options.json,
           reportFindings,
+          repairEvidence,
           recovery,
           fullIntegrityCheck: options.integrityCheck === "full",
         }),
@@ -281,7 +326,7 @@ async function runDoctorHealthFlowWithResult(
           options,
           root,
           confirm: (p) => prompter.confirm(p),
-          outro: startup.showDoctorOutro,
+          outro: renderOutro,
         });
         if (offeredUpdate) {
           return undefined;
@@ -339,7 +384,9 @@ async function runDoctorHealthFlowWithResult(
           startup.checkDoctorStateDatabaseRepairPending(options.integrityCheck),
         );
         const repairedState = await measure("doctor.state-database-repair", () =>
-          startup.repairDoctorStateDatabase(effectiveRuntime, options.integrityCheck),
+          startup.repairDoctorStateDatabase(effectiveRuntime, options.integrityCheck, (result) =>
+            repairEvidence?.migration("shared-state", result),
+          ),
         );
         if (repairedState) {
           schemas = await measure("doctor.database-preflight", () =>
@@ -360,6 +407,7 @@ async function runDoctorHealthFlowWithResult(
           check: options.integrityCheck,
           verifiedSnapshots,
           automaticRepair,
+          onMigration: (stepId, result) => repairEvidence?.migration(stepId, result),
           runtime: effectiveRuntime,
           measure,
         });
@@ -378,9 +426,11 @@ async function runDoctorHealthFlowWithResult(
         doctorRuntime,
         prompter,
         options,
+        (result) => repairEvidence?.migration("agent-deletion-journal", result),
       );
       schemas = preparedRuntime.schemas;
       sqliteNoCow = preparedRuntime.nocow;
+      repairEvidence?.remaining("runtime-state", preparedRuntime.warnings);
 
       const discovery = schemas.agentDatabaseMigrationDiscovery;
       if (discovery && discovery.stateDir === preparedArchiveDiscovery?.stateDir) {
@@ -392,6 +442,7 @@ async function runDoctorHealthFlowWithResult(
         loadAndMaybeMigrateDoctorConfig({
           options,
           retiredStateAdmitted: true,
+          onStateMigrationMessage: (stepId, result) => repairEvidence?.migration(stepId, result),
           stateSchemaPreparation,
           ...(automaticHeartbeatRepair ? { automaticHeartbeatRepair } : {}),
           agentDatabaseMigrationDiscovery: schemas.agentDatabaseMigrationDiscovery,
@@ -402,14 +453,22 @@ async function runDoctorHealthFlowWithResult(
         }),
       );
       resources.use(configResult);
+      repairEvidence?.receipts(configResult.stateMigrationStepReceipts);
+      if (!configResult.sourceConfigValid || configResult.shouldWriteConfig) {
+        repairEvidence?.remaining("config", [
+          "Deployment-owned config requires changes. Update the deployment source, redeploy it, then rerun Doctor repair.",
+        ]);
+      }
       const retriedJournal = preparedRuntime.deletionJournalDeferred
         ? await startup.retryDeferredDoctorDeletionJournal(
             preparedRuntime,
             preflightOptions,
             doctorRuntime,
             options,
+            (result) => repairEvidence?.migration("agent-deletion-journal", result),
           )
         : undefined;
+      repairEvidence?.remaining("runtime-state", retriedJournal?.warnings ?? []);
       schemas = retriedJournal?.schemas ?? schemas;
       sqliteNoCow = retriedJournal?.nocow ?? sqliteNoCow;
       const admissionSchemas =
@@ -466,6 +525,7 @@ async function runDoctorHealthFlowWithResult(
         ),
         runWithPluginMetadataSnapshot: configResult.runWithPluginMetadataSnapshot,
         invalidatePluginMetadataSnapshot: configResult.invalidatePluginMetadataSnapshot,
+        repairEvidence,
       };
       healthContext = ctx;
       const { runDoctorHealthContributions } = await import("./doctor-health-contributions.js");
@@ -549,6 +609,8 @@ async function runDoctorHealthFlowWithResult(
     if (recordRepairRefusal(ctx)) {
       return;
     }
+    const maintenanceWarnings = maintenance?.warnings ?? [];
+    repairEvidence?.remaining("maintenance", maintenanceWarnings);
     const pluginWarnings: string[] = [];
     let pluginLoadFailed = false;
     if (diagnostics.length > 0) {
@@ -560,37 +622,16 @@ async function runDoctorHealthFlowWithResult(
       pluginLoadFailed = findings.some((finding) => finding.severity === "error");
     }
     showDoctorHealthSummary(ctx);
-    const warnings = normalizeUpdatePostInstallDoctorWarnings([
-      ...pluginWarnings,
-      ...(ctx.configResult.warnings ?? []),
-      ...(maintenance?.warnings ?? []),
-      ...(ctx.configResult.stateMigrationStepReceipts ?? []).flatMap((receipt) =>
-        receipt.outcome === "warning" ||
-        receipt.outcome === "skipped" ||
-        receipt.outcome === "deferred"
-          ? receipt.warnings
-          : [],
-      ),
-      ...(ctx.postInstallDoctorResult?.warnings ?? []),
-    ]);
-    doctorResult = {
-      ...(ctx.postInstallDoctorResult ?? { status: "ok" }),
-      ...(warnings.length ? { warnings } : {}),
-      ...(maintenance?.failureFacts?.length
-        ? {
-            failureFacts: [
-              ...maintenance.failureFacts,
-              ...(ctx.postInstallDoctorResult?.failureFacts ?? []),
-            ],
-          }
-        : {}),
-    };
+    doctorResult = createDoctorCompletedResult(ctx, maintenance, pluginWarnings);
+    if (exitCode === undefined || exitCode === 0) {
+      repairEvidence?.complete();
+    }
     if (updateResult?.resultPath && doctorResult.status === "advisory") {
       exitCode = UPDATE_POST_INSTALL_DOCTOR_ADVISORY_EXIT_CODE;
       return;
     }
     if (pluginLoadFailed) {
-      startup.showDoctorOutro("Doctor finished with plugin load errors.");
+      renderOutro("Doctor finished with plugin load errors.");
       if (options.nonInteractive && !updatePhase.isUpdateDoctorLintPass(process.env)) {
         exitCode = 1;
       }
@@ -617,7 +658,7 @@ async function runDoctorHealthFlowWithResult(
       if (!updateResult) {
         await recordDeferredUpdateDoctorWarning(error.message, effectiveRuntime);
       }
-      startup.showDoctorOutro("Doctor maintenance deferred; pending repairs remain unchanged.");
+      renderOutro("Doctor maintenance deferred; pending repairs remain unchanged.");
       exitCode = 0;
       return;
     }
@@ -703,5 +744,7 @@ async function runDoctorHealthFlowWithResult(
     }
   }
 
-  startup.showDoctorComplete({ watchExit: options.watchExitAfterComplete === true });
+  if (!options.json) {
+    startup.showDoctorComplete({ watchExit: options.watchExitAfterComplete === true });
+  }
 }

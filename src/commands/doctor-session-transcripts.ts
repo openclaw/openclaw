@@ -190,6 +190,7 @@ export async function noteSessionTranscriptHealth(options?: {
   postSessionPluginMigration?: PreparedPostSessionPluginMigration;
   postSessionPluginMigrationPlanBound?: boolean;
   onStepReceipt?: (receipt: LegacyStateMigrationStepReceipt) => void;
+  onChanges?: (changes: readonly string[]) => void;
   onWarnings?: (warnings: readonly string[]) => void;
   onFindings?: (findings: readonly import("../flows/health-checks.js").HealthFinding[]) => void;
 }): Promise<LegacyStateMigrationStepReceipt | undefined> {
@@ -212,6 +213,16 @@ export async function noteSessionTranscriptHealth(options?: {
     params.onStepReceipt?.(postSessionPluginReceipt);
     return postSessionPluginReceipt;
   };
+  const publishChanges = (changes: readonly string[]) => {
+    if (params.shouldRepair && changes.length > 0) {
+      params.onChanges?.(changes);
+    }
+  };
+  const publishWarnings = (warnings: readonly string[]) => {
+    if (warnings.length > 0) {
+      params.onWarnings?.(warnings);
+    }
+  };
   const repairSessionRows = async (
     previewTargets: ReturnType<typeof listExistingAgentDatabaseTargets> | undefined,
     maintenanceAuthority?: DoctorSqliteMaintenanceAuthority,
@@ -223,6 +234,8 @@ export async function noteSessionTranscriptHealth(options?: {
       env: params.env,
       mode: params.shouldRepair ? "doctor-fix" : "detect",
     });
+    publishChanges(legacyMainSessionResult.changes);
+    publishWarnings(legacyMainSessionResult.warnings);
     const repairParams = {
       apply: params.shouldRepair,
       cfg: params.cfg ?? {},
@@ -230,30 +243,92 @@ export async function noteSessionTranscriptHealth(options?: {
       integrityCheck: params.integrityCheck,
     };
     const canonicalKeyReport = await repairCanonicalSessionKeys(repairParams);
+    publishChanges(
+      canonicalKeyReport.repairedGroups > 0
+        ? [`Canonicalized session-key group(s): ${canonicalKeyReport.repairedGroups}.`]
+        : [],
+    );
     const rowRepairParams = {
       ...repairParams,
       targets: previewTargets ?? listExistingAgentDatabaseTargets(repairParams.cfg, params.env),
     };
     const resolvedSkillsReport = await repairCanonicalSessionResolvedSkills(rowRepairParams);
+    publishWarnings(resolvedSkillsReport.warnings ?? []);
+    publishChanges(
+      resolvedSkillsReport.repaired > 0
+        ? [
+            `Stripped runtime-only skills from durable session row(s): ${resolvedSkillsReport.repaired}.`,
+          ]
+        : [],
+    );
     const reservedKeyReport = await repairReservedIncognitoSessionKeys(rowRepairParams);
+    publishWarnings(reservedKeyReport.warnings ?? []);
+    publishChanges(
+      reservedKeyReport.repaired > 0
+        ? [`Renamed reserved incognito session key(s): ${reservedKeyReport.repaired}.`]
+        : [],
+    );
     const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
-    await repairLegacySessionExecPolicy(rowRepairParams);
-    await repairLegacyDashboardChatTypes(rowRepairParams);
-    await repairStaleInvalidEntryWindows(rowRepairParams);
+    publishWarnings(deliveryReport.warnings ?? []);
+    publishChanges(
+      deliveryReport.repaired > 0
+        ? [`Canonicalized delivery state for durable session row(s): ${deliveryReport.repaired}.`]
+        : [],
+    );
+    const execPolicyReport = await repairLegacySessionExecPolicy(rowRepairParams);
+    publishWarnings(execPolicyReport.warnings ?? []);
+    publishChanges(
+      execPolicyReport.repaired > 0
+        ? [`Retired legacy exec policy from durable session row(s): ${execPolicyReport.repaired}.`]
+        : [],
+    );
+    const dashboardReport = await repairLegacyDashboardChatTypes(rowRepairParams);
+    publishWarnings(dashboardReport.warnings ?? []);
+    publishChanges(
+      dashboardReport.repaired > 0
+        ? [`Recorded direct chat type for dashboard session(s): ${dashboardReport.repaired}.`]
+        : [],
+    );
+    const staleWindowReport = await repairStaleInvalidEntryWindows(rowRepairParams);
+    publishChanges(
+      staleWindowReport.repaired > 0
+        ? [
+            `Ended running session window(s) for deleted session entries: ${staleWindowReport.repaired}.`,
+          ]
+        : [],
+    );
     const acpKeyReport = await repairAcpSessionMetaKeysForDoctor({
       ...rowRepairParams,
       authority: maintenanceAuthority,
       integrityCheck: params.integrityCheck,
     });
+    publishWarnings(acpKeyReport.warnings);
+    publishChanges(
+      acpKeyReport.repaired > 0 ? [`Repaired ACP metadata key(s): ${acpKeyReport.repaired}.`] : [],
+    );
     const titleReport = await repairLegacySessionTitles({
       ...rowRepairParams,
       authority: maintenanceAuthority,
     });
+    publishWarnings(titleReport.warnings);
+    publishChanges(
+      titleReport.repaired > 0
+        ? [`Repaired missing session title(s): ${titleReport.repaired}.`]
+        : [],
+    );
     const worktreeWorkspaceReport = await repairLegacySessionWorktreeWorkspaces({
       ...rowRepairParams,
       apply:
         params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
+    publishWarnings(worktreeWorkspaceReport.warnings);
+    publishChanges(
+      worktreeWorkspaceReport.repaired > 0
+        ? [
+            `Repaired workspace metadata for managed-worktree session(s): ${worktreeWorkspaceReport.repaired}.`,
+          ]
+        : [],
+    );
     if (
       !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
       !resolveUpdateRehearsalRoot(params.env)
@@ -265,6 +340,7 @@ export async function noteSessionTranscriptHealth(options?: {
         : { changes: plan.notices, warnings: plan.warnings };
       if (prompts.changes.length || prompts.warnings.length) {
         params.onWarnings?.(prompts.warnings);
+        publishChanges(prompts.changes);
         note([...prompts.changes, ...prompts.warnings].join("\n"), "Saved worker instructions");
       }
     }
@@ -346,6 +422,8 @@ export async function noteSessionTranscriptHealth(options?: {
       postSessionPluginReceipt = createLegacyStateMigrationStepReceipt(receiptStep, pluginRepair);
       params.onStepReceipt?.(postSessionPluginReceipt);
     }
+    publishChanges(pluginRepair.changes);
+    publishWarnings(pluginRepair.warnings);
     const pluginMessages = [...pluginRepair.changes, ...pluginRepair.warnings];
     if (pluginMessages.length > 0) {
       note(pluginMessages.join("\n"), "Plugin session repair");
@@ -378,6 +456,19 @@ export async function noteSessionTranscriptHealth(options?: {
       },
       maintenanceAuthority,
     );
+    publishChanges([
+      ...(report.totals.importedEntries > 0
+        ? [`Imported ${report.totals.importedEntries} legacy session entry(ies) into SQLite.`]
+        : []),
+      ...((report.totals.archivedLegacyStoreFiles ?? 0) > 0
+        ? [
+            `Archived ${report.totals.archivedLegacyStoreFiles} migrated legacy session index file(s).`,
+          ]
+        : []),
+      ...(report.totals.archivedTranscriptFiles > 0
+        ? [`Archived ${report.totals.archivedTranscriptFiles} migrated session transcript file(s).`]
+        : []),
+    ]);
     const repairs =
       params.invocationPurpose === "startup"
         ? undefined
@@ -407,6 +498,7 @@ export async function noteSessionTranscriptHealth(options?: {
       `- Skipped: ${failure} Then run "${formatCliCommand("openclaw doctor --fix", params.env)}" for session-store maintenance.`,
       "Session SQLite",
     );
+    params.onWarnings?.([failure]);
     recordPostSessionRefusal({
       code: "sqlite-maintenance-unavailable",
       message: failure,

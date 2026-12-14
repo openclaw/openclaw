@@ -5,6 +5,7 @@ import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { DoctorRepairEvidenceSink } from "./doctor-externally-managed-repair.js";
 import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 import type { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 
@@ -14,6 +15,7 @@ export function createDoctorOriginalCaptureHook(
     "root" | "writeAuthority" | "fullIntegrityCheck" | "recovery"
   > & {
     runtime: RuntimeEnv;
+    repairEvidence?: DoctorRepairEvidenceSink;
     rehearsalRoot?: string;
     json?: boolean;
     reportFindings: (findings: readonly HealthFinding[], warnings?: readonly string[]) => void;
@@ -80,6 +82,11 @@ export function createDoctorOriginalCaptureHook(
         ),
       params.json !== true,
     );
+    params.repairEvidence?.migration("original-state-capture", {
+      changes: [],
+      warnings: [...warnings],
+      warningDisposition: "recoverable",
+    });
     params.reportFindings(findings, warnings);
   };
 }

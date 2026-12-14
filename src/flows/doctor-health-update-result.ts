@@ -3,6 +3,7 @@ import { retainCurrentDeferredUpdateWarnings } from "../infra/deferred-update-wa
 import { resolveDoctorUpdateRun } from "../infra/update-deferred-model-retirement.js";
 import { formatUpdateDoctorConfigChange } from "../infra/update-doctor-config.js";
 import {
+  normalizeUpdatePostInstallDoctorWarnings,
   writeUpdatePostInstallDoctorResult,
   type DoctorConfigCapture,
   type UpdatePostInstallDoctorResult,
@@ -62,4 +63,41 @@ export async function publishDoctorUpdateResult(params: {
         : { configInputHash: updateResult.capture.inputHash }),
     },
   });
+}
+
+export function createDoctorCompletedResult(
+  ctx: DoctorHealthFlowContext,
+  maintenance: Awaited<ReturnType<typeof beginDoctorMaintenance>>,
+  pluginWarnings: string[],
+): UpdatePostInstallDoctorResult {
+  const maintenanceWarnings = maintenance?.warnings ?? [];
+  const rawWarnings = [
+    ...pluginWarnings,
+    ...(ctx.configResult.warnings ?? []),
+    ...maintenanceWarnings,
+    ...(ctx.configResult.stateMigrationStepReceipts ?? []).flatMap((receipt) =>
+      receipt.outcome === "warning" ||
+      receipt.outcome === "skipped" ||
+      receipt.outcome === "deferred"
+        ? receipt.warnings
+        : [],
+    ),
+    ...(ctx.postInstallDoctorResult?.warnings ?? []),
+  ];
+  ctx.repairEvidence?.summarize(
+    rawWarnings.filter((warning) => !maintenanceWarnings.includes(warning)),
+  );
+  const warnings = normalizeUpdatePostInstallDoctorWarnings(rawWarnings);
+  return {
+    ...(ctx.postInstallDoctorResult ?? { status: "ok" }),
+    ...(warnings.length ? { warnings } : {}),
+    ...(maintenance?.failureFacts?.length
+      ? {
+          failureFacts: [
+            ...maintenance.failureFacts,
+            ...(ctx.postInstallDoctorResult?.failureFacts ?? []),
+          ],
+        }
+      : {}),
+  };
 }
