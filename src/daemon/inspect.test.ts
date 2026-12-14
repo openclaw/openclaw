@@ -250,13 +250,13 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation)
     .mockResolvedValueOnce({
       kind: "command",
-      command: { ...legacy, runningCommandUnverified: true },
+      command: { ...legacy, baseCommandUnverified: true },
     })
     .mockResolvedValueOnce({ kind: "command", command: legacy });
   expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
   expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: true }]);
   await write(
-    `${sourcePath}.d/override.conf`,
+    path.join(home, ".local/share/systemd/user/clawdbot-gateway.service.d/override.conf"),
     "[Service]\nExecStart=\nExecStart=openclaw gateway\n",
   );
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
@@ -607,7 +607,11 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   for (const [label, args] of [
     [
       "org.example.shell",
-      ["/bin/sh", "-c", "clawdbot gateway status || exec openclaw --profile rescue gateway run"],
+      [
+        "/bin/sh",
+        "-c",
+        "clawdbot gateway status || exec openclaw --profile rescue gateway >>/tmp/gw.log",
+      ],
     ],
     [
       "org.example.env",

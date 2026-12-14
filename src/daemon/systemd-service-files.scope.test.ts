@@ -296,7 +296,7 @@ describe("system-scope effective command", () => {
           programArguments: ["/usr/bin/openclaw", "gateway"],
           workingDirectory: "/home/gateway",
           sourcePath: target.unitPath,
-          runningCommandUnverified: true,
+          baseCommandUnverified: true,
         },
       });
       expect(reads.mock.calls.some(([file]) => file === protectedFile)).toBe(false);

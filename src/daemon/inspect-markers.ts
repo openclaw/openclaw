@@ -3,7 +3,7 @@ import path from "node:path";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { splitTopLevelStages } from "../agents/tool-display-exec-shell.js";
+import { parseShellWords, splitTopLevelStages } from "../agents/tool-display-exec-shell.js";
 import { isHelpOrVersionInvocation } from "../cli/argv-invocation.js";
 import { resolveGatewayCommandPath } from "../cli/gateway-run-argv.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
@@ -17,7 +17,7 @@ import {
 } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
-import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
+import { hasTopLevelShellControlOperator } from "../utils/shell-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
@@ -76,9 +76,9 @@ function classifyGatewayCommand(
   let result: GatewayCommand = "unknown";
   let cwd = directory;
   for (const [index, stage] of stages.entries()) {
-    const inner = splitShellArgs(stage);
-    if (!inner) {
-      continue;
+    const { words: inner, unsupported } = parseShellWords(stage, Infinity);
+    if (unsupported) {
+      return "unknown";
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
@@ -92,7 +92,7 @@ function classifyGatewayCommand(
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
-    if (typeof job === "object" && !job.marker) {
+    if (typeof job === "object" && (!job.marker || (index > 0 && result === "unknown"))) {
       return "unknown";
     }
     if (index === 0 || typeof job === "object") {

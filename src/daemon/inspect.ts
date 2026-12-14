@@ -399,10 +399,17 @@ async function scanGatewayServices(
               svc.legacy =
                 marker === "clawdbot" &&
                 command.sourcePath === svc.sourcePath &&
-                !command.runningCommandUnverified;
-            } else if (await pathEntryExists(`${svc.sourcePath}.d`)) {
-              svc.marker = undefined;
-              svc.legacy = false;
+                !command.baseCommandUnverified;
+            } else {
+              const dirs =
+                loadDirs ?? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.());
+              const overrides = await Promise.all(
+                dirs.userDirs.map((dir) => pathEntryExists(path.join(dir, `${svc.label}.d`))),
+              );
+              if (!dirs.complete || overrides.some(Boolean)) {
+                svc.marker = undefined;
+                svc.legacy = false;
+              }
             }
           } catch (error) {
             if (hasCommandProcessCleanupError(error)) {
