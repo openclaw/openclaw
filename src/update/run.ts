@@ -75,6 +75,7 @@ import {
   hasReleaseUpdateOwner,
   publishStaging,
   readTrial,
+  removeTrial,
   resolvePrefix,
 } from "./store.js";
 import {
@@ -130,8 +131,22 @@ export async function prepareUpdate(params: {
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
+  let superseded: string | undefined;
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
+    if (superseded) {
+      const currentTrial = await readTrial(prefix);
+      if (currentTrial?.phase === "pending" && currentTrial.runId === superseded) {
+        if ((await getUpdateRunAsync(superseded, { env }))?.status === "running") {
+          await finishUpdateRunAsync(
+            superseded,
+            { status: "failed", reason: "interrupted" },
+            { env },
+          );
+        }
+        await removeTrial(prefix);
+      }
+    }
     const { plugins, step } = await runPluginMaintenance({
       root: serving.root,
       node,
@@ -186,7 +201,7 @@ export async function prepareUpdate(params: {
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
-      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
+      superseded = trial?.phase === "pending" ? trial.runId : undefined;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
@@ -325,8 +340,7 @@ export async function prepareUpdate(params: {
       if (firstSwitch) {
         const servingPackage =
           residentPackage && serving.selection
-            ? trial &&
-              runningRoot === (await fs.realpath(params.runningRoot)) &&
+            ? runningRoot === (await fs.realpath(params.runningRoot)) &&
               (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
                 "package"
             : globalPackage;
