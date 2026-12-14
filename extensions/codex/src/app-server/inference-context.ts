@@ -78,7 +78,8 @@ function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: numb
 
 type ModelConfirmation = {
   model: string;
-  confirm: (signal: AbortSignal) => Promise<void> | undefined;
+  pending: () => boolean;
+  confirm: (signal: AbortSignal) => Promise<void>;
 };
 
 type Registration = {
@@ -244,14 +245,19 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       prefixes.delete(threadId);
       roots.get(threadId)?.release();
     },
-    confirmBoundedModel(metadata: CodexInferenceMetadata, model: unknown, signal: AbortSignal) {
+    captureBoundedModel(metadata: CodexInferenceMetadata, model: unknown, signal: AbortSignal) {
       const root = metadata.threadId ? roots.get(metadata.threadId) : undefined;
       if (
         root?.confirmModel &&
         root.generation === metadata.generation &&
         root.confirmModel.model === model
       ) {
-        return root.confirmModel.confirm(AbortSignal.any([signal, root.controller.signal]));
+        const binding = root.confirmModel;
+        const lifetime = AbortSignal.any([signal, root.controller.signal]);
+        return {
+          pending: binding.pending,
+          confirm: () => binding.confirm(lifetime),
+        };
       }
       return undefined;
     },

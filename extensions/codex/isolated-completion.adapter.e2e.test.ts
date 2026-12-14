@@ -25,7 +25,13 @@ function unexpectedSessionBinding(): never {
 }
 
 async function runAdapterProof(
-  access: "prepared" | "unrestricted" | "restricted" | "lost binding",
+  access:
+    | "prepared"
+    | "unrestricted"
+    | "restricted"
+    | "lost binding"
+    | "expired before native"
+    | "expired after native",
   sampling?: "preferred" | "strict",
 ) {
   const allowed =
@@ -71,12 +77,17 @@ async function runAdapterProof(
       },
     },
   });
+  const caller = new AbortController();
+  const native = harness.runIsolatedCompletionV2;
+  assert(native, "The real adapter must support bounded inference");
+  const retire = () => caller.abort(new Error("Scoped caller retired"));
   const fixture = await createIsolatedCompletionBoundaryFixture({
     config,
     root,
     operatorProfileId:
       access === "unrestricted" || access === "restricted" ? "adapter-operator" : undefined,
     missingOperatorBinding: access === "lost binding",
+    callerSignal: access.startsWith("expired") ? caller.signal : undefined,
     operatorModelAllowlist: access === "restricted" ? ["openai/gpt-test"] : undefined,
     catalog: { entries: [platform], routeVariants: [platform, subscription] },
     authStore: {
@@ -92,7 +103,21 @@ async function runAdapterProof(
         },
       },
     },
-    harness,
+    harness: access.startsWith("expired")
+      ? {
+          ...harness,
+          async runIsolatedCompletionV2(request) {
+            if (access === "expired before native") {
+              retire();
+            }
+            const result = await native(request);
+            if (access === "expired after native") {
+              retire();
+            }
+            return result;
+          },
+        }
+      : harness,
     async resolveModel(call) {
       return call === 1 ? platform : subscription;
     },
@@ -116,13 +141,17 @@ async function runAdapterProof(
       expect((await completion).text).toBe("Completed as synthetic-allowed-account");
     } else {
       await expect(completion).rejects.toThrow(
-        access === "lost binding" ? "lost its caller binding" : "requires an owned inference relay",
+        access.startsWith("expired")
+          ? "Scoped caller retired"
+          : access === "lost binding"
+            ? "lost its caller binding"
+            : "requires an owned inference relay",
       );
     }
   } finally {
     await harness.dispose?.();
   }
-  if (access === "lost binding") {
+  if (access === "lost binding" || access === "expired before native") {
     expect(fs.existsSync(log)).toBe(false);
     return;
   }
@@ -145,7 +174,7 @@ async function runAdapterProof(
   expect(account).toBeGreaterThan(login);
   const thread = messages.findIndex(({ method }) => method === "thread/start");
   const turn = messages.findIndex(({ method }) => method === "turn/start");
-  if (allowed) {
+  if (allowed || access === "expired after native") {
     expect(thread).toBeGreaterThan(account);
     expect(turn).toBeGreaterThan(thread);
   } else {
@@ -167,3 +196,8 @@ it("keeps a relay mandatory for a restricted operator even without limits", () =
 
 it("does not reinterpret a lost operator binding as a prepared no-limit request", () =>
   runAdapterProof("lost binding"));
+
+it.each(["expired before native", "expired after native"] as const)(
+  "retains the independent no-limit caller lifetime: %s",
+  (timing) => runAdapterProof(timing),
+);

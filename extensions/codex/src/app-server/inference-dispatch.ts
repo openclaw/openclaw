@@ -331,6 +331,7 @@ export function createCodexInferenceDispatch(params: {
         throw new Error(FAILURE);
       }
       let metadata: CodexInferenceMetadata | undefined;
+      let boundedModel: ReturnType<typeof context.captureBoundedModel>;
       if (isJsonObject(value)) {
         try {
           metadata = readCodexInferenceMetadata(value, headers, transport, path);
@@ -344,9 +345,9 @@ export function createCodexInferenceDispatch(params: {
           isBoundedTurn(path, metadata) &&
           (transport === "http" || value.type === "response.create")
         ) {
-          const confirmation = context.confirmBoundedModel(metadata, value.model, signal);
-          if (confirmation) {
-            await confirmation;
+          boundedModel = context.captureBoundedModel(metadata, value.model, signal);
+          if (boundedModel?.pending()) {
+            await boundedModel.confirm();
           }
         }
         execution = await params.bindModelExecution?.({
@@ -357,6 +358,9 @@ export function createCodexInferenceDispatch(params: {
           transport,
           signal,
         });
+      }
+      if (boundedModel?.pending()) {
+        await boundedModel.confirm();
       }
       signal.throwIfAborted();
       const prepared =
@@ -388,6 +392,7 @@ export function createCodexInferenceDispatch(params: {
       ]);
       return {
         bytes: rewritten,
+        boundedModel,
         assertCurrent: assertPrepared,
         signal: requestSignal,
         contextSignal: prepared?.signal,
@@ -431,8 +436,12 @@ export function createCodexInferenceDispatch(params: {
           : encoding === "zstd"
             ? await compress(prepared.bytes)
             : prepared.bytes;
+      if (prepared.boundedModel?.pending()) {
+        await prepared.boundedModel.confirm();
+      }
       prepared.assertCurrent();
       return {
+        boundedModel: prepared.boundedModel,
         ...(retryable
           ? createRetryableUploadBody(body, prepared.signal, release)
           : {

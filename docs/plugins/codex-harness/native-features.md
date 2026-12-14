@@ -133,8 +133,9 @@ the running server; it does not start or stop that daemon.
 For isolated subscription calls, use the private rendezvous the pinned Codex
 daemon creates at the configured URL. OpenClaw verifies the alias and connects to
 its protected physical socket. A host-prepared call with no sampling limits may
-also use its configured, user-owned direct socket in a private directory. That
-legacy path does not authorize omission of preferred or explicit sampling settings.
+also use its configured, user-owned direct socket in a private directory. A
+direct socket at either the default or a custom path is no-limit-only; it does
+not authorize omission of preferred or explicit sampling settings.
 OpenClaw still checks the reported Codex home, account, and selected route. These
 checks concern isolated inference, not ordinary supervision of a configured daemon.
 

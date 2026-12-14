@@ -172,14 +172,10 @@ export async function runBoundedCodexAppServerTurn(
     const start = appServer.start;
     const home = resolveCodexAppServerUserHomeDir(start.env ?? process.env);
     const socket = resolveCodexAppServerUnixSocketPath(start);
-    const canonicalSocket = resolveCodexAppServerUnixSocketPath({
-      transport: "unix",
-      env: { CODEX_HOME: home },
-    });
     const verifiedNoLimits =
       params.inferenceRoute.preparedNoLimits &&
       params.inferenceRoute.assertNativeInferenceAllowedWithoutRelay;
-    if (socket !== canonicalSocket && verifiedNoLimits) {
+    if (verifiedNoLimits) {
       verifiedNoLimits();
     }
     const endpoint =
@@ -187,11 +183,7 @@ export async function runBoundedCodexAppServerTurn(
       !appServer.remoteWorkspaceRoot &&
       socket &&
       path.isAbsolute(socket)
-        ? await resolveUserOwnedCodexControlSocket(
-            home,
-            socket,
-            socket === canonicalSocket || Boolean(verifiedNoLimits),
-          )
+        ? await resolveUserOwnedCodexControlSocket(home, socket, Boolean(verifiedNoLimits))
         : undefined;
     if (!endpoint) {
       throw new Error("Codex did not confirm the local user-home control socket.");
@@ -233,39 +225,16 @@ async function resolveUserOwnedCodexControlSocket(
     return undefined;
   }
   try {
-    const parent = path.dirname(socket);
-    const [root, directory, entry] = await Promise.all([
-      fs.lstat(home),
-      fs.lstat(parent),
-      fs.lstat(socket),
-    ]);
-    if (
-      !root.isDirectory() ||
-      root.uid !== uid ||
-      (root.mode & 0o022) !== 0 ||
-      !directory.isDirectory() ||
-      (directory.uid !== uid && directory.uid !== 0) ||
-      ((directory.mode & 0o022) !== 0 && (directory.mode & 0o1000) === 0) ||
-      entry.uid !== uid
-    ) {
-      return undefined;
-    }
-    if (entry.isSocket()) {
-      if (
-        !allowLegacySocket ||
-        directory.uid !== uid ||
-        (directory.mode & 0o077) !== 0 ||
-        (entry.mode & 0o077) !== 0
-      ) {
-        return undefined;
-      }
-      const physical = await fs.realpath(socket);
-      for (let dir = path.dirname(physical); ; dir = path.dirname(dir)) {
-        const owner = await fs.lstat(dir);
+    const namedParent = path.dirname(socket);
+    const parent = await fs.realpath(namedParent);
+    for (const start of new Set([namedParent, parent])) {
+      for (let dir = start; ; dir = path.dirname(dir)) {
+        const component = await fs.lstat(dir);
         if (
-          !owner.isDirectory() ||
-          (owner.uid !== uid && owner.uid !== 0) ||
-          ((owner.mode & 0o022) !== 0 && (owner.mode & 0o1000) === 0)
+          (component.uid !== uid && component.uid !== 0) ||
+          (!component.isSymbolicLink() &&
+            (!component.isDirectory() ||
+              ((component.mode & 0o022) !== 0 && (component.mode & 0o1000) === 0)))
         ) {
           return undefined;
         }
@@ -273,9 +242,28 @@ async function resolveUserOwnedCodexControlSocket(
           break;
         }
       }
-      const checked = await fs.lstat(physical);
-      return checked.isSocket() && checked.dev === entry.dev && checked.ino === entry.ino
-        ? physical
+    }
+    const advertised = path.join(parent, path.basename(socket));
+    const [root, directory, entry] = await Promise.all([
+      fs.lstat(home),
+      fs.lstat(parent),
+      fs.lstat(advertised),
+    ]);
+    if (
+      !root.isDirectory() ||
+      root.uid !== uid ||
+      (root.mode & 0o022) !== 0 ||
+      !directory.isDirectory() ||
+      entry.uid !== uid
+    ) {
+      return undefined;
+    }
+    if (entry.isSocket()) {
+      return allowLegacySocket &&
+        directory.uid === uid &&
+        (directory.mode & 0o077) === 0 &&
+        (entry.mode & 0o077) === 0
+        ? advertised
         : undefined;
     }
     if (!entry.isSymbolicLink() || process.geteuid?.() !== uid) {
@@ -285,7 +273,7 @@ async function resolveUserOwnedCodexControlSocket(
     const [tmp, canonicalParent, target] = await Promise.all([
       fs.realpath("/tmp"),
       fs.realpath(parent, { encoding: "buffer" }),
-      fs.readlink(socket),
+      fs.readlink(advertised),
     ]);
     const daemonDir = path.join(tmp, `codex-daemon-${uid}`);
     const digest = createHash("sha256")
@@ -847,8 +835,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       confirmModel: canConfirmReady
         ? {
             model: modelSelection.model,
-            confirm: (signal) =>
-              revision !== client.getModelCatalogRevision() ? confirmRoute(signal) : undefined,
+            pending: () => revision !== client.getModelCatalogRevision(),
+            confirm: confirmRoute,
           }
         : undefined,
       retainPrefix: false,

@@ -23,7 +23,10 @@ import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-su
 import { createClientHarness, stubCodexInferenceTransportEnv } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-const receiver = vi.hoisted(() => ({ origin: "" }));
+const receiver = vi.hoisted(() => ({
+  origin: "",
+  onLookup: undefined as (() => Promise<void>) | undefined,
+}));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
   const actual = await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
@@ -36,6 +39,13 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
         ...params,
         url: receiver.origin + "/responses",
         policy: { allowedOrigins: [receiver.origin], hostnameAllowlist: ["127.0.0.1"] },
+        lookupFn: async (hostname) => {
+          if (hostname !== "127.0.0.1") {
+            throw new Error("Loopback fixture only");
+          }
+          await receiver.onLookup?.();
+          return [{ address: hostname, family: 4 }];
+        },
         dispatcherPolicy: { mode: "direct", connect: { ca: PROXY_FIXTURE_CERTIFICATE } },
       });
     },
@@ -97,7 +107,7 @@ function createNativeBoundary(
       turn: Record<string, unknown> | undefined,
     ) => Promise<string>;
     notification?: {
-      at: "model/list" | "thread/start" | "turn/start";
+      at: "model/list" | "thread/start" | "turn/start" | "relay";
       state:
         | "ready"
         | "member"
@@ -130,6 +140,24 @@ function createNativeBoundary(
   let attempt = 0;
   let loginUpdatePending = false;
   let notified = false;
+  const notifyRouting = (send: (message: unknown) => void) => {
+    if (notified || !scenario?.notification) {
+      return;
+    }
+    notified = true;
+    const state = scenario.notification.state;
+    if (state === "workspace") {
+      account = "other-workspace";
+    }
+    send({
+      method: "account/updated",
+      params: {
+        authMode: state === "wrong mode" ? "apiKey" : state === "logout" ? null : "chatgpt",
+        planType: "plus",
+        reason: state === "logout" ? null : "workspaceRoutingReady",
+      },
+    });
+  };
   const harnessOptions = {
     onWrite(line, send) {
       const request = JSON.parse(line) as {
@@ -168,20 +196,8 @@ function createNativeBoundary(
         loginUpdatePending = true;
         return;
       }
-      if (!notified && scenario?.notification?.at === request.method) {
-        notified = true;
-        const state = scenario.notification.state;
-        if (state === "workspace") {
-          account = "other-workspace";
-        }
-        send({
-          method: "account/updated",
-          params: {
-            authMode: state === "wrong mode" ? "apiKey" : state === "logout" ? null : "chatgpt",
-            planType: "plus",
-            reason: state === "logout" ? null : "workspaceRoutingReady",
-          },
-        });
+      if (scenario?.notification?.at === request.method) {
+        notifyRouting(send);
       }
       if (request.method === "thread/start" && change === "replace at thread start") {
         account = "replacement-account";
@@ -330,6 +346,23 @@ function createNativeBoundary(
     calls,
     inferenceAccounts,
     start,
+    async notifyRelayReady() {
+      if (notified) {
+        return;
+      }
+      const delivered = Promise.withResolvers<void>();
+      const remove = harness.client.addNotificationHandler(({ method }) => {
+        if (method === "account/updated") {
+          delivered.resolve();
+        }
+      });
+      try {
+        notifyRouting(harness.send);
+        await delivered.promise;
+      } finally {
+        remove();
+      }
+    },
     get client() {
       return harness.client;
     },
@@ -367,6 +400,7 @@ function readStart(boundary: ReturnType<typeof createNativeBoundary>) {
 describe("isolated completion account and daemon ownership", () => {
   afterEach(() => {
     receiver.origin = "";
+    receiver.onLookup = undefined;
     resetSharedCodexAppServerClientForTests();
     setManagedCodexPluginRoot(undefined);
     vi.restoreAllMocks();
@@ -463,9 +497,19 @@ describe("isolated completion account and daemon ownership", () => {
     });
   });
 
-  it.each(["ready", "changed member", "cancelled"] as const)(
-    "checks late routing readiness on the owned relay: %s",
-    async (state) => {
+  it.each([
+    ["ready", "turn/start"],
+    ["changed member", "turn/start"],
+    ["cancelled", "turn/start"],
+    ["ready", "lookup"],
+    ["changed member", "lookup"],
+    ["cancelled", "lookup"],
+    ["ready", "response"],
+    ["changed member", "response"],
+    ["cancelled", "response"],
+  ] as const)(
+    "checks late routing readiness on the owned relay: %s at %s",
+    async (state, phase) => {
       await withTempDir("codex-late-relay-", async (root) => {
         selectManagedBinary(root);
         const home = path.join(root, "configured-home");
@@ -477,8 +521,11 @@ describe("isolated completion account and daemon ownership", () => {
           (req, res) => {
             receiverRequests++;
             void readText(req)
-              .then((body) => {
+              .then(async (body) => {
                 received.push(JSON.parse(body));
+                if (phase === "response") {
+                  await boundary.notifyRelayReady();
+                }
                 res.setHeader("connection", "close");
                 res.end("Local receiver answer");
               })
@@ -494,10 +541,11 @@ describe("isolated completion account and daemon ownership", () => {
         receiver.origin = `https://127.0.0.1:${address.port}`;
         const controller = new AbortController();
         let status: number | undefined;
+        let reply = "";
         let sampling: Promise<string> | undefined;
         const boundary = createNativeBoundary("chatgpt", false, undefined, {
           reportedHome: home,
-          notification: { at: "turn/start", state: "ready" },
+          notification: { at: phase === "turn/start" ? phase : "relay", state: "ready" },
           reportedMember: (_attempt, notified) => {
             if (notified && state === "cancelled" && !controller.signal.aborted) {
               queueMicrotask(() => controller.abort());
@@ -536,15 +584,18 @@ describe("isolated completion account and daemon ownership", () => {
                 }),
               });
               status = response.status;
-              const body = await response.text();
+              reply = await response.text();
               if (!response.ok) {
                 throw new Error("Fixture relay refused inference");
               }
-              return body;
+              return reply;
             })();
             return sampling;
           },
         });
+        if (phase === "lookup") {
+          receiver.onLookup = () => boundary.notifyRelayReady();
+        }
         const pending = runCodexIsolatedCompletion(
           {
             ...createParams(root),
@@ -569,11 +620,12 @@ describe("isolated completion account and daemon ownership", () => {
         } else {
           await expect(pending).rejects.toThrow(state === "cancelled" ? /aborted/u : /failed/u);
           await expect(sampling).rejects.toThrow();
+          expect(reply).not.toContain("Local receiver answer");
           if (state === "changed member") {
             expect(status).toBe(502);
           }
         }
-        expect(receiverRequests).toBe(state === "ready" ? 1 : 0);
+        expect(receiverRequests).toBe(state === "ready" || phase === "response" ? 1 : 0);
         const methods = boundary.calls.map(({ method }) => method);
         expect(methods[methods.indexOf("turn/start") + 1]).toBe("account/read");
         expect(boundary.start).toHaveBeenCalledTimes(1);
@@ -769,6 +821,8 @@ describe("isolated completion account and daemon ownership", () => {
       "wrong-target alias",
       "other socket",
       "custom private no-limit",
+      "native alias via linked parent",
+      "default raw preferred",
       "other home",
       "remote workspace",
       "public socket",
@@ -776,12 +830,18 @@ describe("isolated completion account and daemon ownership", () => {
     const home = await fs.mkdtemp("/tmp/c-");
     const server = createServer();
     try {
-      const dir = path.join(home, "app-server-control");
-      await fs.mkdir(dir, { mode: 0o700 });
+      const actualDir = path.join(home, "app-server-control");
+      await fs.mkdir(actualDir, { mode: 0o700 });
+      const dir =
+        selection === "native alias via linked parent" ? path.join(home, "current") : actualDir;
+      if (dir !== actualDir) {
+        await fs.symlink(actualDir, dir, "dir");
+      }
       const customAlias =
         selection === "custom native alias" ||
         selection === "custom sticky alias" ||
-        selection === "custom replaceable alias";
+        selection === "custom replaceable alias" ||
+        selection === "native alias via linked parent";
       const socket = path.join(
         dir,
         selection === "other socket" || selection === "custom private no-limit" || customAlias
@@ -824,7 +884,7 @@ describe("isolated completion account and daemon ownership", () => {
       const pending = runCodexIsolatedCompletion(
         {
           ...createParams(home),
-          ...(selection === "other socket"
+          ...(selection === "other socket" || selection === "default raw preferred"
             ? { streamParamsMode: "preferred" as const, streamParams: { maxTokens: 300 } }
             : {}),
         },
@@ -849,7 +909,8 @@ describe("isolated completion account and daemon ownership", () => {
         selection === "native alias" ||
         selection === "custom native alias" ||
         selection === "custom sticky alias" ||
-        selection === "custom private no-limit"
+        selection === "custom private no-limit" ||
+        selection === "native alias via linked parent"
       ) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },

@@ -23,6 +23,7 @@ export type IsolatedCompletionBoundaryFixtureParams = {
   operatorProfileId?: string;
   operatorModelAllowlist?: string[];
   missingOperatorBinding?: boolean;
+  callerSignal?: AbortSignal;
   catalog: ModelCatalogSnapshot;
   authStore: AuthProfileStore;
   harness: AgentHarnessImplementation;
@@ -100,18 +101,23 @@ export function createIsolatedCompletionBoundaryFixture(
     run: (request) => {
       const run = () =>
         runIsolatedCompletion(operatorAuthority ? { ...request, operatorAuthority } : request);
-      return params.missingOperatorBinding
+      return params.callerSignal
         ? withPluginRuntimeGatewayRequestScope(
-            {
-              client: createSyntheticPluginRuntimeClient({
-                operatorRoleActor: { kind: "operator", profileId: "adapter-operator" },
-                scopes: ["operator.write"],
-              }),
-              isWebchatConnect: () => false,
-            },
+            { signal: params.callerSignal, isWebchatConnect: () => false },
             run,
           )
-        : run();
+        : params.missingOperatorBinding
+          ? withPluginRuntimeGatewayRequestScope(
+              {
+                client: createSyntheticPluginRuntimeClient({
+                  operatorRoleActor: { kind: "operator", profileId: "adapter-operator" },
+                  scopes: ["operator.write"],
+                }),
+                isWebchatConnect: () => false,
+              },
+              run,
+            )
+          : run();
     },
   };
 }

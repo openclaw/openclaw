@@ -160,12 +160,14 @@ async function runIsolatedCompletionOwned(
     agentHarnessRuntimeOverride: input.agentHarnessRuntimeOverride,
   });
   let closed = false;
+  let assertPreparedCallerCurrent: (() => void) | undefined;
   let modelForAuthorization: ModelRef | undefined = { provider, model: input.model };
   const assertCurrent = () => {
     if (closed) {
       throw new IsolatedCompletionError("runtime-unavailable", "Isolated completion has ended.");
     }
     input.assertCurrent?.();
+    assertPreparedCallerCurrent?.();
     try {
       assertOperatorModelAllowed(input.operatorAuthority, modelForAuthorization);
     } catch (error) {
@@ -619,20 +621,25 @@ async function runIsolatedCompletionOwned(
                   !authorization.plan.forwardedAuthProfileId &&
                   authorization.plan.harnessAuthProvider === provider))
             ) {
-              const { captureAmbientGatewayOperatorAuthority } =
-                await import("../gateway/operator-invocation-authority.js");
-              const source = await captureAmbientGatewayOperatorAuthority({
-                missingBindingError: () => new Error("Native completion lost its caller binding."),
-              });
-              try {
-                source.assertInvocationCurrent?.();
-                if (source.authority) {
-                  throw new Error("Native completion must retain its operator binding.");
+              if (!assertPreparedCallerCurrent) {
+                const { captureAmbientGatewayOperatorAuthority } =
+                  await import("../gateway/operator-invocation-authority.js");
+                const source = await captureAmbientGatewayOperatorAuthority({
+                  missingBindingError: () =>
+                    new Error("Native completion lost its caller binding."),
+                });
+                try {
+                  source.assertInvocationCurrent?.();
+                  if (source.authority) {
+                    throw new Error("Native completion must retain its operator binding.");
+                  }
+                  assertPreparedCallerCurrent = source.assertInvocationCurrent;
+                } finally {
+                  source.release?.();
                 }
-                assertPreparedSourceCurrent = source.assertInvocationCurrent;
-              } finally {
-                source.release?.();
               }
+              assertPreparedSourceCurrent = assertPreparedCallerCurrent;
+              execution.assertCurrent();
             }
             const assertNativeInferenceAllowedWithoutRelay =
               nativeSubscription &&
@@ -659,7 +666,6 @@ async function runIsolatedCompletionOwned(
                           "Native completion is not admitted for this sampling request.",
                         );
                       }
-                      assertPreparedSourceCurrent();
                     }
                   }
                 : undefined;
