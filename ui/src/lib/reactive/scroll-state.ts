@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 import { observeScrollState, type ScrollState } from "../../components/scroll-state-observer.ts";
 import { revealInlineInScrollRegion, revealInScrollRegion } from "../../components/scroll-state.ts";
 import { cancelLayout, scheduleLayout } from "../layout-frame.ts";
+import { isScrollIntentKey } from "../scroll-behavior.ts";
 import { listen } from "./listener.ts";
 
 export function createScrollStateRef(
@@ -117,12 +118,7 @@ export function createScrollPosition(
         }
       };
       const interrupt = (event: Event) => {
-        if (
-          event instanceof KeyboardEvent &&
-          !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"].includes(
-            event.key,
-          )
-        ) {
+        if (event instanceof KeyboardEvent && !isScrollIntentKey(event.key)) {
           return;
         }
         if (input.presented) {

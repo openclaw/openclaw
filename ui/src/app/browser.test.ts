@@ -92,6 +92,33 @@ describe("Control UI browser entry lifecycle", () => {
     await vi.waitFor(() => expect(pane.scrollTop).toBe(200));
   });
 
+  it.each([
+    { key: "Shift", expected: 200 },
+    { key: "PageDown", expected: 0 },
+  ])("handles $key while a history position is pending", async ({ key, expected }) => {
+    window.history.replaceState(null, "", "/settings/updates");
+    const history = createBrowserHistory();
+    const entries = history.entries;
+    assert(entries);
+    const pane = document.createElement("main");
+    pane.style.overflowY = "auto";
+    document.body.append(pane);
+    onTestFinished(() => pane.remove());
+    pane.scrollTop = 200;
+    const scroll = trackMainPaneScroll(entries, pane, () => ({ presentationSettled: true }));
+    onTestFinished(scroll.stop);
+    const firstState: unknown = window.history.state;
+    history.push(location("/settings/roles"));
+    await vi.waitFor(() => expect(pane.scrollTop).toBe(0));
+    window.history.replaceState(firstState, "", "/settings/updates");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    await new Promise<number>((resolve) => {
+      requestAnimationFrame(resolve);
+    });
+    expect(pane.scrollTop).toBe(expected);
+  });
+
   it("reports unowned entries as null and detaches a standalone subscription", () => {
     window.history.replaceState(null, "", "/settings/roles");
     const history = createBrowserHistory();

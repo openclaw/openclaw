@@ -1,4 +1,5 @@
 import { listen } from "../lib/reactive/listener.ts";
+import { isScrollIntentKey } from "../lib/scroll-behavior.ts";
 import type { HistoryEntryLifecycle } from "./browser.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 
@@ -77,10 +78,15 @@ export function trackMainPaneScroll(
       present();
     },
   );
+  function onKeyDown(event: KeyboardEvent) {
+    if (isScrollIntentKey(event.key)) {
+      cancel();
+    }
+  }
   const stopInput = [
     listen(pane, "wheel", cancel, { passive: true, capture: true }),
     listen(pane, "pointerdown", cancel, { passive: true, capture: true }),
-    listen(window, "keydown", cancel, { capture: true }),
+    listen(window, "keydown", onKeyDown, { capture: true }),
   ];
   return {
     present,
