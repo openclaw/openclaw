@@ -1,4 +1,9 @@
+import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  registerAcpRuntimeBackend,
+  unregisterAcpRuntimeBackend,
+} from "../../acp/runtime/registry.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
@@ -93,21 +98,24 @@ it("admits a request naming provider and model without reading the parent sessio
   });
 });
 
-it("admits a configured ACP agent without a native model while built-in agents still need one", async () => {
+it("admits a runnable configured ACP agent without a native model; others still need one", async () => {
   state = await createOpenClawTestState({ label: "agent-admission-acp-agent" });
   const cfg: OpenClawConfig = {
+    acp: { allowedAgents: ["codex"] },
     agents: {
       ownership: "explicit",
       defaults: { workspace: state.workspaceDir },
       entries: {
         main: {},
         coder: { runtime: { type: "acp", acp: { agent: "codex" } } },
+        denied: { runtime: { type: "acp", acp: { agent: "claude" } } },
       },
     },
     plugins: { enabled: false },
   };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
+  registerAcpRuntimeBackend({ id: "acp-admission-test", runtime: {} as AcpRuntime });
   const admitAgent = async (agentId: string) => {
     const emitAcceptance = vi.fn();
     const admission = await resolveAgentRunAdmissionModel({
@@ -122,18 +130,23 @@ it("admits a configured ACP agent without a native model while built-in agents s
     });
     return { admission, emitAcceptance };
   };
+  try {
+    const acp = await admitAgent("coder");
+    expect(acp.emitAcceptance).not.toHaveBeenCalled();
+    expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
 
-  const acp = await admitAgent("coder");
-  expect(acp.emitAcceptance).not.toHaveBeenCalled();
-  expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
-
-  const builtIn = await admitAgent("main");
-  expect(builtIn.admission).toBeUndefined();
-  expect(builtIn.emitAcceptance).toHaveBeenCalledWith([
-    false,
-    undefined,
-    expect.objectContaining({ message: expect.stringContaining("No model is configured") }),
-  ]);
+    for (const agentId of ["main", "denied"]) {
+      const refused = await admitAgent(agentId);
+      expect(refused.admission).toBeUndefined();
+      expect(refused.emitAcceptance).toHaveBeenCalledWith([
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringContaining("No model is configured") }),
+      ]);
+    }
+  } finally {
+    unregisterAcpRuntimeBackend("acp-admission-test");
+  }
 });
 
 it("admits a subagent settle turn on its spawning run's model when none is configured", async () => {

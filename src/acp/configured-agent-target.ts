@@ -8,9 +8,34 @@ import {
   normalizeText,
   type ConfiguredAcpTarget,
 } from "./persistent-bindings.types.js";
+import {
+  resolveAcpAgentPolicyError,
+  resolveAcpDispatchPolicyError,
+  resolveAcpExplicitTurnPolicyError,
+} from "./policy.js";
+import { getAcpRuntimeBackend } from "./runtime/registry.js";
 
-export function isConfiguredAcpAgent(cfg: OpenClawConfig, agentId: string): boolean {
-  return resolveAgentConfig(cfg, agentId)?.runtime?.type === "acp";
+export function resolveRunnableConfiguredAcpTarget(
+  cfg: OpenClawConfig,
+  agentId: string,
+  turnSource?: "manual_spawn",
+): ConfiguredAcpTarget | undefined {
+  if (resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp") {
+    return undefined;
+  }
+  const target = resolveConfiguredAcpAgentTarget(cfg, agentId);
+  const turnPolicyError =
+    turnSource === "manual_spawn"
+      ? resolveAcpExplicitTurnPolicyError(cfg)
+      : resolveAcpDispatchPolicyError(cfg);
+  if (
+    turnPolicyError ||
+    resolveAcpAgentPolicyError(cfg, target.acpAgentId ?? agentId) ||
+    !getAcpRuntimeBackend(target.backend ?? cfg.acp?.backend)
+  ) {
+    return undefined;
+  }
+  return target;
 }
 
 export function resolveConfiguredAcpAgentTarget(

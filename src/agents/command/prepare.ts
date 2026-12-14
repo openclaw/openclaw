@@ -1,9 +1,6 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  isConfiguredAcpAgent,
-  resolveConfiguredAcpAgentTarget,
-} from "../../acp/configured-agent-target.js";
+import { resolveRunnableConfiguredAcpTarget } from "../../acp/configured-agent-target.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
 import {
   formatThinkingLevels,
@@ -330,21 +327,24 @@ export async function prepareAgentCommandExecution(
       });
     let acpResolution = sessionKey ? await resolveAcpSession(sessionKey) : null;
     assertAcpPreparationCurrent();
-    const placesConfiguredAcpSession =
-      !isRawModelRun && acpResolution?.kind === "none" && isConfiguredAcpAgent(cfg, sessionAgentId);
+    const configuredAcpTarget =
+      !isRawModelRun && sessionEntryRaw && acpResolution?.kind === "none"
+        ? resolveRunnableConfiguredAcpTarget(cfg, sessionAgentId, opts.acpTurnSource)
+        : undefined;
     const isAcpPlacedSession =
-      placesConfiguredAcpSession || (acpResolution !== null && acpResolution.kind !== "none");
+      configuredAcpTarget !== undefined ||
+      (acpResolution !== null && acpResolution.kind !== "none");
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
     }
-    if (placesConfiguredAcpSession && sessionKey) {
+    if (configuredAcpTarget && sessionKey) {
       const { ensureConfiguredAcpSession } =
         await import("../../acp/persistent-bindings.lifecycle.js");
       const placed = await ensureConfiguredAcpSession({
         assertActive: assertAcpPreparationCurrent,
         cfg,
         sessionKey,
-        spec: resolveConfiguredAcpAgentTarget(cfg, sessionAgentId),
+        spec: configuredAcpTarget,
       });
       if (!placed.ok) {
         throw new Error(placed.error);

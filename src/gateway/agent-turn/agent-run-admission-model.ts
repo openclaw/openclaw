@@ -1,5 +1,5 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { isConfiguredAcpAgent } from "../../acp/configured-agent-target.js";
+import { resolveRunnableConfiguredAcpTarget } from "../../acp/configured-agent-target.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
   resolvePersistedOverrideModelRef,
@@ -26,7 +26,7 @@ export async function resolveAgentRunAdmissionModel(
   > & {
     request: Pick<
       PrepareAgentRunDispatchParams["request"],
-      "thinking" | "internalEvents" | "modelRun" | "promptMode"
+      "thinking" | "internalEvents" | "modelRun" | "promptMode" | "acpTurnSource"
     >;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
@@ -70,7 +70,11 @@ export async function resolveAgentRunAdmissionModel(
     if (
       params.request.modelRun !== true &&
       params.request.promptMode !== "none" &&
-      isConfiguredAcpAgent(runtimeConfig, params.activeSessionAgentId)
+      resolveRunnableConfiguredAcpTarget(
+        runtimeConfig,
+        params.activeSessionAgentId,
+        params.request.acpTurnSource,
+      )
     ) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
       return { resolvedRuntime: undefined, providerFacts, modelSelection };

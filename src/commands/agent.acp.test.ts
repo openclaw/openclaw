@@ -1,8 +1,10 @@
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
+import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import "./agent-command.test-mocks.js";
 import * as acpManagerModule from "../acp/control-plane/manager.js";
 import { AcpRuntimeError } from "../acp/runtime/errors.js";
+import { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { emitAcpLifecycleEnd } from "../agents/command/acp-lifecycle.js";
 import type * as AttemptExecutionHelpers from "../agents/command/attempt-execution.helpers.js";
 import { deliverAgentCommandResult } from "../agents/command/delivery.runtime.js";
@@ -383,6 +385,15 @@ it("runs a configured ACP agent's session through ACP instead of the built-in ru
     };
     loadConfigSpy.mockReturnValue(configured);
     configIoModule.setRuntimeConfigSnapshot(configured, configured);
+    const storePath = configured.session?.store;
+    if (!storePath) {
+      throw new Error("Expected the fixture session store");
+    }
+    writeFixtureJsonSync(storePath, {
+      "agent:coder:main": { sessionId: "coder-main", updatedAt: Date.now() },
+    });
+    registerAcpRuntimeBackend({ id: "acpx", runtime: {} as AcpRuntime });
+    onTestFinished(() => unregisterAcpRuntimeBackend("acpx"));
     let placed = false;
     const initializeSession = vi.fn(async () => {
       placed = true;
