@@ -24,7 +24,7 @@ import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pathExists } from "../infra/fs-safe.js";
-import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -313,17 +313,12 @@ export async function tryRunSystemServicePackageUpdate(
 
 async function needsCheckoutUpdater(): Promise<boolean> {
   const prefix = resolvePrefix();
-  if (servingGitReleaseSlot(prefix) !== gitReleaseSlot(prefix)) {
-    return true;
+  const selected = readPackageReleaseSlotSync(servingGitReleaseSlot(prefix));
+  if (selected) {
+    return !(await pathExists(path.join(selected.releaseRoot, "src/update/check-release.ts")));
   }
   const trial = await readTrial(prefix);
-  if (legacyPendingTrialSchema.safeParse(trial).success) {
-    return true;
-  }
-  const selected = readPackageReleaseSlotSync(gitReleaseSlot(prefix));
-  return selected
-    ? !(await pathExists(path.join(selected.releaseRoot, "src/update/check-release.ts")))
-    : trial?.phase === "pending";
+  return trial?.phase === "pending" || legacyPendingTrialSchema.safeParse(trial).success;
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {

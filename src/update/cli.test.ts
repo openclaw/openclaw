@@ -232,16 +232,24 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
-it.each([false, true])(
-  "keeps managed SHA pins subject to Gateway campaign admission (pending: %s)",
-  async (pending) => {
-    const release = path.join(resolvePrefix(), "releases/selected/openclaw");
+it.each(["current", "pending", "nested"])(
+  "keeps managed SHA pins subject to Gateway campaign admission (%s)",
+  async (layout) => {
+    const nested = layout === "nested";
+    const slot = nested ? "lib/node_modules/openclaw" : "openclaw";
+    const release = path.join(resolvePrefix(), "releases/selected", slot);
     await fs.mkdir(path.dirname(release), { recursive: true });
     await fs.rename(root, release);
     await fs.mkdir(path.join(release, "src/update"), { recursive: true });
     await fs.writeFile(path.join(release, "src/update/check-release.ts"), "");
-    await switchLink(release);
-    if (pending) {
+    if (nested) {
+      const link = path.join(resolvePrefix(), slot);
+      await fs.mkdir(path.dirname(link), { recursive: true });
+      await fs.symlink(release, link, "junction");
+    } else {
+      await switchLink(release);
+    }
+    if (layout === "pending") {
       await createTrialPending({
         runId: "pending",
         target: "releases/new/openclaw",

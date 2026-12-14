@@ -207,6 +207,9 @@ export async function prepareUpdate(params: {
       pluginsChanged = plugins?.changed === true;
     }
     if (deferred || fallback) {
+      if (gitCheckout) {
+        await markServiceCheckoutForwarding(gitCheckout, resolveLauncherPath(prefix), prefix, env);
+      }
       await verifyServingRelease(serving);
       if (!isDeepStrictEqual(deferred, await readTrial(prefix))) {
         throw new Error("The pending update changed during preparation.");

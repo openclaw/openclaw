@@ -108,11 +108,12 @@ export async function captureServingRelease(params: {
   if (mismatch) {
     throw new ServingReleaseError("installation-mismatch", mismatch);
   }
-  if (
-    trial &&
-    trialRoot !== capture.release.path &&
-    legacyPendingTrialSchema.safeParse(trial).data?.previous !== capture.target
-  ) {
+  const historical = legacyPendingTrialSchema.safeParse(trial).data;
+  const previousMatches =
+    historical &&
+    path.resolve(path.dirname(slot), historical.previous) ===
+      path.resolve(path.dirname(slot), capture.target);
+  if (trial && trialRoot !== capture.release.path && !previousMatches) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
       "The selected release disagrees with the completed trial. Repair the release selection before updating.",

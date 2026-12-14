@@ -807,7 +807,7 @@ describe("preparing the selected Git release", () => {
     expect(await readTrial()).toBeNull();
   });
 
-  it.each(["cancel", "blocked marker", "failed publication"])(
+  it.each(["cancel", "cancel equivalent path", "blocked marker", "failed publication"])(
     "keeps the historical canonical trial usable until replacement succeeds (%s)",
     async (scenario) => {
       const { prefix, git, updater, serving, servingSha, slot, checkout } = await selectedRelease();
@@ -817,9 +817,17 @@ describe("preparing the selected Git release", () => {
       await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
       const launcher = path.join(prefix, "openclaw-launcher.mjs");
       const original = await fs.readFile(launcher, "utf8");
+      if (scenario === "cancel equivalent path") {
+        const file = path.join(prefix, "releases/.trial");
+        const historical = JSON.parse(await fs.readFile(file, "utf8"));
+        await fs.writeFile(
+          file,
+          JSON.stringify({ ...historical, previous: path.relative(path.dirname(slot), serving) }),
+        );
+      }
       const deferred = await readTrial();
       let sha = servingSha;
-      if (scenario !== "cancel") {
+      if (!scenario.startsWith("cancel")) {
         await git("commit", "--allow-empty", "-m", "replacement");
         await git("push", "origin", "HEAD:main");
         sha = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -841,7 +849,7 @@ describe("preparing the selected Git release", () => {
         node,
       });
       expect(await fs.realpath(slot)).toBe(serving);
-      if (scenario === "cancel") {
+      if (scenario.startsWith("cancel")) {
         expect(result.status).toBe("current");
         expect(await readTrial()).toBeNull();
         return;
@@ -917,6 +925,44 @@ describe("preparing the selected Git release", () => {
       expect(await fs.realpath(slot)).toBe(await fs.realpath(candidate));
     },
   );
+
+  it("retains a pending nested update if cancellation cannot attach the service checkout", async () => {
+    const { prefix, checkout, servingSha, slot } = await selectedRelease(
+      "lib/node_modules/openclaw",
+    );
+    const other = path.join(root, "other-launcher.mjs");
+    const marker = path.join(checkout, ".git/openclaw-launcher");
+    await fs.writeFile(other, "");
+    await fs.writeFile(marker, other);
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+      createMockGatewayService({
+        readCommand: async () => ({
+          programArguments: [node, path.join(checkout, "openclaw.mjs"), "gateway"],
+        }),
+      }),
+    );
+    const trial = {
+      pending: true,
+      previous: await fs.readlink(slot),
+      target: "../../releases/deferred/lib/node_modules/openclaw",
+      version: targetVersion,
+      attempts: 0,
+      createdAt: Date.now(),
+    };
+    await fs.writeFile(path.join(prefix, "releases/.trial"), JSON.stringify(trial));
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: servingSha,
+      node,
+    });
+    expect(result.status).toBe("failed");
+    expect(await readTrial()).toEqual(trial);
+    expect(await fs.readFile(marker, "utf8")).toBe(other);
+  });
 
   const servingScenarios = [
     "serving",
