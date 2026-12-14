@@ -1,8 +1,3 @@
-/**
- * Tests the device.pair.setupCode gateway method: it produces a connect setup
- * code + QR for non-terminal clients and never leaks the gateway credential.
- */
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Command } from "commander";
@@ -146,7 +141,6 @@ describe("device.pair.setupCode", () => {
       urlSource: "remote",
       access: "full",
     });
-    // The setup id is an independent correlator; the bearer remains only in the opaque code.
     expect(JSON.stringify(payload)).not.toContain("boot-123");
     expect(mocks.resolvePairingSetupFromConfig).toHaveBeenCalledWith(
       expect.any(Object),
@@ -255,8 +249,6 @@ describe("device.pair.setupCode", () => {
     };
     mocks.resolvePairingSetupFromConfig.mockResolvedValue(resolution);
     mocks.encodePairingSetupCode.mockReturnValue("SETUP-CODE-XYZ");
-    // Keep storage substitution test-local: this shard shares a non-isolated worker
-    // with the real mint/redeem test, where a leaked module mock creates unbacked codes.
     const registerDevicePairingJoinCode = vi
       .spyOn(devicePairingJoinCode, "registerDevicePairingJoinCode")
       .mockResolvedValue("a".repeat(22));
@@ -451,7 +443,6 @@ describe("device.pair.setupCode", () => {
   it("omits an oversized QR but still returns the setup code", async () => {
     mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
     mocks.encodePairingSetupCode.mockReturnValue("SETUP-CODE-XYZ");
-    // Exceed the result schema's qrDataUrl bound (16_384) so the response stays valid.
     mocks.renderQrPngDataUrl.mockResolvedValue(`data:image/png;base64,${"a".repeat(20_000)}`);
 
     const respond = await runSetupCode({});
@@ -556,7 +547,6 @@ describe("device.pair.setupStatus", () => {
     expect(mocks.readDevicePairSetupCompletion).toHaveBeenCalledWith({ setupId: "setup-123" });
     expect(ok).toBe(true);
     expect(error).toBeUndefined();
-    // Retention bookkeeping stays server-side; the client sees the event payload only.
     expect(payload).toEqual({
       completion: {
         setupId: "setup-123",

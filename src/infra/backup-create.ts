@@ -1,4 +1,3 @@
-// Creates backup archives while filtering volatile runtime state.
 import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -86,20 +85,10 @@ import { isUpdateCapturePath } from "./update-capture-paths.js";
 const loadTarRuntime = createLazyRuntimeModule(() => import("tar/raw"));
 
 export type BackupCreateOptions = {
-  /** Internal lifecycle cancellation for backup preparation, not admitted repairs. */
   signal?: AbortSignal;
-  /**
-   * Internal capture in an isolated backup process: inspect only private SQLite copies.
-   * Preserves row IDs instead of compacting; free-page bytes may remain in the archive.
-   */
   preserveSourceArtifacts?: boolean;
-  /** Files and anchors for reconnecting to current PostgreSQL rows, not disaster recovery. */
   localCompanion?: boolean;
   output?: string;
-  /**
-   * Without `output`, write to the home folder unless it lies inside a backed-up source,
-   * then fall back to the usual cwd default. For backups no one started from a shell.
-   */
   preferHomeOutput?: boolean;
   dryRun?: boolean;
   includeWorkspace?: boolean;
@@ -109,13 +98,7 @@ export type BackupCreateOptions = {
   verify?: boolean;
   json?: boolean;
   nowMs?: number;
-  /**
-   * Optional info logger invoked for non-fatal backup events such as tar
-   * retry notices or volatile-file skip counts. When omitted, events are
-   * silent aside from the final result.
-   */
   log?: (message: string) => void;
-  /** Internal consumers bind later effects to the canonical images actually captured. */
   onSqliteSnapshots?: (facts: readonly BackupSqliteSnapshotFact[]) => void;
   onProgress?: ReportBackupProgress;
 };
@@ -142,11 +125,6 @@ export type BackupCreateResult = {
     reason: string;
     coveredBy?: string;
   }>;
-  /**
-   * Count of files the archiver actively skipped because they matched the
-   * known-volatile filter (live sessions, cron logs, queues, sockets, pid/tmp).
-   * Populated on real writes only; dry runs report 0.
-   */
   skippedVolatileCount: number;
   externalSymbolicLinks?: BackupSymbolicLink[];
   warnings?: string[];
@@ -187,7 +165,6 @@ async function resolveOutputPath(params: {
   return resolved;
 }
 
-// Keep staged config and database snapshots outside the tree being archived.
 export async function chooseBackupTempRoot(params: {
   assets: readonly BackupAsset[];
   outputPath?: string;
@@ -201,13 +178,6 @@ export async function chooseBackupTempRoot(params: {
     return systemTmp;
   }
 
-  // Fallback: the directory holding the output archive. The earlier
-  // output-containment check guarantees `outputPath` is outside every asset,
-  // so its parent is too. The caller must already have write access there to
-  // write the archive itself, so this stays within the existing sandbox.
-  // Without an output path (offsite uploads stage into scratch), fall back to
-  // the parent of the source that contains the system temp dir, e.g. when the
-  // Gateway runs jobs with TMPDIR=~/.openclaw/tmp.
   const fallback = params.outputPath
     ? path.dirname(params.outputPath)
     : path.dirname(overlapping.sourcePath);
@@ -323,7 +293,6 @@ export async function createBackupArchive(
   const options = opts.localCompanion ? { ...opts, preserveSourceArtifacts: true } : opts;
   const capture = () =>
     withCommandProcessScope(() => createBackupArchiveInScope(options), options.signal);
-  // Planning and owner discovery also read SQLite before explicit snapshot acquisition.
   return await (options.preserveSourceArtifacts
     ? withArtifactPreservingStateReads(capture, { agentDatabases: true })
     : capture());
@@ -489,7 +458,6 @@ async function createBackupArchiveAttempt(
     const sourcePathRemaps = new Map(configRemaps);
     const skippedStateSourcePaths = new Set(configRemaps.values());
     if (plan.configCapture?.files.length === 0) {
-      // A config created after sealing must not introduce an uncaptured graph.
       skippedStateSourcePaths.add(path.resolve(plan.configPath));
       skippedStateSourcePaths.add(await canonicalizePathForContainment(plan.configPath));
     }
@@ -507,7 +475,6 @@ async function createBackupArchiveAttempt(
         )
         .map((database) => path.dirname(database.sourcePath)),
     );
-    // Emit private store directories before snapshots create implicit tar parents.
     const requiredSourcePaths = new Set([
       ...clientDirectories,
       ...sourcePathRemaps.keys(),
@@ -524,8 +491,6 @@ async function createBackupArchiveAttempt(
       [...deferredContentChecks].map(([source, check]) => [source, check.content]),
     );
     const verifiedContentPaths = new Set<string>();
-    // Linked state roots can have distinct configured and canonical capture siblings.
-    // Otherwise the inventory owns privacy admission, except for config-only exports.
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
     const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
@@ -534,8 +499,6 @@ async function createBackupArchiveAttempt(
         return false;
       }
       const isDirectory = entryStat.isDirectory();
-      // Staged images retain the sealed source's policy, even when scratch lives
-      // beside the archive in an excluded update-capture directory.
       if (
         !onlyConfig &&
         !(isDirectory || entryStat.isSymbolicLink()
@@ -594,7 +557,6 @@ async function createBackupArchiveAttempt(
       log: opts.log,
       runTar: async (attemptTempArchivePath) => {
         const visitedClientDirectories = new Set<string>();
-        // Keep vanished paths across retries unless a later attempt archives them.
         for (const [sourcePath, reason] of skippedEntries) {
           if (reason === "volatile") {
             skippedEntries.delete(sourcePath);
@@ -623,7 +585,6 @@ async function createBackupArchiveAttempt(
                     skippedEntries.set(sourcePath, "volatile");
                     return true;
                   }
-                  // Captured config/database originals and sidecars never need lstat.
                   return (
                     skippedStateSourcePaths.has(sourcePath) ||
                     stateSqliteBackup.discoveredSourcePaths.has(sourcePath)
@@ -681,7 +642,6 @@ async function createBackupArchiveAttempt(
                     reason,
                   })),
                 ];
-                // Per-entry reports must not overflow the bounded restore manifest.
                 const manifest = buildManifest({ ...result, skipped: plan.skipped }, plan);
                 if (stateSqliteBackup.sharedDatabaseSourcePath !== undefined) {
                   manifest.paths = {

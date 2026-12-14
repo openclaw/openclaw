@@ -203,7 +203,7 @@ verify_pr_publication_identity() {
   local pr="$1" before="$2" after="$3"
   local identity='{number,url,baseRefName,baseRepository,headRefName,headRepository,headRepositoryOwner,isCrossRepository}'
   if [ "$(printf '%s\n' "$after" | jq -r .state)" != "OPEN" ] ||
-    [ "$(printf '%s\n' "$before" | jq -cS "$identity")" != "$(printf '%s\n' "$after" | jq -cS "$identity")" ]; then
+    [ "$(printf '%s\n' "$before" | pr_identity_json "$identity" -cS)" != "$(printf '%s\n' "$after" | pr_identity_json "$identity" -cS)" ]; then
     echo "PR identity changed before publication verification for #$pr. Re-run review-init and prepare-init." >&2
     return 1
   fi

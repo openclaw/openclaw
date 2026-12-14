@@ -250,7 +250,6 @@ describe("committed authentication policy", () => {
       const enforced: OpenClawConfig = {
         gateway: { auth: { mode: "none" }, roles: { default: "viewer", definitions: { viewer } } },
       };
-      // Connected under the default role, which capped an admin device's scopes.
       const client = {
         ...policyClient(enforced, { role: "operator", authMethod: "none" }),
         connect: gatewayConnect(["operator.sessions.read"]),
@@ -298,7 +297,6 @@ describe("committed authentication policy", () => {
       onTestFinished(onGatewayPolicyClientInvalidated(client, revoked));
       disconnectDisallowedGatewayPolicyClients([client], structuredClone(config));
       expect(client.socket.close).not.toHaveBeenCalled();
-      // Once the owner certificate is no longer current, the person's role applies again.
       ownerCurrent = false;
       disconnectDisallowedGatewayPolicyClients([client], structuredClone(config));
       expect(client.socket.close).toHaveBeenCalledExactlyOnceWith(4001, "gateway policy changed");

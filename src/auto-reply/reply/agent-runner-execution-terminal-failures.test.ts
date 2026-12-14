@@ -90,7 +90,6 @@ it.each([
 ] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
   const { replyOperation } = createMockReplyOperation();
   state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
-    // The person's message joins the automatic run, then the provider rejects it.
     markReplyOperationUserReplyAccepted(replyOperation, "result-required");
     throw new FailoverError(failure.message, { reason: failure.reason });
   });
@@ -332,7 +331,6 @@ it.each([
 );
 
 it("keeps the provider reset hint when the chain summary exceeds the length guard", async () => {
-  // Ordinary provider text must survive the length guard that rejects raw HTML/JSON.
   const hint = "You've hit your session limit \u00b7 resets 6:20pm (Europe/London)";
   const message =
     `All models failed (3): anthropic/claude-opus-5: ${hint} (unknown) | ` +
@@ -398,7 +396,6 @@ it("quietly cancels when restart admission refuses an active turn", async () => 
       provider: "openai",
       model: "fixture",
     });
-    // The admission fence closes before the shutdown owner aborts the turn.
     markGatewayRestartDraining();
     throw new GatewayDrainingError();
   });
@@ -441,7 +438,6 @@ it.each([
   const continueStalledTurn = vi.fn(() => continuing);
   const runState: ReplyOperationRunState = {
     continueStalledTurn,
-    // The queued continuation retains the original invocation's options.
     ...(!continuing
       ? { replyCompletion: { expectation: "required" as const, outcome: "pending" as const } }
       : {}),

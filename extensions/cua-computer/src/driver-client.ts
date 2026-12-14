@@ -28,9 +28,6 @@ export type CuaSessionState = Pick<
   "captureScope" | "effectiveScope" | "desktopUnlocked"
 >;
 
-// These numeric values are part of the pinned SDK contract. Keeping
-// them local avoids loading the native library while OpenClaw is only
-// registering the bundled plugin.
 export const ClickButton = {
   Left: 0 as DriverClickButton,
   Right: 1 as DriverClickButton,
@@ -87,8 +84,6 @@ class DirectCuaDriverSession {
 
   constructor(private readonly sdk: CuaDriverSdk) {
     const unrestricted = sdk.SessionPermissionMode.Unrestricted;
-    // This is an OpenClaw-owned ceiling, not plugin configuration or tool input.
-    // The model cannot select a session or widen this authorization after start.
     const authorization = {
       allowedModes: [unrestricted],
       compatibilityMode: unrestricted,
@@ -96,8 +91,6 @@ class DirectCuaDriverSession {
       maxSessionTtlSeconds: 3_600n,
       maxIdleTtlSeconds: 300n,
     };
-    // Never use CuaDriver.create(): configured creation fixes the authorization
-    // ceiling before the lifecycle session is admitted.
     this.runtime = sdk.CuaDriver.createConfigured({
       claudeCodeCompatibility: false,
       authorization,
@@ -108,8 +101,6 @@ class DirectCuaDriverSession {
       idleTtlSeconds: authorization.maxIdleTtlSeconds,
       publicSession: this.publicSession,
     });
-    // CUA 0.20 moves modality from session state to each action. Keep one
-    // lifecycle/authority owner and make the desktop target explicit per call.
     this.desktopTarget = sdk.ActionTarget.Desktop.new({ displayId: "primary" });
   }
 
@@ -170,8 +161,6 @@ class DirectCuaDriverSession {
     signal?: AbortSignal,
   ): Promise<CuaToolResult> {
     return await this.invoke(signal, async () => {
-      // Typed clicks return ActionResult and throw tool refusals; other SDK
-      // actions still use the shared ToolResult envelope.
       try {
         const action = await this.session.click(
           {
@@ -248,7 +237,6 @@ class DirectCuaDriverSession {
       try {
         await this.session.endSession({ session: this.publicSession });
       } catch (error) {
-        // Already-ended authority must not prevent native resource cleanup.
         if (
           !isExpiredSessionError(this.sdk, error) &&
           !this.sdk.DriverError.Shutdown.instanceOf(error)
@@ -299,7 +287,6 @@ function unavailableError(failure: unknown): Error {
 }
 
 class LazyCuaDriverSession implements CuaDriverSession {
-  // Keep refs stable across lazy loading, but revoke them on session replacement.
   generation = randomUUID();
   private loadedSdk: CuaDriverSdk | undefined;
   private preparePromise: Promise<void> | undefined;
@@ -334,8 +321,6 @@ class LazyCuaDriverSession implements CuaDriverSession {
         this.loadPromise = undefined;
       });
     this.loadPromise = loadPromise;
-    // Availability is synchronous, so the first probe starts the ESM import
-    // and reports unavailable until a later probe observes the loaded SDK.
     void loadPromise.catch(() => {});
     return undefined;
   }
@@ -363,8 +348,6 @@ class LazyCuaDriverSession implements CuaDriverSession {
 
   async prepareAvailability(): Promise<void> {
     this.resolveRuntime();
-    // Loading failure remains an unavailable capability with its original
-    // diagnostic; an optional driver must not prevent the node from starting.
     await this.loadPromise?.catch(() => {});
   }
 
@@ -388,7 +371,6 @@ class LazyCuaDriverSession implements CuaDriverSession {
       const runtime = await this.requireRuntime();
       assertActive();
       try {
-        // Check authority before dispatch, never replay the requested action.
         await runtime.getSessionState(signal);
       } catch (error) {
         const sdk = this.loadedSdk;
@@ -399,7 +381,6 @@ class LazyCuaDriverSession implements CuaDriverSession {
         try {
           await runtime.dispose();
         } finally {
-          // Disposal is terminal even when native cleanup reports a failure.
           this.runtime = undefined;
           this.generation = randomUUID();
         }
@@ -436,10 +417,7 @@ class LazyCuaDriverSession implements CuaDriverSession {
     this.disposed = true;
     try {
       await this.loadPromise;
-    } catch {
-      // A failed load has no native resources to release.
-    }
-    // Mark disposed before waiting, so expiry recovery cannot reopen authority.
+    } catch {}
     await this.preparePromise?.catch(() => {});
     await this.runtime?.dispose();
   }

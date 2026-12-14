@@ -124,8 +124,6 @@ it.skipIf(!live).each(["typesafe/jev-1.13", "typesafe/jev-1.14"])(
                 rubricVersion: "1",
                 timeoutMs: 30_000,
               });
-            // The registered consumer supplies its identity. Its completion policy
-            // denies before transport, as the companion hermetic test verifies.
             await expect(runtime.evaluateV2(batch, options())).rejects.toMatchObject({
               code: "LLM_COMPLETION_NOT_AUTHORIZED",
             });
@@ -134,8 +132,6 @@ it.skipIf(!live).each(["typesafe/jev-1.13", "typesafe/jev-1.14"])(
               `openrouter/${model}`,
             ];
             setRuntimeConfigSnapshot(allowed);
-            // No direct vendor client, retries or alternate credentials. The normal
-            // prepared auth owner reads only the injected OpenRouter key in this isolated state.
             const outcome = await runtime.evaluateV2(batch, options());
             if (outcome.status !== "ok") {
               throw new Error(`OpenRouter registered decision unavailable: ${outcome.reason}`);
@@ -161,7 +157,6 @@ it.skipIf(!live).each(["typesafe/jev-1.13", "typesafe/jev-1.14"])(
             expect(outcome.result.usage?.inputTokens).toBeGreaterThan(0);
             expect(outcome.result.usage?.outputTokens).toBeGreaterThanOrEqual(0);
             expect(outcome.result.usage?.costUsd).toBeGreaterThanOrEqual(0);
-            // Only public result/accounting facts; never serialize the private context or key.
             console.log(
               JSON.stringify({
                 status: outcome.status,

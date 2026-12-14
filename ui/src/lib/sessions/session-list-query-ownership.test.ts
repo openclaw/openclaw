@@ -258,7 +258,7 @@ it.each([
         return sessionsResult([]);
       }
       reads.push(params.limit!);
-      const now = 10_000 + Math.floor(performance.now()); // Independent of the client's wall clock.
+      const now = 10_000 + Math.floor(performance.now());
       return {
         ...sessionsResult(now > 10_100 ? [saved, returning] : [saved, active], now),
         hasMore: true,
@@ -270,7 +270,7 @@ it.each([
     await sessions.refreshList(query);
     expect(listRows(query)).toEqual([saved, active]);
     await vi.advanceTimersByTimeAsync(100);
-    expect(reads).toEqual([2]); // Still valid at the inclusive boundary.
+    expect(reads).toEqual([2]);
     await vi.advanceTimersByTimeAsync(2);
     expect(listRows(query)).toEqual([saved, returning]);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -381,7 +381,6 @@ it.each([
         key === previous.key ? previous : undefined,
       ),
     ).toBe(false);
-    // A separate descriptor may have observed the running worker before the badge refresh.
     expect(
       canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
         key === next.key ? next : undefined,

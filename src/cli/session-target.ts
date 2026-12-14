@@ -105,7 +105,6 @@ function shapeTargetError(
   if (!(error instanceof Error)) {
     return new Error(String(error));
   }
-  // A pin mismatch names the precise trust failure and must never be reclassified as transport.
   if (/tls fingerprint/iu.test(error.message)) {
     return error;
   }

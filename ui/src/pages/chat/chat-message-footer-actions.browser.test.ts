@@ -38,7 +38,6 @@ describeBrowser("chat message footer actions", () => {
         </body></html>`,
       );
 
-      // Touch hit areas extend each button without pushing neighboring icons apart.
       const reply = await getRect(page, ".chat-reply-btn");
       const copy = await getRect(page, ".chat-copy-btn");
       expect(copy.left - reply.right).toBeLessThanOrEqual(8);

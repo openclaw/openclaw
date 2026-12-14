@@ -1,4 +1,3 @@
-// Device pairing runtime commands for gateway and loopback-local fallback operations.
 import { coerceErrorMessage as normalizeErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -207,8 +206,6 @@ async function approvePairingWithFallback(
             if (!hasOriginalPending && !hasGatewayPending) {
               return null;
             }
-            // Fail-closed replacement validation refused to substitute; do not point
-            // at the incompatible pending id as a recovery step.
             throw buildFallbackStateMismatchError(fallback.details, []);
           }
         }
@@ -216,8 +213,6 @@ async function approvePairingWithFallback(
         const approved = await approveDevicePairing(
           approvedRequestId,
           {
-            // Local CLI fallback already assumes direct machine access; treat it as an
-            // explicit admin approval path instead of relying on missing caller scopes.
             callerScopes: ["operator.admin"],
             isApprovalCurrent: () => {
               assertCurrent();
@@ -328,9 +323,6 @@ function replacementScopesCoverOriginal(
   if (!originalScopes.every((scope) => replacementScopeSet.has(scope))) {
     return false;
   }
-  // Same-device repair reconnects can supersede a stale request with a combined
-  // request that appends the pairing scope required for the repaired session to
-  // reconnect and complete approval.
   return replacementScopes.every(
     (scope) => originalScopes.includes(scope) || scope === PAIRING_SCOPE,
   );
@@ -345,8 +337,6 @@ function findSameDeviceReplacementRequest(params: {
 }): PendingDevice | null {
   const originalRequestId = normalizeOptionalString(params.originalRequestId);
   if (!params.originalRequest || !originalRequestId) {
-    // Without the pre-approve snapshot we cannot prove that the gateway's newer
-    // request is the same-device repair contract the operator intended to approve.
     return null;
   }
   if (normalizeOptionalString(params.originalRequest.requestId) !== originalRequestId) {
@@ -424,12 +414,8 @@ async function resolveTokenManagementScopes(
   const list = parseDevicePairingList(await callGatewayCli("device.pair.list", opts, {}));
   const paired = list.paired.find((device) => device.deviceId === target.deviceId);
   if (!paired) {
-    // Pairing-scoped device-token lists expose only self; a hidden target needs
-    // cross-device admin authority. The server still validates existence and access.
     return [ADMIN_SCOPE];
   }
-  // Revoked tokens retain their scopes too. The approved device baseline is
-  // only a ceiling, never a replacement for a narrowed token's scopes.
   const token = paired.tokens?.find((entry) => entry.role === target.role);
   return resolvePairingCallScopes(
     normalizeOperatorScopes(requestedScopes ?? token?.scopes ?? paired.scopes),
@@ -523,7 +509,6 @@ function lookupPairedDevice(
 }
 
 function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void {
-  // Throw JSON refusals to the root failure handler so stdout gets its one error document.
   if (json) {
     const message = lines.join("\n");
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
@@ -683,7 +668,6 @@ export async function runDevicesClearCommand(opts: DevicesRpcOpts): Promise<void
   const list = parseDevicePairingList(await callGatewayCli("device.pair.list", opts, {}));
   const removedDeviceIds: string[] = [];
   const rejectedRequestIds: string[] = [];
-  // The Gateway refuses to remove OpenClaw ID browsers; the Access page manages them.
   const keptOpenClawId = list.paired.filter((device) => device.managedBy === "openclaw-id");
   for (const device of list.paired) {
     const deviceId = normalizeOptionalString(device.deviceId) ?? "";
@@ -747,8 +731,6 @@ export async function runDevicesApproveCommand(
     return;
   }
   if (usingImplicitSelection) {
-    // Keep implicit selection preview-only. A second command with the exact
-    // requestId binds the approval to the request the operator inspected.
     const req = selectedRequest!;
     const approval = resolvePendingDeviceApprovalState(
       req,
@@ -887,7 +869,6 @@ export async function runDevicesTokenCommand(
   const deviceId = normalizeStringifiedOptionalString(opts.device) ?? "";
   const role = normalizeStringifiedOptionalString(opts.role) ?? "";
   if (!deviceId || !role) {
-    // Token commands always return JSON, including when --json is omitted.
     failDevicesCommand(
       true,
       `--device and --role are required. Run ${formatCliCommand("openclaw devices list")} to choose a paired device.`,

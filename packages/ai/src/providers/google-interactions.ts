@@ -1,8 +1,3 @@
-/**
- * Gemini Interactions API adapter and lifecycle for OpenClaw.
- * POST /v1beta/interactions
- */
-
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import {
   asOptionalRecord,
@@ -91,8 +86,6 @@ function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInterac
   );
 }
 
-// Google prices Priority at 1.8x and Flex at 0.5x the Standard rate in its per-model
-// tables. Priority can be downgraded to Standard, which x-gemini-service-tier reports.
 function applyGoogleServiceTierPricing(
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number },
   tier: string | undefined,
@@ -517,7 +510,6 @@ export const streamGoogleInteractions: StreamFunction<
 
       let sawCompletion = false;
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
-        // Preserve the existing newline-terminated final event at EOF.
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
         }
@@ -660,8 +652,6 @@ export const streamGoogleInteractions: StreamFunction<
           const measured =
             typeof usage.total_input_tokens === "number" &&
             typeof usage.total_output_tokens === "number";
-          // `total_input_tokens` is the measured prompt, cached tokens included; tool-use
-          // prompt tokens are prompt too.
           const contextPromptTokens = promptTokens + toolUseTokens;
           output.usage = {
             usageReport: { state: measured ? "available" : "unavailable" },
@@ -670,8 +660,6 @@ export const streamGoogleInteractions: StreamFunction<
             cacheRead,
             cacheWrite: 0,
             cacheTelemetry: { state: "available" },
-            // Only the completed interaction's own usage measures the whole request; a step's
-            // usage carried forward does not.
             contextUsage:
               interactionUsage && measured && promptTokens > 0
                 ? {
@@ -702,7 +690,6 @@ export const streamGoogleInteractions: StreamFunction<
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            // failed, cancelled, budget_exceeded, and any status Google adds later.
             throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }
@@ -745,7 +732,6 @@ export const streamGoogleInteractions: StreamFunction<
       failTransportStream({ stream, output, signal: options?.signal, error: failure });
     } finally {
       if (reader) {
-        // Track cleanup without delaying terminal delivery or replacing the original failure.
         const cancellation = reader.cancel().catch(() => undefined);
         reader.releaseLock();
         getAiTransportHost().observePendingProviderWork?.(cancellation);
@@ -766,7 +752,6 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   }
 
   const base = buildBaseOptions(model, options, apiKey);
-  // Google-specific call options are not part of the shared base projection.
   const record = asRecord(options);
   const toolChoice = normalizeGoogleInteractionsToolChoice(record.toolChoice);
   const videoMetadata = record.videoMetadata ?? record.video_metadata;

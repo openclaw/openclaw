@@ -16,9 +16,8 @@ import {
 import {
   createComposerContainer,
   createComposerProps,
-  resetComposerFixture,
   renderComposerInto,
-  disposeComposer,
+  resetComposerFixture,
 } from "./chat-composer.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
@@ -55,8 +54,6 @@ const stagedAttachments: ChatAttachment[] = [];
 beforeEach(() => {
   installOutboxBrowserStorage();
   vi.stubGlobal("sessionStorage", createStorageMock());
-  vi.stubGlobal("requestAnimationFrame", () => 1);
-  vi.stubGlobal("cancelAnimationFrame", () => undefined);
 });
 
 afterEach(() => {
@@ -69,14 +66,12 @@ afterEach(() => {
 });
 
 function trackOutboxProjection(host: ProjectionHost) {
-  const unsubscribe = chatOutboxOwner(host).subscribe(host);
-  outboxSubscriptions.push(unsubscribe);
-  return unsubscribe;
+  outboxSubscriptions.push(chatOutboxOwner(host).subscribe(host));
 }
 
 function queueHost(items: readonly Partial<ChatQueueItem>[], overrides: HostOptions = {}) {
   const host = makeChatHost({ ...offline, ...overrides });
-  const unsubscribe = trackOutboxProjection(host as never);
+  trackOutboxProjection(host as never);
   items.forEach((item, index) => {
     expect(
       admitForSession(host as never, captureAdmission(host, host.sessionKey, item.agentId), {
@@ -89,7 +84,7 @@ function queueHost(items: readonly Partial<ChatQueueItem>[], overrides: HostOpti
       }),
     ).toBe(true);
   });
-  return { host, unsubscribe };
+  return { host };
 }
 
 function sendFixture(items: readonly Partial<ChatQueueItem>[], overrides: HostOptions = {}) {
@@ -322,7 +317,6 @@ it("retains the source after a failed replacement write", async () => {
 
   await submitQueuedEdit(host);
 
-  // Keep the original until its replacement is durably stored.
   expect(storedOrder(host)).toEqual(["message 1", "message 2", "message 3"]);
   expect(isEditing(host as never, "queued-2")).toBe(true);
   expect(host.chatQueuedEdit?.draftText).toBe("message 2, corrected");
@@ -418,7 +412,6 @@ it("preserves the prior global agent's queued row", async () => {
   const { host } = queueHost([{ agentId: "lily" }], selected);
   expect(beginEdit(host as never, "queued-1")).toBe("started");
 
-  // Global sessions keep their key across agent switches.
   host.assistantAgentId = "nova";
   expect(isEditing(host as never, "queued-1")).toBe(false);
 
@@ -441,23 +434,21 @@ it("refuses to edit an attempted pending row", () => {
 
 it("keeps captured edit custody when main defaults change", async () => {
   const agentsList = makeBootRoster() satisfies AgentsListResult;
-  const send = vi.fn(async () => ({ status: "started" }));
-  const { host, unsubscribe } = queueHost([{}], {
-    connected: true,
-    agentsList,
-    requestHandlers: { "chat.send": send },
-  });
+  const { host, sendRequest } = sendFixture([{}], { agentsList });
+  expect(beginEdit(host, "queued-1")).toBe("started");
+  expect(updateEdit(host, "Unsaved original correction")).toBe(true);
+  const captured = host.chatQueuedEdit!;
+  const originalOutboxes = listOutboxes(host);
+  applyChatAgentsList(host, { ...agentsList, mainKey: "current" }, host.client!);
+  host.sessionKey = "agent:main:current";
+  chatOutboxOwner(host).syncHost(host);
+  expect(host.chatQueue).toEqual([]);
+  const active = activeEdit(host);
+  expect(active).toBeNull();
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", () => undefined);
   const container = createComposerContainer();
   try {
-    expect(beginEdit(host, "queued-1")).toBe("started");
-    expect(updateEdit(host, "Unsaved original correction")).toBe(true);
-    const captured = host.chatQueuedEdit!;
-    const originalOutboxes = listOutboxes(host);
-    applyChatAgentsList(host, { ...agentsList, mainKey: "current" }, host.client!);
-    host.sessionKey = "agent:main:current";
-    chatOutboxOwner(host).syncHost(host);
-    expect(host.chatQueue).toEqual([]);
-    const active = activeEdit(host);
     renderComposerInto(
       container,
       createComposerProps({
@@ -472,14 +463,12 @@ it("keeps captured edit custody when main defaults change", async () => {
       }),
     );
     await submitQueuedEdit(host);
-    expect(send).not.toHaveBeenCalled();
+    expect(container.querySelector(".chat-queue__edit-input")).toBeNull();
+    expect(sendRequest).not.toHaveBeenCalled();
     expect(listOutboxes(host)).toEqual(originalOutboxes);
     expect(host.chatQueuedEdit).toBe(captured);
-    expect.soft(active).toBeNull();
-    expect.soft(container.querySelector(".chat-queue__edit-input")).toBeNull();
     expect.soft(cancelEdit(host)).toBe(false);
     expect.soft(host.chatQueuedEdit).toBe(captured);
-    // Returning the real routing facts restores the original owner, not a renamed token.
     applyChatAgentsList(host, agentsList, host.client!);
     host.sessionKey = SESSION_KEY;
     chatOutboxOwner(host).syncHost(host);
@@ -487,8 +476,6 @@ it("keeps captured edit custody when main defaults change", async () => {
     expect(cancelEdit(host)).toBe(true);
     expect(listOutboxes(host)).toEqual(originalOutboxes);
   } finally {
-    disposeComposer(container);
-    unsubscribe();
     await resetComposerFixture();
   }
 });

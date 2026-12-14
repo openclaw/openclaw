@@ -1,4 +1,3 @@
-// Gateway state ownership for database.postgres.ownership installation: a PostgreSQL session-level advisory lock.
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,26 +8,16 @@ import type { DatabaseEngineInput } from "./database-engine/types.js";
 import { GatewayStateOwnerContentionError } from "./gateway-state-owner-errors.js";
 
 export type GatewayPostgresOwner = {
-  /** Ends the owner session, which releases the lock; never reports loss afterwards. */
   release(this: void): Promise<void>;
 };
 
 const HEARTBEAT_MS = 10_000;
-// Bounds connection startup and every owner query, so a silent server cannot hang startup
-// and a half-open session fails the next heartbeat.
 const TIMEOUT_MS = 10_000;
 const APPLICATION = "openclaw-gateway-owner";
-// pg supports per-query timeouts at runtime, but its QueryConfig types omit
-// the field. Explicit query bounds take precedence over DSN query_timeout.
-// Typed locals avoid fresh-literal excess checks at Client.query overloads.
 type OwnerQuery = QueryConfig<string[]> & { query_timeout: number };
 const log = createSubsystemLogger("gateway");
 let reportedHolder: string | undefined;
 
-/**
- * Advisory locks are scoped to one database, so the schema prefix names the installation there:
- * every store namespace of an installation starts with it.
- */
 function ownerLockKey(schemaPrefix: string): string {
   return createHash("sha256")
     .update(`openclaw.gateway-owner:${schemaPrefix}`)
@@ -37,7 +26,6 @@ function ownerLockKey(schemaPrefix: string): string {
     .toString();
 }
 
-/** Names the live holder from PostgreSQL itself; there is no owner row to go stale. */
 async function readHolder(client: Client, key: string, timeoutMs: number) {
   const query: OwnerQuery = {
     text: `SELECT a.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
@@ -60,11 +48,6 @@ async function readHolder(client: Client, key: string, timeoutMs: number) {
     : undefined;
 }
 
-/**
- * One dedicated session outside the pool holds the lock; PostgreSQL releases it when that
- * session ends, so a crashed owner leaves nothing to clean up. Any later loss of the session
- * is reported through `onLost`, which retires the process state owner.
- */
 async function acquireGatewayPostgresOwner(
   input: Exclude<DatabaseEngineInput, undefined>,
   onLost: (error: Error) => void,
@@ -74,13 +57,11 @@ async function acquireGatewayPostgresOwner(
   const { Client } = await import("pg");
   const client = new Client({
     connectionString: input.connection,
-    // Read back by contending owners to name the holder; PostgreSQL truncates it to 63 bytes.
     application_name: `${APPLICATION}:${process.pid}:${hostname()}`,
     connectionTimeoutMillis: timing.timeoutMs,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
   });
-  // A half-open socket can delay the close; PostgreSQL still drops the lock with the session.
   const endSession = () =>
     Promise.race([
       client.end().catch(() => undefined),
@@ -95,7 +76,6 @@ async function acquireGatewayPostgresOwner(
     }
     lost = true;
     lossError = error;
-    // A failed owner session never keeps the lock; the next owner can take over.
     void endSession();
     if (held) {
       held = false;
@@ -126,8 +106,6 @@ async function acquireGatewayPostgresOwner(
         holder?.pid === undefined ? undefined : { pid: holder.pid },
       );
     }
-    // pg can parse lock success and FATAL in one data event before this await
-    // resumes. Never hand out a session already lost before promotion.
     if (lossError) {
       throw lossError;
     }
@@ -162,10 +140,6 @@ async function acquireGatewayPostgresOwner(
   };
 }
 
-/**
- * Takes the install lock when database.postgres.ownership is installation. Contention names the holder once
- * per holder while the caller waits, and reports the PostgreSQL target to `onContention`.
- */
 export async function acquireConfiguredGatewayPostgresOwner(params: {
   onContention: (target: string) => void;
   onLost: (error: Error) => void;

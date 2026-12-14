@@ -43,8 +43,6 @@ async function withSearch(
       });
     }
     if (databasePath !== ":memory:") {
-      // Close the existing-format writer before testing the new query owner.
-      // A read-only reopen makes a hidden migration or reindex fail visibly.
       db.close();
       db = new DatabaseSync(databasePath, { readOnly: true });
     }

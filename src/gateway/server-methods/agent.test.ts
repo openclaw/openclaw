@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 import "./agent.test-harness.js";
 import { afterAll, beforeAll } from "vitest";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
@@ -26,8 +25,6 @@ import "./agent.dispatch-clock.test-utils.js";
 
 let metadataOwner: GatewayPluginMetadataOwner | undefined;
 beforeAll(() => {
-  // Handler cases share the real startup inventory; no case changes plugin
-  // installation, so admission can consume prepared metadata like a live Gateway.
   metadataOwner = retainGatewayPluginMetadata(createTestGatewayScheduler());
   const snapshot = metadataOwner.runBootstrap(() =>
     loadPluginMetadataSnapshot({ config: {}, allowCurrent: false }),

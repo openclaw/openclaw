@@ -39,7 +39,6 @@ function toolEvents(callId, code) {
 
 function assertTerminal(result, runId, reply, tool, provider) {
   const receipt = result.terminalReceipt;
-  // Lifecycle receipts cap text at 4096 characters; history owns the full reply.
   const terminalText = reply.length > 4096 ? `${reply.slice(0, 4095).trimEnd()}…` : reply;
   if (
     result.runId !== runId ||
@@ -134,7 +133,6 @@ async function readCodeResult(requestLogPath, start, marker, expectFailure = fal
   throw new Error(`Mock provider did not observe expected Code Mode output for ${marker}`);
 }
 
-/** Configure the existing mock OpenAI server; the driver owns launch and turn cadence. */
 export async function configureHeapRigTurns(config, root, mockPort, provider = "openai") {
   await mkdir(root, { recursive: true });
   const responseControlPath = path.join(root, "mock-turn-responses.json");
@@ -244,8 +242,6 @@ export async function configureHeapRigTurns(config, root, mockPort, provider = "
               : options.shell
                 ? `const shell = await exec({command: "printf SYNTHETIC_SHELL_MARKER", awaitResults: true});\nif (!JSON.stringify(shell).includes("SYNTHETIC_SHELL_MARKER")) throw new Error("Synthetic shell output missing");\nreturn { marker: ${JSON.stringify(marker)}, shell };`
                 : `const values = Array.from({ length: 256 }, (_, index) => index * index);\nreturn { marker: ${JSON.stringify(marker)}, checksum: values.reduce((sum, value) => sum + value, 0) };`;
-        // The first request consumes the tool fixture. Every continuation and child
-        // gets final text; exact receipt/output checks detect another request stealing it.
         await writeControl({
           scriptVersion: runId,
           responses: tool ? [{ events: toolEvents(runId, code) }] : [{ text: reply }],
@@ -256,8 +252,6 @@ export async function configureHeapRigTurns(config, root, mockPort, provider = "
         }
         const retired = [];
         let sessionId = sessionPool.get(sessionKey);
-        // Text conversations retain history; tool parents rotate generations so
-        // their transcript growth stays separate from the persistent hot cohort.
         if (sessionId && !hot && !options.retainSession) {
           await retireSession(rpc, sessionKey, agentId, sessionId);
           sessionPool.delete(sessionKey);
@@ -386,8 +380,6 @@ export async function configureHeapRigTurns(config, root, mockPort, provider = "
         }
         let cron;
         if (kind === "churn") {
-          // Manual runs keep the single scripted model owner deterministic while
-          // exercising the real scheduler, isolated agent run, and history owner.
           const job = await rpc("cron.add", {
             name: `Synthetic heap rig ${index}`,
             agentId,
@@ -430,8 +422,6 @@ export async function configureHeapRigTurns(config, root, mockPort, provider = "
           ) {
             throw new Error(`Synthetic cron history missing: ${JSON.stringify(history)}`);
           }
-          // Completed cron runs retire their :run: alias. This owner resolves
-          // the recorded physical transcript and applies its 8000-character cap.
           const transcript = await rpc("cron.history", {
             id: job.id,
             runId: cron.runId,
@@ -448,8 +438,6 @@ export async function configureHeapRigTurns(config, root, mockPort, provider = "
             throw new Error(`Synthetic cron removal failed: ${JSON.stringify(removed)}`);
           }
           counts.cronJobsRemoved++;
-          // Keep a bounded archived cohort alive long enough to distinguish
-          // steady archive retention from intentionally growing row inventory.
           if (archivedSessions.length === 64) {
             const oldest = archivedSessions[0];
             await deleteSession(rpc, oldest.key, oldest.agentId, oldest.sessionId);

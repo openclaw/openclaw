@@ -1,4 +1,3 @@
-/** Owns one durable trajectory across CLI recovery and final settlement. */
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { buildTrajectoryRunMetadata } from "../../trajectory/metadata.js";
@@ -49,8 +48,6 @@ export function recordCliModelCompleted(
 async function prepareCliTrajectory(
   context: PreparedCliRunContext,
 ): Promise<CliTrajectoryRecorder | null> {
-  // Caller-owned helpers and control commands keep their own lifecycle. Auxiliary
-  // callers without a durable session owner can opt out, like the embedded path.
   const { params } = context;
   if (
     params.isolatedCompletion ||
@@ -124,7 +121,6 @@ function recordCliSessionEnded(params: {
     (failed &&
       context.params.abortSignal?.aborted === true &&
       isSignalTimeoutReason(context.params.abortSignal.reason));
-  // The run assertion rethrows the caller's own abort reason, e.g. a TimeoutError.
   const aborted =
     result?.meta.aborted === true ||
     isAbortError(runError) ||
@@ -149,7 +145,6 @@ function recordCliSessionEnded(params: {
   });
 }
 
-/** Settles a prepared CLI run and flushes its trajectory after the terminal outcome. */
 export async function settlePreparedCliRunWithTrajectory(
   context: PreparedCliRunContext,
   diagnosticLifecycle: ClaudeCliRunDiagnosticLifecycle | undefined,
@@ -159,7 +154,6 @@ export async function settlePreparedCliRunWithTrajectory(
   try {
     recorder = await prepareCliTrajectory(context);
   } catch (error) {
-    // Observability setup must not prevent the prepared backend from reaching cleanup.
     cliBackendLog.warn(`cli trajectory setup failed: ${formatErrorMessage(error)}`);
   }
   if (recorder) {

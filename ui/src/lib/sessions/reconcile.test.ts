@@ -181,7 +181,6 @@ test("sessions.changed deletes every nested null tombstone, not a hand-kept list
   for (const field of Object.keys(fields)) {
     expect(row?.[field], field).toBeUndefined();
   }
-  // Unlike optional fields, null pin provenance and null read admission are decisions.
   expect(row).toMatchObject(kept);
 });
 

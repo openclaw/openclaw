@@ -1,4 +1,3 @@
-// Lightweight TTS settings resolution shared by agent prompts, status, and speech runtime.
 import { asNonArrayRecord, isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import {
   normalizeOptionalLowercaseString,
@@ -153,7 +152,6 @@ export function resolveTtsConfig(
   };
 }
 
-/** Resolves a prepared preference path without reading the state database. */
 export function resolveTtsPrefsPath(
   config: ResolvedTtsConfig,
   preparedTtsPreferences: PreparedTtsPreferences,
@@ -268,8 +266,6 @@ function projectTtsSettingsSnapshot(
 ) {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
   const persona = personaId ? config.personas[personaId] : undefined;
-  // What the user asked for, for status display; which provider runs is decided in
-  // tts-provider-resolution.ts.
   const preferredProvider =
     normalizeConfiguredSpeechProviderId(prefs.tts?.provider) ??
     normalizeConfiguredSpeechProviderId(persona?.provider) ??
@@ -288,7 +284,6 @@ function projectTtsSettingsSnapshot(
   };
 }
 
-/** Builds the hint from an awaited preference-path preparation without state-database reads. */
 export function buildTtsSystemPromptHint(
   cfg: OpenClawConfig,
   agentId: string | undefined,
@@ -362,7 +357,6 @@ function renderTtsSystemPromptHint(
     .join("\n");
 }
 
-/** Prepares machine preferences through their worker owner before rendering the hint. */
 export async function buildTtsSystemPromptHintAsync(
   cfg: OpenClawConfig,
   agentId?: string,

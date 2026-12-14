@@ -128,7 +128,6 @@ export function registerGracefulGatewayShutdownTests(f: UpdateRespawnFixtures): 
             (await f.acquireGatewayLock.mock.results[0]?.value)?.release,
           ).toHaveBeenCalledOnce();
           expectUncalled(f.restartGatewayProcessWithFreshPid, f.respawnGatewayProcessForUpdate);
-          // Settled cleanup still bounds a leaked handle that would outlive the loop.
           expect(f.requestSettledExitWatchdog).toHaveBeenCalledExactlyOnceWith(
             1_000,
             undefined,

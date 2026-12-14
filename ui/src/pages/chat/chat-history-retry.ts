@@ -18,7 +18,6 @@ export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
 type RetryableChatReadError = GatewayRequestError | GatewayProtocolRequestTimeoutError;
 
-/** One deadline and retry policy for tail, older-page, and speculative history reads. */
 export async function retryChatHistoryRead<T>(options: {
   method: "chat.history" | "chat.startup";
   controller: AbortController;
@@ -81,7 +80,6 @@ export function isRetryableChatReadError(
   if (err instanceof GatewayProtocolRequestTimeoutError) {
     return err.method === method;
   }
-  // A fresh subscription rechecks access; never replay a mutation or a denial.
   if (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) {
     return true;
   }

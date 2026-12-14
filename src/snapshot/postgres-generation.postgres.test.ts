@@ -24,7 +24,6 @@ describe.skipIf(!connection)("PostgreSQL generation row hashing", () => {
        CREATE TABLE "${namespace}".parts_b PARTITION OF "${namespace}".parts FOR VALUES IN (2);
        INSERT INTO "${namespace}".parts SELECT p, 'part ' || g FROM generate_series(1, 2) p, generate_series(1, 200) g;`,
     );
-    // Long shared prefixes force tie runs that straddle cursor batches and run reads.
     const shared = "x".repeat(300);
     await client.query(
       `INSERT INTO "${namespace}".rows
@@ -75,7 +74,6 @@ describe.skipIf(!connection)("PostgreSQL generation row hashing", () => {
     const whole = await inspect();
     expect(whole.generation.tables.rows).toEqual(await wholeRowSort("rows"));
     expect(whole.generation.tables.rows?.rows).toBe(604);
-    // Partitions reuse the same TIDs, so each row must still be read exactly once.
     expect(whole.generation.tables.parts).toEqual(await wholeRowSort("parts"));
     expect(whole.generation.tables.parts?.rows).toBe(400);
     expect(tidReads(whole.statements, "rows")).toEqual([]);
@@ -85,7 +83,6 @@ describe.skipIf(!connection)("PostgreSQL generation row hashing", () => {
     expect(tidReads(prefixed.statements, "rows").length).toBeGreaterThan(1);
     expect(runCursors(prefixed.statements)).toEqual([]);
 
-    // The 400-row and 50-row tie runs exceed the cap and stream on their own cursors.
     const capped = await inspect({ runRows: 16, wholeSortBytes: 0 });
     expect(capped.generation).toEqual(whole.generation);
     expect(runCursors(capped.statements)).toHaveLength(2);

@@ -7,13 +7,13 @@ struct ChatEffortBar: View {
     let viewModel: OpenClawChatViewModel
     /// In the model sheet's Effort page the bar sits in a list row, which draws its own card.
     var isSheetPage = false
-    @State private var previewIndex: Int?
+    @State private var preview = ChatEffortPreview()
 
     var body: some View {
         let options = self.viewModel.showsThinkingPicker ? self.viewModel.thinkingLevelOptions : []
         let current = OpenClawChatViewModel.normalizedThinkingLevel(self.viewModel.thinkingLevel)
         let selectedIndex = options.firstIndex { OpenClawChatViewModel.normalizedThinkingLevel($0.id) == current }
-        let shownIndex = self.previewIndex ?? selectedIndex
+        let shownIndex = self.preview.index(in: options) ?? selectedIndex
         let level = shownIndex.map { options[$0].displayLabel }
             ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.viewModel.thinkingLevel)
         let lockReason = self.viewModel.composerPhoneEffortLockReason
@@ -40,9 +40,9 @@ struct ChatEffortBar: View {
                         count: options.count,
                         index: shownIndex,
                         valueLabel: level,
-                        onPreview: { self.previewIndex = $0 },
-                        onCommit: { index in
-                            self.previewIndex = nil
+                        onPreview: { index in self.preview.levelID = index.map { options[$0].id } },
+                        onCommit: { selection in
+                            guard let index = self.preview.finish(selection, in: options) else { return }
                             guard index != selectedIndex || self.viewModel.thinkingOverrideIsInherited else { return }
                             self.viewModel.selectThinkingLevel(options[index].id)
                         })
@@ -82,7 +82,7 @@ struct ChatEffortBar: View {
         .padding(.bottom, showsInlineSpeed && lockReason == nil ? 8 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ChatEffortBarSurface(isSheetPage: self.isSheetPage))
-        .onChange(of: self.viewModel.thinkingLevelOptions) { _, _ in self.previewIndex = nil }
+        .onChange(of: options) { _, levels in self.preview.reconcile(with: levels) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-effort-bar")
     }
@@ -92,6 +92,32 @@ struct ChatEffortBar: View {
         case "on": String(localized: "Fast")
         case "ultrafast": String(localized: "Ultrafast")
         default: String(localized: "Standard")
+        }
+    }
+}
+
+struct ChatEffortPreview {
+    enum Selection {
+        case release
+        case adjustment(Int)
+    }
+
+    var levelID: String?
+
+    func index(in levels: [OpenClawChatThinkingLevelOption]) -> Int? {
+        guard levels.count > 1, let levelID else { return nil }
+        return levels.firstIndex { $0.id == levelID }
+    }
+
+    mutating func reconcile(with levels: [OpenClawChatThinkingLevelOption]) {
+        if self.index(in: levels) == nil { self.levelID = nil }
+    }
+
+    mutating func finish(_ selection: Selection, in levels: [OpenClawChatThinkingLevelOption]) -> Int? {
+        defer { self.levelID = nil }
+        switch selection {
+        case .release: return self.index(in: levels)
+        case let .adjustment(index): return levels.indices.contains(index) ? index : nil
         }
     }
 }
@@ -149,13 +175,14 @@ private struct ChatEffortTrack: View {
     /// Nil when the current level is not one the model lists: the thumb waits at the first stop, dimmed.
     let index: Int?
     let valueLabel: String
-    let onPreview: (Int) -> Void
-    let onCommit: (Int) -> Void
+    let onPreview: (Int?) -> Void
+    let onCommit: (ChatEffortPreview.Selection) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 32
     @State private var width: CGFloat = 0
+    @GestureState private var isDragging = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -195,19 +222,21 @@ private struct ChatEffortTrack: View {
         .padding(.vertical, max(0, (ChatEffortBarMetrics.touch - self.height) / 2))
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
+            .updating(self.$isDragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 self.onPreview(self.stop(at: value.location.x))
             }
-            .onEnded { value in
-                self.onCommit(self.stop(at: value.location.x))
-            })
+            .onEnded { _ in self.onCommit(.release) })
+        .onChange(of: self.isDragging) { _, dragging in
+            if !dragging { self.onPreview(nil) }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.width = $0 }
         .sensoryFeedback(.selection, trigger: self.index)
         .accessibilityRepresentation {
             Slider(
                 value: Binding(
                     get: { Double(self.index ?? 0) },
-                    set: { self.onCommit(Int($0.rounded())) }),
+                    set: { self.onCommit(.adjustment(Int($0.rounded()))) }),
                 in: 0...Double(self.count - 1),
                 step: 1)
             {

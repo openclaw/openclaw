@@ -1,9 +1,4 @@
 import type { ModelCatalogContextWindowOption } from "@openclaw/model-catalog-core/model-catalog-types";
-/**
- * Merges generated model-provider config with explicit user config and
- * preserved secret fields. Setup and doctor flows use this boundary to update
- * model catalogs without discarding existing credentials.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -14,7 +9,10 @@ import type {
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
-import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "./model-thinking-compat.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -28,14 +26,10 @@ export function normalizeProviderMapKeys<T>(
     }
     if (key === providerKey) {
       canonicalKeys.add(providerKey);
-      // A prior alias inserted this key at the alias's position. Reinsert it so
-      // canonical spelling also controls deterministic provider order.
       delete normalized[providerKey];
       normalized[providerKey] = value;
       continue;
     }
-    // Exact canonical spelling wins over aliases regardless of object order.
-    // Without one, the later variant wins, matching existing trim-collision behavior.
     if (!canonicalKeys.has(providerKey)) {
       normalized[providerKey] = value;
     }
@@ -43,12 +37,10 @@ export function normalizeProviderMapKeys<T>(
   return normalized;
 }
 
-/** Existing provider config shape that may carry persisted secret/base URL fields. */
 export type ExistingProviderConfig = ProviderConfig & {
   apiKey?: string;
 };
 
-/** Authored fields keyed by exact provider/model tuples, independent of display ref syntax. */
 export type SourceModelFields = ReadonlyMap<
   string,
   { inputOmitted: boolean; cost: ProviderConfig["models"][number]["cost"] | undefined }
@@ -92,7 +84,6 @@ export function buildSourceModelFields(
   );
 }
 
-/** Merges implicit provider models with explicit config while preserving explicit fields. */
 export function mergeProviderModels<TProvider extends ProviderModelCatalog>(
   implicit: TProvider,
   explicit: TProvider,
@@ -138,8 +129,6 @@ export function mergeProviderModels(
     const sourceFields = options?.sourceModelFields?.get(
       JSON.stringify([normalizeProviderId(options.providerId), id]),
     );
-    // Materialized defaults are not authored pins. Reuse raw source cost in both
-    // merge passes so the final pass cannot restore an older catalog schedule.
     const cost = mergeModelCost(
       implicitModel.cost,
       sourceFields ? sourceFields.cost : explicitModel.cost,
@@ -181,7 +170,6 @@ export function mergeProviderModels(
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
-    // A configured route that leaves the catalog's endpoint may serve a different model.
     const family = explicitModel.family ?? (catalogRouteMatches ? implicitModel.family : undefined);
     const contextSelection = explicitModel.contextWindows
       ? explicitModel
@@ -197,11 +185,16 @@ export function mergeProviderModels(
       parameterCount: _parameterCount,
       family: _family,
       inference: _inference,
+      catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
+    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},
       implicitMetadata,
+      ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
+        ? [{ catalogReasoningEfforts: true }]
+        : []),
       explicitModel,
       {
         input,
@@ -216,8 +209,6 @@ export function mergeProviderModels(
       maxTokensSource === undefined ? {} : { maxTokensSource },
       { compat },
       {
-        // Another route withdraws a plain chat grant to unknown, as if discovery had not
-        // matched this row. Only a typed route keeps the veto so it never becomes legacy chat.
         inference:
           explicitModel.inference ??
           (catalogRouteMatches
@@ -249,7 +240,6 @@ export function mergeProviderModels(
   };
 }
 
-/** Merges implicit and explicit provider config maps by provider id. */
 export function mergeProviders(params: {
   implicit?: Record<string, ProviderConfig> | null;
   explicit?: Record<string, ProviderConfig> | null;
@@ -326,7 +316,6 @@ function shouldPreserveExistingBaseUrl(params: {
   return !existingApi || !nextApi || existingApi === nextApi;
 }
 
-/** Returns why the model registry rejects this provider's models, if it does. */
 function findProviderModelsError(
   providerName: string,
   config: ProviderModelCatalog,
@@ -353,7 +342,6 @@ function findProviderModelsError(
   return undefined;
 }
 
-/** Throws the model registry's rejection reason for this provider's models. */
 export function validateProviderModels(
   ...params: Parameters<typeof findProviderModelsError>
 ): void {
@@ -363,31 +351,23 @@ export function validateProviderModels(
   }
 }
 
-/** Returns why models.json must omit this provider: the model registry would reject the file. */
 export function findUnwritableProviderReason(
   providerName: string,
   entry: ProviderConfig,
 ): string | undefined {
-  // AuthStorage can supply omitted keys; an explicitly empty key still violates the schema.
   if (entry.apiKey === "" && entry.models?.length) {
     return `Provider ${providerName}: "apiKey" is empty.`;
   }
   return findProviderModelsError(providerName, entry, "catalog");
 }
 
-/**
- * Retention rule for entries already in models.json. It skips the registry's model rule:
- * an entry that exists only in the file is the user's data, so a rewrite never drops it for that.
- */
 function isWritableProviderConfig(entry: ProviderConfig): boolean {
   if (!Array.isArray(entry.models) || entry.models.length === 0) {
     return true;
   }
-  // AuthStorage can supply omitted keys; an explicitly empty key still violates the schema.
   return Boolean(entry.baseUrl?.trim() && (entry.apiKey === undefined || entry.apiKey));
 }
 
-/** Merges generated provider config with existing secrets safe to preserve. */
 export function mergeWithExistingProviderSecrets(params: {
   nextProviders: Record<string, ProviderConfig>;
   existingProviders: Record<string, ExistingProviderConfig>;

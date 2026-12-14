@@ -463,7 +463,6 @@ describe("native plugin session actions", () => {
     }
     const pending = Promise.resolve(run.mock.results[0]?.value);
 
-    // Neither a retained button nor an immediate reshow revives the old action.
     element.presented = false;
     retained.click();
     element.presented = true;
@@ -519,7 +518,6 @@ describe("native plugin session actions", () => {
 
   it("keeps icon composer actions above the composer only when no toolbar shows them", async () => {
     const withToolbar = await mountActions({ placement: "composer", icon: "pencilSparkles" });
-    // The built-in composer's toolbar renders it; this region would duplicate it.
     expect(withToolbar.element.querySelector("button")).toBeNull();
     withToolbar.element.remove();
     const replacement = await mountActions({
@@ -593,7 +591,6 @@ describe("native plugin session actions", () => {
     const { element, sessions, run, request } = await mountActions();
     const button = () => element.querySelector<HTMLButtonElement>("button")!;
 
-    // Click in the same turn as publication, before Lit can update the old button.
     sessions.patchRowLocal(sessionKey, { hasActiveRun: true });
     button().click();
     expect(run.mock.calls.length).toBe(0);

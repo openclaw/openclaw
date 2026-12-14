@@ -44,7 +44,6 @@ it.each(["Doctor repair", "Gateway readiness"] as const)(
       };
       await pendingMigrations.recordDeferredPluginMigrations({ pending: [pending] });
       await closeOpenClawStateDatabaseAsync();
-      // Doctor retains snapshot custody; Gateway readiness must read the live database.
       invalidateSqliteDatabaseCleanClose(databasePath);
       const held = createDeferredCore();
       const release = createDeferredCore();

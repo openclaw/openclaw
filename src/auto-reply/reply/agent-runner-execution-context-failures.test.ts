@@ -56,7 +56,7 @@ it.each([
 
   assert(result.kind === "final");
   expect(result.payload.text).toContain("kept this conversation mapped to the current session");
-  expect(result.payload.text).toContain("fresh session or using a model");
+  expect(result.payload.text).toContain("Switch to a model with a larger context window");
   expectRecordFields(requireRecord(getReplyPayloadMetadata(result.payload), "reply metadata"), {
     deliverDespiteSourceReplySuppression: true,
   });
@@ -122,5 +122,5 @@ it("uses the built-in compaction failure hint when the fallback candidate throws
   const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
 
   assert(result.kind === "final");
-  expect(result.payload.text).toContain("fresh session or using a model");
+  expect(result.payload.text).toContain("Switch to a model with a larger context window");
 });

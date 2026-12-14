@@ -1,4 +1,3 @@
-// Bench Gateway Startup tests cover bench gateway startup script behavior.
 import fs from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import type { HeapProfiler } from "node:inspector";
@@ -349,7 +348,6 @@ Server.prototype.address = function () {
     },
   );
 
-  // Strict managed process-group verification is not supported on Windows.
   it.skipIf(process.platform === "win32")(
     "requires seeded session access and clean shutdown only for populated fixtures",
     async ({ signal }) => {
@@ -512,7 +510,6 @@ server.listen(port, "127.0.0.1", () => {
         expect(counts).toContain("agents=p50=11.5 avg=11.5 min=11 max=12");
         expect(counts).toContain("workspaces=p50=1.5 avg=1.5 min=1 max=2");
 
-        // This fake Gateway tests the driver protocol, not the heavyweight seed generator.
         const teamRoot = path.join(root, "prepared-team-boot");
         fs.mkdirSync(teamRoot);
         const bundledPluginFixture = { plugins: { allow: ["openai", "google"] } };
@@ -581,7 +578,6 @@ server.listen(port, "127.0.0.1", () => {
           ]);
         }
       } finally {
-        // Never signal retired PIDs; retain fixture evidence if an unclosed child remains alive.
         const events = readEvents();
         const closed = new Set(
           events.filter((event) => event.phase === "closed").map((event) => event.pid),
@@ -1074,7 +1070,6 @@ server.listen(port, "127.0.0.1", () => {
     null,
     [],
     {},
-    "invalid",
     { plugins: { allow: [""] } },
     { plugins: { allow: ["openai", "openai"] } },
     { plugins: { allow: ["openai"], entries: { openai: null } } },

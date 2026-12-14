@@ -9,7 +9,6 @@ export const APPLE_FM_MIN_CONTEXT_WINDOW = 8_192;
 
 export function buildAppleFmProviderConfig(facts: AppleFmFacts): ModelProviderConfig {
   return {
-    // The shared model config requires an endpoint; native inference never sends HTTP.
     baseUrl: "http://127.0.0.1",
     api: "openai-completions",
     authHeader: false,

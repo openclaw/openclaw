@@ -56,8 +56,6 @@ export function isEmbeddedCyberFailoverTargetUsable(result: EmbeddedAgentRunResu
   );
 }
 
-// A replay-safe initial refusal says nothing about the retry's committed work.
-// Keep that retry's evidence instead of replacing it with the original refusal.
 export function didEmbeddedCyberFailoverTargetCommitWork(result: EmbeddedAgentRunResult): boolean {
   return result.meta.replayInvalid === true || hasCommittedOutboundDeliveryEvidence(result);
 }

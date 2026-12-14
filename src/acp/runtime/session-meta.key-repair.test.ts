@@ -268,7 +268,6 @@ it("preserves embedded metadata and prevents replay after closure", () =>
     shared.db
       .prepare("DELETE FROM acp_sessions WHERE session_key = ?")
       .run(buildAcpDatabaseSessionKey(normalizeStoreSessionKey(sessionKey), "main"));
-    // An interrupted source cleanup can leave the exact original embedded field behind.
     replaceSessionEntrySync(scope, original);
     expect(await repair(env)).toMatchObject({ found: 1, repaired: 1, warnings: [] });
     expect(readAcpSessionMetaForEntry({ ...scope, entry })).toBeUndefined();

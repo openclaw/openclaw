@@ -1,8 +1,3 @@
-/**
- * Host path normalization for sandbox mount policy.
- *
- * Handles POSIX, Windows drive, and namespace-prefixed paths before policy-key comparison.
- */
 import { posix } from "node:path";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 
@@ -33,17 +28,11 @@ export function isSandboxHostPathAbsolute(raw: string): boolean {
   return input.startsWith("/") || isWindowsDriveAbsolutePath(input);
 }
 
-/**
- * Normalize a host path: resolve `.`, `..`, collapse `//`, strip trailing `/`.
- * Windows drive-letter paths preserve the drive root and uppercase the drive letter.
- */
 export function normalizeSandboxHostPath(raw: string): string {
   const input = stripWindowsNamespacePrefix(raw);
   if (!input) {
     return "/";
   }
-  // POSIX backslashes are filename bytes. Only native or explicitly Windows
-  // paths use them as separators, including the existing namespace/UNC forms.
   const windows =
     process.platform === "win32" ||
     isWindowsDriveAbsolutePath(input) ||
@@ -69,10 +58,6 @@ export function getSandboxHostPathPolicyKey(raw: string): string {
   return normalized;
 }
 
-/**
- * Resolve a path through the deepest existing ancestor so parent symlinks are honored
- * even when the final source leaf does not exist yet.
- */
 export function resolveSandboxHostPathViaExistingAncestor(sourcePath: string): string {
   if (!isSandboxHostPathAbsolute(sourcePath)) {
     return sourcePath;

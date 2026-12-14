@@ -47,7 +47,6 @@ describe("context-window-guard", () => {
   );
 
   it("keeps a reported active-input cap below a configured native window", () => {
-    // Live shape: ClawRouter reports contextTokens=272000; the user row sets only contextWindow.
     const cfg = modelConfig("clawrouter", "openai/gpt-6.1-sol", { contextWindow: 1_050_000 });
     expect(
       resolve({

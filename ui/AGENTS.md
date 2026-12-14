@@ -52,7 +52,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 - Foreign adapters stay lazy. `src/i18n/.i18n/*.tm.jsonl` owns translations. `src/shared/control-ui-locale.ts` owns supported locales, browser preference order and direction for both clients. UI registry owns imports only.
 - `publicReader` English lives in `src/shared/public-session-copy.ts`. `scripts/lib/public-session-locales.mts` builds reader dictionaries from shared memory. Source runs and missing keys use English. No separate catalogs or runtime file reads.
 - Source PRs: update English, adapters and wiring (`scripts/control-ui-i18n.ts`, `scripts/lib/control-ui-i18n-sync-plan.ts`, `ui/config/control-ui-locales.ts`, `ui/src/i18n/lib/{types,registry}.ts`). Run keyless `pnpm ui:i18n:baseline` and commit raw-copy changes. `pnpm ui:i18n:verify` checks shape, wiring and drift without keys.
-- Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. CI allows mixed diffs only on canonical `release/YYYY.M.PATCH` or detected complete memory migrations.
+- Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks, or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. Keep generated files out of source PRs, even for complete translation memory migrations.
 
 ## CSS / Template Linting
 

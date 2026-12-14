@@ -4,7 +4,6 @@ import { asProtocolRecord, isProtocolRecord } from "./protocol-value-normalizati
 
 export const CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED = "CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED";
 
-/** Structured ClawHub trust details carried in gateway error payloads. */
 export const ClawHubTrustErrorCodes = {
   SECURITY_UNAVAILABLE: "clawhub_security_unavailable",
   DOWNLOAD_BLOCKED: "clawhub_download_blocked",

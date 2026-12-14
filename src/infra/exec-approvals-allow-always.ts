@@ -42,9 +42,6 @@ export function hasDurableExecApproval(params: {
   );
 }
 
-// Digest input is the trimmed command text only. Shipped approvals files
-// already hold `=command:` entries in this format; changing the input
-// silently orphans every persisted exact-command grant.
 function buildDurableCommandApprovalPattern(commandText: string): string {
   return `=command:${sha256HexPrefixCore(commandText, 16)}`;
 }
@@ -86,7 +83,6 @@ export function hasExactCommandDurableExecApproval(params: {
 
 type DurableExecApprovalRequirement = "exact-command" | "segment-allowlist";
 
-/** Callers pass whether their final, post-gate authorization depends on a durable grant. */
 export function resolveDurableExecApprovalRequirement(params: {
   durableApprovalRequired: boolean;
   allowlist?: readonly ExecAllowlistEntry[];
@@ -109,13 +105,10 @@ export function buildAllowlistEntryMatchKey(
   return JSON.stringify([entry.pattern, entry.argPattern ?? null]);
 }
 
-/** Captures effective file policy while excluding ids and mutable usage metadata. */
 export function createExecApprovalPolicySnapshot(params: {
   file: ExecApprovalsFile;
   agentId: string | undefined;
 }): ExecApprovalPolicySnapshot {
-  // Runtime overrides are deliberately absent: the snapshot protects the
-  // persisted policy that may change while a human approval is pending.
   const resolved = resolveExecApprovalsFromFileInternal({
     file: params.file,
     agentId: params.agentId,
@@ -152,9 +145,6 @@ export function isExecApprovalPolicySnapshotCurrent(
     expected.ask === current.ask &&
     expected.askFallback === current.askFallback &&
     expected.autoAllowSkills === current.autoAllowSkills &&
-    // Concurrent operator-approved grants are additive. Preserve them while
-    // accepting an in-place allow-always upgrade of the same rule. Revocations
-    // and reverse source downgrades still remove an expected authority.
     expected.allowlistRules.every((rule) => {
       const key = buildExecApprovalPolicyRuleKey(rule);
       if (currentRuleKeys.has(key)) {
@@ -229,8 +219,6 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
       reasons.add("prompt-only");
     }
     if (candidate.trustMode === "exact-command") {
-      // Durable `=command:` entries are command-text-only and cannot bind
-      // cwd, env, or PATH, so planner exact-command candidates stay one-shot.
       reasons.add("no-reusable-pattern");
     }
     if (candidate.trustMode === "executable" && !candidate.allowAlways) {

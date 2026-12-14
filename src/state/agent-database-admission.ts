@@ -63,7 +63,6 @@ export function createAgentDatabaseAdmissionErrorShape(
   };
 }
 
-// Refusals are public protocol objects. Keep inspection causes private to the admission owner.
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
@@ -78,7 +77,6 @@ const refusalsByState = new Map<
   }
 >();
 
-// Attempts outlive native worker generations; failures use the existing admission refusal.
 const startupFtsRepairs = new Map<string, { statePath: string; message?: string }>();
 
 export function recordAgentDatabaseStartupFtsRepair(
@@ -112,15 +110,10 @@ const preparation = new AsyncLocalStorage<{
   workers: AsyncDisposableStack;
 }>();
 
-/**
- * Background work that a preparation started (such as model discovery) writes later as an
- * ordinary caller: refused while admission is pending, admitted once the database is.
- */
 export function runOutsideAgentDatabasePreparation<T>(run: () => T): T {
   return preparation.exit(run);
 }
 
-/** Startup owns isolated native workers until preparation settles, including failed admission. */
 export function retainAgentDatabaseStartupWorker(
   agentId: string,
   options: AdmissionOptions,
@@ -135,12 +128,10 @@ export function retainAgentDatabaseStartupWorker(
     return false;
   }
   scope.assertCurrent();
-  // Native owners retain closing generations; shutdown only stops this admission's wait.
   scope.workers.defer(() => racePromiseWithAbortSignal(close(), scope.signal));
   return true;
 }
 
-/** Only rejected work or known contention can replay; mixed cleanup failures stay terminal. */
 export function isAgentDatabasePreparationRetryable(error: unknown): boolean {
   return (
     !hasSqliteWorkerOutcomeUnknown(error) &&
@@ -157,7 +148,6 @@ export function createAgentDatabaseInspectionRefusal(params: {
   pending?: boolean;
   cause?: unknown;
 }): AgentDatabaseAdmissionRefusal {
-  // The worker retains these native codes when flattening its snapshot error.
   const candidateSnapshotCapacity =
     resolveUpdateRehearsalRoot(process.env) &&
     params.reason.includes("creating its private snapshot:") &&
@@ -229,7 +219,6 @@ export function createAgentDatabaseHeldRefusal(
   };
 }
 
-/** Explicit restoration releases only the physical paths its hold writer committed. */
 export function releaseAgentDatabaseHeldAdmission(
   paths: readonly string[],
   options: AdmissionOptions = {},
@@ -267,7 +256,6 @@ export function releaseAgentDatabaseHeldAdmission(
   }
 }
 
-/** Capture existing pending decisions; a later commit must never revoke their successors. */
 export function captureAgentDatabasePreparationDeletionForIdentity(
   agentId: string,
   { identityKey, databasePath }: { identityKey: string; databasePath: string },
@@ -303,7 +291,6 @@ export function captureAgentDatabasePreparationDeletionForIdentity(
   };
 }
 
-/** Capture only the live preparation whose native command must report fresh journal facts. */
 export function captureAgentDatabasePreparationJournal(
   agentId: string,
   options: AdmissionOptions = {},
@@ -331,7 +318,6 @@ export function captureAgentDatabasePreparationJournal(
   };
 }
 
-/** Ownership is derived from the inspected file; missing or corrupt metadata keeps normal refusal. */
 export function inspectAgentDatabaseAdmission(params: {
   agentId: string;
   path: string;
@@ -404,7 +390,6 @@ function mergeAdmissionRefusals(
   return merged;
 }
 
-/** Admission and explicit restoration own these decisions; file edits never clear a live refusal. */
 export function recordAgentDatabaseAdmissions(
   refusals: readonly AgentDatabaseAdmissionRefusal[],
   options: AdmissionOptions & { source?: "startup" | "diagnostic" } = {},
@@ -451,7 +436,6 @@ function readAgentDatabaseAdmissionRefusalForState(key: string, agentId: string)
   return readSelectedAgentDatabaseAdmissionRefusal(key, normalizeAgentId(agentId), agentId);
 }
 
-/** Read readiness never releases writable admission or certifies unchecked database pages. */
 export function readAgentDatabaseReadAdmissionRefusal(
   agentId: string,
   options: AdmissionOptions = {},
@@ -479,14 +463,11 @@ function readSelectedAgentDatabaseReadAdmissionRefusal(
     try {
       admitted.assertCurrent();
       return undefined;
-    } catch {
-      // A retired owner or changed configuration must not retain read access.
-    }
+    } catch {}
   }
   return refusal;
 }
 
-/** The startup owner publishes only inspected schemas, and revokes them when its work settles. */
 export function publishPendingAgentDatabaseReadAdmission(
   refusal: AgentDatabaseAdmissionRefusal,
   options: AdmissionOptions & { paths: readonly string[]; assertCurrent: () => void },
@@ -520,7 +501,6 @@ export function publishPendingAgentDatabaseReadAdmission(
   };
 }
 
-/** Only an exact inspected physical path may bypass its pending writable preparation. */
 const noStartupReadAdmission = () => false;
 export let isAgentDatabaseStartupReadReady: typeof inspectAgentDatabaseStartupReadReady =
   noStartupReadAdmission;
@@ -540,7 +520,6 @@ function inspectAgentDatabaseStartupReadReady(
   return false;
 }
 
-/** Inspected files can serve snapshots while their writable integrity scan holds its turn. */
 export let runWithAgentDatabaseReadAdmissionTurn: typeof runWithInspectionReadAdmissionTurn =
   runWithSqliteDatabaseAdmissionTurn;
 
@@ -552,7 +531,6 @@ function runWithInspectionReadAdmissionTurn<T>(
   options: AdmissionOptions &
     import("../infra/sqlite-database-admission-turn.js").PreparedSqliteReadAdmission = {},
 ): Promise<T> {
-  // Unknown siblings and first creation retain their family ordering and native checks.
   const pendingPaths = refusalsByState.get(stateKey(options))?.refusals.size
     ? paths.filter((pathname) => !isAgentDatabaseStartupReadReady(pathname, options))
     : paths;
@@ -585,7 +563,6 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   }
   const scope = preparation.getStore();
   if (scope && scope.key === key && scope.refusal.agentId === agentId) {
-    // Publication listeners inherit this scope; none may borrow writable admission.
     if (scope.access === "read" && (access === "write" || !scope.active)) {
       return refusal;
     }
@@ -600,7 +577,6 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   return refusal;
 }
 
-/** Preparation borrows only its own pending admission; public callers remain refused. */
 export async function preparePendingAgentDatabase(
   refusal: AgentDatabaseAdmissionRefusal,
   options: AdmissionOptions & { assertCurrent: () => void; signal?: AbortSignal },
@@ -610,7 +586,6 @@ export async function preparePendingAgentDatabase(
   sessionChanges.emit({ all: true, scope: { agentId: refusal.agentId, topology: true } });
 }
 
-/** Early publication and its descendants can inspect secrets/models, never write the database. */
 export async function preparePendingAgentDatabaseRead(
   refusal: AgentDatabaseAdmissionRefusal,
   options: AdmissionOptions & { assertCurrent: () => void },
@@ -704,7 +679,6 @@ export class AgentDatabaseAdmissionError extends Error {
   }
 }
 
-/** A proven owner mismatch needs operator action; unavailable inspections prove no mismatch. */
 export function isAgentDatabaseOwnershipMismatchError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(
     (candidate) =>
@@ -720,7 +694,6 @@ export function assertAgentDatabaseAdmitted(agentId: string, options: AdmissionO
   }
 }
 
-/** Capture only the selector; refusal decisions and the caller's preparation remain live. */
 export function captureAgentDatabaseAdmission(
   agentId: string,
   options: AdmissionOptions & { access?: "read" | "write" } = {},
@@ -738,7 +711,6 @@ export function captureAgentDatabaseAdmission(
   };
 }
 
-/** Standalone diagnostics derive the same facts without borrowing another process's decision. */
 export async function evaluateAgentDatabaseAdmissions(
   config: OpenClawConfig,
   options: AdmissionOptions = {},

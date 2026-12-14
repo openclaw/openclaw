@@ -40,7 +40,6 @@ function appendNumericBoundHint(message: string, record: z.core.$ZodIssue): stri
   return message;
 }
 
-/** Undefined means an open-ended branch prevents an exhaustive allowed-values hint. */
 function collectAllowedValuesFromIssue(issue: z.core.$ZodIssue): unknown[] | undefined {
   if (issue.code === "invalid_value") {
     return issue.values;
@@ -148,9 +147,6 @@ export function mapZodIssueToConfigIssue(issue: z.core.$ZodIssue): ConfigValidat
   const enrichedMessage = appendNumericBoundHint(issue.message, issue);
   const allowedValuesSummary = summarizeAllowedValues(collectAllowedValuesFromIssue(issue) ?? []);
 
-  // Bindings use a plain union because legacy route bindings may omit `type`.
-  // When an explicit ACP binding fails strict-object checks, Zod collapses the
-  // useful ACP branch issue behind a generic union-level "Invalid input".
   if (issue.code === "invalid_union" && !allowedValuesSummary) {
     const betterIssue = extractSpecificUnionIssue(issue, pathSegments);
     if (betterIssue) {

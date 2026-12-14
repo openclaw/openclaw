@@ -6,10 +6,8 @@ const REQUEST_AFFORDABILITY_USER_MESSAGE =
 const KEY_SPENDING_LIMIT_USER_MESSAGE =
   "⚠️ The AI service reported that this API key has reached its spending limit. Check or increase the key spending limit, or choose another authorized key before trying again.";
 
-/** Select safe billing remedies without changing classification or exposing provider diagnostics. */
 export function renderBillingErrorDetail(raw?: string): string | undefined {
   const message = parseApiErrorInfo(raw)?.message ?? raw ?? "";
-  // Prepared remedies re-enter reply normalization; keep their distinction.
   if (
     message === REQUEST_AFFORDABILITY_USER_MESSAGE ||
     message === KEY_SPENDING_LIMIT_USER_MESSAGE
@@ -29,7 +27,6 @@ export function renderBillingErrorDetail(raw?: string): string | undefined {
   return undefined;
 }
 
-/** Format billing copy with optional provider/model and credential context. */
 export function formatBillingErrorMessage(
   provider?: string,
   model?: string,

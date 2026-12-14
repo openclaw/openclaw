@@ -11,7 +11,6 @@ import { projectWorkerSessionTurnClaim } from "./worker-environments/placement-r
 import { readWorkerPlacementsInDatabase } from "./worker-environments/placement-row-codec.js";
 import { listPendingWorkerWorkspaceResultsInDatabase } from "./worker-environments/placement-workspace-result.js";
 
-/** Selection shares the destination transaction with deferral, including pending-result custody. */
 export function selectGitHubPublicationDeferralsInDatabase(
   db: EngineConnection,
   kind: "shared" | "repository",

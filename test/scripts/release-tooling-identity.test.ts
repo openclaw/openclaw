@@ -891,7 +891,6 @@ describe("npm qualification", () => {
       };
       const root = tempDirs.make("qualified-npm-preflight-");
       const outputDir = join(root, "qualified");
-      // Byte assertions must not consume the fixture's transfer deadline.
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
       onTestFinished(() => clock.mockRestore());
       const downloadOptions = {

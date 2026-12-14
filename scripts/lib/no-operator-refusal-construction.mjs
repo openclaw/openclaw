@@ -4,8 +4,6 @@ import {
   pathMatchesTypeAssertionRoot,
 } from "./type-assertion-guard-scope.mjs";
 
-// Refusal text comes from the cause table in src/gateway/operator-refusal.ts. Shrink only: these
-// files still refuse work themselves. A new refusal comes from admission, not a new file here.
 export const REFUSAL_FILES = new Set([
   "src/gateway/github-publication-actions.ts",
   "src/gateway/github-publication-inspect-reader.ts",

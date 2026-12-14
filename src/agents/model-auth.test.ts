@@ -56,8 +56,6 @@ vi.mock("../plugins/provider-runtime.js", () => {
     shouldDeferProviderSyntheticProfileAuthWithPlugin: (params: {
       context?: { resolvedApiKey?: string };
     }) => params.context?.resolvedApiKey === "synthetic-defer",
-    // Synthetic auth is provider-owned. Tests model local/no-key and plugin
-    // config credentials without depending on real plugins.
     resolveProviderSyntheticAuthWithPlugin: (params: {
       provider: string;
       config?: OpenClawConfig;
@@ -565,7 +563,6 @@ describe("resolveApiKeyForProviderCore", () => {
     expectAuthFields(preferred, "sk-preferred-profile", "profile:cliproxyapi:preferred");
   });
 
-  // Both managed-key paths must enforce the cooldown recorded by the failure writer.
   it.each([
     { name: "no auth override (synthetic-runtime path)", auth: undefined },
     { name: "explicit api-key override path", auth: "api-key" as const },
@@ -686,7 +683,6 @@ describe("resolveApiKeyForProviderCore", () => {
   });
 
   it("asks for a new sign-in, not an API key, when the saved sign-in has ended", async () => {
-    // A rejected refresh leaves the profile as a failed fence; the run then plans no fallback.
     const id = "acme:me@example.test";
     const credential = { type: "oauth", provider: "acme", access: "a", refresh: "r", expires: 0 };
     const ended = createFailedOAuthRefreshFence(

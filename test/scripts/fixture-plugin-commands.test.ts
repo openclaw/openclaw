@@ -1,4 +1,3 @@
-// Fixture Plugin Commands tests cover shared E2E plugin fixture writers.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";

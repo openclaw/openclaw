@@ -249,9 +249,7 @@ it("limits generation candidates to the requester's role model policy", async ()
     });
   const refusal = "Your operator role cannot use this model.";
 
-  // The configured chain skips a primary the role denies.
   await expect(generate(["denied", "allowed"])).resolves.toBe("allowed");
-  // A requested model the role denies, or a chain with no allowed model, is refused.
   await expect(generate(["allowed"], "denied/model")).rejects.toThrow(refusal);
   await expect(generate(["denied"])).rejects.toThrow(refusal);
   await expect(generate(["denied"], "allowed/model")).resolves.toBe("allowed");
@@ -285,11 +283,9 @@ it.each(["image", "video", "music"] as const)(
       });
     const refusal = "Your operator role cannot use this model.";
 
-    // The configured chain is not among the source agent's text models; only deny limits it.
     await expect(generate(["configured"])).resolves.toBe("configured");
     await expect(generate(["denied", "configured"])).resolves.toBe("configured");
     await expect(generate(["denied"])).rejects.toThrow(refusal);
-    // A requested model still needs the policy's allowed set.
     await expect(generate(["configured"], "unlisted/model")).rejects.toThrow(refusal);
     await expect(generate(["configured"], "denied/model")).rejects.toThrow(refusal);
     expect(generated).toEqual(["configured/model", "configured/model"]);

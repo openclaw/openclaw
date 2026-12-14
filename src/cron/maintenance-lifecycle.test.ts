@@ -122,6 +122,7 @@ it.each([false, true])(
   "does not load disabled keep-warm at startup or on transcript wakes, pressure=%s",
   async (lowMemory) => {
     const clearPrepared = vi.spyOn(promptCacheKeepWarmState.held, "clear");
+    promptCacheKeepWarmState.notedSkips.set("main\0agent:main:main", "not interactive");
     setRuntimeConfigSnapshot({ agents: { defaults: { promptCacheKeepWarm: false } } });
     vi.mocked(hostMemory.isMemoryPressureHigh).mockReturnValue(lowMemory);
     start();
@@ -140,9 +141,9 @@ it.each([false, true])(
     expect(mocks.keepWarm).not.toHaveBeenCalled();
     expect(promptCacheKeepWarmState.candidates.size).toBe(0);
     expect(clearPrepared).toHaveBeenCalled();
+    expect(promptCacheKeepWarmState.notedSkips.size).toBe(0);
     expect(scheduler.nextWakeAtMs).toBe(lowMemory ? 245_000 : null);
 
-    // Re-enable through the real config publisher, without another transcript change.
     vi.mocked(hostMemory.isMemoryPressureHigh).mockReturnValue(false);
     setRuntimeConfigSnapshot({});
     await clock.advanceBy(4_999);
@@ -188,7 +189,6 @@ it("retains config and transcript wakes while an earlier keep-warm pass is still
       scope: "transcript",
     });
     await clock.advanceBy(5_000);
-    // Retention can wake independently; the running pass owns the keep-warm wake.
     expect(scheduler.nextWakeAtMs).toBe(65_000);
     expect(mocks.keepWarm).toHaveBeenCalledOnce();
     result.resolve(500_000);
@@ -208,9 +208,7 @@ it("retains config and transcript wakes while an earlier keep-warm pass is still
 it("wakes keep-warm once after start and again when an interactive session's transcript settles", async () => {
   start();
   await clock.advanceBy(5_000);
-  // The pass loads lazily outside the scheduler clock.
   await vi.waitFor(() => expect(mocks.keepWarm).toHaveBeenCalledTimes(1));
-  // Automation runs never get a keep-warm wake.
   sessionChanges.emit({
     sessionKey: "agent:main:cron:job:run:1",
     storePath: "/synthetic/agents/main.sqlite",
@@ -221,7 +219,6 @@ it("wakes keep-warm once after start and again when an interactive session's tra
     storePath: "/synthetic/agents/main.sqlite",
     scope: "transcript",
   });
-  // The earliest ping of any cache lifetime is three minutes after the request.
   await clock.advanceBy(3 * 60_000 - 1);
   await flushImmediate();
   expect(mocks.keepWarm).toHaveBeenCalledTimes(1);
@@ -229,8 +226,6 @@ it("wakes keep-warm once after start and again when an interactive session's tra
   await vi.waitFor(() => expect(mocks.keepWarm).toHaveBeenCalledTimes(2));
 });
 
-// A `global` transcript receipt names no agent. Keep-warm noting it must not fail the commit's
-// fact installation, which invalidates every reader of that session (a member's turn then failed).
 it("installs a global session's transcript facts without invalidating other readers", async () => {
   start();
   const seen: { sessionKey?: string; factsInvalidated?: boolean }[] = [];
@@ -327,7 +322,6 @@ it.each([
     await withAgentDatabaseStartupAdmission(async (admission) => {
       const preparation = createDeferredCore();
       start();
-      // Preparation discovered after scheduling must not hold healthy retention either.
       if (pending) {
         admission.track(preparation.promise);
       }

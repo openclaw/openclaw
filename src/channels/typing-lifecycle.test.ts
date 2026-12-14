@@ -44,7 +44,6 @@ it("reports a rejected keepalive tick instead of leaking an unhandled rejection"
   };
   process.on("unhandledRejection", onUnhandled);
   let calls = 0;
-  // A plain closure: a vi.fn() wrapper can absorb the rejection.
   const onTick = async () => {
     calls += 1;
     throw new Error("provider down");

@@ -9,8 +9,6 @@ import {
   Utf8InputError,
   type PluginDoctorStateMigration,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-// Doctor enumeration cold-loads this closure; session-store-runtime pulls the
-// session-accessor/kysely graph, so values load lazily inside async bodies.
 import type { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveZalouserDmSessionScope } from "./src/session-scope.js";
@@ -133,7 +131,6 @@ async function collectLegacyZalouserDmEntries(
       const pending = entries.get(groupKey) ?? {
         agentId,
         canonicalKey,
-        // Identity links can collapse peers; preserve the freshest row, preferring canonical ties.
         entry:
           canonicalEntry && canonicalEntry.updatedAt >= entry.updatedAt ? canonicalEntry : entry,
         sourceKey:
@@ -151,7 +148,6 @@ async function collectLegacyZalouserDmEntries(
   }
   const selectedEntries: LegacyZalouserDmEntry[] = [];
   for (const { sourceKey, ...selected } of entries.values()) {
-    // Listing omits retained context; migrate the complete selected row.
     const entry = await getSessionEntryAsync({
       agentId: selected.agentId,
       env,
@@ -210,7 +206,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
             utf8Warnings++;
             continue;
           }
-          // Report the same fail-closed result as a structurally invalid file.
         }
         if (!credentials) {
           warnings.push(
@@ -272,8 +267,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
     id: "zalouser-direct-session-keys",
     label: "Zalo Personal direct-message sessions",
     async detectLegacyState({ config, env }) {
-      // A never-configured channel cannot own legacy DMs, so do not scan every agent DB at startup.
-      // Removed config defers leftover-row detection until zalouser is configured again.
       if (
         config.channels?.zalouser === undefined &&
         (await collectLegacyZalouserCredentialSources(env)).length === 0

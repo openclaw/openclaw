@@ -271,7 +271,6 @@ it("serves a legacy transcript preview from the page's exact read without a back
     const list = await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
     expect(list.sessions[0]?.lastMessagePreview).toBe("Read-only transcript preview");
     expect(preview(projection, query)).toBe("Read-only transcript preview");
-    // The row and its preview install in the same materialization; nothing publishes later.
     const calls = publications.mock.calls.length;
     await nextTurn();
     await projection.ensureMaterialized();
@@ -306,7 +305,6 @@ it("retains transcript previews across metadata edits and consumes committed ali
         updatedAt: edit + 2,
       }));
       await projection.ensureMaterialized();
-      // Let the background owner reach its next admission boundary after each edit.
       await nextTurn();
       expect(snapshot(projection, query)).toMatchObject({
         displayName: `Renamed ${edit}`,
@@ -444,8 +442,6 @@ it("keeps pending Worker metadata, membership, and summary facts across a pendin
     expect(removeSessionMember(scope, viewer.id)).not.toBeNull();
     expect(projection.dirtyRowCount).toBe(1);
     release.resolve();
-    // The in-flight list serves after its selection read and one exact read of the page row;
-    // the write and member removal made during them reach the next request.
     const inFlight = await reading;
     expect(reads).toBe(2);
     expect(inFlight.sessions.map((row) => row.key)).toEqual([scope.sessionKey]);

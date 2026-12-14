@@ -6,7 +6,6 @@ import {
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
-// Config and model policy must remain usable without initializing streaming transports.
 vi.mock("openclaw/plugin-sdk/provider-stream-shared", () => {
   throw new Error("Google provider policy must not load the streaming SDK");
 });

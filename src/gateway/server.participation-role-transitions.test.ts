@@ -221,8 +221,6 @@ it("stops the original preparing send when a renewed ordinary invitation is remo
         ]);
         await setRole("invited", "invited", false);
         expect(await canSee(probe)).toBe(false);
-        // A normal send on the busy target would queue behind the original. Exercise its identical
-        // replacement on an idle session so the new send reaches the provider independently.
         await startHeld(fixture, signal, "invited", idleKey, fresh);
         await until(() => terminals(fresh).length > 0, "the renewed member's fresh send finishes");
         expect({ calls: calls(fresh), events: terminals(fresh) }).toEqual({

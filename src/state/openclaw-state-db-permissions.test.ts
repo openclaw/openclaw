@@ -12,13 +12,6 @@ import { restorePrivateStateStoreModes } from "./openclaw-state-db-permissions.j
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const mode = (target: string) => fs.lstatSync(target).mode & 0o7777;
 
-/**
- * Lays out the private stores an fsGroup volume remount broadens.
- *
- * The capture root is a hard sibling of the state directory, so the tracked
- * temporary directory has to be their shared parent; tracking the state
- * directory alone would leak a capture directory per test.
- */
 function installation() {
   const root = dirs.make("state-store-modes-");
   const stateDir = path.join(root, ".openclaw");
@@ -42,7 +35,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     const sidecar = credentials + "-wal";
     expect(spawnSync("mkfifo", [sidecar], { timeout: 5_000 }).status).toBe(0);
     const before = fs.lstatSync(sidecar, { bigint: true });
-    // Bound the synchronous open in a child: a regression must not strand the worker.
     const result = spawnSync(
       process.execPath,
       [
@@ -65,8 +57,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
 
   it("restores private modes an fsGroup remount broadened and preserves contents", () => {
     const { env, stateDir, credentials, runtimePins, captures } = installation();
-    // A remount re-applies group permissions to every directory and file, and
-    // Linux propagates the volume's setgid bit into directories created under it.
     for (const directory of [
       stateDir,
       path.dirname(credentials),
@@ -85,8 +75,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     for (const directory of [path.dirname(credentials), path.dirname(runtimePins), captures]) {
       expect(mode(directory)).toBe(0o700);
     }
-    // A shared, group-accessible state root is a supported layout, and config
-    // publication preserves its mode, so the restore must leave it untouched.
     expect(mode(stateDir)).toBe(stateDirMode);
     for (const store of [credentials, runtimePins]) {
       expect(mode(store)).toBe(0o600);
@@ -113,7 +101,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     restorePrivateStateStoreModes(env);
     expect([profile, ...files].map(mode)).toEqual([0o700, 0o400, 0o600, 0o660]);
 
-    // The same generation behind a symlinked ancestor is not ours to repair.
     const credentials = path.join(env.OPENCLAW_STATE_DIR, "credentials");
     fs.renameSync(credentials, credentials + "-outside");
     fs.symlinkSync(credentials + "-outside", credentials);
@@ -138,8 +125,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
 
   it("leaves world-accessible paths for their owner to refuse", () => {
     const { env, credentials } = installation();
-    // fsGroup never sets world bits, so this is not a remount artifact and must
-    // keep failing admission instead of being quietly repaired.
     fs.chmodSync(path.dirname(credentials), 0o777);
     fs.chmodSync(credentials, 0o666);
 
@@ -153,7 +138,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     const { env, stateDir, credentials } = installation();
     const foreign = path.join(dirs.make("state-store-foreign-"), "target");
     fs.mkdirSync(foreign);
-    // mkdir masks its mode by umask, so set the remount-style mode explicitly.
     fs.chmodSync(foreign, 0o2770);
     fs.rmSync(path.dirname(credentials), { recursive: true });
     fs.symlinkSync(foreign, path.dirname(credentials));
@@ -171,9 +155,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     const { env, stateDir, credentials } = installation();
     const outside = path.join(dirs.make("state-store-outside-"), "target");
     fs.mkdirSync(outside);
-    // mkdir masks its mode by umask, so set the remount-style mode explicitly.
     fs.chmodSync(outside, 0o2770);
-    // A database file this process owns, at a broadened mode, outside the installation.
     const smuggled = path.join(outside, path.basename(credentials));
     fs.writeFileSync(smuggled, "outside this installation");
     fs.chmodSync(smuggled, 0o660);
@@ -184,8 +166,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
 
     restorePrivateStateStoreModes(env);
 
-    // Refusing the directory has to stop the walk: a pathname below it would
-    // resolve through the alias, and chmod would land outside the installation.
     expect(mode(outside)).toBe(outsideMode);
     expect(mode(smuggled)).toBe(0o660);
     expect(fs.readFileSync(smuggled, "utf8")).toBe("outside this installation");
@@ -199,8 +179,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
 
     restorePrivateStateStoreModes(env);
 
-    // A mode change travels through every name a file has, including one this
-    // repair has no authority over, so a multiply linked store stays refused.
     expect(mode(credentials)).toBe(0o660);
     expect(mode(alias)).toBe(0o660);
   });
@@ -209,10 +187,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     const { env, credentials } = installation();
     const directory = path.dirname(credentials);
     try {
-      // Owner-class permissions are checked first, so this denies read to the
-      // owner too. Admission has to open the object to verify its identity, so
-      // an unopenable store is left alone rather than mutated unverified -- and
-      // permission hardening stays best-effort, never fatal to a start.
       fs.chmodSync(directory, 0o2070);
       const before = mode(directory);
 
@@ -246,12 +220,6 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     expect(fs.lstatSync(credentials).ctimeMs).toBe(before);
   });
 
-  // Kept deliberately. PRIVATE_STATE_STORES repeats these path literals, and
-  // nothing else fails if a resolver moves a store while that constant stays
-  // put: the restore would quietly stop covering it.
-  // Every repair test above reaches its paths through the resolvers, so none of
-  // them can see that drift. Review flagged this as low value; this records why
-  // it is here, so the next reader removes it on purpose rather than by default.
   it("covers the paths the canonical resolvers own", () => {
     const stateDir = dirs.make("state-store-paths-");
     const env = { OPENCLAW_STATE_DIR: stateDir };

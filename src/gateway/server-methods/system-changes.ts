@@ -39,16 +39,11 @@ const CONFIG_WRITE_PREFIXES = new Map<SystemChangeEntry["source"], string>([
 
 const ROLE_ASSIGNMENT_OPERATION = "users.setRole";
 
-/**
- * Records one committed `users.setRole` transition in the shared change history.
- * The role already committed, so a failed record only warns and never fails the request.
- */
 export async function recordRoleAssignmentChange(
   change: UserProfileRoleChange,
   client: GatewayClient | null,
   log: Pick<SubsystemLogger, "warn">,
 ): Promise<void> {
-  // Keep only the most specific requester identifier; never link profile and device.
   const profileId =
     client?.internal?.operatorRunAuthority?.profileId ??
     client?.authenticatedUserProfile?.profileId;
@@ -59,7 +54,6 @@ export async function recordRoleAssignmentChange(
       ? { kind: "device", id: deviceId }
       : { kind: "client", id: client?.connect?.client?.id ?? "unknown" };
   const by = `${actor.kind} ${actor.id}`;
-  // Role names are free-form; JSON quoting keeps embedded quotes and newlines unambiguous.
   const from = change.previousRole === null ? "no role" : JSON.stringify(change.previousRole);
   try {
     await appendSystemAgentAuditEntry({
@@ -210,7 +204,6 @@ function toSystemAgentCandidate(
       id: `${SYSTEM_AGENT_AUDIT_SCOPE}:${record.sequence}`,
       at: parseDateStringTimestampMs(record.value.timestamp) ?? record.createdAt,
       kind: "operation",
-      // Role assignments arrive through the Gateway admin API; v4 has no narrower source.
       source: record.value.operation === ROLE_ASSIGNMENT_OPERATION ? "config-rpc" : "system-agent",
       summary: record.value.summary,
     },
@@ -266,7 +259,6 @@ async function scanCandidates<T>(params: {
   let beforeSequence = params.beforeSequence;
   let exhausted = false;
   let loadedRawEntries = 0;
-  // Bound each scope even when most rows are observations or failed writes.
   while (
     entries.length < params.target &&
     loadedRawEntries < SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE
@@ -286,7 +278,6 @@ async function scanCandidates<T>(params: {
     loadedRawEntries += page.length;
     for (let index = 0; index < page.length; index += 1) {
       const entry = page[index]!;
-      // The cursor tracks every scanned raw row, including filtered records.
       beforeSequence = entry.sequence;
       const candidate = params.project(entry);
       if (candidate) {
@@ -356,7 +347,6 @@ function planConfigMatches(
 }
 
 function compareCandidates(left: ChangeCandidate, right: ChangeCandidate): number {
-  // History is insertion-ordered; display time may differ if a producer's clock skewed.
   if (left.recordedAt !== right.recordedAt) {
     return right.recordedAt - left.recordedAt;
   }
@@ -423,8 +413,6 @@ export async function listSystemChanges(
     ? decodeCursor(params.beforeCursor)
     : {
         version: 1 as const,
-        // Freeze both journal heads before scanning so page two cannot admit a
-        // record inserted into the untouched scope after page one was read.
         systemAgentBefore: await initialBefore(systemStore.latest),
         configBefore: await initialBefore(configStore.latest),
       };
@@ -444,8 +432,6 @@ export async function listSystemChanges(
   });
   const systemCandidates = systemScan.entries;
   const configCandidates = configScan.entries;
-  // A visible write can enrich the operation immediately. Its cursor position
-  // stays in the config stream and is suppressed only when that stream reaches it.
   const plannedMatches = planConfigMatches(systemCandidates, configCandidates);
   const unseenConfigMaxSequence = configScan.exhausted
     ? undefined
@@ -502,7 +488,6 @@ export async function listSystemChanges(
       systemIndex += 1;
       if (system.pendingCollapse) {
         collapseMarkers.push(system.pendingCollapse);
-        // Dropped markers can reveal duplicate config rows, never hide newer history.
         if (collapseMarkers.length > MAX_PENDING_COLLAPSES) {
           collapseMarkers.shift();
         }
@@ -515,8 +500,6 @@ export async function listSystemChanges(
 
   const hasBufferedSystemEntries = systemIndex < systemCandidates.length;
   const hasBufferedConfigEntries = configIndex < configCandidates.length;
-  // Payload timestamps can move backwards, so only discard markers after every
-  // remaining config record has passed the cursor and none was a partner.
   const pendingCollapse = configScan.exhausted && !hasBufferedConfigEntries ? [] : collapseMarkers;
   const next = {
     ...cursor,

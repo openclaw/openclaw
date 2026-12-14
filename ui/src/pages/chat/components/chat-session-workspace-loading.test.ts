@@ -12,6 +12,7 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
@@ -400,6 +401,42 @@ it("keeps unresolved, project, external and artifact homonyms distinct", () => {
   expect(new Set(results.map((entry) => entry.key)).size).toBe(4);
   expect(workspaceCatalogSearch(listing, "opaque-id")).toEqual([]);
   expect(workspaceCatalogSearch(listing, "")).toEqual([]);
+});
+
+it("files literal ./ names under the root, not a separate dot folder", () => {
+  const catalog = projectWorkspaceCatalog(
+    catalogListing([workspaceFile("~/report.txt", "read", { workspacePath: "./~/report.txt" })], {
+      browser: {
+        path: "",
+        entries: [
+          { path: "./~", name: "~", kind: "directory" },
+          { path: "./@team", name: "@team", kind: "directory" },
+          { path: "report.txt", name: "report.txt", kind: "file" },
+        ],
+      },
+    }),
+  );
+  const children = workspaceCatalogChildren(catalog, "all");
+  expect(
+    children
+      .get("")
+      ?.map((entry) => entry.path)
+      .toSorted(),
+  ).toEqual(["./@team", "./~", "report.txt"]);
+  expect(children.get("./~")?.map((entry) => entry.workspacePath)).toEqual(["./~/report.txt"]);
+  expect(catalog.project.has(".")).toBe(false);
+});
+
+it("joins Files entries with the root's own separators", () => {
+  expect(workspaceBrowserFilePath("/work/", "docs\\archive/report.md")).toBe(
+    "/work/docs\\archive/report.md",
+  );
+  expect(workspaceBrowserFilePath("C:\\work", "docs/archive/report.md")).toBe(
+    "C:\\work\\docs\\archive\\report.md",
+  );
+  expect(workspaceBrowserFilePath("C:/work", "docs\\archive/report.md")).toBe(
+    "C:/work/docs/archive/report.md",
+  );
 });
 
 it("searches local Files candidates with sigma equivalence and literal separators", () => {

@@ -158,8 +158,6 @@ export function candidatePublicationFixture(
         .replaceAll('"main"', JSON.stringify(branch))
         .replaceAll("refs/heads/main", tooling.fullRef),
     );
-  // Match source admission for a regular core release with a matching Android
-  // pin: beta omits the final-only Linux/Android outputs, final includes them.
   const platforms = [
     ...(!beta && !extended
       ? [{ id: "android", source: ".github/workflows/android-release.yml" }]
@@ -372,7 +370,6 @@ export function candidatePublicationFixture(
   const manifest = Object.assign(mapped(fixture.manifest), {
     releaseProfile: profile,
     rerunGroup: inputs.rerun_group,
-    // Fresh qualification uses its own sealed candidate, not reused evidence.
     candidateBinding,
     evidenceReuse: undefined,
     ...admissionFields,

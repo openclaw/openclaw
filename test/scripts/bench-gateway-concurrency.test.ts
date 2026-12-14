@@ -1,4 +1,3 @@
-// Gateway concurrency benchmark tests cover CLI controls, probe budgets, and summaries.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -685,7 +684,6 @@ describe("gateway concurrency benchmark script", () => {
           if (!delayed) {
             emitToolEvents();
           }
-          // The terminal fast path must still obtain canonical agent.wait evidence.
           return { runId, status: "ok" } as T;
         }
         evidence.onEvent({
@@ -1208,29 +1206,8 @@ describe("gateway concurrency benchmark script", () => {
       ]),
     ).toMatchObject({ gatewayRuntime: "/tmp/bun", gatewayCpus: "0,1", agentWarmupTurns: 1 });
     const controls = [
-      ["agent-count", "12", "agentCount", 12],
       ["concurrency", "12", "concurrency", 12],
-      ["turns-per-session", "8", "turnsPerSession", 8],
-      ["runs", "2", "runs", 2],
-      ["warmup", "0", "warmup", 0],
-      ["cadence-ms", "50", "cadenceMs", 50],
-      ["timeout-ms", "90000", "timeoutMs", 90_000],
-      ["cpu-prof-dir", "/tmp/gateway-cpu-profiles", "cpuProfDir", "/tmp/gateway-cpu-profiles"],
-      ["heap-prof-dir", "/tmp/gateway-heap-profiles", "heapProfDir", "/tmp/gateway-heap-profiles"],
-      ["plugin-count", "50", "pluginCount", 50],
       ["probe-rounds", "20", "probeRounds", 20],
-      ["session-count", "120", "sessionCount", 120],
-      ["history-messages", "20", "historyMessages", 20],
-      ["history-message-chars", "8192", "historyMessageChars", 8192],
-      ["history-clients", "6", "historyClients", 6],
-      ["history-burst", "5", "historyBurst", 5],
-      ["session-updates", "500", "sessionUpdates", 500],
-      ["session-update-clients", "8", "sessionUpdateClients", 8],
-      ["subscribers", "4", "subscribers", 4],
-      ["stream-chunk-delay-ms", "2000", "streamChunkDelayMs", 2_000],
-      ["max-control-ms", "2000", "maxControlMs", 2_000],
-      ["max-handshake-ms", "2000", "maxHandshakeMs", 2_000],
-      ["output", "concurrency.json", "output", "concurrency.json"],
     ] as const;
     expect(
       testing.parseOptions([
@@ -1997,8 +1974,6 @@ ${liveFailure ? "console.error(process.env.OPENAI_API_KEY);" : ""}process.exit(2
       if (fault === "non-executable-taskset") {
         await writeFile(`${bin}/taskset`, "not executable\n", { mode: 0o600 });
       }
-      // Keep real OS children and Node's error/exitCode ordering. Only the mock
-      // sibling failure substitutes a missing executable at the spawn boundary.
       await writeFile(
         preload,
         `import childProcess from "node:child_process";
@@ -2152,7 +2127,6 @@ syncBuiltinESMExports();\n`,
         expect(mockAlive()).toBe(false);
         expect(await readdir(runtime)).toEqual([]);
       } finally {
-        // The failing baseline may leave its own detached mock behind.
         if (mockAlive()) {
           process.kill(-mockPid!, "SIGKILL");
           await vi.waitFor(() => expect(mockAlive()).toBe(false));

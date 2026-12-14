@@ -8,7 +8,6 @@ import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
 
-/** Read parent identity continuity through the same captured endpoint owner. */
 export async function readSessionCommunicationLineage(
   endpoint: CommunicationEndpoint,
   read: (endpoint: CommunicationEndpoint) => Promise<CommunicationEndpoint>,
@@ -56,7 +55,6 @@ async function matchesSessionCommunicationParent(
     return false;
   }
   let sessionId: string | undefined = parent.entry.sessionId;
-  // Historical windows record same-key continuity; never follow a window owned by another key.
   for (let depth = 0; sessionId && depth < 32; depth++) {
     const [window] = await listSessionTranscriptInstancesInWorker(
       { agentId: parent.agentId, storePath: parent.storePath, projection: "list" },
@@ -74,7 +72,6 @@ async function matchesSessionCommunicationParent(
   return false;
 }
 
-/** Read through the selected storage owner, including private in-memory sessions. */
 export async function readSessionCommunicationEndpoint(params: {
   config: OpenClawConfig;
   endpoint: Pick<CommunicationEndpoint, "agentId" | "sessionKey" | "storePath">;

@@ -9,7 +9,6 @@ import { validatePreflightManifest } from "../../scripts/release-candidate-check
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
-// Only the default root pack reaches pnpm; git and tar fixtures keep the real binaries.
 const pnpmPack = vi.hoisted(() => ({
   calls: [] as Array<{ args: string[]; cwd?: string; env: NodeJS.ProcessEnv }>,
   impl: undefined as ((directory: string, destination: string) => unknown) | undefined,
@@ -425,7 +424,6 @@ function laterAttemptRequests(
             },
           ];
       const input = JSON.stringify({ total_count: entries.length, jobs: entries });
-      // Preserve the real --jq projection in the carried-forward job regression.
       return project
         ? execFileSync("jq", ["-c", args[args.indexOf("--jq") + 1]!], { input, encoding: "utf8" })
         : input;
@@ -584,8 +582,6 @@ it.each([false, true])(
   "checks packed legacy runtime dependencies before sealing (complete=%s)",
   (complete) => {
     const fixture = packageSourceFixture("2026.7.33", undefined, { "runtime-fixture": "1.0.0" });
-    // Use a non-workspace runtime: coverage must protect every declared dependency,
-    // not just the AI package whose omission broke 2026.7.33.
     fixture.write(
       "npm-shrinkwrap.json",
       complete ? runtimeLock("runtime-fixture", "1.0.0") : { packages: { "": {} } },
@@ -855,7 +851,6 @@ it("qualifies exact package bytes with large SDK and npm lock evidence", async (
     fixture.descriptor,
     {
       baseline: "published",
-      // Extended-stable comparisons can exceed 16 MiB across declaration history.
       diff: { exports: [{ before: "export type Previous = unknown;\n".repeat(575_000) }] },
     },
     dependencyReports,

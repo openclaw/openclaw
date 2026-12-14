@@ -1,10 +1,3 @@
-/**
- * Compatibility adapter for native Copilot SDK SessionHooks.
- *
- * `hooksConfig` is a shipped Copilot-specific per-attempt API. It remains
- * separate from OpenClaw's generic lifecycle hooks because the SDK callbacks
- * expose native events and decisions that the portable hook contract does not.
- */
 import type { SessionConfig } from "@github/copilot-sdk";
 
 type SdkSessionHooks = NonNullable<SessionConfig["hooks"]>;
@@ -24,10 +17,6 @@ export interface CopilotHooksConfig extends Pick<
   | "onSessionEnd"
   | "onErrorOccurred"
 > {
-  /**
-   * Called when a native SDK hook handler throws. Defaults to console.warn so
-   * native hook failures do not terminate the SDK session.
-   */
   onHookError?: (info: { hookName: keyof SdkSessionHooks; error: unknown }) => void;
 }
 
@@ -38,10 +27,6 @@ const DEFAULT_HOOK_ERROR_HANDLER: NonNullable<CopilotHooksConfig["onHookError"]>
   console.warn(`[copilot hooks-bridge] ${hookName} handler threw:`, error);
 };
 
-/**
- * Wrap a native handler so it cannot throw into the SDK. Returning undefined
- * leaves the SDK's default decision in place.
- */
 function isolate<TArgs extends readonly unknown[], TResult>(
   hookName: keyof SdkSessionHooks,
   handler: ((...args: TArgs) => TResult | Promise<TResult>) | undefined,
@@ -56,18 +41,12 @@ function isolate<TArgs extends readonly unknown[], TResult>(
     } catch (error) {
       try {
         onError({ hookName, error });
-      } catch {
-        // Never let the error notifier itself throw into the SDK.
-      }
+      } catch {}
       return undefined;
     }
   };
 }
 
-/**
- * Build an SDK-shaped hook object from native per-attempt configuration.
- * Omit the SDK hook subsystem when no handlers were configured.
- */
 export function createHooksBridge(
   config?: CopilotHooksConfig,
   options?: CopilotHooksBridgeOptions,
@@ -97,9 +76,7 @@ export function createHooksBridge(
       } catch (error) {
         try {
           onError({ hookName: "onUserPromptSubmitted", error });
-        } catch {
-          // Never let an observer or its error notifier throw into the SDK.
-        }
+        } catch {}
       }
       return output;
     };

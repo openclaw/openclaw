@@ -288,7 +288,6 @@ it("shows an uninstalled community card without redundant status text", async ()
   expect(recommendations).toMatchObject([
     { name: "Travel Themes", installed: false, official: false },
   ]);
-  // Status remains in the private tool receipt so the agent knows what was sent.
   expectNotice(result, "Travel Themes: Available to install.");
 });
 it.each([
