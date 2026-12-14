@@ -259,6 +259,11 @@ function ensureAgentSchema(
         }
         if (crossesVersion(AGENT_JSON_PREDICATE_SCHEMA_VERSION)) {
           migrateAgentJsonPredicatesInTransaction(db);
+          if (targetVersion >= OPENCLAW_AGENT_SCHEMA_VERSION) {
+            db.exec(
+              "CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references ON session_nodes(session_key) WHERE has_optional_references = 1;",
+            );
+          }
         }
         if (
           previousVersion < AGENT_OUTBOX_SEQUENCE_SCHEMA_VERSION &&
@@ -304,7 +309,7 @@ function ensureAgentSchema(
           migrateAgentPendingInputEndingsInTransaction(db);
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
-        if (previousVersion < AGENT_JSON_PREDICATE_SCHEMA_VERSION) {
+        if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
           repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
             verifyPhysicalIntegrity: false,
             integrity,
