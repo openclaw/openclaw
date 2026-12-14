@@ -62,6 +62,7 @@ import {
   markBackgrounded,
   markProcessAwaitedByYield,
   retireExecYieldWake,
+  settleNotifyOnExit,
   processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
@@ -967,8 +968,20 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
       assert.equal(adopted.notifyOnExit, wakes, kind);
       assert.equal(adopted.resumesYieldedRun === true, wakes, kind);
       if (wakes) {
+        const earlier = createProcessSessionFixture({ id: "earlier", backgrounded: true });
+        Object.assign(earlier, {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          notifyOnExit: true,
+          exited: true,
+        });
+        await markProcessAwaitedByYield(earlier, "earlier-wait");
+        await prepareAdoptedDurableProcessNotification(earlier);
+        assert.equal(earlier.notifyOnExit, true, "an earlier wait still owns its service");
+        assert.equal(earlier.yieldWaiterRunId, "earlier-wait");
+        settleNotifyOnExit(earlier);
+        settleNotifyOnExit(adopted);
         adopted.resumesYieldedRun = false;
-        delete adopted.yieldWaiterRunId;
         adopted.exited = true;
         await prepareAdoptedDurableProcessNotification(adopted);
         assert.equal(adopted.resumesYieldedRun, false);
@@ -983,6 +996,7 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
         await prepareAdoptedDurableProcessNotification(unarmed);
         assert.equal(unarmed.notifyOnExit, true);
         assert.equal(unarmed.yieldWaiterRunId, `run-${kind}`);
+        settleNotifyOnExit(unarmed);
       }
     }
   });

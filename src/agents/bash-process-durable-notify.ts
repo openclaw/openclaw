@@ -4,11 +4,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import {
-  hasYieldWaiter,
-  markProcessAwaitedByYield,
-  type ProcessSession,
-} from "./bash-process-registry.js";
+import { markProcessAwaitedByYield, type ProcessSession } from "./bash-process-registry.js";
 import {
   isSubagentEnvelopeSession,
   isVisibleSpawnedSession,
@@ -60,19 +56,14 @@ export async function prepareAdoptedDurableProcessNotification(
       return;
     }
     if (
-      session.resumesYieldedRun !== false &&
+      session.resumesYieldedRun === undefined &&
       isSubagentEnvelopeSession(sessionKey, { entry }) &&
       !isVisibleSpawnedSession(sessionKey, { entry })
     ) {
       const { getLatestLiveSubagentRunByChildSessionKey } =
         await import("./subagents/registry/subagent-registry-read.js");
       const run = getLatestLiveSubagentRunByChildSessionKey(sessionKey, undefined, agentId);
-      if (
-        run?.pauseReason !== "sessions_yield" ||
-        run.killIntent ||
-        run.killReconciliation ||
-        (session.resumesYieldedRun && !hasYieldWaiter(session, run.runId))
-      ) {
+      if (run?.pauseReason !== "sessions_yield" || run.killIntent || run.killReconciliation) {
         session.notifyOnExit = false;
         return;
       }

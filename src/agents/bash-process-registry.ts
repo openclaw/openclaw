@@ -277,10 +277,6 @@ function releaseYieldWaiter(session: ProcessSession) {
   delete session.yieldWaiterRunId;
 }
 
-export function hasYieldWaiter(session: ProcessSession, runId: string) {
-  return yieldWaiters.get(runId)?.has(session) === true;
-}
-
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
   releaseYieldWaiter(session);
   if (runId) {
