@@ -337,10 +337,7 @@ struct ChatMarkdownRenderer: View {
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
         case let .code(code):
-            ChatCodeBlockView(
-                block: code,
-                bodyScale: self.typography.bodyScale,
-                previewsLongCode: self.previewsLongCode)
+            ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
@@ -386,15 +383,6 @@ struct ChatMarkdownRenderer: View {
             Divider()
                 .accessibilityHidden(true)
         }
-    }
-
-    /// Only the iPhone answer collapses a long block; the Mac and other readers show it whole.
-    private var previewsLongCode: Bool {
-        #if os(iOS)
-        self.context == .assistant && self.typography == .response
-        #else
-        false
-        #endif
     }
 
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {

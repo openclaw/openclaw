@@ -10,7 +10,7 @@ import UIKit
 struct ChatCodeBlockView: View {
     let block: ChatCodeBlock
     var bodyScale: CGFloat = 1
-    var previewsLongCode = false
+    var isAnswer = false
     @State private var expandedCode: String?
 
     var body: some View {
@@ -25,13 +25,22 @@ struct ChatCodeBlockView: View {
         #endif
     }
 
+    private var preview: (block: ChatCodeBlock, hiddenLines: Int)? {
+        #if os(iOS)
+        self.isAnswer && self.expandedCode != self.block.code ? self.block.preview : nil
+        #else
+        nil
+        #endif
+    }
+
     private var codeBlock: some View {
         ChatContentBlock(label: self.block.language) {
             ChatCopyButton(text: self.block.code, label: "Copy code")
                 .chatContentBlockAction()
         } content: {
-            if self.previewsLongCode, self.expandedCode != self.block.code, let preview = self.block.preview {
-                ChatCodeBlockBody(block: preview.block, bodyScale: self.bodyScale)
+            let preview = self.preview
+            ChatCodeBlockBody(block: preview?.block ?? self.block, bodyScale: self.bodyScale, isAnswer: self.isAnswer)
+            if let preview {
                 Divider()
                 Button {
                     self.expandedCode = self.block.code
@@ -46,22 +55,25 @@ struct ChatCodeBlockView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-            } else {
-                ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale)
             }
         }
     }
 }
 
 extension ChatCodeBlockView {
+    init(block: ChatCodeBlock, context: ChatMarkdownRenderer.Context, typography: ChatMarkdownRenderer.Typography) {
+        self.init(
+            block: block,
+            bodyScale: typography.bodyScale,
+            isAnswer: context == .assistant && typography == .response)
+    }
+
     static func showHiddenLines(_ count: Int) -> String {
         String(AttributedString(localized: "Show ^[\(count) hidden line](inflect: true)").characters)
     }
 }
 
 extension ChatCodeBlock {
-    /// The Control UI's collapsed preview (markdown-code-highlight-chunks.ts): the first lines of a
-    /// finished block, with prose-like languages always shown whole.
     var preview: (block: ChatCodeBlock, hiddenLines: Int)? {
         guard self.isComplete,
               !["text", "md", "markdown"].contains(self.language?.lowercased() ?? "")
@@ -72,9 +84,7 @@ extension ChatCodeBlock {
             guard let newline = self.code[end...].firstIndex(where: \.isNewline) else { return nil }
             end = self.code.index(after: newline)
         }
-        let tail = self.code[end...]
-        let hidden = tail.reduce(into: 0) { if $1.isNewline { $0 += 1 } } + (tail.last?.isNewline == false ? 1 : 0)
-        guard hidden > 1 else { return nil }
+        let hidden = 1 + self.code[end...].count(where: \.isNewline)
         let head = String(self.code[..<end].dropLast())
         return (ChatCodeBlock(language: self.language, code: head, isComplete: true), hidden)
     }
@@ -84,6 +94,7 @@ extension ChatCodeBlock {
 struct ChatCodeBlockBody: View {
     let block: ChatCodeBlock
     let bodyScale: CGFloat
+    let isAnswer: Bool
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
 
     var body: some View {
@@ -107,12 +118,12 @@ struct ChatCodeBlockBody: View {
     private static let topInset: CGFloat = 2
 
     private var codeText: some View {
-        let reading = OpenClawChatTypography.Reading.self
-        let size = OpenClawChatTypography.bodySize * self.bodyScale * reading.codeBlock
+        let metrics = OpenClawChatTypography.Reading.codeBlock(isAnswer: self.isAnswer)
+        let size = OpenClawChatTypography.bodySize * self.bodyScale * metrics.scale
         return Text(self.attributedCode)
             .font(OpenClawChatTypography.mono(size: size, relativeTo: .body))
             .foregroundStyle(OpenClawChatTheme.assistantText)
-            .lineSpacing(size * reading.codeBlockLineSpacing)
+            .lineSpacing(size * metrics.lineSpacing)
             .textSelection(.enabled)
     }
     #else
@@ -474,10 +485,14 @@ struct ChatMarkdownListView: View {
                 self.markdownRenderer(markdown)
             }
         case let .code(code):
-            ChatCodeBlockView(block: code, bodyScale: self.typography.bodyScale)
+            self.codeBlockView(code)
         case let .list(list):
             self.nestedListView(list)
         }
+    }
+
+    func codeBlockView(_ code: ChatCodeBlock) -> ChatCodeBlockView {
+        ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
     }
 
     func markdownRenderer(_ markdown: String) -> ChatMarkdownRenderer {
