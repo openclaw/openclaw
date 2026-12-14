@@ -57,7 +57,6 @@ function committedPublication(databasePath: string, receipt: UserGitHubConnectio
   };
 }
 
-/** Install the whole nonsecret batch before public profile-retirement observers. */
 export function publishUserGitHubConnectionCommit(
   databasePath: string,
   receipt: UserGitHubConnectionCommit,

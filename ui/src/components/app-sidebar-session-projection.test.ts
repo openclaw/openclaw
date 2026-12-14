@@ -172,7 +172,6 @@ describe("SidebarSessionProjection personal pins", () => {
         projectionInput(rows, { grouping, pinnedKeys }),
       );
       const ungrouped = sections.find((section) => section.id === "ungrouped")!;
-      // Archived pins stay in place so the archived view can still list them.
       expect(ungrouped.rows.map((row) => row.key)).toEqual([
         "agent:main:archived",
         "agent:main:plain",
@@ -415,7 +414,6 @@ it("reveals late active ancestry once per navigation without changing other disc
   projectTree([root, unrelated]);
   expect(treeProjection.children.isFullyShown(root.key)).toBe(true);
   expect(treeProjection.children.isExpanded(middle.key)).toBe(false);
-  // A partial refresh is not a navigation away from the selected session.
   projectTree([
     {
       ...root,

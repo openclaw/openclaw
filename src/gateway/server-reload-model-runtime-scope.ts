@@ -8,12 +8,12 @@ import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { diffConfigPaths } from "./config-diff.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
 import {
   doesReloadAffectPluginCapabilities,
   doesReloadAffectProviderAuth,
   isProviderAuthRelevantReloadPath,
+  resolveModelRuntimeReloadPaths,
   shouldRefreshContextWindowCache,
 } from "./config-reload-recovery.js";
 
@@ -63,7 +63,6 @@ function isModelAliasOnlyReload(
   return changed;
 }
 
-/** Retains unfinished model preparation across superseding config publications. */
 export function createGatewayModelRuntimeReload() {
   let pending: { config: OpenClawConfig; sourceConfig: OpenClawConfig } | undefined;
   return {
@@ -78,7 +77,7 @@ export function createGatewayModelRuntimeReload() {
         baseline.config,
         nextConfig,
       );
-      const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
+      const changedPaths = resolveModelRuntimeReloadPaths(plan, baseline.config, nextConfig);
       const retainNativeInventory =
         !pluginCapabilitiesChanged &&
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
@@ -114,7 +113,6 @@ export function createGatewayModelRuntimeReload() {
   };
 }
 
-/** Returns agent-local model/auth changes; undefined requires a global refresh. */
 function resolveReloadAgentIds(changedPaths: readonly string[]): ReadonlySet<string> | undefined {
   const agentIds = new Set<string>();
   for (const path of changedPaths) {
@@ -130,7 +128,6 @@ function resolveReloadAgentIds(changedPaths: readonly string[]): ReadonlySet<str
   return agentIds;
 }
 
-/** Apply known endpoint removals before publishing the replacement model inventory. */
 export async function pruneRemovedProviderModelCatalogs(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,

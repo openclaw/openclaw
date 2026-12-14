@@ -32,7 +32,6 @@ export type HandleDirectiveOnlyParams = {
   thinkingCatalog?: ModelCatalogEntry[];
   resetModelOverride: boolean;
   provider: string;
-  /** Undefined when nothing configured or selected a model. */
   model: string | undefined;
   initialModelLabel: string;
   formatModelSwitchEvent: (label: string, alias?: string) => string;
@@ -51,13 +50,11 @@ export type HandleDirectiveOnlyParams = {
   gatewayClientScopes?: string[];
   commandAuthorized?: boolean;
   senderIsOwner?: boolean;
-  /** Mixed messages consume the transaction outcome without repeating persistence. */
   persistenceState?: {
     outcome:
       | {
           kind: "pending" | "applied";
           provider: string;
-          /** Undefined while no model is configured; only a model directive can set one. */
           model: string | undefined;
           modelCatalog?: ModelCatalogEntry[];
         }

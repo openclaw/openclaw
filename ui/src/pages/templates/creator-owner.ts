@@ -24,8 +24,6 @@ registerEnglishCatalog(registerAgentsHomeEnglish);
 const runtime = createLazyImportLoader(() => import("./creator-flow.ts"));
 
 async function loadTemplateCreator(context: ApplicationContext, owner: CreatorOwner) {
-  // One waiter reads the latest slot after loading; replaced connections must not
-  // survive in one suspended async frame per click. Issued writes own their lifetime.
   const result = await runtime.load().then(
     (loaded) => ({ loaded }),
     (error: unknown) => ({ error }),
@@ -100,7 +98,6 @@ function requestTemplateCreator(
   ) {
     return;
   }
-  // Claim before yielding; direct route open/start can retire this exact intent.
   owner.pending = { agentId, client, revision, ...(review ? { review } : {}) };
   if (!owner.loading) {
     owner.loading = true;
@@ -108,7 +105,6 @@ function requestTemplateCreator(
   }
 }
 
-/** Presentation only: the person reviews and explicitly publishes through the existing owner. */
 export function openTemplateCreator(context: ApplicationContext, target: TemplateReviewTarget) {
   requestTemplateCreator(context, target.agentId, {
     draftId: target.draftId,
@@ -123,7 +119,6 @@ export function templateCreatorAction(context: ApplicationContext, agentId: stri
   return () => requestTemplateCreator(context, agentId);
 }
 
-/** An ordinary chat request in the agent's main session; the create-template skill owns the rest. */
 export async function shareAgentAsTemplate(context: ApplicationContext, agentId: string) {
   const client = context.gateway.snapshot.client;
   if (!client) {
@@ -137,8 +132,6 @@ export async function shareAgentAsTemplate(context: ApplicationContext, agentId:
     }),
   });
   const idempotencyKey = generateUUID();
-  // Retry repeats this request on this connection, so an accepted send is not sent twice.
-  // After the connection is replaced Retry does nothing; Share again starts a new request.
   const send = async () => {
     if (context.gateway.snapshot.client !== client) {
       return;

@@ -34,8 +34,6 @@ export async function loadAdmittedAuthStores(params: {
       const status = getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => undefined);
       return status === "pending" || status === "complete";
     };
-    // A concurrent roster write can still name an owner whose deletion already committed.
-    // Never reopen or publish its credentials while the deletion owner retires its readers.
     if (isDeleted()) {
       continue;
     }
@@ -45,8 +43,6 @@ export async function loadAdmittedAuthStores(params: {
     if (
       refusal?.paths.some((pathname) => isSameOpenClawAgentDatabasePath(pathname, databasePath))
     ) {
-      // The admission owner keeps this store unavailable, including cached credentials.
-      // Pending preparation resolves its secrets before publishing successful admission.
       if (refusal.code === "agent-database-inspection-pending") {
         continue;
       }

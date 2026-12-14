@@ -87,6 +87,14 @@ that the version phase does not run. Historical rebuilds and ordinary additive
 convergence retain their affected-table FULL checks. The Gateway startup owner
 still runs whole-file verification in a background worker after preparation.
 
+Any lease release without a confirmed close revokes the file's admission facts,
+so the next open runs schema admission again. A dead owner's reclaim then
+republishes the completed full-verification timestamp, so no new whole-file
+scan is owed; a live owner's unconfirmed release drops it, with a warning. This
+relies on SQLite's crash consistency: agent connections use WAL
+(rollback journal on network volumes) with `synchronous = NORMAL`, so a killed
+process loses at most uncommitted work and never damages committed pages.
+
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
 an exact foreign-key schema mismatch and the repair plan restores a canonical
@@ -1391,7 +1399,10 @@ environment values or credentials.
 
 Lease renewal and release use nonblocking write admission. A contended attempt
 leaves retry and failure handling to the lease owner without logging a transaction
-lock-wait warning. Ordinary write waits and commit failures retain their diagnostics.
+lock-wait warning. During a shared-state SQLite worker renewal, each host admission
+check has a one-second deadline. A timeout rolls back the renewal and leaves the
+last committed expiry in force. Automatic renewals retry while the lease is live.
+Ordinary write waits and commit failures retain their diagnostics.
 
 Wait for the other OpenClaw process to finish its database work, then retry the
 command. `state-lifecycle` contention normally clears after startup, a write, or

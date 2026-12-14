@@ -68,7 +68,6 @@ it("persists reasons and caps the least-recently-touched active row after dashbo
     agentId: "main",
     path: resolveSqliteTargetFromSessionStorePath(storePath).path,
   });
-  // Fixture cleanup must close this owner before another test changes ambient state.
   onTestFinished(() => {
     try {
       expect(database.db.isOpen).toBe(false);

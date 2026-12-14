@@ -13,15 +13,9 @@ export function hasAdmittedRestartSource(
   marker: RestartResumeMarker | undefined,
   runId: string | undefined,
 ) {
-  return Boolean(
-    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
-  );
+  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
-/**
- * Whether a live shutdown selection already owns the session's retained requester run
- * (for example, a yielded child carrying its own exact run identity).
- */
 export function restartResumeSelectionOwnsRetainedRun(
   selection: { liveChild?: boolean; sourceRunId?: string },
   retainedRequesterRunId: string | undefined,
@@ -49,12 +43,6 @@ export type PendingSessionShellCalls = {
   };
 };
 
-/**
- * An opaque token chosen by the supervisor. Shutdown stamps restart markers and run starts
- * stamp the session with the current scope; startup resumes only work from the same scope,
- * so a supervisor that ends work on purpose (for example an explicit stop) starts the next
- * Gateway with a new token.
- */
 const GATEWAY_RESTART_RESUME_SCOPE_ENV = "OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE";
 
 export function resolveRestartResumeScope(
@@ -63,7 +51,6 @@ export function resolveRestartResumeScope(
   return env[GATEWAY_RESTART_RESUME_SCOPE_ENV]?.trim() || undefined;
 }
 
-/** Shutdown-written and recovered markers carry the scope of the Gateway that wrote them. */
 export function createRestartResumeMarker(
   marker: Omit<RestartResumeMarker, "scope">,
   scope = resolveRestartResumeScope(),
@@ -71,10 +58,6 @@ export function createRestartResumeMarker(
   return scope ? { ...marker, scope } : { ...marker };
 }
 
-/**
- * A new execution supplies its own evidence. A second shutdown before admission may
- * keep the original source only while the supervisor's restart scope still matches.
- */
 export function createLiveRestartResumeMarker(
   entry: Pick<
     InternalSessionEntry,
@@ -105,10 +88,8 @@ export function createLiveRestartResumeMarker(
       directChat:
         marker.directChat ??
         (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
-      // A later cancellation callback can arrive after its input custody closed. An
-      // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
-        (exact?.memoryImport ? captured : undefined) ??
+        (exact?.memoryImport || exact?.admittedSource ? captured : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
@@ -117,10 +98,6 @@ export function createLiveRestartResumeMarker(
   );
 }
 
-/**
- * Work interrupted under another scope was ended by the supervisor and never resumes. A
- * shutdown marker names its scope; without one, the scope the latest run started under does.
- */
 export function isRestartResumeEntryOutOfScope(
   entry: Pick<InternalSessionEntry, "resumeAfterRestart" | "lifecycleRestartScope">,
   scope = resolveRestartResumeScope(),
@@ -131,7 +108,6 @@ export function isRestartResumeEntryOutOfScope(
   );
 }
 
-/** A shutdown marker can recover only shell calls made by its original backend execution. */
 export function selectPendingRestartShellCalls(
   entry: InternalSessionEntry,
   marker: RestartResumeMarker,
@@ -143,7 +119,6 @@ export function selectPendingRestartShellCalls(
     : undefined;
 }
 
-/** Recover only the marker's source or its exact backend's accepted shell-call receipt. */
 export function selectRestartResumeOperatorSource(
   entry: InternalSessionEntry,
   marker: RestartResumeMarker,

@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-// Verifies CLI system-prompt construction without loading the full runner.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
@@ -139,8 +138,6 @@ describe("buildCliAgentSystemPrompt", () => {
   });
 
   it("renders the Bootstrap Pending gate for full bootstrap mode", async () => {
-    // CLI-backend runs must gate the first reply on a pending BOOTSTRAP.md the
-    // same way the embedded runner does, not just inject the file as context.
     const prompt = await buildCliAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
       tools: [],
@@ -170,8 +167,6 @@ describe("buildCliAgentSystemPrompt", () => {
   });
 
   it("includes CLI-scoped plugin command guidance", async () => {
-    // Plugin command guidance is surface-filtered; CLI prompts must not leak
-    // OpenClaw-main command text into external CLI backends.
     registerPluginCommand("demo-plugin", {
       name: "demo_cli",
       description: "Demo CLI command",

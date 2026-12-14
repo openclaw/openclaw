@@ -53,13 +53,11 @@ export function createMinimaxThinkingDisabledWrapper(
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       const thinkingType = asOptionalRecord(payload.thinking)?.type;
       if (thinkingLevel === undefined && thinkingType === "disabled") {
-        // Leave an omitted control with the provider default; explicit off stays disabled.
         delete payload.thinking;
       } else if (
         thinkingLevel !== "off" &&
         (thinkingType === "enabled" || thinkingType === "disabled")
       ) {
-        // M3 uses adaptive thinking; restore the caller's output cap after budget expansion.
         payload.thinking = { type: "adaptive" };
         const maxTokens = floorPositiveFiniteNumber(options?.maxTokens);
         if (maxTokens !== undefined) {

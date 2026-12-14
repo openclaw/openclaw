@@ -53,7 +53,6 @@ function fixture(repair = false) {
   agentLeases.invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   const state = openOpenClawStateDatabase({ env: options.env });
   const leases = () => state.db.prepare("SELECT lease_id FROM agent_database_leases").all();
-  // Authority tests suspend explicit verification; lifecycle revocation alone no longer scans.
   const scope = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
   maintenanceScopes.push(scope);
   const run = <T>(
@@ -184,7 +183,6 @@ it.each(["integrity-shaped", "falsy", "native-failure"] as const)(
         db.exec("DELETE FROM memory_index_chunk_recall_metadata WHERE chunk_id='missing'"),
       );
     }
-    // Refusal neither quarantines the file nor lends stale authority to a fresh caller.
     await expect(
       f.run(
         () => "fresh",

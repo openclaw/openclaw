@@ -1,7 +1,3 @@
-// Warm writer FIFO owner, real SQLite admission. No model/transport or SQL execution timing.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-write-admission-fs-measure.mjs
-//   --root <new-synthetic-directory> --baseline-source <saved-original-owner.ts>
-// Five A1/B/A2 batches, separate allocation samples, and one 500 ms filesystem stall per arm.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

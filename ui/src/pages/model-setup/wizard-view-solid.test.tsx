@@ -275,7 +275,6 @@ it.each([
   expect(
     outcome === "settings" ? recovery.onOpenSettings : recovery.onRetry,
   ).toHaveBeenCalledOnce();
-  // The failure shows only its own sentence: no CLI command and no earlier notes.
   expect(container.textContent).not.toMatch(/openclaw models auth login/);
 });
 
@@ -307,7 +306,6 @@ it.each([
   await waitForFast(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
   const alert = container.querySelector("[role=alert]");
   expect(alert?.textContent).toBe(message);
-  // The waiting dialog keeps its way back to the provider; the paste field shows it beneath.
   expect(container.querySelector(".wizard-sign-in, .wizard-sign-in--paste")?.contains(alert!)).toBe(
     !externalAuthInput,
   );

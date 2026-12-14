@@ -477,7 +477,6 @@ describe("chat pane connection lifecycle", () => {
       expect(h.state.connected).toBe(false);
       expect(h.sessions.captureConnectionScope()).toBeNull();
 
-      // The first challenge advances generation from zero; the same dispatch receipt survives it.
       h.dispatchConnect();
       if (helloFirst) {
         expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(0);
@@ -559,7 +558,6 @@ describe("chat pane connection lifecycle", () => {
       if (failure === "authentication failure") {
         h.dispatchConnect();
         await h.requested;
-        // A closed transport rejects pending RPCs before publishing its offline snapshot.
         h.subscription.reject(new Error("Connection rejected during authentication"));
       }
       h.retireConnect();
@@ -631,7 +629,6 @@ describe("chat pane connection lifecycle", () => {
       const artifactReads = requestCalls(nextRequest, "artifacts.list");
       expect(artifactReads).toHaveLength(1);
       expect(artifactReads[0]![1]).not.toHaveProperty("messageRole");
-      // A retired UI cleanup must not release the still-visible Files consumer.
       releaseDetails?.();
       releaseDetails?.();
     }
@@ -879,7 +876,6 @@ describe("chat pane connection lifecycle", () => {
     setConnected(lifecycle, true);
     connectPaneTestView(lifecycle);
     await lifecycle.updateComplete;
-    // A disposed Solid root remounts once while hidden; measure the reveal independently.
     flush();
     const remountedReads = performUpdate.mock.calls.length;
     state.assistantName = "Latest remounted hidden update";
@@ -1019,7 +1015,6 @@ describe("chat pane connection lifecycle", () => {
         } else {
           stopping = handleAbortChat(state, { preserveDraft: true });
         }
-        // The normal same-client producer publishes current roster defaults after Hello.
         applyChatAgentsList(
           state,
           {

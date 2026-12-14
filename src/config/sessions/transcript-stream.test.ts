@@ -7,7 +7,6 @@ import {
   streamSessionTranscriptLinesReverse,
 } from "./transcript-stream.js";
 
-// Stream large transcripts rather than reading and splitting the entire file.
 let tempDir = "";
 let transcriptPath = "";
 
@@ -87,7 +86,6 @@ it("propagates open failures other than ENOENT", async () => {
 
 it("preserves multibyte UTF-8 across chunk boundaries", async () => {
   const firstLine = `${"a".repeat(1100)}🌊`;
-  // The first reverse read splits the wave's four UTF-8 bytes at the 64 KiB boundary.
   const secondLine = `${"b".repeat(65529)}✅`;
   fs.writeFileSync(transcriptPath, `${firstLine}\n${secondLine}\n`, "utf-8");
 

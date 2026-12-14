@@ -1,4 +1,3 @@
-/** Gateway startup regression coverage for copied auth stores with omitted SecretRef providers. */
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveDefaultAgentDir } from "../agents/agent-scope-config.js";
 import {

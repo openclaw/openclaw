@@ -69,7 +69,6 @@ describe("Slack rich-text date content", () => {
     "ignores an invalid date timestamp %s without losing other text",
     async (timestamp) => {
       const date: RichTextElement = { type: "date", timestamp: 0, format: "{date_short}" };
-      // Deliberately violate the SDK type to exercise malformed runtime payloads.
       Reflect.set(date, "timestamp", timestamp);
       const result = await resolveRichTextContent([
         { type: "text", text: "Before " },

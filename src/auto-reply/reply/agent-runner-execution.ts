@@ -103,10 +103,7 @@ async function executeAgentTurnInternalLoop(
   scheduledMessageActionTurnCapability?: string,
 ): Promise<AgentTurnInternalResult> {
   let params = inputParams;
-  // Direct delivery receipts retain settlement facts across fallback candidates.
   const directBlockDeliveries: DirectBlockDelivery[] = [];
-  // Queued turns reconciled their probe at admission. Rechecking it against
-  // current preferences here would replace their already-owned model/auth route.
   const runnableRun =
     params.replyOperation?.turnKind === "queued_followup"
       ? params.followupRun.run
@@ -142,8 +139,6 @@ async function executeAgentTurnInternalLoop(
     run.authProfileId = err.authProfileId;
     run.authProfileIdSource = err.authProfileId ? err.authProfileIdSource : undefined;
     run.autoFallbackPrimaryProbe = undefined;
-    // Keep runtime paired with the error's model/auth winner even if the
-    // active in-memory session snapshot lags the persisted directive write.
     liveModelSwitchRuntimeEntry = { agentRuntimeOverride: err.agentRuntimeOverride };
   };
 
@@ -206,8 +201,6 @@ async function executeAgentTurnInternalLoop(
       params.followupRun.currentTurnImagesPrepared === true ||
       Object.hasOwn(params.followupRun, "images") ||
       Object.hasOwn(params.followupRun, "imageOrder");
-    // Queue admission owns current-turn materialization, including empty results.
-    // Re-scanning here can resurrect suppressed media or duplicate loaded images.
     currentTurnImages = hasQueuedCurrentTurnImages
       ? {
           images: params.followupRun.images,
@@ -246,7 +239,6 @@ async function executeAgentTurnInternalLoop(
   }
   let didNotifyAgentRunStart = false;
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
-  // Failed candidates cannot lend prepared facts or late callbacks to their successor.
   let toolExecutionStarted = false;
   let nativeWorkObserved = false;
   const createAgentRunStartCallbacks = () => {
@@ -338,7 +330,6 @@ async function executeAgentTurnInternalLoop(
         toolExecutionStarted = true;
       }
       if (info.phase === "before_agent_reply") {
-        // A dispatched hook can accept external work even when it declines the reply.
         params.followupRun.run.internalEventExecution?.onStarted(runId);
       }
       const isUserVisibleExecutionActivity =
@@ -407,7 +398,6 @@ async function executeAgentTurnInternalLoop(
   let subagentContinuationPrepared = false;
   while (true) {
     try {
-      // Settle a memoized preflight refusal here, before continuation or model work.
       await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
         await prepareReplySubagentContinuation(params, runId, runtimeConfig, preparedRunAdmission);
@@ -443,8 +433,6 @@ async function executeAgentTurnInternalLoop(
       try {
         fallbackResult = await runAgentFallbackCandidates(cycleParams);
       } finally {
-        // Completion belongs to the turn, including text-only native runtimes
-        // whose tool or hook surfaces are disabled.
         await captureAgentWorkspaceReadiness(params.sessionKey)?.waitUntilReady();
       }
       cycleParams.timing.logIfSlow({
@@ -509,8 +497,6 @@ async function executeAgentTurnInternalLoop(
     terminalRunFailed,
   } = cycle;
 
-  // Replay-unsafe provider failures can settle as payloads instead of throwing. Change only
-  // the current input's producer-owned text; delivery receipts and terminal facts use its identity.
   let sharedFailureRendered = false;
   const audience = params.followupRun.providerFailureAudience;
   if (audience) {
@@ -546,8 +532,6 @@ async function executeAgentTurnInternalLoop(
       }
     }
   }
-  // Preserve successful content and formatted tool errors. Mid-turn provider failures
-  // still pass through normal payload filtering and accounting.
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
@@ -642,14 +626,12 @@ async function executeAgentTurnOutcome(
     });
     return modelContextLease;
   };
-  // Keep committed facts outside cleanup so a restart cannot erase them.
   const compaction: AgentTurnCompaction = { count: 0, durable: [] };
   const completedCompaction = () =>
     compaction.count > 0 || compaction.durable.length > 0
       ? { compaction: { count: compaction.count, durable: [...compaction.durable] } }
       : {};
   let terminalOutcomeCommitted = false;
-  // Settlement freezes cancellation once, including failure exits through finally.
   const commitTerminalOutcome = () => {
     if (terminalOutcomeCommitted) {
       return;

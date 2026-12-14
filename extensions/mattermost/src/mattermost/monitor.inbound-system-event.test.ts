@@ -430,7 +430,6 @@ async function emitMattermostChannelPost(
   post: Parameters<typeof mattermostPostEvent>[0],
 ) {
   await socket.emitMessage(mattermostPostEvent(post));
-  // EventEmitter listeners return void; join the ingress owner, not the socket callback.
   await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
 }
 

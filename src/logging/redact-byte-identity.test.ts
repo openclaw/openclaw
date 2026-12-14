@@ -18,7 +18,6 @@ const fixture = JSON.parse(
   readFileSync(new URL("./redact-byte-identity-fixture.json", import.meta.url), "utf8"),
 ) as Fixture;
 
-// Fixture corpora store the ":" of every "://" as a literal 3-char @@S marker (slashes kept)
 const restoreSchemes = (text: string): string => text.replace(/@@S/g, ":");
 
 it("fixture is present and bounded by the old slicing threshold", () => {

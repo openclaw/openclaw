@@ -1,18 +1,3 @@
-/**
- * Retained error owner proof; synthetic closure contexts contain 10k sessions and 40 plugins.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/long-lived-error-stacks-measure.ts
- *   --owner supervisor|cron|sqlite-latch|catalog-backoff|matrix-stop
- *   --mode timing|allocation|heap [--iterations 3000] [--records 16]
- *   [--base-dir /absolute/base-source] [--assert-collected]
- * Base source contains the original owner at its repository-relative path, plus
- * src/infra/error-graph-internal.ts. Alternate base/candidate launches. Timing and
- * sampled allocations exclude fixture construction; heap mode gives each held owner
- * its own fixture, then measures after GC. The supervisor uses a synthetic child
- * adapter that fails extinction; all supervisor lifecycle and error retention are real.
- * This is an owner benchmark, not a Gateway load test. No live state or processes.
- * The three cache owners also capture an 8 MiB buffer per fixture. --assert-collected
- * makes heap mode a retention regression: owners stay alive, caller fixtures must not.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -69,7 +54,6 @@ const childAdapterUrl = new URL("../../src/process/supervisor/adapters/child.ts"
 const adapterErrorKey = Symbol.for("openclaw.perf.long-lived-error-stacks.child-error");
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    // Exercise the candidate SDK seam without requiring a second built distribution.
     if (specifier === "openclaw/plugin-sdk/error-runtime") {
       return nextResolve(
         new URL("../../src/plugin-sdk/error-runtime.ts", import.meta.url).href,
@@ -244,7 +228,6 @@ async function collect() {
   }
 }
 
-// Warm imports and the same ownership paths before measuring either arm.
 for (let index = 0; index < 20; index++) {
   await retain(createFixture());
 }

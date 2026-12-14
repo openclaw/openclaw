@@ -350,7 +350,6 @@ describe("handleEmbeddedAssistantFailure", () => {
         },
         { fallbackConfigured, profileId: "ollama:primary" },
       );
-      // Exercise the real credential-health policy, not the fixture's null stub.
       input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
         resolveAuthProfileFailureReason({ failoverReason, ...options });
       input.failover.advanceAuthProfile = vi.fn(async () => true);

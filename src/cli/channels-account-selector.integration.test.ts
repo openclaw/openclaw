@@ -1,4 +1,3 @@
-// Proves the shipped Commander topology reaches each state-mutating channel owner.
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";

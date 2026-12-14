@@ -295,7 +295,6 @@ describe("accepted input worker custody", () => {
             }),
           ).rejects.toThrow("was not found");
           expect(effects).toBe(1);
-          // Revoked execution does not let another turn take still-held input.
           expect(await readForeign()).toEqual(
             new Map([[admitted.inputId, input.message.idempotencyKey]]),
           );
@@ -553,7 +552,6 @@ it("refuses a stale shared reader without orphaning its source settlement captur
         },
       },
     );
-    // Startup recovery may capture a live source without retaining a waiter.
     void captureSessionControllerSettlement({ target: source.target! });
     const unhandled: unknown[] = [];
     const listener = (reason: unknown) => unhandled.push(reason);

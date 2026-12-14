@@ -4,8 +4,6 @@ import { buildTestCtx } from "./test-ctx.js";
 
 const renderedMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam;
-// routing must not import Slack internals.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -56,7 +54,6 @@ describe("message-start command admission", () => {
           },
         },
       },
-      // The prose word "to" fuzzy-matches this visible synthetic catalog entry.
       preparedModelCatalog: {
         entries: [
           { provider: "tencent-tokenhub", id: "hy-3d-retopology", name: "Synthetic retopology" },

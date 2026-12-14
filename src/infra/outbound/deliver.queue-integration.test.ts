@@ -9,6 +9,7 @@ import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
@@ -30,6 +31,7 @@ import {
   inspectDeliveryQueueReceipt,
 } from "../delivery-queue-sqlite.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import { reserveSqliteWorkerInputPreparation } from "../sqlite-worker-store.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   boundedCronCompletionRetention,
@@ -40,6 +42,7 @@ import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import * as queueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
   reserveDeliveryAttempt,
@@ -118,6 +121,71 @@ describe("durable outbound queue delivery", () => {
       producerClaimId,
       attemptCount: 1,
     });
+  });
+
+  it("keeps a retained delivery pending when its best-effort pre-send marker fails", async () => {
+    const deliveryIntentId = "cron-direct-delivery:v1:before-send";
+    const sendMatrix = vi.fn(async (_to: string, text: string) => ({ messageId: text }));
+    const status = () =>
+      getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir);
+    const recover = () =>
+      drainMatrixReconnect({
+        stateDir: tmpDir,
+        deliver: (params) => deliverOutboundPayloads({ ...params, deps: { matrix: sendMatrix } }),
+      });
+    const markStarted = queueStorage.markDeliveryPlatformSendAttemptStarted;
+    const markerErrors: unknown[] = [];
+    const underPressure: typeof markStarted = async (...args) => {
+      // Reserve accounting capacity without allocating a buffer; release it before cleanup.
+      const reservation = reserveSqliteWorkerInputPreparation(256 * 1024 * 1024, "snapshot");
+      try {
+        return await markStarted(...args);
+      } catch (error) {
+        markerErrors.push(error);
+        throw error;
+      } finally {
+        reservation.release();
+      }
+    };
+    const marker = vi.spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted");
+    try {
+      marker.mockImplementationOnce(underPressure);
+      const result = await sendDurableMessageBatchCore({
+        cfg: {},
+        channel: "matrix",
+        to: "!room:example",
+        payloads: [{ text: "first" }, { text: "second" }],
+        deps: { matrix: sendMatrix },
+        deliveryIntentId,
+        bestEffort: true,
+        reusePendingDeliveryIntent: true,
+        durability: "best_effort",
+        completionRetention: boundedCronCompletionRetention,
+      });
+      expect(markerErrors).toEqual([expect.objectContaining({ code: "overloaded" })]);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        status: "failed",
+        stage: "queue",
+        payloadOutcomes: [{ index: 0, status: "failed", stage: "queue", sentBeforeError: false }],
+      });
+      marker.mockImplementationOnce(underPressure);
+      await recover();
+      expect(marker).toHaveBeenCalledTimes(2);
+      expect(markerErrors).toEqual([
+        expect.objectContaining({ code: "overloaded" }),
+        expect.objectContaining({ code: "overloaded" }),
+      ]);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+    } finally {
+      marker.mockRestore();
+    }
+
+    await recover();
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["first", "second"]);
+    expect(status()).toBe("completed");
   });
 
   it("retains permanent receipts when stable delivery is intentionally suppressed", async () => {
@@ -525,8 +593,6 @@ describe("durable outbound queue delivery", () => {
       });
       expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("released");
 
-      // The caller received the proven-not-sent error and owns the retry; a
-      // pending row here is what produced duplicate sends.
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
 
       const recoverySendMatrix = vi.fn();
@@ -546,9 +612,6 @@ describe("durable outbound queue delivery", () => {
       const failure = await attemptProvenNotSentSend(connectRefusedError(), "ECONNREFUSED", extra);
       expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("held");
 
-      // Neither entry has a caller that resends: reusable intents belong to the
-      // queue, and CLI/RPC callers only report the error. Both must stay pending
-      // with cleared send evidence so recovery can replay them.
       const beforeDrain = await loadPendingDeliveries(tmpDir);
       expect(beforeDrain).toHaveLength(1);
       expect(beforeDrain[0]).toMatchObject({

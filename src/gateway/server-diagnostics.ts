@@ -18,7 +18,6 @@ const censusLog = createSubsystemLogger("diagnostic/turn-objects");
 const QA_DIAGNOSTIC_ABORT_MS_ENV = "QA_DIAGNOSTIC_STUCK_SESSION_ABORT_MS";
 const MIN_QA_DIAGNOSTIC_ABORT_MS = 30_000;
 
-/** The Gateway lifetime owns diagnostics configuration and its heartbeat job. */
 export function createGatewayDiagnosticsConfigurator(params: {
   scheduler: GatewayScheduler;
   isClosing: () => boolean;

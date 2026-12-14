@@ -99,7 +99,6 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
   };
 }
 
-/** Legacy hook and command invocations share the same requester/admission producer. */
 export async function runWithReplyNativeSubagents<T>(
   state: NativeSubagentDispatchState,
   run: () => Promise<T>,
@@ -124,7 +123,6 @@ export const runWithCommandNativeSubagents = async <T>(
       | undefined,
   ) => Promise<T>,
 ): Promise<T> => {
-  // Internal/suggested text is not a fresh external command, even if it resembles one.
   const provenance = state.ctx.InputProvenance;
   const replyOptions = state.params.replyOptions;
   if (
@@ -135,8 +133,6 @@ export const runWithCommandNativeSubagents = async <T>(
   ) {
     return await run(undefined);
   }
-  // Gateway chat supplies its run and recorder; channel ingress gets a host-minted pair
-  // bound to the same operator authority. Either way, the gate below is unchanged.
   const turn: CommandUserTurn | undefined =
     replyOptions.runId && replyOptions.userTurnTranscriptRecorder
       ? {

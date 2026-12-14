@@ -21,7 +21,6 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
     {
       name: "session-history-worker",
       requiresControlUi: true,
-      // Browser loading must not defer preparation of the worker its first history read needs.
       waitForIdle: false,
       load: async (isCancelled) => {
         const { prewarmGatewaySessionHistory } = await import("./server-history-prewarm.js");
@@ -88,7 +87,6 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
       },
     },
   ];
-  // Headless clients retain the request-time loaders without paying for browser preparation.
   return getConfig().gateway?.controlUi?.enabled === false
     ? items.filter((item) => !item.requiresControlUi)
     : items;
@@ -102,10 +100,8 @@ export function scheduleGatewayHandlerPrewarm(params: {
   waitForPostReadyWork?: () => Promise<void>;
 }): GatewayIdleTaskHandle {
   let stopped = false;
-  // A delayed warmup can outlive its initial headroom. Leave the remaining handlers cold.
   const shouldStop = () => stopped || isMemoryPressureHigh();
   const startedAt = params.scheduler.now();
-  // Warm code and local facts without executing requests or acquiring live provider catalogs.
   const items = gatewayPrewarmItems(params.getConfig);
   let nextIndex = 0;
   let currentItemName = "unknown";
@@ -141,12 +137,10 @@ export function scheduleGatewayHandlerPrewarm(params: {
               ? params.startupTrace.measure(`post-ready.gateway-data.${item.name}`, load)
               : load());
           } finally {
-            // Keep the outgoing join published until its lease and warning handler settle.
             void Promise.resolve(idleTask?.stop()).then(scheduleNext, scheduleNext);
           }
         },
         log: params.log,
-        // Prewarm only improves latency; readiness and request-time loaders remain authoritative.
         errorMessage: `post-ready gateway data prewarm failed for ${item.name}`,
       });
     })().catch((err: unknown) => {
@@ -157,7 +151,6 @@ export function scheduleGatewayHandlerPrewarm(params: {
     });
   };
 
-  // One cache fill per event-loop turn lets immediate client work run between steps.
   scheduleNext();
 
   return {

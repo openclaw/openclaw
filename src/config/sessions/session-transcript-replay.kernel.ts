@@ -30,7 +30,6 @@ import {
   transcriptEventNavigationSql,
 } from "./transcript-payload.js";
 
-/** Read requested active users and their model-adjacent carriers in one admitted snapshot. */
 export function readSessionTranscriptReplayGroupsCore(
   scope: SessionTranscriptReadScope,
   selection: SessionTranscriptReplaySelection,
@@ -52,7 +51,6 @@ export function readSessionTranscriptReplayGroupsCore(
       const groups: SessionTranscriptReplayGroup[] = [];
       const navigation = transcriptEventNavigationSql(database.db, "event");
       const modelNavigation = transcriptEventModelNavigationSql(database.db, "event");
-      // Metadata and payload reads share this snapshot; no decompression precedes the budget check.
       const createReader = (beforeRawSeq: number) => {
         const rows = db
           .selectFrom("session_transcript_active_events as active")
@@ -64,7 +62,6 @@ export function readSessionTranscriptReplayGroupsCore(
           .where("active.session_id", "=", resolved.sessionId)
           .where("active.event_seq", "<", beforeRawSeq);
         let operatorBoundary: number | undefined;
-        // Only prompt overrides need this scan; retain its fact within this read snapshot.
         const readOperatorBoundary = () => {
           for (const row of iterateSqliteQuerySync(
             database.db,
@@ -130,8 +127,6 @@ export function readSessionTranscriptReplayGroupsCore(
         };
       };
       const fenced = createReader(fence?.beforeRawSeq ?? Number.MAX_SAFE_INTEGER);
-      // The fence hides the admitted turn from imports. A context engine that already holds it
-      // (for example after compacting mid-turn) may still request that one entry by ID.
       const admitted = fence ? createReader(Number.MAX_SAFE_INTEGER) : fenced;
       for (const entryId of new Set(selection.entryIds)) {
         const { metadata, hydrate, operatorBoundary } =
@@ -155,13 +150,11 @@ export function readSessionTranscriptReplayGroupsCore(
           continue;
         }
         const group: SessionTranscriptReplayGroup = { entryId, message, carriers: [] };
-        // Seek by active position, not raw sequence: abandoned branches cannot supply carriers.
         for (let position = user.active_position + 1; ; position += 1) {
           const next = executeSqliteQueryTakeFirstSync(
             database.db,
             metadata.where("active.active_position", "=", position),
           );
-          // Thinking/model snapshots do not change carrier ownership or enter model context.
           if (next && isSessionTranscriptReplayMetadataType(next.type, next.customType)) {
             continue;
           }

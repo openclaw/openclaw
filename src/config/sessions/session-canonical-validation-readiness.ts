@@ -35,10 +35,8 @@ const MAX_BATCH_ROWS = 128;
 const MAX_BATCH_BYTES = 1024 * 1024;
 const CONTENTION_BACKOFF_MS = [0, 25, 100, 250] as const;
 const log = createSubsystemLogger("sessions/canonical-validation");
-// Share only active runtime drains; native close/reopen creates a different owner.
 const runtimeDrains = new Map<string, Promise<void>>();
 
-/** Startup and Doctor certify pending rows through their retained database owner. */
 export async function certifySessionCanonicalValidationPending(
   options: OpenClawAgentDatabaseOptions,
   withWorker: ClaimedReclamationWorkerUse = withSqliteReclamationWorker,
@@ -63,7 +61,6 @@ export async function certifySessionCanonicalValidationPending(
     const initialize = withEngineStoreAdmission(() =>
       runSqliteReadOperationSync(database.db, () => {
         loadOpenClawAgentCanonicalValidationReceipt(database);
-        // Import, repair, and main-key writers revoke readiness when they queue validation.
         return !hasOpenClawAgentCanonicalValidation(database);
       }),
     );
@@ -171,7 +168,6 @@ export async function certifySessionCanonicalValidationPending(
             } else {
               contendedBatches = 0;
             }
-            // The next batch rejoins both existing FIFOs behind already queued work.
           }
         };
         let completion: Promise<void> | undefined;

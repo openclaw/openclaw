@@ -63,7 +63,6 @@ async function withCatalog(
     let fixture: Awaited<ReturnType<typeof createCatalog>> | undefined;
     try {
       fixture = await createCatalog();
-      // Deferred providers must not race the response budget while privacy writes settle.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await run(fixture);
     } finally {
@@ -363,7 +362,6 @@ describe("catalog delivery uses current canonical privacy", () => {
           agentId: "main",
           catalog: { id: "fixture" },
         });
-        // The RPC budget may finish first; progress uses the same current-row privacy projection.
         expect(progressRows(broadcast)).toEqual(["owned"]);
         expectOwnedRowsOrPending(response);
         expect(response.mock.calls[0]?.[1]?.catalogs[1]?.hosts).toEqual([remoteHost]);
@@ -534,8 +532,6 @@ describe("catalog delivery uses current canonical privacy", () => {
           const result = await pending;
           await enumeration.completion;
           await delivered;
-          // The provider's request snapshot keeps the original adoption even when first read
-          // after its await; publication must reject that now-replaced instance independently.
           expect
             .soft(
               enumeration.observed?.sessions.find((session) => session.threadId === "foreign")

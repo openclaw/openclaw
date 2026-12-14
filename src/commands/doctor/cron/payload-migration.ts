@@ -1,4 +1,3 @@
-// Legacy cron payload migration for provider/channel aliases and OpenAI Codex model refs.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -143,7 +142,6 @@ function readLegacyOpenAICodexCronModelRoute(
   return legacyModelRef && canonicalModelRef ? { legacyModelRef, canonicalModelRef } : undefined;
 }
 
-/** Legacy and canonical route pairs retained for namespace-specific migration blockers. */
 export function collectLegacyOpenAICodexCronModelRoutes(
   payload: UnknownRecord,
 ): LegacyOpenAICodexCronModelRoute[] {
@@ -267,7 +265,6 @@ export function migrateLegacyAgentTurnCommandPayload(payload: UnknownRecord): bo
   }
 
   payload.kind = "command";
-  // Doctor repairs the cron store on the Gateway host, so this process names its shell.
   payload.argv = buildCronCommandShellArgv(parsed.command, process.platform);
   if (parsed.cwd) {
     payload.cwd = parsed.cwd;

@@ -476,7 +476,6 @@ describe("models.authLogin ownership", () => {
         message: "Paste the redirect URL",
         externalUrl: "https://provider.example/authorize",
       });
-      // Leaving the tab keeps the sign-in; only its cancellation stops the provider flow.
       h.controller.abort();
       expect(session.getStatus()).toBe("running");
       expectReply(await h.cancel(), { status: "cancelled" });
@@ -510,7 +509,6 @@ describe("models.authLogin ownership", () => {
     const step = await h.next();
     h.controller.abort();
     expect(session.getStatus()).toBe("running");
-    // The user comes back on a new socket and reads the same step.
     const returning = new AbortController();
     const returned: GatewayClient = {
       ...h.client,
@@ -519,7 +517,6 @@ describe("models.authLogin ownership", () => {
     };
     const resumed = await h.invoke("wizard.next", { sessionId: "login" }, returned);
     expectReply(resumed, { step: expect.objectContaining({ id: step.step?.id }) });
-    // Someone is watching the sign-in again, so another operator stays busy.
     const other: GatewayClient = { ...h.client, connId: "other" };
     const start = () =>
       h.invoke(
@@ -528,7 +525,6 @@ describe("models.authLogin ownership", () => {
         other,
       );
     expectRejected(await start(), { details: { code: "SETUP_ADMISSION_BUSY" } });
-    // A second tab reads it and drops; the returned tab still shows it.
     const secondTab = new AbortController();
     await h.invoke(
       "wizard.next",
@@ -542,7 +538,6 @@ describe("models.authLogin ownership", () => {
     secondTab.abort();
     expectRejected(await start(), { details: { code: "SETUP_ADMISSION_BUSY" } });
     expect(session.getStatus()).toBe("running");
-    // Once every reader's socket is closed, nobody watches it: a new sign-in is not refused.
     returning.abort();
     void mockLogin(() => undefined);
     expectReply(await start(), { sessionId: "replacement", status: "running" });
@@ -551,7 +546,6 @@ describe("models.authLogin ownership", () => {
   });
 
   describe("a terminal reply its socket lost", () => {
-    // Provider sign-ins are not connection-bound: any operator.admin connection may read them.
     async function lostReply() {
       const h = harness();
       const session = await h.begin();

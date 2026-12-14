@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 
-// Keep the server sanitizer in the Node lane; the browser never imports this owner.
 import { expect, it, vi } from "vitest";
 import { sanitizeChatHistoryMessages } from "../../../../../src/gateway/chat-display-projection.sanitize.js";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";

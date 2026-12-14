@@ -1,4 +1,3 @@
-/** Tests secrets plan normalization, target validation, and ref conversion. */
 import { beforeAll, describe, expect, it } from "vitest";
 import { isSecretsApplyPlan, resolveValidatedPlanTarget } from "./plan.js";
 import { resolveConfigSecretTargetByPath } from "./target-registry.js";

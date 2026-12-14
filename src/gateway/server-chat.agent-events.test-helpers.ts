@@ -65,7 +65,6 @@ export function emitAgentEvents(
   );
 }
 
-/** Preserve synchronous event ingress while joining every accepted handler at unsubscribe. */
 export function subscribeAgentEvents(handler: AgentEventHandler) {
   const pending: Array<Promise<void>> = [];
   const unsubscribe = onAgentRuntimeEvent((event) => {
@@ -73,7 +72,6 @@ export function subscribeAgentEvents(handler: AgentEventHandler) {
       resolve(handler(event));
     });
     pending.push(accepted);
-    // Observe rejection now; drain retains the original promise and still fails.
     accepted.catch(() => undefined);
   });
   const drain = () => Promise.all(pending);
@@ -235,7 +233,6 @@ export function createOversizedReplayTranscriptEvent(options: {
     parentId: options.parentId,
     message: {
       role: "assistant",
-      // Replay metadata repeats the text; keep each row below the per-message byte cap.
       content: Array.from({ length: options.siblingCount }, (_, index) => ({
         type: "text",
         text: `projected sibling ${index + 1} ${"x".repeat(50_000)}`,
@@ -294,8 +291,6 @@ export function registerChatConnectionIdentityTest(harness: {
           params.idempotencyKey,
           "agent:main:main",
         ]);
-        // Removal precedes fallback persistence. Capture this turn's release only
-        // after it reaches cleanup, rather than before pending work acquires custody.
         await harness.waitForSessionWork();
         expect(context.removeChatRun).toHaveBeenCalledTimes(removeCount + 1);
       };
@@ -364,7 +359,6 @@ export function registerChatConnectionIdentityTest(harness: {
   });
 }
 
-/** Bounded widget retention shares the agent-event fixture without growing its event-fanout suite. */
 export function registerBoundedWidgetSnapshotsTest({
   createHarness,
   widgetResult,
@@ -396,7 +390,6 @@ export function registerBoundedWidgetSnapshotsTest({
       );
     const publishWidget = async (index: number, titleChars = 1_700) => {
       const result = widgetResult(id(index), "assistant_message", "a".repeat(titleChars));
-      // These fixtures survive embedded and default Codex tool-result text caps.
       expect(result.content[0]?.text.length).toBeLessThan(8_000);
       await publish(result);
     };
@@ -431,7 +424,6 @@ export function registerBoundedWidgetSnapshotsTest({
     expect.soft(await snapshot()).toEqual(Array.from({ length: 25 }, (_, index) => id(index + 12)));
     expect.soft(logWarnMock).toHaveBeenCalledTimes(3);
 
-    // A descriptor that cannot fit alone must retire the old suffix too.
     await publish(widgetResult(id(37), "assistant_message", "a".repeat(65_536)));
     expect.soft(await snapshot()).toEqual([]);
     await publish(widgetResult(id(38), "assistant_message", "a".repeat(65_536)));

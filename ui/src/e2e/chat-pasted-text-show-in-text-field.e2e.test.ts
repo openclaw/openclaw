@@ -17,7 +17,6 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Control UI pasted text chips",
   startServerBeforeBrowser: true,
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
 });
@@ -169,7 +168,6 @@ suite.define(() => {
             );
           });
           if (process.platform === "darwin") {
-            // Playwright's macOS bindings omit Shift+Meta+V; dispatch its native editing command.
             const cdp = await page.context().newCDPSession(page);
             const key = { key: "V", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: 4 | 8 };
             try {
@@ -319,7 +317,6 @@ suite.define(() => {
       await button(page, pastedTextLabel).waitFor();
       await button(page, "Start session").click();
       await gateway.waitForRequest("sessions.create");
-      // The card is composer presentation; its text is the sender's message, not an upload.
       const params = (await gateway.getRequests("sessions.create"))[0]!.params;
       expect(params).toHaveProperty("message", `Keep this draft\n\n${pastedText}`);
       expect(params).not.toHaveProperty("attachments");
@@ -381,7 +378,6 @@ suite.define(() => {
       }
       const restore = button(pastedCard, "Show in text field");
       await restore.focus();
-      // A background session refresh must not replace the focused restore control.
       const sessionRow = await gateway.getSessionRow("agent:main:main");
       await gateway.emitGatewayEvent("sessions.changed", {
         ...sessionRow,
@@ -507,7 +503,6 @@ suite.define(() => {
                   }
                   savedFileName = attachment.fileName;
                   if (restoreLegacy) {
-                    // Reproduce the persisted shape written before origin metadata existed.
                     delete attachment.origin;
                     store.put(draft);
                   }
@@ -537,7 +532,6 @@ suite.define(() => {
         await composer.click();
         await button(page, "Send message").click();
         await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
-        // The card is composer presentation; its text is the sender's message, not an upload.
         const params = (await gateway.getRequests("chat.send"))[0]!.params;
         expect(params).toHaveProperty("message", pastedText);
         expect(params).not.toHaveProperty("attachments");

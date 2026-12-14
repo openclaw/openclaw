@@ -1,12 +1,3 @@
-// Native Node owner benchmark; no build, Gateway, or persisted state required.
-// node --expose-gc scripts/perf/exec-policy-sort-measure.mjs --mode timing
-// Repeat with --mode allocation; sampled timings are not performance evidence.
-// Save a baseline's exec-approval-policy-snapshot.ts with git show, then pass
-// --owner-file <path>. Alternate base/candidate order for at least five pairs.
-// Each run canonicalizes 32/128/512 shuffled synthetic rules, with repeated
-// command patterns, argument constraints, optional sources, and Unicode.
-// Acceptance: identical output, zero comparator Buffer allocations, lower
-// sampled allocation and untraced CPU per snapshot. This is owner cost only.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -76,7 +67,6 @@ for (const size of [32, 128, 512]) {
   const ended = performance.now();
   const cpu = process.threadCpuUsage(cpuStart);
   const afterMemory = process.memoryUsage();
-  // GC observations are delivered asynchronously after the synchronous workload.
   await nextTurn();
   await nextTurn();
   collections.push(...observer.takeRecords());

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Binds Full Release Validation run metadata to its supported evidence manifest.
 import { readFileSync } from "node:fs";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -117,8 +116,6 @@ function validatePublicationOperation(source, operation) {
   if (publicationSourceJson(original) === publicationSourceJson(operation)) {
     return;
   }
-  // Detached plugin publication drops only core npm. The original route,
-  // channel, plugin roster and optional Windows operands remain binding.
   if (
     !operation.publishOpenclawNpm &&
     original.publishOpenclawNpm &&
@@ -156,7 +153,6 @@ function validatePublicationOperation(source, operation) {
   }
 }
 
-/** Publication eligibility over facts obtained by this module's strict traversal. */
 function validatePublicationEvidence(options, evidence) {
   const {
     expectedRepository,
@@ -184,8 +180,6 @@ function validatePublicationEvidence(options, evidence) {
   const run = normalizeFullReleaseValidationRun(options.run);
   const current = evidence.current;
   const manifest = current.manifest;
-  // Bind the transport observation to the exact run authenticated by the owner.
-  // Qualification, workflow provenance, coverage and waivers are not reinterpreted here.
   if (
     evidence.repository !== expectedRepository ||
     current.runId !== String(expectedRunId) ||
@@ -368,8 +362,6 @@ export async function authenticateFullReleaseValidationEvidence(options, client)
   const result = validatePublicationEvidence(options, evidence);
   const revalidateAuthority = candidateArtifactAuthority(manifest, evidence, evidenceClient);
   if (options.npmPreflightLineage) {
-    // Retain this owner's authenticated evidence across the consumer handoff.
-    // Serialized or caller-supplied evidence never replaces this traversal.
     const { validateNpmPreflightQualification } =
       await import("./npm-preflight-tooling-identity.mjs");
     const lineage = {
@@ -389,8 +381,6 @@ export async function authenticateFullReleaseValidationEvidence(options, client)
       evidence,
     );
     validateNpmPreflightQualification(lineage);
-    // Imports and lineage checks can wait. Refresh live admission at the final
-    // handoff, not just before the original full artifact authentication.
     revalidateAuthority?.();
   }
   return {
@@ -422,7 +412,6 @@ function candidateArtifactAuthorityRecord(manifest, evidence) {
   if (policyDescriptor && !evidence.policyAdmission) {
     throw new Error("Authenticated waiver policy admission authority is missing");
   }
-  // Retain authenticated identities, not live permission or ref verdicts.
   return structuredClone({
     descriptor,
     admission: evidence.qualification.admission,
@@ -434,15 +423,12 @@ function candidateArtifactAuthorityRecord(manifest, evidence) {
           sha: manifest.workflowSha,
         }
       : null,
-    // A later waiver admission is a second operator grant; later commands recheck it too.
     policy: policyDescriptor
       ? { descriptor: policyDescriptor, admission: evidence.policyAdmission }
       : null,
   });
 }
 
-// Only an authenticated preview carrier may restore this owner-generated record.
-// It carries the operator identities, never their current permission verdict.
 export function revalidateCandidateArtifactAuthority(authority, evidenceClient) {
   if (authority) {
     evidenceClient.revalidateQualificationAdmissionAuthority(authority);
@@ -483,8 +469,6 @@ function validateCandidateOwnedArtifactBinding(manifest, candidateSha, qualifica
   }
 }
 
-// Publication consumers replace ancestry only after the full FRV owner has
-// authenticated its P admission, frozen coverage, exact attempts and artifacts.
 export async function authenticateCandidateOwnedArtifact({
   manifest,
   repository,
@@ -526,8 +510,6 @@ function publisherOperationFromEnvironment() {
   const plugins = (process.env.RELEASE_PLUGINS ?? "").split(/[\s,]+/u).filter(Boolean);
   const subset = process.env.PLUGIN_PUBLISH_SCOPE === "selected";
   const publishOpenclawNpm = process.env.PUBLISH_OPENCLAW_NPM === "true";
-  // Normalize the unchanged route/channel/Windows operands as a full intent.
-  // Only authenticated operation validation below may narrow that intent.
   const { publicationSelection } = normalizePublicationIntent(
     "publish",
     JSON.stringify({

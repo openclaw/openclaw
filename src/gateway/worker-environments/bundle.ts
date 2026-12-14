@@ -311,10 +311,7 @@ async function writeTarball(params: {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw error;
       }
-      // Another gateway process may have published the same content-addressed artifact.
       if (!(await cachedTarballMatches(params.tarballPath, params.entries))) {
-        // Windows cannot replace an existing file with rename. The complete temp artifact
-        // remains the publication source after the corrupt cache entry is removed.
         await fs.rm(params.tarballPath, { force: true });
         try {
           await fs.rename(temporaryPath, params.tarballPath);
@@ -363,7 +360,6 @@ async function pruneWorkerBundleCache(params: {
   if (candidates.length === 0) {
     return;
   }
-  // Read current references only after this queued prune finds possible cleanup work.
   const retained = new Set(
     [params.currentBundleHash, ...(await params.readRetainedBundleHashes())].filter((hash) =>
       /^[a-f0-9]{64}$/u.test(hash),
@@ -422,7 +418,6 @@ export async function prepareWorkerBundle(
       );
     });
     const chunks = artifacts.filter((name) => WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name));
-    // Drain in-flight writes before cleanup can remove staging and mask the original error.
     const { results, hasError, firstError } = await runTasksWithConcurrency({
       tasks: [...WORKER_BUNDLE_ARTIFACT_PATHS, ...chunks].map((artifactPath) => async () => {
         const relativeSourcePath = `dist/worker/${artifactPath}`;
@@ -439,7 +434,6 @@ export async function prepareWorkerBundle(
               { cause: error },
             );
           });
-        // Stage exactly the hashed bytes so a concurrent rebuild cannot diverge archive and hash.
         await fs.writeFile(path.join(stagingRoot, artifactPath), buffer, {
           flag: "wx",
           mode: WORKER_BUNDLE_ARTIFACT_MODE,
@@ -543,7 +537,6 @@ async function resolvePackagedWorkerBundle(params: {
   };
 }
 
-/** Creates a process-lifecycle bundle producer that scans the running build at most once. */
 export function createWorkerBundleProducer(
   options: WorkerBundleProducerOptions = {},
 ): WorkerBundleProducer {
@@ -582,10 +575,6 @@ export function createWorkerBundleProducer(
   };
 }
 
-/**
- * Selects the exact npm package only after the public tarball's canonical worker manifest proves
- * parity with the running gateway bundle.
- */
 export async function resolveWorkerNpmInstallationArtifact(params: {
   bundle: WorkerBundleArtifact;
   packageRoot?: string;

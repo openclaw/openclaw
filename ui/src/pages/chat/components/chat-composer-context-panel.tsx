@@ -129,7 +129,6 @@ function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
       <div class="context-usage__limits">
         <ChatLazyBoundary
           fallback={
-            // Preserve the known row count and CSS geometry while only the metrics load.
             <Repeat count={props.group.windows.length + props.group.budgets.length}>
               {() => <div class="context-usage__limit" aria-hidden="true" />}
             </Repeat>
@@ -151,9 +150,6 @@ export function ChatComposerContextPanel(
     open: boolean;
   },
 ) {
-  // Plan-billed sessions hide dollar estimates: subscription usage is bounded
-  // by the plan windows below, and per-token math would misread as real spend.
-  // Billing classification is independent of account-specific quota availability.
   const showCosts = () => !props.currentGroup && !props.hasSubscription;
   const usageHref = () => `${normalizeBasePath(props.providerUsage?.basePath ?? "")}/usage`;
   const formatStat = (value: number | null) =>
@@ -195,18 +191,13 @@ export function ChatComposerContextPanel(
           .join(" · ") || undefined
       : undefined;
   };
-  /** One small table, one row per scope, and every row has the same columns: cache hit
-   *  rate and cost when known, else token counts. Token counts not shown as columns live
-   *  in each row label's tooltip. */
   const UsageTable = (table: { total: () => SessionCostTotal | null }) => {
     const context = () => props.model!;
     const columns = (): ("input" | "output" | "cache" | "cost")[] => {
       const shown: ("cache" | "cost")[] = [];
-      // Either scope's rate earns the column; the other shows a dash.
       if (runCacheHitRate() !== null || (table.total()?.cacheHitRate ?? null) !== null) {
         shown.push("cache");
       }
-      // A cost column of dashes says nothing; show it once either scope has a figure.
       if (showCosts() && (context().cost !== null || table.total() !== null)) {
         shown.push("cost");
       }
@@ -331,7 +322,6 @@ export function ChatComposerContextPanel(
                   : "chat.composer.contextUsage.contextWindow",
               )}
               trailing={
-                /* Translation replaces the text anchors used by live token updates. */
                 <strong class="oc-menu-heading__value context-usage__context-value" translate="no">
                   {context().detail} · {context().approximate ? "~" : ""}
                   {context().pct}%
@@ -363,8 +353,7 @@ export function ChatComposerContextPanel(
                 {t("chat.sessionDetails.contextOpen")}
                 <Icon name="chevronRight" />
               </button>
-              {/* A secondary action beside View context: the ring already carries the warning.
-                  Compacting keeps the popover open so the budget above shows the result. */}
+              {}
               <ContextCompactButton
                 onCompact={props.onCompact}
                 compactionStatus={props.compactionStatus}

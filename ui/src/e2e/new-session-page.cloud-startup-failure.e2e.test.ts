@@ -254,7 +254,6 @@ suite.define(() => {
         }
         const pane = page.locator(".chat-pane-cache__pane--active");
         await expect.poll(() => chatState(pane)).toMatchObject({ connected: false });
-        // Use the public page action: non-composer callers must share admission.
         const offline = await sendOrdinaryTurn(pane);
         const composerDisabled = await chatComposer.isDisabled();
         await failedGroup.waitFor({ state: "visible" });
@@ -284,7 +283,6 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.dispatch")).toHaveLength(1);
       } else {
         if (coldScope) {
-          // Delay the real post-hello digest; do not override the client's readiness getter.
           await page.addInitScript(holdRecoveryDigest);
         }
         await page.reload();
@@ -307,7 +305,6 @@ suite.define(() => {
             "later ordinary turn",
           );
           await pane.locator(".chat-thread-inner").waitFor({ state: "attached" });
-          // The failed dispatch never created saved history; recovery stays neutral.
           expect(
             await pane.getByRole("status", { name: "Loading conversation…", exact: true }).count(),
           ).toBe(0);

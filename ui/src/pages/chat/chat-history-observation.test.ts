@@ -681,7 +681,6 @@ it.each([
     writer.state.chatMessagesBySession = new Map();
     const { replayInvalidation } = observeSnapshotBroadcasts(writer.state.chatMessagesBySession);
     const emitChange = async () => {
-      // Canonical list admission establishes the replacement physical session.
       await mounted.sessions.refresh({ agentId: "main", force: true });
       mounted.emitGatewayEvent("sessions.changed", {
         sessionKey: row.key,

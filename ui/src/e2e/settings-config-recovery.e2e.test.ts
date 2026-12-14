@@ -240,7 +240,6 @@ suite.define(() => {
           await secondPage.close();
           await gateway.setMethodResponse("config.get", missing);
           await edit(prefix, "later draft");
-          // Exceed the registered Settings autosave debounce before checking absence.
           await page.clock.runFor(1200);
           expect(await gateway.getRequests("config.set")).toHaveLength(1);
           expect(await prefix.inputValue()).toBe("later draft");
@@ -276,7 +275,6 @@ suite.define(() => {
             await expect.poll(() => prefix.inputValue()).toBe("later draft");
             expect(await indicator.textContent()).toContain(recoveryBackupPath);
           }
-          // A clean draft must retain a usable recovery action after file repair.
           await edit(prefix, "initial");
           await expect.poll(() => prefix.inputValue()).toBe("initial");
           await gateway.setMethodResponse("config.get", { ...snapshot, hash: "recovered" });

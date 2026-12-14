@@ -19,7 +19,6 @@ import { Apps } from "./view.tsx";
 registerEnglishCatalog(registerMcpAppEnglish);
 
 const AppsConversation = lazy(() => {
-  // Start the app view with the conversation; the panel owns failures and launch admission.
   void McpAppView.preload().catch(() => undefined);
   return import("./apps-conversation.tsx");
 });

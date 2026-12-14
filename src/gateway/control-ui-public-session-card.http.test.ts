@@ -28,7 +28,6 @@ const renderer = vi.hoisted(() => ({
   beforeReturn: undefined as (() => Promise<void>) | undefined,
 }));
 
-// Only the rendering boundary is paused; publication, history, and tokens stay real.
 vi.mock(import("./control-ui-public-session-card.js"), async (importOriginal) => {
   const { renderPublicSessionCardPng } = await import("./control-ui-public-session-card-render.js");
   return {
@@ -45,7 +44,6 @@ vi.mock(import("./control-ui-public-session-card.js"), async (importOriginal) =>
   };
 });
 
-// An independent, valid 1x1 PNG distinguishes the static fallback from rendered cards.
 const FALLBACK = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=",
   "base64",

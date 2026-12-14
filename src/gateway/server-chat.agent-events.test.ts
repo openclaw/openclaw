@@ -1,6 +1,3 @@
-// Server chat agent-event tests protect event fanout, visibility,
-// session lifecycle persistence, and subscriber registry behavior.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { Value } from "typebox/value";
@@ -168,7 +165,6 @@ describe("agent event handler", () => {
     });
     await h.emitMany("run-widgets", [
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
-      // Claude CLI reports the raw MCP content-block array.
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("beta").content }],
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
       ["assistant", { text: "" }],
@@ -581,7 +577,6 @@ describe("agent event handler", () => {
       await emitStep(0);
       now += 1;
       await emitStep(1);
-      // Advance wall time without servicing timers, as when ingress occupies the event loop.
       now += 100;
       await emitStep(2);
       for (const run of runs) {
@@ -596,7 +591,6 @@ describe("agent event handler", () => {
         );
       }
 
-      // A fresh post-idle batch must also wait for a wake, even with no previous tail queued.
       now += 200;
       await emitStep(3);
       now += 100;
@@ -1088,7 +1082,6 @@ describe("agent event handler", () => {
 
     await h.emit("run-tool-flush", "assistant", { text: "Before tool" });
 
-    // Keep the second update inside the live-text pacing window.
     now = 12_050;
     await h.emit("run-tool-flush", "assistant", { text: "Before tool expanded" }, { seq: 2 });
 
@@ -1230,7 +1223,6 @@ describe("agent event handler", () => {
       stream: "tool",
       data: { phase: "start", args: { command: "echo hi" } },
     });
-    // Roster publications own metadata; live tool mirrors carry only tool activity.
     expect(mirror).not.toHaveProperty("session");
     expect(mirror).not.toHaveProperty("label");
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
@@ -1285,7 +1277,6 @@ describe("agent event handler", () => {
               : result.details,
         });
       }
-      // Internal consumers and transcript publication retain the original envelope.
       expect(result.details.result).toBe(rawResult);
       expect(result.details.tool.id).toBe("mcp_report");
     },
@@ -2415,7 +2406,6 @@ describe("agent event handler", () => {
         expect(call[2]).toEqual(new Set(["conn-selected"]));
       }
       const completedCalls = h.broadcastToConnIds.mock.calls.length;
-      // Terminal plugin hooks clear their safety deadline after their promises settle.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(h.broadcastToConnIds).toHaveBeenCalledTimes(completedCalls);
       expect(vi.getTimerCount()).toBe(0);

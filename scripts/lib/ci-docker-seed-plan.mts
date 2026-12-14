@@ -19,8 +19,6 @@ export function resolveDockerSeedLanes(options: { includeReleaseOnly: boolean })
     : [...MAIN_DOCKER_SEED_LANES];
 }
 
-// Published-driver compatibility stays main/release-only. The source-built
-// successor below proves the current update owners on relevant PRs.
 const MCP_DOCKER_SEED_LANES = [
   "mcp-channels",
   "cron-mcp-cleanup",
@@ -58,8 +56,6 @@ export function resolveChangedDockerSeedLanes(changedPaths: string[]) {
   for (const changedPath of changedPaths) {
     const normalizedPath = changedPath.replaceAll("\\", "/");
     if (
-      // Update unit fixtures do not feed the Docker package or survivor scenarios.
-      // Keep other owners broad: state test fixtures also feed migration proof.
       (normalizedPath.startsWith("src/update/") && !isTestOnlyPath(normalizedPath)) ||
       [
         "src/state/",

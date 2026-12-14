@@ -4,7 +4,6 @@ import {
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 
-/** Prepare memory prompt state with the same normalized tool context used by assembly. */
 export async function prepareAgentMemoryPrompt(params: {
   enabled: boolean;
   toolNames: Iterable<string>;

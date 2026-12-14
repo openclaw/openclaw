@@ -43,8 +43,6 @@ export function resolveQaScenarioRuntimeRoute(
     return [];
   }
   const configured = scenario.execution.liveConfiguredRuntime;
-  // This opt-in proof route belongs to the scenario's selected model pair.
-  // General models and explicitly forced/parity cells retain their own routes.
   const configuredRuntime =
     providerMode === "live-frontier" &&
     !selection.forcedRuntime &&

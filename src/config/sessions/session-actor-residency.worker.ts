@@ -6,7 +6,6 @@ import { retainSessionActorTranscriptWindow } from "./session-actor-transcript-w
 const MAX_RESIDENT_SESSIONS = 128;
 const MAX_RESIDENT_BYTES = 8 * 1024 * 1024;
 
-/** Residency belongs to one serialized session actor worker. */
 export function createSessionActorResidency() {
   const residents = new Map<
     string,
@@ -26,7 +25,6 @@ export function createSessionActorResidency() {
     if (bytes <= MAX_RESIDENT_BYTES) {
       return bytes;
     }
-    // One oversized working set can coexist with the ordinary byte budget.
     if (oversizedKey !== undefined) {
       drop(oversizedKey);
     }
@@ -46,10 +44,8 @@ export function createSessionActorResidency() {
       const oversized = oversizedKey === key;
       drop(key);
       retainSessionActorTranscriptWindow(state);
-      // Receipts own appended bodies; residency keeps navigation and byte accounting.
       state.transcript.contextMetadata = projectSessionActorContextMetadata(state);
       state.transcript.payloads = new Map();
-      // A sole resident is exempt from the byte cap; measure it when another key competes.
       if (residents.size === 1) {
         for (const [residentKey, resident] of residents) {
           if (resident.bytes === undefined) {
@@ -58,15 +54,12 @@ export function createSessionActorResidency() {
           }
         }
       }
-      // Keep the allowance until eviction/invalidation, even if an own write shrinks it.
-      // Measuring an already exempt working set only allocates another full serialization.
       const bytes = oversized ? 0 : residents.size === 0 ? undefined : measure(key, state);
       if (oversized) {
         oversizedKey = key;
       }
       residents.set(key, { state, bytes });
       residentBytes += bytes ?? 0;
-      // Both ordinary and oversized actors age out through the same count-bound LRU.
       for (const oldest of residents.keys()) {
         if (
           residents.size <= MAX_RESIDENT_SESSIONS &&
