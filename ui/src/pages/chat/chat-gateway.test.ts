@@ -804,7 +804,7 @@ describe("handleChatGatewayEvent", () => {
         userText("Ask", { idempotencyKey: "run-1:user" }, 1),
         {
           ...correction,
-          __openclaw: { ...correction.__openclaw, kind: "pending-send", state: "sending" },
+          __openclaw: { ...correction["__openclaw"], kind: "pending-send", state: "sending" },
         },
       ],
     });

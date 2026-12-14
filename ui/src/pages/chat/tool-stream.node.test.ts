@@ -109,7 +109,7 @@ it.each(["live", "history"] as const)(
         steer("steer", "Steer"),
         {
           ...waiting,
-          __openclaw: { ...waiting.__openclaw, kind: "pending-send", state: "sending" },
+          __openclaw: { ...waiting["__openclaw"], kind: "pending-send", state: "sending" },
         },
       ],
     });
