@@ -208,7 +208,7 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       text === "−" &&
       (!previous ||
         (previous.localName === "mo" &&
-          /^[\p{Ps}=+−±∓×÷⋅<>≤≥≠]$/u.test(previous.textContent ?? "")));
+          /^[\p{Ps},=+−±∓×÷⋅<>≤≥≠]$/u.test(previous.textContent ?? "")));
     const tightComma = text === "," && Number.parseFloat(node.getAttribute("lspace") ?? "0") <= 0;
     return unaryMinus ? text : `${tightComma ? "" : " "}${text} `;
   };

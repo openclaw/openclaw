@@ -324,15 +324,21 @@ describe("Control UI lazy LaTeX rendering", () => {
 
   it("finds a displayed unary minus without joining binary subtraction", async () => {
     await loadMarkdownMath();
-    const search = compileTranscriptSearch("−1");
-    for (const source of ["-1", "(-1)", "x=-1"]) {
+    for (const [source, query] of [
+      ["-1", "−1"],
+      ["(-1)", "−1"],
+      ["x=-1", "−1"],
+      ["(-1,-2)", "−2"],
+    ] as const) {
       const content = String.raw`\(${source}\)`;
+      const search = compileTranscriptSearch(query);
       expect(search.matches!({ role: "assistant", content })).toBe(true);
       const host = mount(content);
       await typeset(host);
-      expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("−1");
+      expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe(query);
     }
-    expect(search.matches!({ role: "assistant", content: String.raw`\(x-1\)` })).toBe(false);
+    const subtraction = compileTranscriptSearch("−1");
+    expect(subtraction.matches!({ role: "assistant", content: String.raw`\(x-1\)` })).toBe(false);
   });
 
   it("does not join an indexed root’s radicand and index into a phrase", async () => {
@@ -519,6 +525,67 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(range.startContainer.parentElement?.closest(leafTag)).toBe(
       host.querySelectorAll(leafTag)[1],
     );
+
+    const pads = [
+      "Reference value",
+      "Rated load",
+      "Read voltage",
+      "Air reading",
+      "Period value",
+      "Channel value",
+      "Predicted change",
+      "Logged drift",
+      "Control level",
+    ].map((label) => String.raw`\text{${label}}`);
+    const fillers = "a&b&c&d&e&f&g&h&i&j&k";
+    const middle = [...pads, "25", String.raw`\text{ms}`].join("&");
+    const wide = String.raw`\(\begin{matrix}${fillers}\\${fillers}\\${middle}\\${fillers}\\${fillers}\end{matrix}\)`;
+    host.className = "chat-text";
+    host.style.width = "396px";
+    host.innerHTML = toSanitizedMarkdownHtml(wide);
+    await typeset(host);
+    await document.fonts.ready;
+    const matcher = search.highlightMatcher!;
+    const viewport = host.querySelector<HTMLElement>(".markdown-math-inline-group")!;
+    expect(search.matches!({ ...message, content: wide })).toBe(true);
+    expect(viewport.scrollWidth).toBeGreaterThan(viewport.clientWidth);
+    expect(viewport.scrollLeft).toBe(0);
+    const match = matcher.firstMatch(host)!;
+    expect(match.clip).toBe(viewport);
+    expect(match.range.toString()).toBe("25");
+    const glyphs = matcher.matchBlock(host).nodes.flatMap(({ node, matches }) =>
+      matches.map(({ from, to }) => {
+        const range = document.createRange();
+        range.setStart(node, from);
+        range.setEnd(node, to);
+        return range;
+      }),
+    );
+    expect(glyphs.map((range) => range.toString()).join("")).toBe("25ms");
+    const before = viewport.getBoundingClientRect();
+    for (const glyph of glyphs) {
+      expect(glyph.getBoundingClientRect().left).toBeGreaterThan(before.right);
+    }
+    revealInlineInScrollRegion(viewport, match.inlineTarget ?? match.range);
+    expect(viewport.scrollLeft).toBeGreaterThan(0);
+    const after = viewport.getBoundingClientRect();
+    const row = match.range.getBoundingClientRect();
+    for (const glyph of glyphs) {
+      const rect = glyph.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(after.left - 1);
+      expect(rect.right).toBeLessThanOrEqual(after.right + 1);
+      expect(rect.bottom).toBeGreaterThan(row.top);
+      expect(rect.top).toBeLessThan(row.bottom);
+    }
+
+    const nested = String.raw`\(\begin{matrix}b&\begin{matrix}a\\25&\text{ms}\end{matrix}\\c\end{matrix}\)`;
+    host.innerHTML = toSanitizedMarkdownHtml(nested);
+    await typeset(host);
+    expect(search.matches!({ ...message, content: nested })).toBe(true);
+    expect(matcher.firstMatch(host)?.range.toString()).toBe("25");
+    const crossRow = compileTranscriptSearch("a ms");
+    expect(crossRow.matches!({ ...message, content: nested })).toBe(false);
+    expect(crossRow.highlightMatcher!.firstMatch(host)).toBeNull();
   });
 
   const wideLabel = " measured against the calibrated reference interval".repeat(8);

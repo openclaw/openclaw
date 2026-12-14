@@ -11,6 +11,7 @@ type BlockText = {
   nodes: SearchTarget[];
   starts: number[];
   ends: number[];
+  cells?: (HTMLElement | undefined)[];
   rendered?: BlockText;
 };
 export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
@@ -20,6 +21,7 @@ type NodeMatches = {
   node: SearchTarget;
   matches: Match[];
   clip: Element | null;
+  cell?: HTMLElement;
   equationParts?: EquationPart[];
 };
 export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
@@ -54,11 +56,54 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
+function matrixRows(matrix: HTMLElement): HTMLElement[][] {
+  const columns: HTMLElement[][] = [];
+  for (const column of matrix.children) {
+    const table = column.firstElementChild;
+    const list = table?.firstElementChild?.firstElementChild;
+    if (table?.classList.contains("vlist-t") && list?.classList.contains("vlist")) {
+      columns.push(Array.from(list.children).filter((layer) => layer instanceof HTMLElement));
+    }
+  }
+  const firstColumn = columns[0] ?? [];
+  const rows = firstColumn.map((): HTMLElement[] => []);
+  if (columns.every((column) => column.length === rows.length)) {
+    for (const column of columns) {
+      column.forEach((layer, row) => rows[row]!.push(layer));
+    }
+    return rows;
+  }
+
+  // KaTeX serializes top and pstrut height in units of 0.0001em, each with its own rounding.
+  const baseline = (layer: HTMLElement) => {
+    const strut = layer.firstElementChild;
+    return strut instanceof HTMLElement
+      ? Math.round(Number.parseFloat(layer.style.top) * 10_000) +
+          Math.round(Number.parseFloat(strut.style.height) * 10_000)
+      : NaN;
+  };
+  const baselines = firstColumn.map(baseline);
+  for (const column of columns) {
+    let row = 0;
+    for (const layer of column) {
+      const position = baseline(layer);
+      while (baselines[row]! < position - 2) {
+        row++;
+      }
+      if (!(Math.abs(baselines[row]! - position) <= 2) || baselines[row + 1]! <= position + 2) {
+        return columns.flatMap((layers) => layers.map((cell) => [cell]));
+      }
+      rows[row++]!.push(layer);
+    }
+  }
+  return rows;
+}
+
+function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode },
+    { acceptNode: acceptGlyph ?? readableNode },
   );
   const nodes: SearchTarget[] = [];
   const starts: number[] = [];
@@ -66,6 +111,7 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
   const parts: string[] = [];
   let length = 0;
   let hasMath = false;
+  let cells: BlockText["cells"];
   let block: Element | null | undefined;
   const append = (text: string) => {
     parts.push(text);
@@ -86,6 +132,26 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     } else if (node instanceof HTMLElement && node.matches(ROOT_BODY)) {
       target = node;
       text = "√";
+    } else if (acceptGlyph && node instanceof HTMLElement && node.classList.contains("mtable")) {
+      for (const row of matrixRows(node)) {
+        append(IMAGE_BARRIER);
+        for (const [index, cell] of row.entries()) {
+          if (index) {
+            append(" ");
+          }
+          const content = readBlock(cell, acceptGlyph);
+          cells ??= [];
+          for (const [part, target] of content.nodes.entries()) {
+            cells[nodes.length] = content.cells?.[part] ?? cell;
+            nodes.push(target);
+            starts.push(length + content.starts[part]!);
+            ends.push(length + content.ends[part]!);
+          }
+          append(content.text);
+        }
+      }
+      append(IMAGE_BARRIER);
+      continue;
     } else {
       append(
         node instanceof Element && node.localName === "br"
@@ -107,6 +173,9 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     ends.push(length);
   }
   const content: BlockText = { text: parts.join(""), nodes, starts, ends };
+  if (cells) {
+    content.cells = cells;
+  }
   if (hasMath) {
     const rendered: BlockText = { text: "", nodes, starts: [], ends: [] };
     for (const [index, node] of nodes.entries()) {
@@ -242,6 +311,9 @@ function matchText(
           matches: [],
           clip: (node instanceof Text ? node.parentElement : node)?.closest(MATCH_CLIP) ?? null,
         };
+        if (content.cells?.[index]) {
+          entry.cell = content.cells[index];
+        }
         matched.set(node, entry);
       }
       if (node instanceof Text) {
@@ -264,7 +336,9 @@ function matchText(
     if (reveal && matched.size) {
       const occurrence = [...matched.values()];
       const firstPart = occurrence[0]!;
-      const lastPart = occurrence.at(-1)!;
+      const lastPart = firstPart.cell
+        ? occurrence.findLast(({ cell }) => cell === firstPart.cell)!
+        : occurrence.at(-1)!;
       reveal.setStart(firstPart.node, firstPart.matches[0]!.from);
       reveal.setEnd(lastPart.node, lastPart.matches[0]!.to);
       if (reveal.getBoundingClientRect().height) {
@@ -323,7 +397,13 @@ function radicalInlineBounds(node: HTMLElement): Pick<DOMRect, "left" | "right">
 }
 
 function mathInlineTarget(matches: NodeMatches[], range: Range): InlineScrollTarget | undefined {
-  if (!matches.some(({ node }) => node instanceof HTMLElement && node.matches(ROOT_BODY))) {
+  if (
+    !matches.some(
+      ({ node, cell }) =>
+        (cell && cell !== matches[0]?.cell) ||
+        (node instanceof HTMLElement && node.matches(ROOT_BODY)),
+    )
+  ) {
     return undefined;
   }
   return {
@@ -368,7 +448,9 @@ function mathRevealRanges(matches: NodeMatches[]): MathRevealRange[] {
     }
     const previous = ranges.at(-1);
     if (previous?.clip === clip) {
-      previous.range.setEnd(node, match.to);
+      if (previous.parts[0]?.cell === part.cell) {
+        previous.range.setEnd(node, match.to);
+      }
       previous.parts.push(part);
     } else {
       const range = node.ownerDocument.createRange();
@@ -413,6 +495,7 @@ function matchesFor(
     const glyphs = readBlock(node, (child) => {
       if (
         child.nodeName === "math" ||
+        child.parentElement?.classList.contains("mtable") ||
         (child instanceof Element && child.matches(`${ROOT_ROW} > .vlist-s`))
       ) {
         return NodeFilter.FILTER_REJECT;
@@ -422,6 +505,9 @@ function matchesFor(
         child.parentElement.matches(`${ROOT_ROW} > .vlist`)
       ) {
         return NodeFilter.FILTER_SKIP;
+      }
+      if (child instanceof HTMLElement && child.classList.contains("mtable")) {
+        return NodeFilter.FILTER_ACCEPT;
       }
       if (
         child instanceof Text ||
