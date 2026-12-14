@@ -428,13 +428,23 @@ export function findLastSessionTranscriptTreePathNode<T>(
   leafId: string | null,
   match: (node: SessionTranscriptTreeNode<T>) => boolean,
 ): SessionTranscriptTreeNode<T> | undefined {
-  let found: SessionTranscriptTreeNode<T> | undefined;
-  const valid = visitSessionTranscriptTreePathNodes(tree.byId, leafId, new Set(), (node) => {
-    if (found === undefined && match(node)) {
-      found = node;
+  const seen = new Set<string>();
+  let currentId = leafId;
+  while (currentId) {
+    if (seen.has(currentId)) {
+      return undefined;
     }
-  });
-  return valid ? found : undefined;
+    seen.add(currentId);
+    const current = tree.byId.get(currentId);
+    if (!current) {
+      return undefined;
+    }
+    if (!isSessionTranscriptLeafControl(current.entry) && match(current)) {
+      return current;
+    }
+    currentId = current.parentId;
+  }
+  return undefined;
 }
 
 export function visitSessionTranscriptTreePathNodes<T>(

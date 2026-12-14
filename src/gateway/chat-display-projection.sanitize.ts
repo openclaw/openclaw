@@ -11,15 +11,14 @@ import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js"
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
 import { normalizeContextUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
+import { shouldDropAssistantHistoryMessage } from "../config/sessions/session-history-visibility.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
-  isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
-  resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
@@ -656,48 +655,7 @@ export function sanitizeChatHistoryMessage(
   return { message: changed ? entry : message, changed };
 }
 
-function hasAssistantMixedToolVisibleText(message: unknown): boolean {
-  const content = readObjectRecord(message)?.content;
-  if (!Array.isArray(content)) {
-    return false;
-  }
-  let hasToolHistoryBlock = false;
-  let hasText = false;
-  for (const block of content) {
-    const entry = readObjectRecord(block);
-    if (!entry) {
-      continue;
-    }
-    hasToolHistoryBlock ||= isToolHistoryBlockType(entry.type);
-    if (
-      isAssistantTextContentType(entry.type) &&
-      typeof entry.text === "string" &&
-      entry.text.trim()
-    ) {
-      hasText = true;
-    }
-  }
-  return hasToolHistoryBlock && hasText;
-}
-
-export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
-  const entry = readObjectRecord(message);
-  if (entry?.role !== "assistant") {
-    return false;
-  }
-  if (entry.display === false) {
-    return true;
-  }
-  if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
-    return false;
-  }
-  if (isProjectedForwardedMessage(entry)) {
-    return false;
-  }
-  return resolveAssistantMessagePhase(message) === "commentary"
-    ? !hasAssistantMixedToolVisibleText(message)
-    : isSilentAssistantTranscriptMessage(message);
-}
+export { shouldDropAssistantHistoryMessage };
 
 type ChatHistorySanitizeOptions = {
   includeCommentaryFallbacks?: boolean;

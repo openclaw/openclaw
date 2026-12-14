@@ -1,12 +1,67 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord as readObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../agents/internal-runtime-context.js";
+import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
+import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
-import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
+import {
+  isAssistantTextContentBlockType,
+  isSilentAssistantTranscriptMessage,
+  readTerminalSourceReplyDeliveryMirror,
+  resolveAssistantMessagePhase,
+} from "../../shared/chat-message-content.js";
 
 const INTERNAL_REASONING_TYPES = new Set(["thinking", "reasoning", "redacted_thinking"]);
 // Mirrors STREAM_ERROR_FALLBACK_TEXT from @openclaw/ai; this layer cannot import the agent runtime.
 const STREAM_ERROR_FALLBACK_TEXT = "[assistant turn failed before producing content]";
+
+function isToolHistoryBlockType(type: unknown): boolean {
+  if (typeof type !== "string") {
+    return false;
+  }
+  const normalized = type.trim();
+  return isToolCallContentType(normalized) || isToolResultContentType(normalized);
+}
+
+function hasAssistantMixedToolVisibleText(message: unknown): boolean {
+  const content = readObjectRecord(message)?.content;
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  let hasToolHistoryBlock = false;
+  let hasText = false;
+  for (const block of content) {
+    const entry = readObjectRecord(block);
+    if (!entry) {
+      continue;
+    }
+    hasToolHistoryBlock ||= isToolHistoryBlockType(entry.type);
+    if (
+      isAssistantTextContentBlockType(entry.type) &&
+      typeof entry.text === "string" &&
+      entry.text.trim()
+    ) {
+      hasText = true;
+    }
+  }
+  return hasToolHistoryBlock && hasText;
+}
+
+function isProjectedForwardedMessage(message: Record<string, unknown>): boolean {
+  if (message.role !== "assistant") {
+    return false;
+  }
+  const provenance = normalizeInputProvenance(message.provenance);
+  return (
+    (provenance?.kind === "inter_session" && provenance.sourceTool === "sessions_send") ||
+    (provenance?.kind === "internal_system" &&
+      provenance.sourceTool === "cron" &&
+      Boolean(provenance.jobId && provenance.runId && provenance.sourceSessionKey))
+  );
+}
 
 function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): boolean {
   const blocks = Array.isArray(message.content) ? message.content : undefined;
@@ -81,5 +136,30 @@ export function isVisibleHistoryNonMessageEvent(event: Record<string, unknown>):
     (event.type === "custom_message" &&
       event.display === true &&
       event.customType !== OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE)
+  );
+}
+
+export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
+  const entry = readObjectRecord(message);
+  if (entry?.role !== "assistant") {
+    return false;
+  }
+  if (entry.display === false) {
+    return true;
+  }
+  if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
+    return false;
+  }
+  if (isProjectedForwardedMessage(entry)) {
+    return false;
+  }
+  return resolveAssistantMessagePhase(message) === "commentary"
+    ? !hasAssistantMixedToolVisibleText(message)
+    : isSilentAssistantTranscriptMessage(message);
+}
+
+export function isDroppedAssistantHistoryMessage(message: Record<string, unknown>): boolean {
+  return (
+    shouldDropAssistantHistoryMessage(message) || isDroppedCompletedAssistantHistoryMessage(message)
   );
 }

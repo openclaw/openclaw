@@ -1,8 +1,8 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { isAcpDeliveryRepostCandidate } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import {
@@ -130,7 +130,7 @@ export function createSessionTranscriptTurnKernel(
         assertSessionTurnAcceptedResult(resolved.sessionKey, currentEntry, options);
         const previousMessageForActivity =
           options.touchSessionEntry === true &&
-          messages.some((append) => asOptionalRecord(append.message)?.role === "assistant")
+          messages.some((append) => isAcpDeliveryRepostCandidate(append.message))
             ? readTranscriptEventMessage(
                 findLatestTranscriptHistoryEventInDatabase(transactionDb, resolved.sessionId)
                   ?.event,

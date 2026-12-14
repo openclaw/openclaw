@@ -563,6 +563,18 @@ describe("memory actor transcript", () => {
       advances: true,
     },
     {
+      label: "keeps a duplicate ACP repost out of activity after a private assistant row",
+      boundary: "private-assistant",
+      duplicate: true,
+      advances: false,
+    },
+    {
+      label: "counts a distinct ACP repost after a private assistant row as activity",
+      boundary: "private-assistant",
+      duplicate: false,
+      advances: true,
+    },
+    {
       label: "counts a duplicate ACP repost after a displayed compaction as activity",
       boundary: "compaction",
       duplicate: true,
@@ -605,6 +617,19 @@ describe("memory actor transcript", () => {
       eventId: "acp-reply",
       now: 2,
     });
+    if (boundary === "private-assistant") {
+      await write({
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Private CLI completion" }],
+          stopReason: "stop",
+          display: false,
+          timestamp: 3,
+        },
+        eventId: "acp-private-assistant",
+        now: 3,
+      });
+    }
     if (boundary === "bookkeeping") {
       committed(
         await metadata("bookkeeping", {

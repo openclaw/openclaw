@@ -126,6 +126,11 @@ function assistantTextContent(message: Record<string, unknown>): string {
   return parts.join("\n");
 }
 
+export function isAcpDeliveryRepostCandidate(message: unknown): boolean {
+  const entry = asOptionalRecord(message);
+  return entry !== undefined && openClawAssistantModel(entry) === OPENCLAW_GATEWAY_INJECTED_MODEL;
+}
+
 export function isAcpDeliveryDuplicateAssistantMessage(
   current: Record<string, unknown>,
   previous: Record<string, unknown> | undefined,

@@ -4,7 +4,7 @@ import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import { isAcpDeliveryDuplicateAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
-import { isDroppedCompletedAssistantHistoryMessage } from "./session-history-visibility.js";
+import { isDroppedAssistantHistoryMessage } from "./session-history-visibility.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -101,9 +101,9 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
       continue;
     }
     if (message) {
-      if (isDroppedCompletedAssistantHistoryMessage(message)) {
-        // History hides completed assistant rows without display material; they must
-        // neither become the duplicate baseline nor count as visible activity.
+      if (isDroppedAssistantHistoryMessage(message)) {
+        // History hides these assistant rows; they must neither become the duplicate
+        // baseline nor count as visible activity.
         continue;
       }
       const projected = projectAssistantDisplayContent(message);

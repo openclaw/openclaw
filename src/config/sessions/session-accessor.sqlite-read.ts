@@ -58,7 +58,7 @@ import type {
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
 import {
-  isDroppedCompletedAssistantHistoryMessage,
+  isDroppedAssistantHistoryMessage,
   isVisibleHistoryNonMessageEvent,
 } from "./session-history-visibility.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
@@ -601,7 +601,7 @@ export function findLatestTranscriptHistoryEventInDatabase(
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
     const db = getSessionKysely(database.db);
-    const rows = executeSqliteQuerySync(
+    const rows = iterateSqliteQuerySync(
       database.db,
       db
         .selectFrom("transcript_events as event")
@@ -628,7 +628,7 @@ export function findLatestTranscriptHistoryEventInDatabase(
         )
         .where("active.session_id", "=", sessionId)
         .orderBy("active.active_position", "desc"),
-    ).rows;
+    );
     const readEventAtSeq = (seq: number): TranscriptEvent | undefined => {
       const payload = executeSqliteQueryTakeFirstSync(
         database.db,
@@ -647,7 +647,7 @@ export function findLatestTranscriptHistoryEventInDatabase(
       // SAFETY: TranscriptEvent payloads carry their message when they are message rows.
       const message = readTranscriptEventMessage(event);
       if (message !== undefined) {
-        return !isDroppedCompletedAssistantHistoryMessage(message);
+        return !isDroppedAssistantHistoryMessage(message);
       }
       const record = asOptionalRecord(event);
       return record !== undefined && isVisibleHistoryNonMessageEvent(record);

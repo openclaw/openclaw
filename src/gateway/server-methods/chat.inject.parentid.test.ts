@@ -254,6 +254,18 @@ it.each([
     advances: true,
   },
   {
+    label: "keeps a duplicate out of unread activity after a private assistant row",
+    boundary: "private-assistant",
+    duplicate: true,
+    advances: false,
+  },
+  {
+    label: "counts a distinct post after a private assistant row as unread activity",
+    boundary: "private-assistant",
+    duplicate: false,
+    advances: true,
+  },
+  {
     label: "counts a duplicate ACP post after a displayed compaction as unread activity",
     boundary: "compaction",
     duplicate: true,
@@ -328,6 +340,18 @@ it.each([
             role: "assistant",
             content: [],
             stopReason: "stop",
+            timestamp: settled,
+          },
+        });
+      }
+      if (boundary === "private-assistant") {
+        await appendTranscriptMessage(fixture, {
+          eventId: "acp-private-assistant",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Private CLI completion" }],
+            stopReason: "stop",
+            display: false,
             timestamp: settled,
           },
         });

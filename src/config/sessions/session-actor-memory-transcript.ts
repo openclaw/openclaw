@@ -10,6 +10,7 @@ import {
   resolveTerminalAssistantTranscriptRunId,
 } from "../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
+import { isAcpDeliveryRepostCandidate } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { OpenClawStateWorkerErrorPayload } from "../../state/openclaw-state-worker-error.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
 import type { TranscriptMessageAppendResult } from "./session-accessor.types.js";
@@ -23,7 +24,7 @@ import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
 import {
-  isDroppedCompletedAssistantHistoryMessage,
+  isDroppedAssistantHistoryMessage,
   isVisibleHistoryNonMessageEvent,
 } from "./session-history-visibility.js";
 import type {
@@ -319,16 +320,20 @@ export function createSessionActorMemoryTranscript(options: {
           throw new Error(error ?? opts.acceptedResultGuard.errorMessage);
         }
       }
-      const previousTranscriptMessageEvent = findLastSessionTranscriptTreePathNode(
-        tree(),
-        tree().leafId,
-        ({ entry: event }) =>
-          isRecord(event) &&
-          ((event.type === "message" &&
-            isRecord(event.message) &&
-            !isDroppedCompletedAssistantHistoryMessage(event.message)) ||
-            isVisibleHistoryNonMessageEvent(event)),
-      )?.entry;
+      const previousTranscriptMessageEvent = opts.messages.some((message) =>
+        isAcpDeliveryRepostCandidate(message.message),
+      )
+        ? findLastSessionTranscriptTreePathNode(
+            tree(),
+            tree().leafId,
+            ({ entry: event }) =>
+              isRecord(event) &&
+              ((event.type === "message" &&
+                isRecord(event.message) &&
+                !isDroppedAssistantHistoryMessage(event.message)) ||
+                isVisibleHistoryNonMessageEvent(event)),
+          )?.entry
+        : undefined;
       const previousTranscriptMessage =
         isRecord(previousTranscriptMessageEvent) && isRecord(previousTranscriptMessageEvent.message)
           ? previousTranscriptMessageEvent.message
