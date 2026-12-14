@@ -27,6 +27,15 @@ describe("redactSensitiveAXNodeValues", () => {
       5: ["type", "password"],
     };
     const send = (async (method: string, params?: { backendNodeId?: number }) => {
+      if (method === "DOM.resolveNode") {
+        return { object: { objectId: "input" } };
+      }
+      if (method === "Runtime.callFunctionOn") {
+        return { result: { value: { tagName: "INPUT", type: "text", autocomplete: null } } };
+      }
+      if (method === "Runtime.releaseObject") {
+        return {};
+      }
       expect(method).toBe("DOM.describeNode");
       const attributes = elements[params?.backendNodeId ?? 0];
       if (!attributes) {

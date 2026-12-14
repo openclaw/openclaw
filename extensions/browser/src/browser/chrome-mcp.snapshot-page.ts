@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   evaluateChromeMcpScript,
   takeChromeMcpScreenshotOnTarget,
@@ -43,15 +42,10 @@ export async function collectChromeMcpSnapshotUrls(
     }`,
   }).catch(() => []);
   return Array.isArray(result)
-    ? result
-        .filter(
-          (entry: unknown): entry is { text: string; url: string } =>
-            isRecord(entry) && typeof entry.text === "string" && typeof entry.url === "string",
-        )
-        .map((entry) => {
-          entry.text = truncateUtf16Safe(entry.text, 120) || entry.url;
-          return entry;
-        })
+    ? result.filter(
+        (entry: unknown): entry is { text: string; url: string } =>
+          isRecord(entry) && typeof entry.text === "string" && typeof entry.url === "string",
+      )
     : [];
 }
 

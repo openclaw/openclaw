@@ -20,6 +20,7 @@ import {
   type ChromeMcpSnapshotNode,
 } from "./chrome-mcp.snapshot.js";
 import { DEFAULT_UPLOAD_DIR } from "./paths.js";
+import { createBrowserRouteResponse } from "./routes/test-helpers.js";
 import { REDACTED_FIELD_VALUE } from "./sensitive-field-values.js";
 import { getFreePort } from "./test-port.js";
 
@@ -185,27 +186,56 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
     it("redacts sensitive field values while preserving a benign input", async () => {
       await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
         await page.setContent(`<!doctype html>
+        <a href="https://example.test/" aria-label="${"a".repeat(112)}SECRET-PIN"></a>
+        <input aria-label="PIN" type="password" value="SECRET-PIN">
+        <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
+        <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
         <input aria-label="Email" autocomplete="username" value="visible@example.test">
-        <input aria-label="Code" autocomplete="one-time-code" value="123456">
+        <input aria-label="Password" type="password" value="SECRET-PASSWORD">
+        <div role="button" aria-labelledby="code">
+          <input id="code" aria-label="Code" autocomplete="one-time-code" value="123456">
+        </div>
+        <button>Order 91234567</button>
         <input aria-label="Card" autocomplete="cc-number" value="4242424242424242">
         <input aria-label="Security code" autocomplete="cc-csc" value="123">`);
         const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
-        const root = await takeChromeMcpSnapshot({
-          profileName,
-          profile,
-          targetId: tab!.targetId,
-          timeoutMs: 10_000,
-        });
+        const capture = () =>
+          takeChromeMcpSnapshot({
+            profileName,
+            profile,
+            targetId: tab!.targetId,
+            timeoutMs: 10_000,
+          });
+        const root = await capture();
+        const routes = fixture.mcpRoutes(profileName, profile);
+        const response = createBrowserRouteResponse();
+        await routes.getHandlers.get("/snapshot")!(
+          { params: {}, query: { format: "ai", urls: "1", targetId: tab!.targetId } },
+          response.res,
+        );
+        expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
+        expect(JSON.stringify(response.body)).toContain("1. [redacted] -> https://example.test/");
+        expect(JSON.stringify(response.body)).not.toContain("SECRET-");
+        await page.getByLabel("Password").evaluate((input) => input.setAttribute("type", "text"));
+        await page
+          .getByLabel("PIN", { exact: true })
+          .evaluate((input) => input.setAttribute("type", "tel"));
+        const revealed = await capture();
+        for (const tree of [root, revealed]) {
+          const ai = buildAiSnapshotFromChromeMcpSnapshot({ root: tree });
+          expect(ai.snapshot).toContain("Order 91234567");
+          expect(ai.snapshot).toContain("visible@example.test");
+          expect(ai.snapshot).not.toMatch(/4242424242424242|value="123"/);
+          expect(JSON.stringify([tree, ai])).not.toMatch(/SECRET-|\b123456\b/);
+        }
         const nodes = flattenChromeMcpSnapshotToAriaResult(root).nodes;
         const value = (name: string) => nodes.find((node) => node.name === name)?.value;
 
         expect(value("Email")).toBe("visible@example.test");
+        expect(value("Password")).toBe(REDACTED_FIELD_VALUE);
         expect(value("Code")).toBe(REDACTED_FIELD_VALUE);
         expect(value("Card")).toBe(REDACTED_FIELD_VALUE);
         expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
-        const ai = buildAiSnapshotFromChromeMcpSnapshot({ root }).snapshot;
-        expect(ai).toContain("visible@example.test");
-        expect(ai).not.toMatch(/123456|4242424242424242|value="123"/);
       });
     }, 120_000);
 

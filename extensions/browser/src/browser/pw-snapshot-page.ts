@@ -1,6 +1,5 @@
 import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame, Page } from "playwright-core";
 import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-session.js";
@@ -34,12 +33,7 @@ export async function collectSnapshotUrls(page: Page | Frame): Promise<SnapshotU
       return out;
     })
     .catch(() => []);
-  return Array.isArray(urls)
-    ? urls.map((entry) => {
-        entry.text = truncateUtf16Safe(entry.text, 120) || entry.url;
-        return entry;
-      })
-    : [];
+  return Array.isArray(urls) ? urls : [];
 }
 
 export async function prepareSnapshotPageViaPlaywright(opts: {

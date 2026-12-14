@@ -160,9 +160,9 @@ describe("pw-role-snapshot", () => {
     const checked: string[] = [];
     const redacted = await redactAiSnapshotFieldValues(snapshot, async (ref) => {
       checked.push(ref);
-      return ref !== "e1";
+      return { tagName: "INPUT", type: ref === "e1" ? "text" : "password", value: "" };
     });
-    expect(checked.toSorted()).toEqual(["e1", "e2", "f1e3"]);
+    expect(checked.toSorted()).toEqual(["e1", "e2", "e4", "f1e3"]);
     expect(redacted.split("\n")).toEqual([
       '- textbox "Email" [ref=e1]: visible@example.test',
       '- textbox "Password" [active] [ref=e2]:',

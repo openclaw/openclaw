@@ -1,6 +1,5 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { CdpProtocolSend, RawAXNode } from "./cdp-ax.js";
 import { prepareCdpPageSession } from "./cdp-page-session.js";
 import {
@@ -17,7 +16,10 @@ import {
   type RoleSnapshotOptions,
   type RoleSnapshotResult,
 } from "./pw-role-snapshot.js";
-import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
+import {
+  redactSensitiveAXNodeValues,
+  type SensitiveSnapshotValues,
+} from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 import { appendSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
@@ -83,7 +85,7 @@ async function findCursorInteractiveElements(
         return undefined;
       }
       return {
-        text: truncateUtf16Safe(entry.text, 100),
+        text: entry.text,
         hasOnClick: entry.hasOnClick === true,
         hasCursorPointer: entry.hasCursorPointer === true,
         hasTabIndex: entry.hasTabIndex === true,
@@ -252,6 +254,7 @@ async function buildCdpRoleSnapshot(params: {
   lines: string[];
   refs: Record<string, CdpRoleRef>;
   truncated: boolean;
+  sensitive: SensitiveSnapshotValues;
 }> {
   const res =
     params.rootBackendNodeId !== undefined
@@ -261,7 +264,7 @@ async function buildCdpRoleSnapshot(params: {
           params.frameId ? { frameId: params.frameId } : undefined,
         )) as { nodes?: RawAXNode[] }); // SAFETY: Accessibility commands return native AXNode arrays.
   const nodes = Array.isArray(res.nodes) ? res.nodes : [];
-  await redactSensitiveAXNodeValues(params.send, nodes);
+  const sensitive = await redactSensitiveAXNodeValues(params.send, nodes);
   const { tree, roots } = buildRoleTree(nodes, params.rootBackendNodeId);
   const cursorElements =
     params.rootBackendNodeId !== undefined
@@ -274,7 +277,7 @@ async function buildCdpRoleSnapshot(params: {
     if (cursorInfo !== undefined) {
       node.cursorInfo = cursorInfo;
       if (!node.name && cursorInfo.text) {
-        node.name = cursorInfo.text;
+        node.name = sensitive.redactLabel(cursorInfo.text, 100);
       }
     }
   }
@@ -375,6 +378,7 @@ async function buildCdpRoleSnapshot(params: {
     lines,
     refs,
     truncated: renderState.truncated,
+    sensitive,
   };
 }
 
@@ -436,6 +440,7 @@ export async function snapshotRoleViaCdpSession(
         ? appendRoleSnapshotDepthTruncationMarker(renderedSnapshot)
         : renderedSnapshot,
       opts.urlEntries ?? [],
+      built.sensitive,
     ),
     refs: built.refs,
     maxChars: opts.maxChars,

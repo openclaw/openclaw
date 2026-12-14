@@ -1,3 +1,5 @@
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 
 export const REDACTED_FIELD_VALUE = "[redacted]";
@@ -21,6 +23,8 @@ export type FieldDescriptor = {
   tagName: string;
   type?: string | null;
   autocomplete?: string | null;
+  // Only for matching copies during capture. Never store this descriptor in refs.
+  value?: string;
 };
 
 type SnapshotValueNode = {
@@ -29,6 +33,75 @@ type SnapshotValueNode = {
   value?: string | number | boolean;
   children?: SnapshotValueNode[];
 };
+
+export function describeSnapshotField(element: Element): FieldDescriptor | null {
+  if (!element || element.nodeType !== 1) {
+    return null;
+  }
+  const tagName = element.tagName;
+  let type = element.getAttribute("type");
+  if (tagName.toLowerCase() === "input") {
+    const password = Symbol.for("openclaw.browser.password");
+    if (type?.toLowerCase() === "password") {
+      Reflect.defineProperty(element, password, { value: true, configurable: true });
+    } else if (Object.hasOwn(element, password)) {
+      type = "password";
+    }
+  }
+  // AX may supply only bullets and Playwright can omit a value equal to the name.
+  const value =
+    element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+      ? element.value
+      : undefined;
+  return { tagName, type, autocomplete: element.getAttribute("autocomplete"), value };
+}
+
+export class SensitiveSnapshotValues {
+  private readonly values = new Set<string>();
+
+  get size() {
+    return this.values.size;
+  }
+
+  add(value: SnapshotValueNode["value"]) {
+    const text = String(value ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (text) {
+      this.values.add(text);
+    }
+  }
+
+  redactLabel(text: string, limit: number): string {
+    // Collectors keep one extra code unit. Check for a value cut at the boundary
+    // without sending unbounded page text across the browser connection.
+    if (text.length > limit) {
+      const sample = text.slice(0, limit + 1);
+      for (const value of this.values) {
+        for (let start = Math.max(0, sample.length - value.length + 1); start < limit; start++) {
+          if (value.startsWith(sample.slice(start))) {
+            return REDACTED_FIELD_VALUE;
+          }
+        }
+      }
+    }
+    return truncateUtf16Safe(this.redact(text), limit);
+  }
+
+  redact(text: string): string {
+    const normalized = text.replace(/\s+/g, " ");
+    for (const value of this.values) {
+      if (!normalized.includes(value)) {
+        continue;
+      }
+      if (/^\d+$/.test(value) && !normalized.split(/\D+/).includes(value)) {
+        continue;
+      }
+      return REDACTED_FIELD_VALUE;
+    }
+    return text;
+  }
+}
 
 export function parseFieldDescriptor(value: unknown): FieldDescriptor | null {
   if (!value || typeof value !== "object") {
@@ -44,7 +117,12 @@ export function parseFieldDescriptor(value: unknown): FieldDescriptor | null {
   ) {
     return null;
   }
-  return { tagName, type, autocomplete };
+  return {
+    tagName,
+    type,
+    autocomplete,
+    value: typeof record.value === "string" ? record.value : undefined,
+  };
 }
 
 export function isSensitiveFieldDescriptor(field: FieldDescriptor): boolean {
@@ -77,7 +155,11 @@ export function findValuedSnapshotFields<
   return fields;
 }
 
-export function redactSnapshotFieldValue(field: SnapshotValueNode): void {
+export function redactSnapshotFieldValue(
+  field: SnapshotValueNode,
+  sensitive: SensitiveSnapshotValues,
+): void {
+  sensitive.add(field.value);
   const pending = [field];
   const seen = new Set<SnapshotValueNode>();
   for (let node = pending.pop(); node; node = pending.pop()) {
@@ -118,17 +200,44 @@ async function describeFieldViaCdp(
     }
     return undefined;
   };
-  return {
+  const field = {
     tagName: node.nodeName,
     type: attribute("type"),
     autocomplete: attribute("autocomplete"),
   };
+  if (field.tagName.toLowerCase() !== "input") {
+    return field;
+  }
+  const resolved = asOptionalRecord(
+    await send("DOM.resolveNode", { backendNodeId }).catch(() => null),
+  );
+  const objectId = asOptionalRecord(resolved?.object)?.objectId;
+  if (typeof objectId !== "string") {
+    return null;
+  }
+  try {
+    const reply = asOptionalRecord(
+      await send("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: `function() { return (${describeSnapshotField.toString()})(this); }`,
+        returnByValue: true,
+      }).catch(() => null),
+    );
+    const observed = parseFieldDescriptor(asOptionalRecord(reply?.result)?.value);
+    // A page descriptor can add sensitivity but cannot override native attributes.
+    return observed && isSensitiveFieldDescriptor(field)
+      ? { ...field, value: observed.value }
+      : observed;
+  } finally {
+    await send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
 }
 
 export async function redactSensitiveAXNodeValues(
   send: CdpProtocolSend,
   nodes: RawAXNode[],
-): Promise<void> {
+): Promise<SensitiveSnapshotValues> {
+  const sensitive = new SensitiveSnapshotValues();
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const redact = (node: RawAXNode) => {
     const pending = [node];
@@ -162,8 +271,21 @@ export async function redactSensitiveAXNodeValues(
           ? await describeFieldViaCdp(send, node.backendDOMNodeId)
           : null;
         if (!field || isSensitiveFieldDescriptor(field)) {
+          sensitive.add(field?.value);
+          sensitive.add(axValue(node.value));
           redact(node);
         }
       }),
   );
+  if (!sensitive.size) {
+    return sensitive;
+  }
+  for (const node of nodes) {
+    for (const property of [node.name, node.description]) {
+      if (typeof property?.value === "string") {
+        property.value = sensitive.redact(property.value);
+      }
+    }
+  }
+  return sensitive;
 }

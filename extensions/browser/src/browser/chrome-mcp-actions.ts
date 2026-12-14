@@ -29,6 +29,8 @@ import {
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
+  describeSnapshotField,
+  SensitiveSnapshotValues,
   findValuedSnapshotFields,
   isSensitiveFieldDescriptor,
   parseFieldDescriptor,
@@ -39,18 +41,19 @@ async function redactChromeMcpSensitiveFieldValues(
   target: ChromeMcpPinnedTarget,
   targetId: string,
   root: ChromeMcpSnapshotNode,
+  sensitive: SensitiveSnapshotValues,
 ): Promise<void> {
   const groups = new Map<string, Array<{ node: ChromeMcpSnapshotNode; uid: string }>>();
   for (const node of findValuedSnapshotFields(root)) {
     const ref = node.id;
     if (!ref) {
-      redactSnapshotFieldValue(node);
+      redactSnapshotFieldValue(node, sensitive);
       continue;
     }
     const binding = resolveChromeMcpSnapshotRef(target.session, targetId, ref);
     const documentUid = binding.documentUid;
     if (!documentUid) {
-      redactSnapshotFieldValue(node);
+      redactSnapshotFieldValue(node, sensitive);
       continue;
     }
     const group = groups.get(documentUid) ?? [];
@@ -64,14 +67,7 @@ async function redactChromeMcpSensitiveFieldValues(
       rawDescriptors = extractJsonMessage(
         await target.callTool("evaluate_script", {
           pageId: target.pageId,
-          function: `(documentRoot, ...elements) => elements.map((element) => {
-            if (!element || element.nodeType !== 1) return null;
-            return {
-              tagName: element.tagName,
-              type: element.getAttribute("type"),
-              autocomplete: element.getAttribute("autocomplete"),
-            };
-          })`,
+          function: `(documentRoot, ...elements) => elements.map(${describeSnapshotField.toString()})`,
           args: [documentUid, ...group.map(({ uid }) => uid)],
           waitForStableDom: false,
         }),
@@ -86,8 +82,24 @@ async function redactChromeMcpSensitiveFieldValues(
     for (const [index, { node }] of group.entries()) {
       const descriptor = parseFieldDescriptor(descriptors[index]);
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
-        redactSnapshotFieldValue(node);
+        sensitive.add(descriptor?.value);
+        redactSnapshotFieldValue(node, sensitive);
       }
+    }
+  }
+  if (!sensitive.size) {
+    return;
+  }
+  const pending = [root];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.name) {
+      node.name = sensitive.redact(node.name);
+    }
+    if (node.description) {
+      node.description = sensitive.redact(node.description);
+    }
+    for (const child of node.children ?? []) {
+      pending.push(child);
     }
   }
 }
@@ -176,22 +188,24 @@ export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number
 
 export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
+  sensitive = new SensitiveSnapshotValues(),
 ): Promise<ChromeMcpSnapshotNode> {
   return await withChromeMcpTarget(params, (target) =>
-    takeChromeMcpSnapshotOnTarget(params, target),
+    takeChromeMcpSnapshotOnTarget(params, target, sensitive),
   );
 }
 
 export async function takeChromeMcpSnapshotOnTarget(
   params: ChromeMcpTargetOperation,
   target: ChromeMcpPinnedTarget,
+  sensitive = new SensitiveSnapshotValues(),
 ): Promise<ChromeMcpSnapshotNode> {
   const routing = getChromeMcpRoutingState(target.session);
   routing.snapshotsByTarget.delete(params.targetId);
   const result = await target.callTool("take_snapshot", { pageId: target.pageId });
   const { root, documentUid } = registerChromeMcpSnapshot(target.session, params.targetId, result);
   target.capturedDocument = { uid: documentUid };
-  await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
+  await redactChromeMcpSensitiveFieldValues(target, params.targetId, root, sensitive);
   return root;
 }
 

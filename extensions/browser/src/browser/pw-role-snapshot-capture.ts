@@ -24,7 +24,7 @@ import {
   resolveSnapshotTimeoutMs,
   withSnapshotFrameGuard,
 } from "./pw-snapshot-page.js";
-import { isSensitiveFieldDescriptor } from "./sensitive-field-values.js";
+import { describeSnapshotField, SensitiveSnapshotValues } from "./sensitive-field-values.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
 
 export async function snapshotRoleViaPlaywright(opts: {
@@ -51,21 +51,17 @@ export async function snapshotRoleViaPlaywright(opts: {
     spansFrames: opts.refsMode === "aria",
   });
 
-  async function finalizeRoleSnapshotViaPlaywright(params: {
+  function finalizeRoleSnapshotViaPlaywright(params: {
     frameSelector?: string;
     frame?: Frame;
     assertCurrent: () => void;
     mode: "aria" | "role";
     built: { snapshot: string; refs: RoleRefMap };
-    urls?: boolean;
-  }): Promise<RoleSnapshotResult> {
+  }): RoleSnapshotResult {
     const { cdpUrl, targetId, maxChars, limit, delta } = opts;
-    const snapshot = params.urls
-      ? appendSnapshotUrls(params.built.snapshot, await collectSnapshotUrls(params.frame ?? page))
-      : params.built.snapshot;
     params.assertCurrent();
     const finalized = finalizeRoleSnapshot({
-      snapshot,
+      snapshot: params.built.snapshot,
       refs: params.built.refs,
       maxChars,
       limit,
@@ -95,37 +91,34 @@ export async function snapshotRoleViaPlaywright(opts: {
       signal: opts.signal,
       deadlineMs: captureDeadline,
       run: async (assertCurrent) => {
+        const sensitive = new SensitiveSnapshotValues();
         const snapshot = await redactAiSnapshotFieldValues(
           await page.ariaSnapshot({
             mode: "ai",
             timeout: ariaSnapshotTimeout,
           }),
           async (ref) => {
-            const field = await page
+            return await page
               .locator(`aria-ref=${ref}`)
-              .evaluate(
-                (element) => ({
-                  tagName: element.tagName,
-                  type: element.getAttribute("type"),
-                  autocomplete: element.getAttribute("autocomplete"),
-                }),
-                undefined,
-                { timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())) },
-              )
+              .evaluate(describeSnapshotField, undefined, {
+                timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
+              })
               .catch(() => null);
-            return !field || isSensitiveFieldDescriptor(field);
           },
+          sensitive,
         );
         const built = buildRoleSnapshotFromAiSnapshot(snapshot, opts.options);
         if (opts.options === undefined) {
           built.snapshot = snapshot;
         }
-        return await finalizeRoleSnapshotViaPlaywright({
-          assertCurrent,
-          built,
-          mode: "aria",
-          urls: opts.urls,
-        });
+        if (opts.urls) {
+          built.snapshot = appendSnapshotUrls(
+            built.snapshot,
+            await collectSnapshotUrls(page),
+            sensitive,
+          );
+        }
+        return finalizeRoleSnapshotViaPlaywright({ assertCurrent, built, mode: "aria" });
       },
     });
   }
@@ -158,7 +151,7 @@ export async function snapshotRoleViaPlaywright(opts: {
         !selector ||
         (await withTimeout(locator.count(), ariaSnapshotTimeout, "Role snapshot selector")) > 0;
       if (!selectorMatched) {
-        return await finalizeRoleSnapshotViaPlaywright({
+        return finalizeRoleSnapshotViaPlaywright({
           frameSelector: frameSelector || undefined,
           frame,
           assertCurrent,
@@ -167,7 +160,6 @@ export async function snapshotRoleViaPlaywright(opts: {
             refs: {},
           },
           mode: "role",
-          urls: false,
         });
       }
       const remaining = () => {

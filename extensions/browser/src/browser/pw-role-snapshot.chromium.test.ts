@@ -368,43 +368,77 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
     it("masks credential and payment field values in every snapshot format", async () => {
       await withSnapshotPage(
         `<form>
+          <a href="https://example.test/" aria-label="${"a".repeat(112)}SECRET-PIN"></a>
+          <p id="hint">Code SECRET-OTP-123</p>
+          <input aria-label="PIN" type="password" value="SECRET-PIN">
+          <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
+          <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
+          <input aria-label="Hint" placeholder="SECRET-PIN">
           <input aria-label="Email" value="visible@example.test">
-          <input aria-label="Password" type="password" placeholder="Your password">
-          <input aria-label="Code" autocomplete="one-time-code" value="SECRET-OTP-123">
+          <input id="pw" aria-label="Password" type="password" placeholder="Your password">
+          <h2 aria-labelledby="pw">Account</h2>
+          <table><tr><th>Login</th><td>
+            <input aria-label="Code" aria-describedby="hint" autocomplete="one-time-code" value="SECRET-OTP-123">
+          </td></tr></table>
           <input aria-label="Card" autocomplete="billing cc-number" value="SECRET-CARD-4242">
         </form>`,
         async ({ page, target }) => {
-          await page.getByLabel("Password").fill("SECRET-PASSWORD-xyz");
+          await page.getByLabel("Password").fill("SECRET-PASSWORD:  O'Brien\u0001xyz");
           const targets = (await fetch(`${target.cdpUrl}/json/list`).then((res) =>
             res.json(),
           )) as Array<{ id?: string; webSocketDebuggerUrl?: string }>;
           const wsUrl = targets.find(
             (entry) => entry.id === target.targetId,
           )!.webSocketDebuggerUrl!;
-          const snapshots = {
-            aiFull: (
-              await snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, refsMode: "aria" })
-            ).snapshot,
-            aiInteractive: (
-              await snapshotRoleViaPlaywright({
-                ...target,
-                cdpPolicy: {},
-                refsMode: "aria",
-                options: { interactive: true },
-              })
-            ).snapshot,
-            playwrightRole: (await snapshotRoleViaPlaywright({ ...target, cdpPolicy: {} }))
-              .snapshot,
-            cdpRole: (await snapshotRoleViaCdp({ wsUrl })).snapshot,
-            playwrightAria: JSON.stringify(
-              await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
-            ),
-            cdpAria: JSON.stringify(await snapshotAria({ wsUrl })),
-          };
-          for (const [format, snapshot] of Object.entries(snapshots)) {
-            expect(snapshot, format).not.toMatch(/SECRET-/);
-            expect(snapshot, format).toContain("visible@example.test");
+          const capture = async () => ({
+            aiFull: await snapshotRoleViaPlaywright({
+              ...target,
+              cdpPolicy: {},
+              refsMode: "aria",
+              urls: true,
+            }),
+            aiInteractive: await snapshotRoleViaPlaywright({
+              ...target,
+              cdpPolicy: {},
+              refsMode: "aria",
+              options: { interactive: true },
+            }),
+            playwrightRole: await snapshotRoleViaPlaywright({
+              ...target,
+              cdpPolicy: {},
+              urls: true,
+            }),
+            cdpRole: await snapshotRoleViaCdp({ wsUrl }),
+            playwrightAria: await snapshotAriaViaPlaywright({ ...target, cdpPolicy: {} }),
+            cdpAria: await snapshotAria({ wsUrl }),
+          });
+          const masked = await capture();
+          expect(masked.aiFull.snapshot).toContain("/placeholder: [redacted]");
+          expect(masked.aiFull.snapshot).toContain("/placeholder: Your password");
+          for (const result of [masked.aiFull, masked.playwrightRole]) {
+            expect(result.snapshot).toContain("1. [redacted] -> https://example.test/");
           }
+          await page.locator("#pw").evaluate((input) => input.setAttribute("type", "text"));
+          await page
+            .getByLabel("PIN", { exact: true })
+            .evaluate((input) => input.setAttribute("type", "tel"));
+          const revealed = await capture();
+          for (const [state, snapshots] of Object.entries({ masked, revealed })) {
+            for (const [format, snapshot] of Object.entries(snapshots)) {
+              const output = JSON.stringify(snapshot);
+              expect(output, `${state} ${format}`).not.toContain("SECRET-");
+              expect(output, format).toContain("visible@example.test");
+            }
+          }
+          await page.evaluate(() => {
+            document.body.insertAdjacentHTML(
+              "beforeend",
+              `<div onclick="void 0">${"a".repeat(92)}SECRET-OTP-123</div><div onclick="void 0">Copy email</div>`,
+            );
+          });
+          const clickable = await snapshotRoleViaCdp({ wsUrl, options: { interactive: true } });
+          expect(JSON.stringify(clickable)).not.toContain("SECRET-");
+          expect(Object.values(clickable.refs).map((ref) => ref.name)).toContain("Copy email");
         },
       );
     }, 30_000);

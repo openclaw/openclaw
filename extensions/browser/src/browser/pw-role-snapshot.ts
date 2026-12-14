@@ -1,6 +1,12 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { REDACTED_FIELD_VALUE, VALUE_FIELD_ROLES } from "./sensitive-field-values.js";
+import {
+  REDACTED_FIELD_VALUE,
+  SensitiveSnapshotValues,
+  type FieldDescriptor,
+  isSensitiveFieldDescriptor,
+  VALUE_FIELD_ROLES,
+} from "./sensitive-field-values.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
 
 type RoleRef = {
@@ -219,6 +225,7 @@ function parseSnapshotLine(line: string) {
     }
   }
   const attributes = suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0];
+  suffix += quoted?.[2] ?? "";
   const ref = attributes?.match(/\[ref=([^\][]+)\]/)?.[1];
   return {
     prefix,
@@ -226,7 +233,8 @@ function parseSnapshotLine(line: string) {
     role: normalizeLowercaseStringOrEmpty(roleRaw),
     nameToken,
     ref,
-    suffix: suffix + (quoted?.[2] ?? ""),
+    suffix,
+    tail: suffix.slice(attributes?.length ?? 0),
   };
 }
 
@@ -294,19 +302,34 @@ function parseAiSnapshotRef(ref: string | undefined): string | null {
   return ref && /^(?:f\d+)?e\d+$|^\d{1,9}$/i.test(ref) ? ref : null;
 }
 
+// Playwright double-quotes YAML scalars with JSON escapes plus hex byte escapes.
+function decodeSnapshotScalar(value: string): string {
+  return value.startsWith('"')
+    ? JSON.parse(
+        value.replace(/\\\\|\\x([\da-f]{2})/gi, (escape, hex: string | undefined) =>
+          hex ? `\\u00${hex}` : escape,
+        ),
+      )
+    : value;
+}
+
 export async function redactAiSnapshotFieldValues(
   aiSnapshot: string,
-  isSensitiveRef: (ref: string) => Promise<boolean>,
+  describeRef: (ref: string) => Promise<FieldDescriptor | null>,
+  sensitive = new SensitiveSnapshotValues(),
 ): Promise<string> {
   const lines = aiSnapshot.split("\n");
-  const fields: Array<{ ref: string | null; values: Array<{ index: number; head: string }> }> = [];
+  const fields: Array<{
+    ref: string | null;
+    nameToken?: string;
+    values: Array<{ index: number; head: string }>;
+  }> = [];
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
     if (!parsed || !VALUE_FIELD_ROLES.has(parsed.role)) {
       continue;
     }
-    const attributes = parsed.suffix.match(/^(?:\s+\[[^\][]*\])*/)?.[0] ?? "";
-    const tail = parsed.suffix.slice(attributes.length);
+    const { tail } = parsed;
     const values: Array<{ index: number; head: string }> = [];
     if (/^: \S/.test(tail) && line.endsWith(tail)) {
       values.push({ index, head: line.slice(0, line.length - tail.length + 2) });
@@ -323,20 +346,64 @@ export async function redactAiSnapshotFieldValues(
         }
       }
     }
-    if (values.length) {
-      fields.push({ ref: parseAiSnapshotRef(parsed.ref), values });
+    // Playwright merges a single text child into an identical accessible name.
+    if (values.length || parsed.nameToken) {
+      fields.push({ ref: parseAiSnapshotRef(parsed.ref), nameToken: parsed.nameToken, values });
     }
   }
   await Promise.all(
-    fields.map(async ({ ref, values }) => {
-      if (ref && !(await isSensitiveRef(ref))) {
+    fields.map(async ({ ref, nameToken, values }) => {
+      const field = ref ? await describeRef(ref) : null;
+      if (field && !isSensitiveFieldDescriptor(field)) {
         return;
       }
+      sensitive.add(field?.value);
+      if (!field && !values.length) {
+        sensitive.add(decodeSnapshotName(nameToken));
+      }
       for (const { index, head } of values) {
+        const value = lines[index]!.slice(head.length);
+        sensitive.add(decodeSnapshotScalar(value));
         lines[index] = `${head}${REDACTED_FIELD_VALUE}`;
       }
     }),
   );
+  if (!sensitive.size) {
+    return lines.join("\n");
+  }
+  for (const [index, line] of lines.entries()) {
+    const parsed = parseSnapshotLine(line);
+    if (!parsed) {
+      const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
+      if (placeholder) {
+        const text = decodeSnapshotScalar(placeholder[2]!);
+        if (sensitive.redact(text) !== text) {
+          lines[index] = placeholder[1] + REDACTED_FIELD_VALUE;
+        }
+      }
+      continue;
+    }
+    // Visible descriptions can be ordinary paragraph scalars or text children.
+    if (!VALUE_FIELD_ROLES.has(parsed.role)) {
+      const { tail } = parsed;
+      if (tail.startsWith(": ") && line.endsWith(tail)) {
+        const text = decodeSnapshotScalar(tail.slice(2));
+        if (sensitive.redact(text) !== text) {
+          lines[index] = line.slice(0, line.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+        }
+      }
+    }
+    if (!parsed.nameToken) {
+      continue;
+    }
+    const name = decodeSnapshotName(parsed.nameToken);
+    if (name && sensitive.redact(name) !== name) {
+      const token = line.startsWith("'", parsed.prefix.length)
+        ? parsed.nameToken.replaceAll("'", "''")
+        : parsed.nameToken;
+      lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
+    }
+  }
   return lines.join("\n");
 }
 
