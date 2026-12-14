@@ -2098,9 +2098,13 @@ it.runIf(process.platform !== "win32").each(["requested", "canonical"] as const)
   },
 );
 
-it.runIf(process.platform !== "win32").each([false, true])(
-  "retires nested registrations invalidated by a removed parent (container: %s)",
-  async (removeContainer) => {
+it.runIf(process.platform !== "win32").for([
+  { removeContainer: false, terminalLink: false },
+  { removeContainer: true, terminalLink: false },
+  { removeContainer: false, terminalLink: true },
+])(
+  "retires nested registrations invalidated by a removed parent (container: $removeContainer, terminal link: $terminalLink)",
+  async ({ removeContainer, terminalLink }) => {
     const state = await makeState();
     const target = state.path("target-parent");
     const container = state.path("alias-container");
@@ -2108,7 +2112,14 @@ it.runIf(process.platform !== "win32").each([false, true])(
     const alias = path.join(parent, "child");
     const child = path.join(target, "child");
     const direct = state.path("direct-link");
-    await fs.mkdir(child, { recursive: true });
+    const finalTarget = state.path("final-target");
+    await fs.mkdir(target);
+    if (terminalLink) {
+      await fs.mkdir(finalTarget);
+      await fs.symlink(finalTarget, child, "dir");
+    } else {
+      await fs.mkdir(child);
+    }
     await fs.mkdir(container);
     await fs.symlink(target, parent, "dir");
     await fs.symlink(child, direct, "dir");
@@ -2116,7 +2127,16 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await readWorkspaceStateSnapshot(direct);
     const before = await readWorkspaceStateSnapshot(child, { readOnly: true });
     const markers = await writeAliasLegacyMarkers(state, alias);
-    const canonicalClaims = [`${child}.attested`, `${child}.attested.doctor-importing`];
+    const canonicalClaims = [
+      `${child}.attested`,
+      `${child}.attested.doctor-importing`,
+      ...(terminalLink
+        ? [`${finalTarget}.attested`, `${finalTarget}.attested.doctor-importing`]
+        : []),
+    ];
+    for (const claim of canonicalClaims) {
+      await fs.writeFile(claim, "openclaw-workspace-attestation:v1\n");
+    }
     const lexicalClaims = markers.filter((candidate) => !candidate.startsWith(parent));
     const retained = await readFiles(canonicalClaims);
     const beforeClaims = await readFiles(markers);
@@ -2152,6 +2172,99 @@ it.runIf(process.platform !== "win32").each([false, true])(
       mergeWorkspaceSetupState(alias, { bootstrapSeededAt: "2026-01-02T00:00:00.000Z" }),
     ).resolves.toMatchObject({ bootstrapSeededAt: "2026-01-02T00:00:00.000Z" });
     expect(await readWorkspaceStateSnapshot(child, { readOnly: true })).toEqual(before);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "retires a removed parent alias without following its retained looping sibling marker",
+  async () => {
+    const state = await makeState();
+    const parent = state.path("parent-link");
+    const target = state.path("target-parent");
+    const child = path.join(target, "child");
+    const alias = path.join(parent, "child");
+    await fs.mkdir(child, { recursive: true });
+    await fs.symlink(target, parent, "dir");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const before = await readWorkspaceStateSnapshot(child, { readOnly: true });
+    const markers = await writeAliasLegacyMarkers(state, alias);
+    const loop = `${child}.attested`;
+    await fs.unlink(loop);
+    await fs.symlink(path.basename(loop), loop);
+    await state.writeConfig({ agents: { entries: { main: { workspace: parent } } } });
+
+    await uninstallWorkspaces();
+
+    expect((await fs.lstat(loop)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(`${loop}.doctor-importing`, "utf8")).toBe(
+      "openclaw-workspace-attestation:v1\n",
+    );
+    for (const claim of markers.filter((candidate) => !candidate.startsWith(parent))) {
+      await expect(fs.lstat(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await readWorkspaceStateSnapshot(child, { readOnly: true })).toEqual(before);
+    await fs.mkdir(alias, { recursive: true });
+    await expect(
+      readWorkspaceStateSnapshot(alias, { checkLegacySources: true }),
+    ).resolves.toMatchObject({ setupExists: false });
+  },
+);
+
+it.runIf(process.platform !== "win32").for([
+  { leafFirst: false, failParent: false },
+  { leafFirst: true, failParent: false },
+  { leafFirst: false, failParent: true },
+])(
+  "keeps selected leaf cleanup separate from parent alias retirement (leaf first: $leafFirst, parent fails: $failParent)",
+  async ({ leafFirst, failParent }) => {
+    const state = await makeState();
+    const target = state.path("target-parent");
+    const parent = state.path("parent-link");
+    const child = path.join(target, "child");
+    const alias = path.join(parent, "child");
+    const finalTarget = state.path("final-workspace");
+    await fs.mkdir(target);
+    await fs.mkdir(finalTarget);
+    await fs.symlink(target, parent, "dir");
+    await fs.symlink(finalTarget, child, "dir");
+    await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    const before = await readWorkspaceStateSnapshot(finalTarget, { readOnly: true });
+    const markers = await writeAliasLegacyMarkers(state, alias);
+    const finalClaim = `${finalTarget}.attested`;
+    await fs.writeFile(finalClaim, "openclaw-workspace-attestation:v1\n");
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { workspace: leafFirst ? alias : parent },
+          other: { workspace: leafFirst ? parent : alias },
+        },
+      },
+    });
+    const rm = fs.rm;
+    const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
+      if (failParent && entry === parent) {
+        throw Object.assign(new Error("parent removal denied"), { code: "EACCES" });
+      }
+      return rm(entry, options);
+    });
+    try {
+      if (failParent) {
+        await expect(uninstallWorkspaces()).rejects.toThrow("parent removal denied");
+      } else {
+        await uninstallWorkspaces();
+      }
+    } finally {
+      removal.mockRestore();
+    }
+
+    await expect(fs.lstat(child)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const claim of markers) {
+      const physical = claim.startsWith(parent) ? `${child}${claim.slice(alias.length)}` : claim;
+      await expect(fs.lstat(physical)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await fs.readFile(finalClaim, "utf8")).toBe("openclaw-workspace-attestation:v1\n");
+    expect(await readWorkspaceStateSnapshot(finalTarget, { readOnly: true })).toEqual(before);
   },
 );
 

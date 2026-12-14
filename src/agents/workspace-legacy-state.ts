@@ -263,24 +263,34 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
     { resetLegacyWorkspaceStateCheckForTest };
 }
 
+type SiblingAttestationEntry = {
+  parent: string;
+  entry: string;
+  stat?: { dev: bigint; ino: bigint; mode: bigint };
+};
+
 function sameSiblingAttestationEntry(
-  left: Awaited<ReturnType<typeof captureWorkspaceFilesystemEvidence>>,
-  right: Awaited<ReturnType<typeof captureWorkspaceFilesystemEvidence>>,
-): boolean {
+  left: SiblingAttestationEntry,
+  right: SiblingAttestationEntry,
+) {
   return (
-    left.canonical === right.canonical &&
-    left.root.every(
-      (stat, index) =>
-        stat?.dev === right.root[index]?.dev &&
-        stat?.ino === right.root[index]?.ino &&
-        stat?.mode === right.root[index]?.mode,
-    )
+    left.parent === right.parent &&
+    left.entry === right.entry &&
+    left.stat?.dev === right.stat?.dev &&
+    left.stat?.ino === right.stat?.ino &&
+    left.stat?.mode === right.stat?.mode
   );
 }
 
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
-  options?: { scope?: "workspace" | "alias"; retainedWorkspace?: string },
+  options?: {
+    scope?: "workspace" | "alias";
+    retainedEntry?: {
+      workspaceEntry: string;
+      capture: (pathname: string) => Promise<SiblingAttestationEntry>;
+    };
+  },
 ): Promise<LegacyWorkspaceResetPlan> {
   // Unlinking an alias retires its lexical claims, not the surviving target's
   // setup state or canonical claims. It must also work for unresolved targets.
@@ -325,24 +335,45 @@ export async function prepareLegacyWorkspaceStateReset(
         requireAttestationHeader: candidate.requireAttestationHeader,
       },
     ]);
-  const retainedSibling =
-    options?.scope === "alias" && options.retainedWorkspace
-      ? `${options.retainedWorkspace}${LEGACY_WORKSPACE_ATTESTATION_SUFFIX}`
-      : undefined;
-  const retainedEntries = retainedSibling
-    ? await Promise.all(
-        [retainedSibling, `${retainedSibling}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`].map((candidate) =>
-          captureWorkspaceFilesystemEvidence(candidate),
-        ),
-      )
-    : [];
-  const selected = [];
+  const retained = options?.scope === "alias" ? options.retainedEntry : undefined;
+  const retainedSibling = retained
+    ? `${retained.workspaceEntry}${LEGACY_WORKSPACE_ATTESTATION_SUFFIX}`
+    : undefined;
+  const retainedEntries =
+    retained && retainedSibling
+      ? await Promise.all(
+          [retainedSibling, `${retainedSibling}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`].map(
+            async (candidate) => {
+              try {
+                return { entry: await retained.capture(candidate) };
+              } catch (error) {
+                return { error: String(error) };
+              }
+            },
+          ),
+        )
+      : [];
+  const selected: ((typeof candidates)[number] & { observationError?: string })[] = [];
   for (const candidate of candidates) {
-    // A nested alias's sibling can be the surviving target's canonical claim.
-    // Only its distinct lexical claims belong to the successful alias unlink.
-    if (candidate.requireAttestationHeader && retainedEntries.length) {
-      const entry = await captureWorkspaceFilesystemEvidence(candidate.sourcePath);
-      if (retainedEntries.some((retained) => sameSiblingAttestationEntry(retained, entry))) {
+    // Claims beside a surviving workspace entry still belong to that entry,
+    // including a terminal symlink. Observe claim entries without following them.
+    if (candidate.requireAttestationHeader && retained) {
+      try {
+        const entry = await retained.capture(candidate.sourcePath);
+        if (
+          retainedEntries.some(
+            (observed) => observed.entry && sameSiblingAttestationEntry(observed.entry, entry),
+          )
+        ) {
+          continue;
+        }
+        const failure = retainedEntries.find((observed) => "error" in observed);
+        if (failure && "error" in failure) {
+          selected.push({ ...candidate, observationError: failure.error });
+          continue;
+        }
+      } catch (error) {
+        selected.push({ ...candidate, observationError: String(error) });
         continue;
       }
     }
@@ -367,17 +398,21 @@ export async function prepareLegacyWorkspaceStateReset(
     ),
   );
   return {
-    candidates: selected.map(({ rootDir, sourcePath, requireAttestationHeader }) => {
-      const root = roots.get(rootDir)!;
-      return {
-        sourcePath:
-          "error" in root
-            ? sourcePath
-            : path.join(root.workspaceDir, path.relative(rootDir, sourcePath)),
-        requireAttestationHeader,
-        root,
-      };
-    }),
+    candidates: selected.map(
+      ({ rootDir, sourcePath, requireAttestationHeader, observationError }) => {
+        const root = observationError
+          ? { workspaceDir: rootDir, error: observationError }
+          : roots.get(rootDir)!;
+        return {
+          sourcePath:
+            "error" in root
+              ? sourcePath
+              : path.join(root.workspaceDir, path.relative(rootDir, sourcePath)),
+          requireAttestationHeader,
+          root,
+        };
+      },
+    ),
   };
 }
 

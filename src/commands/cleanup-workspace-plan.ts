@@ -67,7 +67,7 @@ async function resolvePath(target: string): Promise<string> {
 
 type WorkspaceMetadata = CleanupPathEntry & { removalEntries: string[] } & (
     | { scope: "workspace"; target: string }
-    | { scope: "alias"; dependencies?: PathDependencies; retainedWorkspace?: string }
+    | { scope: "alias"; dependencies?: PathDependencies; retainedWorkspaceEntry?: string }
   );
 
 function sameEntry(left: string, right: string): boolean {
@@ -430,7 +430,7 @@ export async function prepareWorkspaceRemoval(
           requested,
           scope: "alias",
           removalEntries: [aliasRemoval.entry],
-          retainedWorkspace: target,
+          retainedWorkspaceEntry: requested === workspace.entry ? undefined : workspace.entry,
         });
       }
     }
@@ -472,8 +472,7 @@ export async function prepareWorkspaceRemoval(
         scope: "alias",
         dependencies,
         removalEntries: owners.map((owner) => owner.entry),
-        retainedWorkspace:
-          dependencies.resolution.kind === "resolved" ? dependencies.resolution.path : undefined,
+        retainedWorkspaceEntry: captured.requested === captured.entry ? undefined : captured.entry,
       });
     }
   }

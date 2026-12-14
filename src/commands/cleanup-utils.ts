@@ -34,6 +34,7 @@ import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-pr
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
+import { captureCleanupPath } from "./cleanup-path-dependencies.js";
 import { removeAgentSessionStores } from "./cleanup-session-stores.js";
 import { prepareWorkspaceRemoval, type RetainedWorkspaceState } from "./cleanup-workspace-plan.js";
 
@@ -654,7 +655,7 @@ async function removeWorkspaceEntries(
     workspace: string,
     removalEntries: string[],
     scope: "workspace" | "alias" = "workspace",
-    retainedWorkspace?: string,
+    retainedWorkspaceEntry?: string,
   ) => {
     const legacyLabel = `${workspace} (retired workspace state)`;
     const stateLabel = `${workspace} (workspace state)`;
@@ -663,7 +664,17 @@ async function removeWorkspaceEntries(
       legacyLabel,
       stateLabel,
       legacyPlan: await attempt(legacyLabel, () =>
-        prepareLegacyWorkspaceStateReset(workspace, { scope, retainedWorkspace }),
+        prepareLegacyWorkspaceStateReset(workspace, {
+          scope,
+          ...(scope === "alias" && retainedWorkspaceEntry
+            ? {
+                retainedEntry: {
+                  workspaceEntry: retainedWorkspaceEntry,
+                  capture: captureCleanupPath,
+                },
+              }
+            : {}),
+        }),
       ),
       statePlan: opts?.removeStateRows
         ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
@@ -680,7 +691,7 @@ async function removeWorkspaceEntries(
           workspace.requested,
           workspace.removalEntries,
           workspace.scope,
-          workspace.scope === "alias" ? workspace.retainedWorkspace : undefined,
+          workspace.scope === "alias" ? workspace.retainedWorkspaceEntry : undefined,
         ),
       );
     }
