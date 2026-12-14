@@ -20,6 +20,19 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/exec.js")>()),
   spawnCommand,
 }));
+vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-recovery.js")>()),
+  preserveSharedWorkspaceRuntime: async ({
+    migration,
+    recovered,
+    remove,
+  }: Parameters<
+    typeof import("./shared-workspace-recovery.js").preserveSharedWorkspaceRuntime
+  >[0]) => {
+    await recovered({ ...migration, phase: "recovered", files: [] });
+    await remove();
+  },
+}));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const commandResult = (stdout = "", stderr = "") => ({
@@ -126,10 +139,21 @@ it.each([false, true])(
         return commandResult("", "connection refused");
       }
       if (args[0] === "info") {
+        if (args.includes("{{json .Store}}")) {
+          return commandResult(
+            JSON.stringify({
+              graphRoot: uri + "/storage",
+              runRoot: uri + "/run",
+              graphDriverName: "overlay",
+            }),
+          );
+        }
         return commandResult("true\ttrue\t\t5.0.0\n");
       }
       if (args[0] === "inspect") {
-        const id = containers.get(args.at(-1)!);
+        const selected = args.at(-1)!;
+        const id =
+          containers.get(selected) ?? [...containers.values()].find((value) => value === selected);
         if (!id) {
           return commandResult("", `no container with name or id ${args.at(-1)} found`);
         }
@@ -139,7 +163,7 @@ it.each([false, true])(
               Id: id,
               State: { Running: true, Paused: false },
               ReadonlyRootfs: true,
-              Labels: {},
+              Labels: { "openclaw.sessionKey": scopeKey },
               Mounts: [],
             }),
           );
@@ -155,7 +179,11 @@ it.each([false, true])(
       } else if (args[0] === "image") {
         return commandResult("sha256:fixture");
       } else if (args[0] === "rm") {
-        expect(containers.delete(args.at(-1)!)).toBe(true);
+        const selected = args.at(-1)!;
+        const name = [...containers].find(
+          ([name, id]) => name === selected || id === selected,
+        )?.[0];
+        expect(name && containers.delete(name)).toBe(true);
       } else if (args[0] === "create") {
         expect(args).toContain("--name");
         const name = expectDefined(args[args.indexOf("--name") + 1], "Podman container name");
@@ -203,7 +231,7 @@ it.each([false, true])(
         throw new Error(`Unexpected CLI exit: ${code}`);
       },
     };
-    const recreateOptions = { session: scopeKey, all: false, browser: false, force: true };
+    const recreateOptions = { runtime: containerName, all: false, browser: false, force: true };
     const recreate = async () => {
       vi.resetModules();
       (await import("../../config/config.js")).setRuntimeConfigSnapshot(config);
@@ -238,7 +266,7 @@ it.each([false, true])(
     oldUnreachable = false;
     await recreate();
     expect(await readRegistryEntry(containerName)).toBeNull();
-    expect(commands("rm")).toEqual([[...oldTarget.globalArgs, "rm", "-f", containerName]]);
+    expect(commands("rm")).toEqual([[...oldTarget.globalArgs, "rm", "-f", oldId]]);
     expect(physical.get(oldUri)?.size).toBe(0);
     expect(physical.get(newUri)?.size).toBe(1);
     await expectUntouched();

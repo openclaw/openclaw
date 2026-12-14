@@ -425,7 +425,7 @@ it("does not mistake a reachable Docker socket for an absent daemon", async () =
   }
 });
 
-it("preserves the configured read-only agent workspace bind of its own legacy runtime", async () => {
+it("recovers an unmarked primary workspace before restoring configured read-only access", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
@@ -443,12 +443,13 @@ it("preserves the configured read-only agent workspace bind of its own legacy ru
     { Type: "bind", Source: workspace, Destination: "/workspace", RW: false },
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(workspace);
-  expect(legacyExists).toBe(true);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect(legacyExists).toBe(false);
 });
 
-it("recognizes configured read-only sharing from another legacy scope", async () => {
+it("recovers another unmarked primary workspace before restoring read-only sharing", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
@@ -463,9 +464,10 @@ it("recognizes configured read-only sharing from another legacy scope", async ()
     { Type: "bind", Source: other, Destination: "/workspace", RW: false },
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
+  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-  expect(legacyExists).toBe(true);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect(legacyExists).toBe(false);
 });
 
 it("uses effective read-only access for a role-required workspace override", async () => {
