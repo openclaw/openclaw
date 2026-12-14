@@ -3370,8 +3370,8 @@ PROBE
       source "${SCRIPT_PATH}"
       cd "$HOME"
       git init -q checkout
-      mkdir git-install
-      ln -s "$PWD/checkout" git-install/openclaw
+      mkdir -p git-install/lib/node_modules git-install/openclaw
+      ln -s "$PWD/checkout" git-install/lib/node_modules/openclaw
       gateway_status_before="$PWD/status.json"
       printf '{"service":{"layout":{"entrypoint":"%s/git-install/openclaw-launcher.mjs"}}}' "$PWD" > status.json
       if [[ ! -x /usr/bin/plutil ]]; then
@@ -3674,6 +3674,8 @@ CLI
       if prepare_stopped_git_gateway node "$PWD/linked"; then echo "accepted stale slot"; fi
       ln -sfn "$release" "$prefix/openclaw"
       mv "$release/src/update/launcher.ts" saved-launcher.ts
+      echo 'export const isManagedReleaseLauncher = () => false;' > "$release/src/update/launcher.ts"
+      prepare_stopped_git_gateway node "$PWD/linked" || echo "refused checkout writer"
       ln -s "$project/src/update/launcher.ts" "$release/launcher-writer.ts"
       cp linked/src/update/launcher.ts "$release/src/update/launcher.ts"
       cp legacy.mjs "$prefix/openclaw-launcher.mjs"
@@ -3733,10 +3735,12 @@ WRITER
       (cd "$project"; node --import tsx/esm --input-type=module -e 'import(process.argv[1]).then(m => m.writeGitReleaseLauncher(process.argv[2]))' "$release/src/infra/git-release-launcher.ts" "$prefix")
       prepare_stopped_git_gateway node "$PWD/linked" || echo "refused nested selected"
       printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
+      printf '{"commit":"%s","buildId":"selected-build"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
       prepare_stopped_git_gateway node "$PWD/linked" || echo "refused nested pending"
+      ln -s "$release" "$prefix/openclaw"
+      prepare_stopped_git_gateway node "$PWD/linked" || echo "misread nested target"
       rm -r "$release/src/infra"
       mv current-infra "$release/src/infra"
-      ln -s "$release" "$prefix/openclaw"
       git -C source worktree move "$release" "$prefix/releases/previous/openclaw"
       release="$prefix/releases/previous/openclaw"
       slot="$prefix/openclaw"
@@ -3782,6 +3786,7 @@ WRITER
       test ! -e prepared
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toMatch(/refused checkout writer|misread nested target/);
     expect(result.stdout).not.toMatch(/refused nested selected|refused nested pending/);
     expect(result.stdout).not.toContain("accepted absent launcher");
     expect(result.stdout).not.toMatch(/accepted stale slot|accepted broken selected launcher/);
