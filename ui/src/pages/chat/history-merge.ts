@@ -179,7 +179,8 @@ export function chatInputSuccessors<T>(
   isPending: (key: string) => boolean,
 ) {
   const observed = new Set(order);
-  const users = new Map<string, SessionMessageIdentity>();
+  const inputPositions = new Map<string, number>();
+  const runPositions = new Map<string, number>();
   const added: string[] = [];
   let followsHistory = order.every(isPending);
   for (const [key, item] of current) {
@@ -191,7 +192,11 @@ export function chatInputSuccessors<T>(
     if (identity?.role !== "user" || identity.isImported) {
       continue;
     }
-    users.set(key, identity);
+    const index = inputPositions.size;
+    inputPositions.set(key, index);
+    if (identity.runId) {
+      runPositions.set(identity.runId, index);
+    }
     const saved = identity.id !== null || identity.sequence !== null;
     if (!observed.has(key) && (saved ? followsHistory : identity.sendId)) {
       added.push(key);
@@ -202,10 +207,8 @@ export function chatInputSuccessors<T>(
     if (position < 0) {
       return undefined;
     }
-    const follows = (candidate: string) => {
-      const identity = users.get(candidate);
-      return identity && (!targetRunId || identity.runId !== targetRunId);
-    };
+    const target = targetRunId ? (runPositions.get(targetRunId) ?? -1) : -1;
+    const follows = (candidate: string) => (inputPositions.get(candidate) ?? -1) > target;
     return order.slice(position + 1).find(follows) ?? added.find(follows);
   };
 }

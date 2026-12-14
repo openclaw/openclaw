@@ -300,7 +300,7 @@ describe("transcript input order", () => {
       ],
     });
     expect(visibleRows(input, buildCachedChatItems)).toEqual(["Change"]);
-    input.messages = [nativeMessage("user", "Draft", 2, { idempotencyKey: "run:user", seq: 1 })];
+    input.messages = [nativeMessage("user", "Draft", 2, { idempotencyKey: "run:user", seq: 2 })];
     expect(visibleRows(input, buildCachedChatItems)).toEqual(["Draft", "Change"]);
     resetChatThreadState(input.paneId);
     expect(visibleRows({ ...input, messages: [] }, buildCachedChatItems)).toEqual(["Change"]);
@@ -309,6 +309,13 @@ describe("transcript input order", () => {
       nativeMessage("user", "Next", 3, { seq: 3, idempotencyKey: "next:user" }),
     ];
     expect(visibleRows(input, buildCachedChatItems)).toEqual(["Draft", "Change", "Next"]);
+    resetChatThreadState(input.paneId);
+    expect(visibleRows({ ...input, messages: [] }, buildCachedChatItems)).toEqual(["Change"]);
+    input.messages = [
+      nativeMessage("user", "Older", 1, { idempotencyKey: "older:user", seq: 1 }),
+      ...input.messages,
+    ];
+    expect(visibleRows(input, buildCachedChatItems)).toEqual(["Older", "Draft", "Change", "Next"]);
   });
 
   it.each([true, false])(
