@@ -350,9 +350,9 @@ functions remain valid after the original cache buffer is garbage-collected.
 It also keeps allocator ownership during zero-time event-loop polls, while
 retaining the idle handoff for polls that can block.
 
-The pinned build pairs Bun `191755ec115ece3dd642eba3cb0143cecb5e5d7a` with WebKit
-`b82bc917e99110b61c3a21202d6def7457aa194c` in prerelease
-`openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9`.
+The pinned build pairs Bun `d55c6cad7db88362d72d904b45f0208a876788dc` with WebKit
+`3357f9d63e6dd87a53f2aade723482130a55c0cd` in prerelease
+`openclaw-v1.4.5-20261204-d55c6cad7d-webkit-3357f9d63e`.
 
 It includes the eMudhra compromised-key blocklist and checks current trust before
 accepting saved TLS sessions. QUIC clients recheck saved-session authorization,
@@ -360,9 +360,11 @@ and QUIC servers defer early application data until current client-certificate
 authorization succeeds ([fork change #213](https://github.com/openclaw/bun/pull/213)).
 These checks retain rejection when an affected certificate is added as an extra
 or explicit CA. Stock Bun 1.4.4's full-handshake blocklist alone does not provide
-these session and early-data repairs. Native incident/session/product proof is
-macOS ARM64; the other release targets have build and smoke qualification, with
-the shared Windows compatibility selection on x64 and ARM64.
+these session and early-data repairs. Native macOS ARM64 incident, session, and
+product verification was performed on the October build that introduced the
+repair. The [December release run](https://github.com/openclaw/bun/actions/runs/47277867250)
+covers build and smoke checks on all six targets and Windows compatibility
+checks on x64 and ARM64.
 
 It restores SNI set with `tlsSocket.setServername()` before connecting, including
 with `autoSelectFamily` ([fork change #197](https://github.com/openclaw/bun/pull/197)).

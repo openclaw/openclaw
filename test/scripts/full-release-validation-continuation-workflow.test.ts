@@ -64,8 +64,6 @@ it("runs both release callers independently of Boat with the pinned Blacksmith w
       "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@" + revision,
     );
   }
-  // Retain the exact pinned definition independently of current watcher edits.
-  // This fixture is the git blob at revision above, so shallow CI needs no history.
   const selectedSource = readFileSync(
     "test/scripts/fixtures/full-release-state-watcher-b5e0ed.yml",
     "utf8",
@@ -93,7 +91,6 @@ it("runs release tooling only from the trusted revision without persisted creden
   expect(tooling.length).toBeGreaterThan(0);
   for (const entry of tooling) {
     const checkout = entry.with as Record<string, unknown>;
-    // The publisher tooling scan runs the admitted publisher P, FRV's other trusted revision.
     const ref =
       entry.name === "Checkout publisher tooling"
         ? "${{ env.PUBLISHER_SHA }}"

@@ -9,7 +9,6 @@ import {
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Real-repository hub checks share the main planner suite's import graph.
 describe("CI changed Node test plan", () => {
   it("protects caught and deferred owner contracts without widening a direct test edit", () => {
     const cwd = argvTempDirs.make("changed-protected-owner-contracts-");
