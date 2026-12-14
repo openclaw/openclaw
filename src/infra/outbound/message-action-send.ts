@@ -47,7 +47,6 @@ import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
-import { rejectUnsupportedTextPost } from "./deliver-handoff.js";
 import {
   messageActionRequesterMediaContext,
   type MessageActionInput,
@@ -457,11 +456,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       includeCapabilities: true,
     });
     if (!discovery.capabilities.includes("single-literal-text")) {
-      rejectUnsupportedTextPost();
+      throw new Error(
+        "This destination does not support starting a session after posting. Nothing was posted; omit run for a plain send or use sessions_send separately.",
+      );
     }
     input.beforeTextSend.validate(sendPayload.message);
-    await input.beforeTextSend.bind({ channel, accountId, target: to });
-    throwIfAborted(abortSignal);
   }
   const outboundRoute =
     agentId && !dryRun
@@ -478,6 +477,15 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
+  if (input.beforeTextSend && accountId) {
+    await input.beforeTextSend.bind({
+      channel,
+      accountId,
+      target: to,
+      sessionKey: outboundRoute?.sessionKey,
+    });
+    throwIfAborted(abortSignal);
+  }
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }

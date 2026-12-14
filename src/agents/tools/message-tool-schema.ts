@@ -32,7 +32,7 @@ function optionalBooleanSchema(description?: string) {
 export const messageRunOption = Type.Optional(
   Type.Boolean({
     description:
-      "With send, post short plain text once without restart recovery, then submit it to the bound session via sessions_send. Acceptance may steer an active turn. The answer stays internal. Do not repeat a delivered post.",
+      "With send, post short plain text in another bound group, then request a separate turn and route its answer back to that group. Acceptance does not confirm an answer. No restart recovery. Never repeat a delivered post.",
   }),
 );
 

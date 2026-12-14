@@ -223,7 +223,7 @@ describe("runMessageAction core send routing", () => {
         ...input,
         beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
       }),
-    ).rejects.toThrow("in one post");
+    ).rejects.toThrow("omit run");
     expect(sendText).not.toHaveBeenCalled();
     await runMessageAction(input);
     expect(sendText).toHaveBeenCalledOnce();

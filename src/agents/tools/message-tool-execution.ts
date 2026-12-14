@@ -49,7 +49,12 @@ import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
-import { isCronSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import { resolveAgentRoute } from "../../routing/resolve-route.js";
+import {
+  buildAgentMainSessionKey,
+  isCronSessionKey,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -123,6 +128,7 @@ import {
 } from "./poll-vote-echo.js";
 import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 import { SESSIONS_SEND_DESCRIPTION_MAX_LENGTH } from "./sessions-send-tool.schema.js";
+import { PostedSessionReply } from "./sessions-send-tool.types.js";
 
 const partialRunNotice =
   "Only part of the message was delivered. Do not resend it; inspect the destination.";
@@ -544,6 +550,7 @@ function* createMessageToolSteps(
       let runTarget:
         | {
             sessionKey: string;
+            sessionId: string;
             channel: string;
             accountId: string;
             target: string;
@@ -599,7 +606,7 @@ function* createMessageToolSteps(
               );
             }
           },
-          bind: async ({ channel, accountId: selectedAccount, target }) => {
+          bind: async ({ channel, accountId: selectedAccount, target, sessionKey }) => {
             const address = { channel, accountId: selectedAccount, target };
             const binding = await resolveCurrentConversationByDelivery(
               await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
@@ -607,17 +614,42 @@ function* createMessageToolSteps(
             );
             const room = binding.ambiguous ? undefined : binding.conversation;
             if (
-              !room?.sessionKey ||
+              !room?.sessionId ||
+              !room.sessionKey ||
+              room.sessionKey !== sessionKey ||
+              room.kind !== "group" ||
               room.role !== "primary" ||
-              room.threadId ||
+              room.threadId != null ||
+              room.channel !== channel ||
+              room.accountId !== selectedAccount ||
+              room.target !== target ||
+              room.sessionKey ===
+                buildAgentMainSessionKey({
+                  agentId: resolvedAgentId,
+                  mainKey: cfg.session?.mainKey,
+                }) ||
               room.sessionKey === caller.sessionKey ||
+              room.sessionKey === options?.runSessionKey ||
+              room.sessionKey === sessionEntry?.completionOwnerSessionKey ||
               room.sessionKey === options?.agentSessionKey
             ) {
               throw new Error(
                 "Run needs a different, already bound conversation. Nothing was posted.",
               );
             }
-            runTarget = { ...address, sessionKey: room.sessionKey };
+            const current = resolveAgentRoute({
+              cfg,
+              channel,
+              accountId: selectedAccount,
+              defaultAgentId: resolvedAgentId,
+              peer: { kind: "group", id: room.peerId },
+            });
+            if (current.agentId !== resolvedAgentId || current.sessionKey !== room.sessionKey) {
+              throw new Error(
+                "The destination binding no longer matches this agent. Nothing was posted; check the room binding.",
+              );
+            }
+            runTarget = { ...address, sessionKey: room.sessionKey, sessionId: room.sessionId };
           },
         };
       }
@@ -972,11 +1004,23 @@ function* createMessageToolSteps(
               (result.accountId ?? accountId) === runTarget.accountId
             ) {
               try {
-                const expected = { sessionKey: runTarget.sessionKey, message, timeoutSeconds: 0 };
+                const expected = {
+                  sessionKey: runTarget.sessionKey,
+                  message,
+                  mode: "followup",
+                  timeoutSeconds: 0,
+                };
                 const prepared = await sessionsSend({
                   toolCallId: toolCallId + ":run",
                   args: { ...expected },
                   signal,
+                  executionArgs: [
+                    new PostedSessionReply(runTarget.sessionKey, runTarget.sessionId, {
+                      channel: runTarget.channel,
+                      accountId: runTarget.accountId,
+                      to: runTarget.target,
+                    }),
+                  ],
                 });
                 try {
                   if (prepared.kind === "immediate") {

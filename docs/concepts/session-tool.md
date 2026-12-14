@@ -424,6 +424,10 @@ Supply the message body in the required `message` argument. Hidden aliases such 
 
 `sessions_send` runs another session on the same Gateway and optionally waits for the response. Its `sessionKey`, `label`, or `agentId` selects local model context, not an external destination. A peer's reply comes back only inline, inside the reply wait. OpenClaw never copies it into the sender later; read a late reply with `sessions_history`. Continue the conversation with another `sessions_send`. To post to a channel, use `message` with an explicit channel and target.
 
+For a visible request and answer in another bound group, use `message` with `action: "send"`, `run: true`, an explicit `channel`, `target`, and a short plain-text `message`. The first supported transport is Nextcloud Talk. Both tools must be allowed, and the other group must resolve to one current primary session of the same agent and match the channel's route. Threads and shared main sessions are not supported.
+
+OpenClaw posts once, checks the delivery receipt, and requests a separate follow-up in the destination session. The destination turn routes its answer to that group. A result of `session: "accepted"` confirms admission, not answer delivery. A missing or contradictory recipient, a partial post, or a session veto cannot start the turn. This opt-in has no restart recovery or automatic retry. If a post may have landed, inspect the destination instead of resending it. Without `run`, sending a message does not start a turn.
+
 If `message` is longer than 280 characters, include a sender-written `description`.
 At 280 characters or fewer, the description is optional.
 Write the description as one short paragraph of at most 280 characters; line breaks

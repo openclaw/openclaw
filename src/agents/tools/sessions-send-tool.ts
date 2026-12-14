@@ -25,7 +25,7 @@ import {
   readSessionsSendTarget,
 } from "./sessions-send-tool.input.js";
 import { SessionsSendToolSchema, SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
-import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
+import { PostedSessionReply, type SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
 
@@ -45,8 +45,38 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         }),
     parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
-    execute: wrapGatewayPersonalToolExecution((toolCallId, args, signal) =>
-      executeSessionsSendWithDeadline(opts, toolCallId, args, retain, signal),
+    execute: wrapGatewayPersonalToolExecution(
+      (toolCallId, args, signal, _onUpdate, ...context: unknown[]) => {
+        const reply = context[0];
+        if (!(reply instanceof PostedSessionReply)) {
+          return executeSessionsSendWithDeadline(opts, toolCallId, args, retain, signal);
+        }
+        if (
+          !isRecord(args) ||
+          args.sessionKey !== reply.sessionKey ||
+          args.mode !== "followup" ||
+          (opts?.expectedTargetSessionId && opts.expectedTargetSessionId !== reply.sessionId)
+        ) {
+          return Promise.resolve(
+            sendFailure(
+              "forbidden",
+              "The posted message no longer matches the destination session.",
+              reply.sessionKey,
+            ),
+          );
+        }
+        return executeSessionsSendWithDeadline(
+          {
+            ...opts,
+            expectedTargetSessionId: reply.sessionId,
+            replyDestination: reply.destination,
+          },
+          toolCallId,
+          args,
+          retain,
+          signal,
+        );
+      },
     ),
   };
 }

@@ -428,6 +428,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       if (
         send.payloadOutcomes?.length === 1 &&
         outcome?.status === "sent" &&
+        outcome.reportedPlacement?.targets.length &&
         send.results.length === 1 &&
         resolveConfirmedDeliveryEvidence(
           { results: send.results, payloadCount: 1, payloadOutcomes: [outcome] },

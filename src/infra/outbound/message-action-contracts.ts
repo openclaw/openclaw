@@ -94,7 +94,12 @@ export type MessageActionInput = Pick<
   sessionId?: string;
   toolContext?: ChannelThreadingToolContext;
   beforeTextSend?: {
-    bind: (post: { channel: ChannelId; accountId: string; target: string }) => Promise<void>;
+    bind: (post: {
+      channel: ChannelId;
+      accountId: string;
+      target: string;
+      sessionKey?: string;
+    }) => Promise<void>;
     validate: (text: string) => void;
   };
   /** @internal Workspace transport reader whose use remains subject to sender policy. */

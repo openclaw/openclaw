@@ -521,7 +521,7 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
         expect(result.details).toMatchObject({ post: "confirmed", session: "accepted" });
         expect(sessionsSend.mock.calls[0]?.slice(0, 2)).toEqual([
           "opt-in:run",
-          { sessionKey, message: args.message, timeoutSeconds: 0 },
+          { sessionKey, message: args.message, mode: "followup", timeoutSeconds: 0 },
         ]);
         expect(post).toHaveBeenCalledBefore(sessionsSend);
         for (const patch of [
@@ -556,6 +556,18 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           message: "No turn for this receipt.",
         });
         expect(mismatch.details).toMatchObject({
+          post: "confirmed",
+          session: "not_started",
+          notice: expect.stringContaining("do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
+        post.mockResolvedValueOnce({ channel, messageId: "unlocated" });
+        const unlocated = await tool.execute("id-only", {
+          ...args,
+          run: true,
+          message: "A post without a room receipt.",
+        });
+        expect(unlocated.details).toMatchObject({
           post: "confirmed",
           session: "not_started",
           notice: expect.stringContaining("do not resend"),
