@@ -87,6 +87,14 @@ that the version phase does not run. Historical rebuilds and ordinary additive
 convergence retain their affected-table FULL checks. The Gateway startup owner
 still runs whole-file verification in a background worker after preparation.
 
+Any lease release without a confirmed close revokes the file's admission facts,
+so the next open runs schema admission again. A dead owner's reclaim then
+republishes the completed full-verification timestamp, so no new whole-file
+scan is owed; a live owner's unconfirmed release drops it, with a warning. This
+relies on SQLite's crash consistency: agent connections use WAL
+(rollback journal on network volumes) with `synchronous = NORMAL`, so a killed
+process loses at most uncommitted work and never damages committed pages.
+
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
 an exact foreign-key schema mismatch and the repair plan restores a canonical
