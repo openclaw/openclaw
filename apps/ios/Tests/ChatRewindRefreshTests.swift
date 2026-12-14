@@ -108,7 +108,9 @@ final class ChatRewindRefreshTests: XCTestCase {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         var second: Task<Void, Never>?
+        let firstEcho = try self.change("local")
         transport.beforeFirstBranchResponse = { [weak transport] in
+            model.handleTransportEvent(firstEcho)
             transport?.revision = "second"
             transport?.beforeRewind = {
                 started.continuation.finish()
@@ -120,9 +122,11 @@ final class ChatRewindRefreshTests: XCTestCase {
         await model.rewindToMessage(self.target)
         release.continuation.finish()
         await second?.value
+        let settled = transport.requests
         try await model.handleTransportEvent(self.change("second"))?.value
         XCTAssertEqual(transport.targets, ["target", "older"])
-        XCTAssertEqual(transport.requests, [.rewind, .history, .branches, .rewind, .history, .branches])
+        XCTAssertEqual(transport.requests, settled)
+        XCTAssertEqual(transport.requests.filter { $0 == .history }.count, 2)
         XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "second")
     }
 
