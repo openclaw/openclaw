@@ -50,6 +50,7 @@ export type SessionLifecyclePatchEffects = {
     runId: string;
     error: unknown;
     errorKind?: "state_contention";
+    sessionRefreshRequired?: true;
     suppressErrorNotice?: boolean;
     notice?: string;
     summaryAsTitle?: true;
@@ -74,6 +75,7 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     stopReason?: unknown;
     error?: unknown;
     errorKind?: unknown;
+    sessionRefreshRequired?: unknown;
     suppressErrorNotice?: unknown;
     errorNotice?: unknown;
     summaryAsTitle?: unknown;
@@ -488,6 +490,9 @@ export function projectSessionLifecyclePatch(
     effects.failedRun = {
       runId: eventRunId,
       errorObservation: params.event.data?.errorObservation,
+      ...(params.event.data?.sessionRefreshRequired === true
+        ? { sessionRefreshRequired: true }
+        : {}),
       suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
       errorKind:
         params.event.data?.errorKind === "state_contention" ? "state_contention" : undefined,

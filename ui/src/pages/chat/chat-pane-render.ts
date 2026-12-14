@@ -69,7 +69,12 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
+import {
+  chatFailureRunId,
+  dismissChatRunError,
+  hasAbortableSessionRun,
+  hasDirectSessionRun,
+} from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
@@ -654,18 +659,29 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
-      ...this.runRecoveryActions(state, {
-        canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
-        cancelRetry: retryTimer?.cancel,
-        model: () => {
-          const selected = selectedChatSessionRow(state);
-          return [selected?.modelProvider, selected?.model];
-        },
-        isCurrent: () =>
-          this.state === state && this.connectionGeneration === selectionConnectionGeneration,
-        latestFailedRunId: () =>
-          chatFailureRunId(state.chatRunError, selectedChatSessionRow(state)),
-      }),
+      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
+      ...(chatFailureRunId(state.chatRunError, selectedSession) &&
+        this.runRecoveryActions(state, {
+          canSend: state.connected && composerAvailability.canSend && nativeConversation,
+          canRetry: !requiredReason && !state.chatModelSwitchPromises[state.sessionKey],
+          cancelRetry: retryTimer?.cancel,
+          isCurrentAgent,
+          sessionId: selectedSession?.sessionId,
+          openFailureModelPicker:
+            nativeConversation && available && !modelSetupRequired
+              ? composerControls?.openFailureModelPicker
+              : undefined,
+          isArchived: () => this.isCurrentSessionArchived(state),
+          cachedSessionStatePending: () => Boolean(this.cachedSessionStatePending()),
+          modelSettingsAgentId:
+            !catalogKey &&
+            !cachedSessionStatePending &&
+            selectedAgent &&
+            selectedAgent.kind !== "system"
+              ? currentAgentId
+              : undefined,
+          refreshHistory: catalogKey ? undefined : () => void this.refreshHistory(),
+        })),
       onUseSystemDefaultMicrophone:
         state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault ?? undefined,
       onToggleRealtimeTalk: () => (providerPaused ? undefined : void state.toggleRealtimeTalk()),
