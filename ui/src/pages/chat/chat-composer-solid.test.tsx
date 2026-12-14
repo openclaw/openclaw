@@ -692,29 +692,41 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("keeps Enter and Send from submitting the previous text while a message loads", async () => {
-  const recall = createDeferred<boolean>();
-  const onSend = vi.fn();
-  const { view, input, enter } = mountOwnedComposer({
-    onSend,
-    onHistoryKeydown: () => recall.promise,
-  });
-  input("Previous short prompt");
-  flush();
-  expect(findPrimaryButton(view.container).disabled).toBe(false);
-  const textarea = view.textarea();
-  textarea.setSelectionRange(0, 0);
-  textarea.dispatchEvent(
-    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
-  );
-  enter();
-  findPrimaryButton(view.container).click();
-  expect(onSend).not.toHaveBeenCalled();
-  recall.resolve(true);
-  await recall.promise;
-  enter();
-  expect(onSend).toHaveBeenCalledOnce();
-});
+it.each(["edit", "settle"])(
+  "blocks Enter and Send only while the requested message is pending: %s",
+  async (action) => {
+    const recall = createDeferred<boolean>();
+    const onSend = vi.fn();
+    const { view, input, enter } = mountOwnedComposer({
+      onSend,
+      onHistoryKeydown: () => recall.promise,
+    });
+    input("Previous short prompt");
+    flush();
+    expect(findPrimaryButton(view.container).disabled).toBe(false);
+    const textarea = view.textarea();
+    textarea.setSelectionRange(0, 0);
+    textarea.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+    );
+    enter();
+    findPrimaryButton(view.container).click();
+    expect(onSend).not.toHaveBeenCalled();
+    flush();
+    expect(findPrimaryButton(view.container).disabled).toBe(true);
+    if (action === "edit") {
+      input("New draft");
+      flush();
+      expect(findPrimaryButton(view.container).disabled).toBe(false);
+    }
+    recall.resolve(action === "settle");
+    await recall.promise;
+    flush();
+    expect(findPrimaryButton(view.container).disabled).toBe(false);
+    enter();
+    expect(onSend).toHaveBeenCalledOnce();
+  },
+);
 
 it("recalls each multiline prompt once per round and restores the unsent draft", () => {
   const { input, state, view } = mountOwnedComposer();

@@ -237,6 +237,7 @@ export function createChatComposerContext(
     questionPanelProps.model.collapsed;
 
   const canSubmitDraft = (draft: string) =>
+    state.pendingRecallRevision !== state.editRevision &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
@@ -287,11 +288,7 @@ export function createChatComposerContext(
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (
-      state.composerDraftScope !== draftScope ||
-      state.pendingRecallRevision === state.editRevision ||
-      !canSubmitDraft(draft)
-    ) {
+    if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
       return false;
     }
     state.composerComposing = false;

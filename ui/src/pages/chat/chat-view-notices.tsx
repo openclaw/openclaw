@@ -70,6 +70,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
       <button
         type="button"
         class="btn btn--sm chat-error__retry"
+        aria-label={t("chat.composer.retryRecall")}
         onClick={() => props.onRetryError?.()}
       >
         {t("common.retry")}

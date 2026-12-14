@@ -174,7 +174,10 @@ suite.define(() => {
             "Couldn’t load the full text of your earlier message.",
           );
           expect(blocked).toBe(block);
-          const retry = notice.getByRole("button", { name: "Retry", exact: true });
+          const retry = notice.getByRole("button", {
+            name: "Retry loading the full message",
+            exact: true,
+          });
           expect(await retry.count()).toBe(1);
           const box = await notice.boundingBox();
           expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);

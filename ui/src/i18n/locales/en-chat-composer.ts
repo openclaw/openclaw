@@ -41,6 +41,7 @@ const catalog = {
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
       recallUnavailable: "Couldn’t load the full text of your earlier message.",
+      retryRecall: "Retry loading the full message",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
