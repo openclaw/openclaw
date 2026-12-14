@@ -215,15 +215,13 @@ it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
 );
 
 it.skipIf(originalPlatform === "win32")(
-  "keeps a clawdbot unit legacy when its command path contains openclaw",
+  "marks a clawdbot launcher legacy when its parent directory contains openclaw",
   async () => {
     const { home, write } = nativeFixture("linux");
-    const unitPath = path.join(home, ".config/systemd/user/clawdbot-gateway.service");
-    // A checkout or npm prefix named openclaw makes the ExecStart path contain
-    // "openclaw", so detectMarkerLineWithGateway reports the openclaw marker.
-    // The legacy unit name must still win so Doctor offers to remove the old service.
+    // An "openclaw" npm prefix before the real clawdbot entrypoint must not
+    // hide the legacy identity from Doctor.
     await write(
-      unitPath,
+      path.join(home, ".config/systemd/user/clawdbot-gateway.service"),
       "[Service]\nExecStart=/usr/bin/node /home/test/openclaw/clawdbot/dist/entry.js gateway --port 18789\n",
     );
 
@@ -234,8 +232,31 @@ it.skipIf(originalPlatform === "win32")(
       {
         label: "clawdbot-gateway.service",
         scope: "user",
-        marker: "openclaw",
+        marker: "clawdbot",
         legacy: true,
+      },
+    ]);
+  },
+);
+
+it.skipIf(originalPlatform === "win32")(
+  "keeps a current openclaw launcher out of legacy cleanup despite a clawdbot unit name",
+  async () => {
+    const { home, write } = nativeFixture("linux");
+    await write(
+      path.join(home, ".config/systemd/user/clawdbot-gateway.service"),
+      "[Service]\nExecStart=/usr/bin/openclaw gateway\n",
+    );
+
+    const result = await findExtraGatewayServices({ HOME: home }, { deep: true });
+
+    expect(result.errors).toEqual([]);
+    expect(result.services).toMatchObject([
+      {
+        label: "clawdbot-gateway.service",
+        scope: "user",
+        marker: "openclaw",
+        legacy: false,
       },
     ]);
   },

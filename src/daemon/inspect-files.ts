@@ -114,12 +114,7 @@ export async function scanSystemdDir(params: {
       sourcePath: fullPath,
       scope: params.scope,
       marker,
-      // A legacy unit can point at a command path containing "openclaw"
-      // (for example a checkout or npm prefix named openclaw), which makes
-      // detectMarkerLineWithGateway report the openclaw marker. The unit name
-      // is the authoritative source for legacy identity, so keep clawdbot-named
-      // units eligible for Doctor cleanup regardless of that command path.
-      legacy: marker !== "openclaw" || isLegacyLabel(name),
+      legacy: marker !== "openclaw",
       managedGateway: marker === "openclaw",
       extra:
         name !== resolveGatewaySystemdServiceName() &&
