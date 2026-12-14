@@ -1,4 +1,5 @@
 import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import {
   formatErrorMessage,
@@ -347,26 +348,43 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await client.sendMessage(
-          roomId,
-          planned.content,
-          planned.transactionId || undefined,
-          durableIdentity
-            ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
-                  identity: durableIdentity,
-                  accountId: opts.accountId,
-                  roomId,
-                  transactionScopeId: transactionScopeId!,
-                  wireEventType: dispatch.eventType,
-                  events: plannedEvents,
-                  dispatch,
-                });
-                await opts.onPlatformSendDispatch?.();
-              }
-            : opts.onPlatformSendDispatch,
-        );
-        lastMessageId = eventId || lastMessageId;
+        let eventId;
+        try {
+          eventId = await client.sendMessage(
+            roomId,
+            planned.content,
+            planned.transactionId || undefined,
+            durableIdentity
+              ? async (dispatch) => {
+                  await persistMatrixDeliveryPlan({
+                    identity: durableIdentity,
+                    accountId: opts.accountId,
+                    roomId,
+                    transactionScopeId: transactionScopeId!,
+                    wireEventType: dispatch.eventType,
+                    events: plannedEvents,
+                    dispatch,
+                  });
+                  await opts.onPlatformSendDispatch?.();
+                }
+              : opts.onPlatformSendDispatch,
+          );
+          lastMessageId = eventId || lastMessageId;
+        } catch (error) {
+          if (
+            error instanceof PlatformMessageNotDispatchedError &&
+            planned.receiptKind === "text" &&
+            (acceptedEvents[0]?.kind === "media" || acceptedEvents[0]?.kind === "voice")
+          ) {
+            throw createChannelPartialDeliveryError(error, {
+              visibleReplySent: true,
+              receipt: createMatrixSendReceipt({ roomId, events: acceptedEvents, threadId }),
+              mediaProgress: { accepted: 1, attempted: 1 },
+              content: acceptedContents.slice(acceptedEvents[0].kind === "voice" ? 1 : 0).join(""),
+            });
+          }
+          throw error;
+        }
         if (!eventId) {
           continue;
         }

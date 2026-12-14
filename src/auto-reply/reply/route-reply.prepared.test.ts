@@ -110,6 +110,7 @@ describe("prepared reply routing", () => {
     "connect",
     "progress",
     "conflicting progress",
+    "conflicting first",
     "caption",
   ])("recovers only the unsent attachments after a partial send (%s)", async (mode) => {
     const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
@@ -129,6 +130,14 @@ describe("prepared reply routing", () => {
                 });
               }
               if (mediaUrl === mediaUrls[0]) {
+                if (mode === "conflicting first") {
+                  const progress = {
+                    channel: "matrix",
+                    messageId: "first",
+                    roomId: "!other:example.invalid",
+                  };
+                  await onDeliveryResult?.(progress);
+                }
                 return {
                   channel: "matrix",
                   messageId: "first",
@@ -177,6 +186,10 @@ describe("prepared reply routing", () => {
     if (mode === "held") {
       expect(result.queueCustody).toBe("held");
       expect(delivery).toEqual({ status: "pending", route: room });
+      return;
+    }
+    if (mode === "conflicting first") {
+      expect(delivery).toMatchObject({ route: undefined, mediaRoutes: ["rejected", undefined] });
       return;
     }
     const remaining =

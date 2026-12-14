@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -664,6 +665,30 @@ describe("sendMessageMatrix threads", () => {
       event_id: "$thread",
       "m.in_reply_to": { event_id: "$reply" },
     });
+  });
+
+  it.each(["refused", "ambiguous"])("reports an interrupted media caption (%s)", async (mode) => {
+    const error =
+      mode === "refused"
+        ? new PlatformMessageNotDispatchedError("not dispatched", { cause: undefined })
+        : new Error("connection lost");
+    resolveTextChunkLimitMock.mockReturnValue(5);
+    chunkMarkdownTextWithModeMock.mockImplementation((text: string) => splitTextAtLimit(text, 5));
+    sendMessage.mockReset().mockResolvedValueOnce("$file").mockRejectedValueOnce(error);
+    const result = send("firstlater", { mediaUrl: "photo.png" });
+    if (mode === "refused") {
+      await expect(result).rejects.toMatchObject({
+        cause: error,
+        deliveryResult: {
+          content: "first",
+          mediaProgress: { accepted: 1, attempted: 1 },
+          receipt: { platformMessageIds: ["$file"] },
+        },
+      });
+    } else {
+      await expect(result).rejects.toBe(error);
+    }
+    expect(sendMessage).toHaveBeenCalledTimes(2);
   });
 
   it("returns ordered receipts with extra content only on the first chunk", async () => {

@@ -378,7 +378,9 @@ async function routeReplyOperation(
         ? pageHere.every(Boolean)
           ? intended
           : undefined
-        : physical[0];
+        : physical[0] === "rejected"
+          ? undefined
+          : physical[0];
       const embedded = evidence.embeddedCaption;
       const prefixHere = !embedded?.prefix || physical[0] === intended;
       const complete = prefixHere && captionRoute && !evidence.caption;
