@@ -173,6 +173,64 @@ describe("mailbox reader callbacks", () => {
     expect(restored.current()?.authority?.invites[invite.inviteId]).toEqual(reservation);
   });
 
+  it("replays an unfinished page without losing a wrong-email refusal after invite expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const claw = await linkedClaw();
+    const messages: MailboxMessage[] = [];
+    for (const accountId of ["other", "invited"]) {
+      const invite = await ownerInvite(claw, {
+        email: "invited@example.test",
+        expiresIn: accountId === "other" ? 2 : 60,
+      });
+      await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+      const { message } = await redemptionMail({
+        ...invite,
+        clawId: claw.clawId,
+        accountId,
+        email: `${accountId}@example.test`,
+      });
+      messages.push({ ...message, message_id: crypto.randomUUID().replaceAll("-", "") });
+    }
+    const failed = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<string[]>();
+    const refusals: string[] = [];
+    const run = (owner: typeof claw.authority) =>
+      startMailboxReader({
+        clawId: claw.clawId,
+        cursor: owner.current()!.discovery.mailbox_cursor,
+        sink: createMailboxSink(owner, claw.clawId),
+        client: createDiscoveryClient({
+          baseUrl: "https://discovery.example.test",
+          signer: claw.device,
+          fetchImpl: async (input, init) => {
+            const req = new Request(input, init);
+            if (req.method === "POST") {
+              ack.resolve(new URL(req.url).searchParams.getAll("incorrect_email"));
+              return new Response(null, { status: 204 });
+            }
+            return Response.json({ messages, cursor: "2" });
+          },
+        }),
+        onEffects: async () => {
+          failed.resolve();
+          throw new Error("effect failed");
+        },
+        onRefused: async (_, result) => {
+          refusals.push(result.code);
+        },
+        log: { info: vi.fn(), warn: vi.fn() },
+      });
+    reader = run(claw.authority);
+    await failed.promise;
+    reader.stop();
+    vi.setSystemTime(Date.now() + 3_000);
+    const restored = createOpenClawIdAuthority(claw.store);
+    await restored.load();
+    reader = run(restored);
+    expect(await ack.promise).toEqual([messages[0]!.message_id]);
+    expect(refusals).toEqual(["incorrect_email", "invite_used"]);
+  });
+
   it("clears the last expired refusal during an outage without advancing the cursor", async () => {
     vi.useFakeTimers();
     const claw = await linkedClaw();

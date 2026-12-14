@@ -17,7 +17,7 @@ export type OpenClawIdAccount = {
 };
 
 export type MailboxAck = {
-  cursor: string;
+  cursor: string | null;
   incorrectEmail: { id: string; expiresAt: number }[];
 };
 

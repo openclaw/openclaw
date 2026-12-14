@@ -44,6 +44,7 @@ export function InviteForm(props: {
   const [copied, setCopied] = createSignal(false);
   let emailInput!: HTMLInputElement;
   let inviteAgain!: HTMLButtonElement;
+  let retryButton!: HTMLButtonElement;
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
     if (!invitedRole || !canInvite() || props.disabled || !EMAIL.test(email().trim())) {
@@ -71,7 +72,7 @@ export function InviteForm(props: {
         setEmail("");
         setExistingProfileId("");
       });
-      onSettled(() => inviteAgain.focus());
+      onSettled(() => (made.publication === "ready" ? inviteAgain : retryButton).focus());
     }
   };
   const copy = async (url: string) => {
@@ -90,6 +91,9 @@ export function InviteForm(props: {
       const recovered = await props.onRetry(invite);
       if (recovered) {
         props.motion.update(() => setCreated({ ...recovered, role: invite.role }));
+        if (recovered.publication !== "ready") {
+          onSettled(() => retryButton.focus());
+        }
       }
     } catch (error) {
       if (!(error instanceof RoleClassificationChangedError)) {
@@ -250,6 +254,7 @@ export function InviteForm(props: {
                   <div class="ocid-access__link">
                     <div class="ocid-access__actions">
                       <button
+                        ref={(element) => (retryButton = element)}
                         type="button"
                         class="btn primary btn--sm"
                         aria-label={`Retry invitation for ${made.email}`}

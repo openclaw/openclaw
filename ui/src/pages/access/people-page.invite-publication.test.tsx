@@ -204,6 +204,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   flush();
   button(container, "Create invite link")!.click();
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   expect(button(container, "Copy link")).toBeUndefined();
   expect(container.querySelector(".ocid-access__invite-card [role=alert]")?.textContent).toContain(
@@ -217,6 +218,7 @@ it("keeps the saved Access invitation across pending and reconnect without expos
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  expect(document.activeElement).toBe(button(container, "Retry"));
   expect(container.querySelector(".ocid-access__url")).toBeNull();
   button(container, "Retry")!.click();
   await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());

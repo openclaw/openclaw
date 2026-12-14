@@ -154,10 +154,12 @@ export function startMailboxReader(params: {
             needsSave = false;
             continue;
           }
+        }
+        if (pendingAck && pendingAck.cursor !== null) {
           await params.client.ackMail(
             params.clawId,
             pendingAck.cursor,
-            live.map(({ id }) => id),
+            pendingAck.incorrectEmail.map(({ id }) => id),
           );
           if (controller.signal.aborted) {
             return;
@@ -184,10 +186,20 @@ export function startMailboxReader(params: {
         if (!Array.isArray(batch.messages) || batch.messages.length > MAILBOX_PAGE_SIZE) {
           throw new Error("Invalid mailbox page size");
         }
+        const prior = pendingAck?.incorrectEmail;
         const incorrectEmail: MailboxAck["incorrectEmail"] = [];
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
+          }
+          if (
+            message.payload.kind === "invite_redemption" &&
+            prior?.some(
+              ({ id, expiresAt }) => id === message.message_id && expiresAt === message.expires_at,
+            )
+          ) {
+            incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
+            continue;
           }
           await applyMailboxMessage(
             message,
@@ -199,6 +211,12 @@ export function startMailboxReader(params: {
                   result.code === "incorrect_email"
                 ) {
                   incorrectEmail.push(emailReceipt(message, batch.cursor, params.clawId));
+                  if (message !== batch.messages.at(-1)) {
+                    pendingAck = { cursor: null, incorrectEmail: [...incorrectEmail] };
+                    needsSave = true;
+                    await params.sink.saveCursor(cursor, pendingAck);
+                    needsSave = false;
+                  }
                 }
                 const detail =
                   message.payload.kind === "invite_redemption" && result.code === "invite_used"
