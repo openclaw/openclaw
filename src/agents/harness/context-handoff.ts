@@ -36,7 +36,7 @@ export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?
   return maxActiveTranscriptBytes === undefined ? cap : Math.min(cap, maxActiveTranscriptBytes);
 }
 
-export type HandoffItem<T> = {
+type HandoffItem<T> = {
   value: T;
   role: string;
   bytes: number;
@@ -302,7 +302,7 @@ function handoffMessageBytes(message: AgentMessage): number {
  * A tool-result body over 4,000 chars becomes a stub; the turn stays. The recovery hint names
  * sessions_history only when this run has it.
  */
-export function stubHandoffToolResult<M extends { role: string; content?: unknown }>(
+function stubHandoffToolResult<M extends { role: string; content?: unknown }>(
   message: M,
   id: string | undefined,
   historyTool: boolean,
@@ -363,7 +363,7 @@ function renderPointer(
  * oldest until the first item that does not fit. The pointer is reserved outside the
  * history: an allowance too small for any history still delivers it.
  */
-export function selectHandoff<T>(input: {
+function selectHandoff<T>(input: {
   /** Oldest first; each item a whole unit that never splits a tool call from its results. */
   items: readonly HandoffItem<T>[];
   summary?: HandoffItem<T>;
