@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -111,13 +111,13 @@ async function scanLaunchdDir(params: {
       continue;
     }
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
-    const executionMarker = detectLaunchdGatewayExecutionMarker(plist);
+    const executionMarker = await detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
     const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
     const marker =
       label === params.managedLabel || serviceMarker
         ? "openclaw"
-        : (executionMarker ?? (legacyLabel ? "clawdbot" : null));
+        : (executionMarker ?? (legacyLabel ? "unverified" : null));
     if (!marker) {
       continue;
     }
@@ -127,18 +127,13 @@ async function scanLaunchdDir(params: {
       detail: `plist: ${fullPath}`,
       sourcePath: fullPath,
       scope: params.scope,
-      marker,
-      legacy: marker !== "openclaw" || isLegacyLabel(label),
+      marker: marker === "unverified" ? "clawdbot" : marker,
+      legacy: marker === "clawdbot",
       managedGateway: marker === "openclaw" && (serviceMarker || executionMarker === "openclaw"),
       extra:
         params.scope === "system" ||
         (label !== resolveGatewayLaunchAgentLabel() &&
-          !(
-            marker === "openclaw" &&
-            !legacyLabel &&
-            params.scope === "user" &&
-            label === params.selectedName
-          ) &&
+          !(marker === "openclaw" && label === params.selectedName) &&
           !(
             marker === "openclaw" &&
             (serviceMarker || (executionMarker === "openclaw" && label.startsWith("ai.openclaw.")))
@@ -385,7 +380,8 @@ async function scanGatewayServices(
         if (userServices.some((service) => service.label === label)) {
           continue;
         }
-        const backupPath = path.join(userDir, `${name}.service.bak`);
+        const unitPath = path.join(userDir, label);
+        const backupPath = `${unitPath}.bak`;
         const backup = await fs.readFile(backupPath).catch((error: unknown) => {
           if (!hasErrnoCode(error, "ENOENT")) {
             errors.push({ source: backupPath, message: "Service path could not be inspected." });
@@ -393,10 +389,20 @@ async function scanGatewayServices(
           return null;
         });
         if (backup !== null) {
+          try {
+            await fs.lstat(unitPath);
+            continue;
+          } catch (error) {
+            if (!isMissingPathError(error)) {
+              errors.push({ source: unitPath, message: "Service path could not be inspected." });
+              continue;
+            }
+          }
           push({
             platform: "linux",
             label,
             detail: `unit backup: ${backupPath}`,
+            sourcePath: backupPath,
             scope: "user",
             marker: "clawdbot",
             legacy: true,

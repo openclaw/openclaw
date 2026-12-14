@@ -334,20 +334,37 @@ extension OpenClawChatView {
                 ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
-                self.composer
-                    .chatBehaviorProbe(.composer)
-                    .chatColumn(margin: column.composerMargin, inset: inset)
-                    .padding(.bottom, bottom)
-                    #if os(iOS)
-                    .background {
-                        if self.usesFloatingComposer, self.isKeyboardVisible {
-                            ChatKeyboardDismissArea().padding(.top, inset)
+                if self.composerIsReplaced {
+                    // Nothing to write into: the status strip above stands in the composer's place.
+                    Color.clear
+                        .frame(height: 0)
+                        .padding(.bottom, bottom + inset)
+                } else {
+                    self.composer
+                        .chatBehaviorProbe(.composer)
+                        .chatColumn(margin: column.composerMargin, inset: inset)
+                        .padding(.bottom, bottom)
+                        #if os(iOS)
+                        .background {
+                            if self.usesFloatingComposer, self.isKeyboardVisible {
+                                ChatKeyboardDismissArea().padding(.top, inset)
+                            }
                         }
-                    }
-                    #endif
-                    .padding(.top, Layout.stackSpacing)
+                        #endif
+                        .padding(.top, Layout.stackSpacing)
+                }
             }
         }
+    }
+
+    /// The phone replaces the composer with the status strip while the chat is archived or its workspace is gone;
+    /// the Mac keeps its composer.
+    private var composerIsReplaced: Bool {
+        #if os(iOS)
+        ChatComposerReplacement.replacesComposer(self.viewModel.activeSessionEntry())
+        #else
+        false
+        #endif
     }
 
     @ViewBuilder
