@@ -354,7 +354,7 @@ function sreProvenanceProblem(campaign: SreCampaign, arm: SreArm): string | unde
   return undefined;
 }
 
-export function stressRunDurationProblem(run: unknown, requestedMs: unknown): string | undefined {
+function stressRunDurationProblem(run: unknown, requestedMs: unknown): string | undefined {
   if (
     typeof requestedMs !== "number" ||
     !Number.isSafeInteger(requestedMs) ||
