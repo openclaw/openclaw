@@ -101,14 +101,17 @@ function combineModelCooldowns(existing: ProfileUsageStats, now: number, incomin
   const next = active.filter((entry) => entry.model !== incoming.model);
   if (previous && incoming.reason !== "rate_limit") {
     next.push(previous);
-  } else if (previous?.reason === "rate_limit" && incoming.reason === "rate_limit") {
+  } else if (previous && incoming.reason === "rate_limit") {
+    const prior = previous.reason === "rate_limit" ? previous.reset : undefined;
+    const reset = prior && prior.at > (incoming.reset?.at ?? 0) ? prior : incoming.reset;
+    const shared = (prior && !prior.model && prior.at > now) || !incoming.reset?.model;
     next.push({
       ...incoming,
       at: Math.max(previous.at, incoming.at),
-      ...(previous.shared ? { shared: true } : {}),
+      reset: shared && reset ? { at: reset.at } : reset,
     });
   } else {
-    next.push(previous && previous.at > incoming.at ? previous : incoming);
+    next.push(incoming);
   }
   return modelCooldownFields(next.toSorted((a, b) => b.at - a.at));
 }
@@ -135,7 +138,7 @@ function computeRateLimitUsageStats(params: {
       model,
       reason: "rate_limit",
       at: providerUntil,
-      ...(params.sharedRateLimit ? { shared: true } : {}),
+      reset: params.sharedRateLimit ? { at: providerUntil } : { at: providerUntil, model },
     });
   if (windows) {
     return { ...existing, lastRateLimitAt: now, ...windows };

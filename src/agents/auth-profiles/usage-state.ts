@@ -55,17 +55,10 @@ export function readModelCooldowns(stats: ProfileUsageStats): ModelCooldown[] {
   if (reason === "timeout" || reason === "model_not_found") {
     return [{ model, at, reason }, ...others];
   }
-  if (
-    reason !== "rate_limit" ||
-    rateLimitReset?.at !== at ||
-    (rateLimitReset.model && rateLimitReset.model !== model)
-  ) {
+  if (reason !== "rate_limit") {
     return [];
   }
-  return [
-    { model, at, reason, ...(rateLimitReset.model ? {} : { shared: true as const }) },
-    ...others,
-  ];
+  return [{ model, at, reason, reset: rateLimitReset }, ...others];
 }
 
 export function modelCooldownFields([first, ...rest]: ModelCooldown[]): Partial<ProfileUsageStats> {
@@ -76,12 +69,7 @@ export function modelCooldownFields([first, ...rest]: ModelCooldown[]): Partial<
     cooldownReason: first.reason,
     cooldownUntil: first.at,
     cooldownModel: first.model,
-    rateLimitReset:
-      first.reason !== "rate_limit"
-        ? undefined
-        : first.shared
-          ? { at: first.at }
-          : { at: first.at, model: first.model },
+    rateLimitReset: first.reason === "rate_limit" ? first.reset : undefined,
     otherModelCooldowns: rest.length ? rest : undefined,
   };
 }

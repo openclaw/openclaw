@@ -147,6 +147,65 @@ describe("provider-driven rate-limit cooldowns", () => {
     ).toBeGreaterThan(timeoutUntil);
   });
 
+  it("preserves a scoped timeout beyond its shorter provider reset across an upgrade", async () => {
+    const { agentDir } = fixture();
+    const start = Date.now();
+    const until = start + 30_000;
+    writePersistedAuthProfileStateRaw(
+      {
+        version: 1,
+        usageStats: {
+          [profileId]: {
+            cooldownReason: "rate_limit",
+            cooldownUntil: until,
+            cooldownModel: model,
+            rateLimitReset: { at: start + 5_000, model },
+            lastRateLimitAt: start,
+            lastFailureAt: start,
+            errorCount: 1,
+            failureCounts: { timeout: 1 },
+          },
+        },
+      },
+      agentDir,
+    );
+    const fail = (modelId: string, retryAfterMs: number) =>
+      markFailure({
+        store: reload(agentDir),
+        agentDir,
+        profileId,
+        reason: "rate_limit",
+        modelId,
+        retryAfterMs,
+      });
+    await fail("second", 300_000);
+    const verify = () => {
+      const saved = reload(agentDir);
+      expect(isProfileInCooldown(saved, profileId, start + 6_000, model)).toBe(true);
+      expect(isProfileInCooldown(saved, profileId, until, model)).toBe(false);
+      expect(isProfileInCooldown(saved, profileId, start + 6_000, "healthy")).toBe(false);
+      expect(getStoredRateLimitReset(saved, [profileId], model).rateLimitResetAt).toBeUndefined();
+    };
+    verify();
+    expect(
+      getStoredRateLimitReset(reload(agentDir), [profileId], "second").rateLimitResetAt,
+    ).toBeGreaterThanOrEqual(start + 300_000);
+    await fail(model, 7_000);
+    verify();
+    await markAuthProfileSuccess({
+      store: reload(agentDir),
+      agentDir,
+      profileId,
+      provider: "anthropic",
+      modelId: "second",
+    });
+    verify();
+    await fail(model, 60_000);
+    expect(
+      getStoredRateLimitReset(reload(agentDir), [profileId], model).rateLimitResetAt,
+    ).toBeGreaterThan(until);
+  });
+
   it("cools a rate-limited model down for exactly the provider's retry window", async () => {
     const auth = fixture();
     const before = Date.now();

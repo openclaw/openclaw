@@ -42,6 +42,17 @@ function normalizeFailureCounts(raw: unknown): ProfileUsageStats["failureCounts"
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
+function readProviderReset(value: unknown): ProfileUsageStats["rateLimitReset"] {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const at = asDateTimestampMs(value.at);
+  const model = normalizeOptionalString(value.model);
+  return at !== undefined && at > 0 && (value.model === undefined || model)
+    ? { at, model }
+    : undefined;
+}
+
 export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -73,12 +84,8 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       : undefined,
   );
   setStat("cooldownModel", normalizeOptionalString(raw.cooldownModel));
-  if (stats.cooldownUntil && isRecord(raw.rateLimitReset)) {
-    const at = asFiniteNumber(raw.rateLimitReset.at);
-    const model = normalizeOptionalString(raw.rateLimitReset.model);
-    if (at !== undefined && at > 0 && (raw.rateLimitReset.model === undefined || model)) {
-      setStat("rateLimitReset", { at, model });
-    }
+  if (stats.cooldownUntil) {
+    setStat("rateLimitReset", readProviderReset(raw.rateLimitReset));
   }
   if (
     Array.isArray(raw.otherModelCooldowns) &&
@@ -100,7 +107,7 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
         seen.add(model);
         (stats.otherModelCooldowns ??= []).push(
           reason === "rate_limit"
-            ? { model, at, reason, ...(item.shared === true ? { shared: true } : {}) }
+            ? { model, at, reason, reset: readProviderReset(item.reset) }
             : { model, at, reason },
         );
       }
