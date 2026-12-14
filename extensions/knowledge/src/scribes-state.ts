@@ -613,14 +613,12 @@ export async function loadScribes(
       const result = job ? (latest?.report ?? fallback?.result) : answer.result;
       const bounds = loaded?.bounds ?? fallback;
       if (settledAt !== undefined) {
-        const sentAt = messageTime(answer.prompt);
-        const manualAt =
-          sentAt !== undefined && sentAt > settledAt
-            ? (messageTime(answer.reply) ?? sentAt)
-            : sentAt;
-        const outcomeAt = isCronRunSessionKey(latest?.sessionKey)
-          ? settledAt
-          : (bounds?.until ?? latest?.ts ?? settledAt + (duration ?? 0));
+        const replyAt = messageTime(answer.reply);
+        const manualAt = replyAt ?? messageTime(answer.prompt);
+        const outcomeAt =
+          replyAt === undefined && isCronRunSessionKey(latest?.sessionKey)
+            ? settledAt
+            : (bounds?.until ?? latest?.ts ?? settledAt + (duration ?? 0));
         const superseded =
           manualAt === undefined
             ? Boolean(skipped || latest || fallback?.result)

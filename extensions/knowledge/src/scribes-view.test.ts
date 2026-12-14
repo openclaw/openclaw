@@ -727,6 +727,12 @@ const scheduledReply = () => ({
   },
 });
 
+const anotherRun = {
+  ...statusLine("failed", "Another run"),
+  timestamp: nextReview,
+  openclawAutomation: { kind: "cron", jobId: reviewJob.id },
+};
+
 it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
   "keeps the completed run's confirmed saves after %s",
   async (scenario) => {
@@ -740,7 +746,7 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
     const { render, invoke } = reviewHistory([run], {
       [scenario === "in-place upgrade" ? "s-review" : run.runId]: [
         scheduledReply(),
-        ...(failed ? [] : [{ ...statusLine("failed", "Another run"), timestamp: nextReview }]),
+        ...(failed ? [] : [anotherRun]),
       ],
     });
     invoke.mockResolvedValue({
@@ -773,11 +779,12 @@ it("counts only the scheduled turn in a shared chat even with a complete summary
   expect(invoke).toHaveBeenCalledTimes(1);
   messages.push(
     scheduledReply(),
-    { ...userText("Check again"), timestamp: reviewAt + 40 },
+    { ...userText("Check again"), timestamp: reviewAt },
     { ...statusLine("needs attention", "Check settings"), timestamp: reviewAt + 90 },
   );
   expect(statusText(await render())).toContain("Needs attention");
   messages[0] = { ...scheduledReply(), openclawAutomation: { kind: "cron", jobId: reviewJob.id } };
+  messages.splice(1, 1);
   messages.push({ ...userText("Any news?"), timestamp: nextReview });
   expect(statusText(await render())).toContain("Needs attention · Couldn’t check what was saved");
 });
@@ -1604,7 +1611,7 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
         { ...userText("Check manually"), timestamp: reviewAt - 100 },
         { ...statusLine("failed", "Manual check"), timestamp: reviewAt - 50 },
         scheduledReply(),
-        { ...statusLine("failed", "Another run"), timestamp: nextReview },
+        anotherRun,
       ],
     },
   });
