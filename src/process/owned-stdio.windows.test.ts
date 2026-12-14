@@ -231,6 +231,27 @@ it.each<[JobPhase, boolean]>([
   }
 });
 
+it("hands off argv only after the Job launcher is ready and before sending the command", async () => {
+  const handoff = vi.fn();
+  const supervisor = createProcessSupervisor();
+  const run = await supervisor.spawn({
+    mode: "child",
+    ...fixture,
+    prepareTargetSpawn: (stage) => {
+      if (stage !== "launcher") {
+        handoff();
+      }
+    },
+  });
+  observeJob();
+  finishRoot();
+  await run.wait();
+  await supervisor.shutdown();
+  expect(native.spawn).toHaveBeenCalledBefore(handoff);
+  expect(handoff).toHaveBeenCalledBefore(stub.sendMock);
+  expect(stub.sendMock.mock.calls[0]?.[0]).toMatchObject({ args: ["fixture"] });
+});
+
 it("does not retry a genuine command-launch error after Job admission", async () => {
   const cause = Object.assign(new Error("command not found"), { code: "ENOENT" });
   native.spawn.mockImplementationOnce(stubLauncher(cause));

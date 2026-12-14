@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
-  spawnWindowsJobChild,
+  resolveWindowsJobLauncher,
   WindowsJobSetupError,
   type ManagedWindowsJob,
   type WindowsJobExtinction,
@@ -110,7 +110,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   windowsVerbatimArguments?: boolean;
   input?: string;
   prepareInput?: () => void | Promise<void>;
-  prepareTargetSpawn?: () => void | Promise<void>;
+  prepareTargetSpawn?: (stage?: "launcher") => void | Promise<void>;
   stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
@@ -234,20 +234,20 @@ export async function createChildAdapter(
   let windowsCleanup: Promise<WindowsJobExtinction> | undefined;
   const launchGate = createDeferredCore();
   let windowsFallback: WindowsJobExtinction = { status: "uncertain", reason: "job-unavailable" };
-  let tryWindowsJob = true;
+  let launchJob = resolveWindowsJobLauncher();
   const spawnChild = async () => {
     if (params.prepareTargetSpawn) {
-      await params.prepareTargetSpawn();
+      await params.prepareTargetSpawn(launchJob ? "launcher" : undefined);
     }
     return spawnAndWait({
       ...(process.platform === "win32"
         ? {
             spawnImpl: (command, args, spawnOptions, initiateSpawn) => {
               const launchNative = () => spawn(command, args, spawnOptions);
-              if (!tryWindowsJob) {
+              if (!launchJob) {
                 return initiateSpawn ? initiateSpawn(launchNative) : launchNative();
               }
-              const owned = spawnWindowsJobChild(
+              const owned = launchJob(
                 command,
                 args,
                 { ...spawnOptions, signal: params.abortSignal },
@@ -272,9 +272,6 @@ export async function createChildAdapter(
                   }
                 },
               );
-              if (!owned) {
-                return initiateSpawn ? initiateSpawn(launchNative) : launchNative();
-              }
               windowsJob = owned.job;
               windowsCleanup = owned.job.certify();
               void windowsCleanup.catch(() => {});
@@ -309,7 +306,7 @@ export async function createChildAdapter(
     windowsFallback = { status: "uncertain", reason: error.reason, cause: error.cause };
     windowsJob = undefined;
     windowsCleanup = undefined;
-    tryWindowsJob = false;
+    launchJob = undefined;
     spawned = await spawnChild();
   }
 

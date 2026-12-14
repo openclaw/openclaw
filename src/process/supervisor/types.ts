@@ -147,7 +147,7 @@ export type SpawnInput =
       windowsVerbatimArguments?: boolean;
       input?: string;
       prepareInput?: () => void | Promise<void>;
-      prepareTargetSpawn?: () => void | Promise<void>;
+      prepareTargetSpawn?: (stage?: "launcher") => void | Promise<void>;
       stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;
       releaseOnRootExit?: true;

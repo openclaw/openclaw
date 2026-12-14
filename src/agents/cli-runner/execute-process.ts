@@ -499,9 +499,9 @@ export async function executeCliProcess(params: {
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
             prepareTargetSpawn: runParams.beforePrompt
-              ? async () => {
+              ? async (stage) => {
                   await context.preparedBackend.prepareCredentialUse?.();
-                  if (!params.stdin) {
+                  if (!params.stdin && stage !== "launcher") {
                     await beforePrompt();
                   }
                 }
