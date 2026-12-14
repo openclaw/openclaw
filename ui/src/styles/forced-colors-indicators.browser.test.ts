@@ -178,7 +178,6 @@ fixture.describe("Control UI forced-colors indicators", () => {
           const selectStyle = { appearance: "base-select", image: "none" };
           expect(normal.selects).toEqual([selectStyle, selectStyle]);
           expect(normal.summaryImage).toContain("gradient");
-          // Engines without customizable selects keep the gradient chevron.
           await page.evaluate(() => {
             for (const style of document.querySelectorAll("style")) {
               style.textContent = style.textContent.replaceAll(

@@ -667,7 +667,6 @@ describe("bounded HTTP rejection transport", () => {
             expectDefined(earlier[1], "second queued response").end("two");
             expectDefined(earlier[0], "first queued response").end("one");
             await ended;
-            // FIN must precede the bounded disposal deadline, not be caused by it.
             expect(retired).toBe(false);
             expect(transport!.destroyed).toBe(false);
             expect(transport!.writableEnded).toBe(true);

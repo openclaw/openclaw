@@ -5,7 +5,6 @@ import { syncBuiltinESMExports } from "node:module";
 
 type Span = { name: string; startMs: number; elapsedMs: number; children: Span[] };
 
-/** Synthetic owner harness only: observe existing operations without changing their inputs. */
 export function createPreparedStartupTrace() {
   const active = new AsyncLocalStorage<Span>();
   const spans: Span[] = [];
@@ -25,7 +24,6 @@ export function createPreparedStartupTrace() {
   };
   const git = channel("openclaw.git.operation");
   const onGit = (message: unknown) => {
-    // This private diagnostics producer publishes only these bounded timing fields.
     const event = message as { operation: string; elapsedMs: number };
     const span = start(event.operation);
     span.startMs -= event.elapsedMs;

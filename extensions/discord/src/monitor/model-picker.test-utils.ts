@@ -1,4 +1,3 @@
-// Discord helper module supports model picker utils behavior.
 import type {
   buildPreparedModelsProviderData,
   ModelsProviderData,
@@ -69,7 +68,6 @@ export function createModelsProviderData(
   };
 }
 
-/** Uniform model facts for fixtures that do not vary runtime eligibility by model. */
 export function setFixtureRuntimeChoices(
   data: ModelsProviderData,
   choices: Map<string, ModelsRuntimeChoice[]>,

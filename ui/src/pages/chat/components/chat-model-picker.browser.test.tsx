@@ -22,7 +22,6 @@ const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSe
 const option = (value: string) =>
   container.querySelector<HTMLButtonElement>(modelControlSelector("option", value))!;
 let dispose: (() => void) | undefined;
-// Keep cold Vite compilation outside interaction readiness checks on concurrent shards.
 beforeAll(() => import("./chat-model-picker-panel.tsx"));
 afterEach(() => {
   dispose?.();
@@ -67,7 +66,6 @@ function mountPicker(optionsReady = true) {
     { container },
   );
   flush();
-  // Chat and New Session transfer typing at document capture, before picker handlers.
   const redirectTyping = (event: KeyboardEvent) =>
     focusChatComposerFromKeydown(container, event, composer);
   document.addEventListener("keydown", redirectTyping, true);
@@ -83,7 +81,6 @@ function mountPicker(optionsReady = true) {
     flush();
     await new Promise(requestAnimationFrame);
     if (picker.open) {
-      // Settle the first lazy panel import before the fast DOM-only readiness check.
       await vi.dynamicImportSettled();
       await waitForModelMenu(picker);
       if (params.modelOptions.length) {
@@ -124,7 +121,9 @@ it("keeps numeric shortcuts functional without visible keycaps", async () => {
   await open();
   trigger.focus();
   expect(picker.querySelector("kbd")).toBeNull();
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe(
+    "2 Alt+ArrowUp Alt+ArrowDown",
+  );
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("example/beta", "main", undefined);
   expect(composer.value).toBe("Keep this draft");
@@ -162,7 +161,6 @@ it("centers provider icons with their model labels in search results", async () 
   update();
   await open();
   await page.getByRole("combobox", { name: "Search models" }).fill("Example");
-  // Compare settled geometry, not two samples during the opening transform.
   const pickerSurface = picker.querySelector<HTMLElement>(".chat-picker-overlay")!;
   await Promise.all(pickerSurface.getAnimations().map((animation) => animation.finished));
   for (const value of ["openai/sol", "clawrouter/astra"]) {
@@ -173,7 +171,6 @@ it("centers provider icons with their model labels in search results", async () 
     try {
       expect(Math.abs(icon.y + icon.height / 2 - name.y - name.height / 2)).toBeLessThan(0.5);
     } catch (error) {
-      // Preserve the failing sample; collect extra layout state only after the assertion fails.
       const style = getComputedStyle(label);
       const surface = row.closest<HTMLElement>(".chat-picker-overlay")!;
       console.error(
@@ -215,7 +212,6 @@ it("leaves touch pointerdown uncancelled for native model-picker activation", ()
     pointerType: "touch",
   });
 
-  // Native tap activation needs browser proof; this guards its uncancelled first event.
   trigger.dispatchEvent(touch);
 
   expect(touch.defaultPrevented).toBe(false);
@@ -249,7 +245,6 @@ it("opens during activation and preserves filter focus and query across catalog 
   expect(search.value).toBe("beta");
   expect(composer.value).toBe("Keep this draft");
   expect(option("example/alpha")).toBeNull();
-  // Windowed results publish after the sheet's layout measurement.
   await waitForSolid(() => expect(option("example/beta")).toMatchObject({ hidden: false }));
   const beta = option("example/beta");
   expect(beta.checkVisibility()).toBe(true);
@@ -357,7 +352,7 @@ it("leaves digit shortcuts to a nested native menu", async () => {
   menu.remove();
   trigger.focus();
   expect(document.activeElement).toBe(trigger);
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")?.split(" ")).toContain("2");
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledWith("example/beta", "main", undefined);
 });
@@ -419,7 +414,6 @@ it("preserves composition ownership and ordinary model-search keyboard behavior"
       search.focus();
       const highlighted = search.getAttribute("aria-activedescendant");
       expect(Boolean(highlighted), label).toBe(Boolean(query));
-      // Exercise browser event ownership, not a native OS IME candidate window.
       const event = new KeyboardEvent("keydown", {
         key,
         isComposing: composition === "active",
@@ -538,7 +532,6 @@ it.each(["trigger", "Escape", "selection"])(
     await userEvent.click(selectedToggle);
     await userEvent.click(otherToggle);
     expectExpanded();
-    // Search reveals matching rows temporarily without changing group intent.
     await userEvent.click(search);
     await userEvent.keyboard("beta");
     expect(option("example/beta").hidden).toBe(false);
@@ -557,7 +550,6 @@ it.each(["trigger", "Escape", "selection"])(
     expect(search.value).toBe("");
     update();
     await toggle(() => userEvent.click(trigger));
-    // A provider tab without the selected model never survives closing.
     await vi.waitFor(() =>
       expect([
         providerToggle("example").ariaSelected,
@@ -578,7 +570,6 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
   await open();
   const rows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-chat-model-option]")];
   expect(rows()).toHaveLength(9);
-  // Shortcut rows are pinned before the viewport's remaining rows are measured.
   const more = await vi.waitFor(() => {
     const button = container.querySelector<HTMLButtonElement>("[data-chat-model-more-toggle]");
     expect(button?.checkVisibility()).toBe(true);
@@ -759,10 +750,8 @@ it.each(["cancel", "drop"])(
     const destination = { ...point, clientY: point.clientY + 40 };
     dragged.dispatchEvent(new DragEvent("dragstart", { ...point, bubbles: true }));
     flush();
-    // Hit the painted destination, rather than dispatching to a preselected node.
     const target = () => document.elementFromPoint(destination.clientX, destination.clientY)!;
     target().dispatchEvent(new DragEvent("dragover", { ...destination, bubbles: true }));
-    // Native source drag events can carry zero coordinates.
     dragged.dispatchEvent(new DragEvent("drag", { bubbles: true }));
     flush();
     await vi.waitFor(() => {

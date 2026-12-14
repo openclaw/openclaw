@@ -9,13 +9,10 @@ import {
   type UpdateRepairWorkerMessage,
 } from "./update-repair-protocol.js";
 
-// Released updaters invoke this entry before their update has settled. Keep the
-// wire contract, but leave inference and operator state to post-failure triage.
 const deferredReason =
   "Inference repair is deferred until after the update has failed. Updates do not require inference.";
 const controller = new AbortController();
 const work = new AsyncWorkScope();
-// Capture authority admission before a rehearsal target can project different state paths.
 const admissionEnv = { ...process.env };
 const pendingSends = new Set<Promise<void>>();
 let started = false;
@@ -56,7 +53,6 @@ function stop(code: number, reason?: unknown, messages: UpdateRepairWorkerMessag
   closing = true;
   controller.abort(reason ?? new Error("Repair worker finished."));
   work.beginClose(controller.signal.reason);
-  // Fence input now; settle an accepted turn before releasing its native owners.
   process.off("message", onMessage);
   void runOutsideAsyncWorkScope(async () => {
     try {
@@ -99,11 +95,6 @@ function finish(status: "unavailable" | "aborted", reason: string, exitCode = 0)
   ]);
 }
 
-// Error termination paths route through finish(...) so the orchestrator receives
-// a stopped event and a result message carrying the failure reason, matching the
-// worker's other exit paths, while still surfacing a non-zero exit code.
-// The reason is bounded to the protocol's text limit so the released response
-// parser never rejects the diagnostic (e.g. multi-field Zod parse errors).
 function fail(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   const reason = truncateUtf8Prefix(message, UPDATE_REPAIR_TEXT_MAX_CHARS);

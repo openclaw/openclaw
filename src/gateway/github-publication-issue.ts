@@ -23,7 +23,7 @@ import {
 } from "./github-publication-git-transport.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import { SESSION_WRITE_SCOPE } from "./operator-scopes.js";
 import { canRequesterUseProject, projectRequesterForProfile } from "./project-access.js";
@@ -43,7 +43,6 @@ export const GitHubToolCommentParamsSchema = Type.Object(
 );
 export type GitHubToolCommentParams = Static<typeof GitHubToolCommentParamsSchema>;
 
-/** Project posts use the registered repository, never a checkout remote or a tool-supplied URL. */
 export async function postSessionGitHubProjectItem(
   options: HandlerOptions & {
     params:
@@ -86,10 +85,13 @@ export async function postSessionGitHubProjectItem(
         : "File the issue from an active conversation in the intended registered GitHub project. No worktree is needed.",
     );
   }
-  const admitted = await prepareGitHubPublicationRequesterV2(options, {
-    agentId,
-    sessionKey: canonicalKey,
-  });
+  const admitted = await admitGitHubPublicationRequester(
+    {
+      agentId,
+      sessionKey: canonicalKey,
+    },
+    { request: options },
+  );
   using _ = { [Symbol.dispose]: admitted.release };
   const authority = captureGitHubPublicationActionAuthority(admitted.requester);
   if (
@@ -154,11 +156,8 @@ export async function postSessionGitHubProjectItem(
         issueNumber: params.issueNumber,
         ...(url ? { url } : {}),
       });
-    } catch {
-      // A diagnostic sink cannot change the comment outcome.
-    }
+    } catch {}
   }
-  // No browser/native fallback and no retry: a lost POST response may hide a created item.
   const unconfirmed = () => {
     recordComment("unconfirmed");
     return new Error(

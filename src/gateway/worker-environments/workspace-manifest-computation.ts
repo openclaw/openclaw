@@ -100,7 +100,6 @@ export type WorkspaceStageInputSource<Raw = Uint8Array<ArrayBuffer>> =
       currentManifestRef: string;
       baseManifestRaw: Raw;
       currentManifestRaw: Raw;
-      /** Immutable blob facts supplied by the accepted checkpoint owner, never the worker. */
       existingObjects?: Array<[string, string]>;
     }
   | {
@@ -226,16 +225,6 @@ export type WorkspaceManifestComputationOperations = {
         manifestRef: string;
         buildCacheInputs: string[];
       }>;
-    };
-    "workspace.manifest.equal": {
-      input: {
-        baseRaw: Uint8Array<ArrayBuffer>;
-        baseRef: string;
-        currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
-        buildCacheInputs?: string[];
-      };
-      output: boolean;
     };
     "workspace.manifest.remote-capture": {
       input: {

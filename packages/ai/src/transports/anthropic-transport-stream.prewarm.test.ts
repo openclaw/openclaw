@@ -70,7 +70,6 @@ it("prewarms the cache with the unchanged request, no output and no checkpoint o
     cachePrewarm: true,
   });
 
-  // The trailing item carries no checkpoint, so its single text block goes out as a string.
   const messages = normal.messages as unknown[];
   expect(latestPayload()).toEqual({
     ...normal,

@@ -34,8 +34,6 @@ describe("gateway startup plan under bundledDiscovery compat", () => {
   });
 
   it("keeps provider owners while omitted non-providers remain strict", async () => {
-    // Two-root regression: the plan's default-startup fallback must
-    // read compat from the plan env, not the process root.
     const compatRoot = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-plan-compat-")),
     );
@@ -50,7 +48,6 @@ describe("gateway startup plan under bundledDiscovery compat", () => {
       clearBundledDiscoveryModeMemo();
 
       const { index, manifestRegistry } = buildStartupFixture();
-      // Sanity: without an allowlist both default-enabled plugins can start.
       expect(
         resolveGatewayStartupPluginPlanFromRegistry({
           config: {},
@@ -73,7 +70,6 @@ describe("gateway startup plan under bundledDiscovery compat", () => {
       }).pluginIds;
       expect(compatPlan).toContain("openai");
       expect(compatPlan).not.toContain("browser");
-      // Process root has no recorded mode: strict allowlist gate stands.
       const strictPlan = resolveGatewayStartupPluginPlanFromRegistry({
         config,
         env: { ...process.env },

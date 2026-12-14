@@ -1,4 +1,3 @@
-// Submission payloads are needed only after an explicit answer or skip.
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type {
   Question,
@@ -65,15 +64,12 @@ function prepareQuestionSecretStoreSubmission(
       answers: requestAnswers,
       ...(allowedHosts !== undefined ? { secretStoreAllowedHosts: allowedHosts } : {}),
     },
-    // The Gateway owns redaction: retained prompt state receives its synthetic
-    // marker while plaintext remains only in the outbound request payload.
     submittedAnswers: secretQuestion
       ? { answers: { [secretQuestion.questionId]: ["stored"] } }
       : requestAnswers,
   };
 }
 
-/** Finish the admitted answer or skip after the submission module loads. */
 export async function sendQuestionResolution(
   state: QuestionPromptState,
   client: QuestionClient,
@@ -108,7 +104,5 @@ export async function sendQuestionResolution(
       current.localResolutionConfirmed = true;
     }
   }
-  // The committed RPC result owns every same-client projection even when
-  // fanout fails or its submitting pane unmounts before the response.
   publishQuestionClientResolution(client, { ...resolved, id });
 }

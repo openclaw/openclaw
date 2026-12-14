@@ -1,9 +1,9 @@
 interface ResourceCollision {
   resourceType: "extension" | "skill" | "prompt" | "theme";
-  name: string; // skill name, command/tool/flag name, prompt name, theme name
+  name: string;
   winnerPath: string;
   loserPath: string;
-  winnerSource?: string; // e.g., "npm:foo", "git:...", "local"
+  winnerSource?: string;
   loserSource?: string;
 }
 

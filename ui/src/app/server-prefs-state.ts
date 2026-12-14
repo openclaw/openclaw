@@ -70,17 +70,11 @@ const booleanPrefSpec = (local: SyncedPrefSpec<boolean>["local"]) =>
     local,
   });
 
-/**
- * One descriptor per synced pref, including its profile-only storage boundary.
- * Each key owns server validation, local normalization, and applicability.
- */
 export const SYNCED_PREFS = {
   theme: prefSpec<ThemeName>({
     extract: (value) => (value === "custom" || isThemeId(value) ? value : undefined),
     local: (settings) => settings.theme,
     write: (value) => ({ theme: value ?? UI_APPEARANCE_DEFAULTS.theme }),
-    // A server "custom" theme is only honorable once this browser imported one;
-    // the imported palette itself is too large to live in config.
     canApply: (value, settings) => value !== "custom" || Boolean(settings.customTheme),
   }),
   themeMode: prefSpec<ThemeMode>({
@@ -111,7 +105,6 @@ export const SYNCED_PREFS = {
     local: (settings) => normalizeChatSendShortcut(settings.chatSendShortcut),
     write: (value) => ({ chatSendShortcut: value }),
   }),
-  // Unset uses the server-configured queue mode; clearing sends an explicit null removal.
   chatFollowUpMode: optionalPrefSpec("chatFollowUpMode", normalizeChatFollowUpModeOverride),
   sidebarEntries: prefSpec<string[]>({
     configSync: false,
@@ -136,12 +129,9 @@ export type ResettableServerUiPrefKey =
 export type SyncedPrefValue<K extends SyncedPrefKey> =
   ReturnType<(typeof SYNCED_PREFS)[K]["extract"]> extends (infer T) | undefined ? T : never;
 export type SyncedServerUiPrefs = { [K in SyncedPrefKey]?: SyncedPrefValue<K> | null };
-// Browser storage can retain unknown keys until authoritative rejection; known fields stay typed.
 export type ServerUiPrefs = SyncedServerUiPrefs &
   Record<string, unknown> & {
-    /** Browser-only edit base: the observed snapshot with subsequent authored membership operations folded in. */
     sidebarEntriesBase?: readonly string[];
-    /** Browser-only: an unacknowledged authored reorder, including a reversal back to the edit base. */
     sidebarEntriesOrder?: true;
   };
 export function clearSidebarEntriesMetadata(prefs: ServerUiPrefs): void {

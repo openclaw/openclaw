@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Trusted observer only. Candidate shares a network, never this filesystem.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -47,8 +46,6 @@ if (upstream.hostname !== "127.0.0.1" || upstream.protocol !== "http:") {
 }
 const token = randomUUID();
 const config = {
-  // Take only the channel config. The adapter's transport bootstrap metadata
-  // (such as baseUrl) is not part of the candidate Gateway configuration.
   gateway: {
     mode: "local",
     bind: "lan",
@@ -63,8 +60,6 @@ const config = {
     telegram: { ...channelConfig.channels?.telegram, apiRoot: "http://proof-observer:18080" },
   },
 };
-// Only Bot API methods cross the container boundary. The candidate cannot call
-// Crabline's admin/input/reset endpoints or write its recorder/evidence files.
 let invalid = false,
   requests = 0;
 const bridge = http.createServer((request, response) => {
@@ -116,7 +111,6 @@ const bridge = http.createServer((request, response) => {
     response.end(bytes);
   })().catch(() => {
     invalid = true;
-    // Fixed categories only: no URL, token, request body or candidate text.
     console.error(`Trusted QA Bot API bridge failed at ${stage}`);
     response.writeHead(403);
     response.end();
@@ -147,9 +141,7 @@ try {
           return;
         }
         await response.body?.cancel();
-      } catch {
-        /* The controller starts the candidate after receiving its config. */
-      }
+      } catch {}
       if (Date.now() >= until) {
         throw new Error("Candidate Gateway did not become ready");
       }
@@ -191,8 +183,6 @@ try {
   if (invalid) {
     throw new Error("Candidate crossed the Bot API boundary");
   }
-  // Copy only complete synthetic observations. Raw logs and absolute paths stay
-  // private; an interrupted flow cannot become conclusive failure evidence.
   const rawCases = z
     .array(
       z

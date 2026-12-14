@@ -58,7 +58,6 @@ async function runCli(args: string[]) {
   await program.parseAsync(args, { from: "user" });
 }
 
-// enable --push preflights an origin remote, so push fixtures need a real repo.
 async function pushReadyRepository(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-backup-schedule-test-"));
   roots.push(root);
@@ -483,7 +482,6 @@ describe("scheduled backups", () => {
     const runtime = createTestRuntime();
     gatewayRpc.call.mockResolvedValue({ created: true, job: { id: "backup-job" } });
 
-    // Default pushed schedule: redacted, no credential warning.
     await backupEnableCommand(runtime, {
       repository: await pushReadyRepository(),
       push: true,
@@ -497,7 +495,6 @@ describe("scheduled backups", () => {
     );
     expect(runtime.error).not.toHaveBeenCalled();
 
-    // Explicit --include-secrets keeps full fidelity and warns.
     await backupEnableCommand(runtime, {
       repository: await pushReadyRepository(),
       push: true,

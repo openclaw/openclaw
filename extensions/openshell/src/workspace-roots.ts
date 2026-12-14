@@ -48,8 +48,6 @@ export function isOpenShellRemotePathInside(root: string, candidate: string): bo
 export function orderOpenShellWorkspaceRoots<T>(
   roots: readonly OpenShellWorkspaceRoot<T>[],
 ): OpenShellWorkspaceRoot<T>[] {
-  // Outer roots publish first so a nested root can replace its full subtree.
-  // Equal roots preserve the historical agent-root-last precedence.
   return roots.toSorted(
     (a, b) =>
       remotePathDepth(a.remote) - remotePathDepth(b.remote) ||
@@ -61,8 +59,6 @@ export function resolveOpenShellWorkspaceRoot<T>(
   roots: readonly OpenShellWorkspaceRoot<T>[],
   candidate: string,
 ): OpenShellWorkspaceRoot<T> | undefined {
-  // The most-specific root owns nested paths. Exact ties retain the primary
-  // workspace mapping used before agent roots became independently writable.
   return roots
     .toSorted(
       (a, b) =>
