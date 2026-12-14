@@ -475,6 +475,11 @@ it("keeps sandboxed gateway-resolved view_image out of host directories", async 
   const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
   const outside = path.join(outsideDir, "outside.png");
   await fs.writeFile(outside, png);
+  const sandboxRoot = tempDirs.make("openclaw-gateway-media-sandbox-");
+  const preparedSandbox = createAgentToolsSandboxContext({
+    workspaceDir: sandboxRoot,
+    fsBridge: createHostSandboxFsBridge(sandboxRoot),
+  });
 
   const result = await resolveTools({
     cfg: {
@@ -487,6 +492,7 @@ it("keeps sandboxed gateway-resolved view_image out of host directories", async 
         },
       },
     },
+    preparedSandbox,
     workspaceDir,
     agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
     modelHasVision: true,
@@ -496,7 +502,7 @@ it("keeps sandboxed gateway-resolved view_image out of host directories", async 
   assert(image, "Expected view_image");
 
   await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
-    /not under an allowed directory/i,
+    /Path escapes sandbox root|not under an allowed directory/i,
   );
 });
 
