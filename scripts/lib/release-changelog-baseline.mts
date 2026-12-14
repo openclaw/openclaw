@@ -74,35 +74,6 @@ export function cumulativeShippedPullRequests(
 
 const DOT_33 = "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c";
 
-const ASTRA_SHIPPED_TAG = "v2026.12.10";
-const ASTRA_SHIPPED_COMMIT = "0f68edcaed4adacaf1ce2df4d887bf603949b664";
-const ASTRA_SHIPPED_CARRIER = "c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3";
-const ASTRA_SOURCE_PR = 218671;
-
-function shippedAstraOmission(ref: string, commit: string, rootDir: string) {
-  if (ref !== ASTRA_SHIPPED_TAG || commit !== ASTRA_SHIPPED_COMMIT) {
-    return false;
-  }
-  // The audited Astra backport is the sole parent of the notes-only tag commit,
-  // which leaves its entire tree delta intact. Its source head and the canonical
-  // squash merge have the same stable patch ID; the carrier adapts that patch to
-  // stable. Pin that audit to the immutable objects, not to a local PR head,
-  // target history, or a generic interpretation of Source PR and revert text.
-  if (git(rootDir, ["show", "-s", "--format=%P", commit]) !== ASTRA_SHIPPED_CARRIER) {
-    return false;
-  }
-  const message = git(rootDir, ["show", "-s", "--format=%B", ASTRA_SHIPPED_CARRIER]);
-  const sourceTrailers = message
-    .split(/\n\n+/u)
-    .at(-1)
-    ?.split("\n")
-    .filter((line) => line.startsWith("Source PR:"));
-  return (
-    sourceTrailers?.length === 1 &&
-    sourceTrailers[0] === "Source PR: https://github.com/openclaw/openclaw/pull/" + ASTRA_SOURCE_PR
-  );
-}
-
 export function loadChangelogShippedBaseline(
   ref: string,
   rootDir = process.cwd(),
@@ -220,8 +191,10 @@ export function loadChangelogShippedBaseline(
       }
     }
   }
-  if (shippedAstraOmission(ref, commit, rootDir)) {
-    pullRequests.add(ASTRA_SOURCE_PR);
+  // The notes-only tag commit preserves its sole parent's audited Astra backport
+  // (c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3, Source PR #218671).
+  if (ref === "v2026.12.10" && commit === "0f68edcaed4adacaf1ce2df4d887bf603949b664") {
+    pullRequests.add(218671);
   }
   return { ref, commit, pullRequests, diagnostics };
 }
