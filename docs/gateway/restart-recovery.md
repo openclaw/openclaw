@@ -799,7 +799,8 @@ reconciliation when other children still have reachable waits.
 A requester parked on a run with an admitted source keeps that source while
 startup leaves it parked. The next clean shutdown saves it again, so the work
 can still be recovered under the original requester after more than one
-restart. Startup rechecks it against current access each time. The kept source
+restart. The kept source is not a grant: it is revalidated against current
+access when the Gateway admits the continuation. The kept source
 is cleared when that run resumes, settles, or is refused. After an unclean
 shutdown it counts only inside a crash window, so the crash-loop breaker still
 suppresses it.
