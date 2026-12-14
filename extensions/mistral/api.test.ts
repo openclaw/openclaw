@@ -460,6 +460,34 @@ describe("Mistral thinking controls", () => {
     ).toEqual(off);
   });
 
+  it("exposes logical levels for accepted native wire values", () => {
+    const compat = {
+      supportedReasoningEfforts: ["LOW", "HIGH"],
+      reasoningEffortMap: { low: "LOW", high: "HIGH" },
+    };
+    const profile = resolveThinkingProfile({ ...context, modelId: "custom", compat });
+    expect(profile?.levels.map(({ id }) => id)).toEqual(["off", "low", "high"]);
+    expect(mistralRequestParams({ id: "custom", reasoning: true, compat }, "high")).toMatchObject({
+      reasoning_effort: "HIGH",
+    });
+  });
+
+  it.each([MISTRAL_SMALL_LATEST_ID, MISTRAL_SMALL_4_ID, MISTRAL_MEDIUM_3_5_ID])(
+    "keeps %s off by default and adaptive after an effort override",
+    (modelId) => {
+      const profile = resolveThinkingProfile({
+        ...context,
+        modelId,
+        thinkingLevelMap: { max: null },
+        compat: { reasoningEffortMap: { low: "none" } },
+      });
+      expect(profile?.defaultLevel).toBe("off");
+      const levels = profile?.levels.map(({ id }) => id);
+      expect(levels).toContain("adaptive");
+      expect(levels).not.toContain("max");
+    },
+  );
+
   it("keeps Large 4 controls after a partial effort override", () => {
     expect(
       resolveThinkingProfile({
