@@ -95,7 +95,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.errorRetry = null;
         actionError = null;
       }
-      if (Object.is(panel[key], value)) {
+      if (key === "running" && value === true && panel.closeRecovery?.offerStart) {
+        panel.closeRecovery.offerStart = false;
+      } else if (Object.is(panel[key], value)) {
         return;
       }
       if ((key === "view" && value === null) || key === "activeTargetId") {

@@ -447,7 +447,7 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
-  it.each(["running", "stopped", "error"])(
+  it.each(["running", "stopped", "error", "retry"])(
     "does not offer a restart when navigation supersedes a manual tab check (%s)",
     async (result) => {
       const navigation = createDeferred();
@@ -463,9 +463,15 @@ describe("Browser panel streaming", () => {
       const navigating = controller.openUrl(NEXT_URL, { newTab: false });
       await flush();
       await controller.closeTab("tab-b");
+      if (result === "retry") {
+        lists.unshift({ running: false, tabs: [] });
+        await controller.retryEmptyError();
+        expect(controller.closeRecovery?.offerStart).toBe(true);
+      }
       const refresh = controller.retryEmptyError();
       navigation.resolve();
       await navigating;
+      expect(controller.closeRecovery?.offerStart).toBe(false);
       if (result === "error") {
         manual.reject(new Error("Late failure"));
       } else {
