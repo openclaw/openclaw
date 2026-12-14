@@ -107,6 +107,55 @@ describe("acp final chat snapshots", () => {
       ),
     ).toEqual(["BRA", "VO"]);
   });
+
+  it.each([
+    ["still running", false],
+    ["already finished", true],
+  ])(
+    "delivers the consuming run's reply to a steered follow-up when it is %s",
+    async (_label, finishedBeforeHandoff) => {
+      const messages: Record<string, unknown>[] = [];
+      let consumingStatus = finishedBeforeHandoff ? "ok" : "timeout";
+      const { chat, active, sessionUpdate } = createPromptScenario({
+        request: (method, params) =>
+          method === "chat.history" && params?.sessionKey === DEFAULT_SESSION_KEY
+            ? { sessionId: "session-id", messages }
+            : method === "agent.wait" && params?.runId === "run-a"
+              ? { status: consumingStatus }
+              : {},
+      });
+      const { result, runId, settlement } = await active();
+      const answer = (text: string) => ({
+        role: "assistant",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-a" },
+      });
+      messages.push(answer("Pre-steer answer"), {
+        role: "user",
+        content: "hello",
+        __openclaw: { idempotencyKey: `${runId}:user`, steerTargetRunId: "run-a" },
+      });
+      if (finishedBeforeHandoff) {
+        messages.push(answer("Steered answer"));
+      }
+      await chat(runId);
+      if (!finishedBeforeHandoff) {
+        await nextEventLoopTurn();
+        expect(settlement).not.toHaveBeenCalled();
+        messages.push(answer("Steered answer"));
+        consumingStatus = "ok";
+        await chat("run-a", { message: { content: [{ type: "text", text: "ignored" }] } });
+      }
+      await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(
+        sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+          update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+      ).toEqual(["Steered answer"]);
+    },
+  );
 });
 
 describe("acp side results", () => {

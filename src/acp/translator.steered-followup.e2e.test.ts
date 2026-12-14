@@ -114,14 +114,10 @@ it(
         child.once("close", () => resolve());
       });
       const timeline: string[] = [];
-      let followUpAccepted = false;
       // SAFETY: Node and DOM ReadableStream types describe the same runtime object here.
       const output = Readable.toWeb(child.stdout) as Parameters<typeof ndJsonStream>[1];
       const { agent } = createClientApp()
         .onNotification(methods.client.session.update, ({ params: { update } }) => {
-          if (update.sessionUpdate === "user_message_chunk") {
-            followUpAccepted = true;
-          }
           if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
             timeline.push(update.content.text);
           }
@@ -145,21 +141,30 @@ it(
           timeline.push(`<${stopReason}>`);
         });
 
-      await expect.poll(() => followUpAccepted, { timeout: 60_000, interval: 25 }).toBe(true);
+      const readHistory = async () => {
+        const history = await expectDefined(instance, "test instance").cli([
+          "gateway",
+          "call",
+          "chat.history",
+          "--json",
+          "--params",
+          JSON.stringify({ sessionKey, limit: 20 }),
+        ]);
+        expect(history.code, history.stderr).toBe(0);
+        return (JSON.parse(history.stdout) as { messages: Record<string, unknown>[] }).messages;
+      };
+      const hasFollowUp = (messages: Record<string, unknown>[]) =>
+        messages.some(
+          (message) =>
+            message.role === "user" && JSON.stringify(message.content).includes(FOLLOW_UP),
+        );
+      await expect
+        .poll(async () => hasFollowUp(await readHistory()), { timeout: 60_000, interval: 250 })
+        .toBe(true);
       releaseFirst.resolve();
       await prompt;
 
-      const history = await instance.cli([
-        "gateway",
-        "call",
-        "chat.history",
-        "--json",
-        "--params",
-        JSON.stringify({ sessionKey, limit: 20 }),
-      ]);
-      expect(history.code, history.stderr).toBe(0);
-      const messages = (JSON.parse(history.stdout) as { messages: Record<string, unknown>[] })
-        .messages;
+      const messages = await readHistory();
       expect(
         messages.find(
           (message) =>
