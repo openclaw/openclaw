@@ -64,7 +64,6 @@ async function exchange(options: XOAuthOptions, refreshToken: string) {
       },
     );
   } catch {
-    // Only the dispatch boundary proves nonattempt; a lost response can follow rotation.
     throw createOAuthRefreshError(
       failureMessage,
       dispatched
@@ -115,7 +114,6 @@ async function exchange(options: XOAuthOptions, refreshToken: string) {
   };
 }
 
-/** One in-flight owner; request cancellation detaches the caller, not this exchange. */
 export function createXOAuthAccess(options: XOAuthOptions) {
   let accessToken: string | undefined;
   let expiresAt = 0;
@@ -127,7 +125,6 @@ export function createXOAuthAccess(options: XOAuthOptions) {
     let providerFailure: unknown;
     options.onTokenState?.("refreshing");
     try {
-      // Recover the completed exchange before admission of another rotating POST.
       let token: Awaited<ReturnType<typeof exchange>>;
       if (pending) {
         token = pending.token;
@@ -162,7 +159,6 @@ export function createXOAuthAccess(options: XOAuthOptions) {
     } catch (error) {
       accessToken = undefined;
       options.onTokenState?.("error");
-      // Provider helpers contain no raw body/transport text. Storage/authority errors may.
       if (error === providerFailure) {
         throw error;
       }

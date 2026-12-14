@@ -7,7 +7,6 @@ export type SessionTranscriptContextReader = <T>(
   read: (messages: Iterable<AgentMessage>, header: unknown) => T,
 ) => Promise<T>;
 
-/** The owner retains scanning, consumer work, validation, and cleanup together. */
 export function createSessionTranscriptContextReader(owner: {
   assertCurrent(target: SessionTranscriptRuntimeTarget): void;
   read(): Promise<SessionTranscriptContextSnapshot>;

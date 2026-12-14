@@ -1,6 +1,7 @@
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { createApplicationGateway } from "../../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
@@ -11,15 +12,6 @@ import "../../../styles.css";
 import "../../../styles/chat.ts";
 import "../../../styles/chat/side-panel.css";
 import "./chat-detail-panel.tsx";
-
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
-let page: (typeof import("vitest/browser"))["page"];
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent, page } = await import("vitest/browser"));
-  }
-});
 
 type FileContent = Extract<SidebarContent, { kind: "file" }>;
 type Panel = HTMLElement & {
@@ -94,7 +86,7 @@ afterEach(() => {
   }
 });
 
-describe.runIf(browserMode)("HTML file presentation", () => {
+describe("HTML file presentation", () => {
   beforeEach(async () => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     onTestFinished(() => page.viewport(viewport.width, viewport.height));

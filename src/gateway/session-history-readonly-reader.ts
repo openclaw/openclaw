@@ -45,8 +45,7 @@ import { createSessionTranscriptReader } from "./session-transcript-read-kernel.
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import type { GatewaySessionStoreReadSources } from "./session-utils-store.types.js";
 
-/** Source and run facts live only for one history operation, on its admitted database. */
-function createBoundSessionHistorySubagentProjection(
+export function createBoundSessionHistorySubagentProjection(
   readSnapshot: <T>(read: (projection: CurrentTranscriptProjection) => T) => T,
   stateDatabase: PreparedSessionHistoryReadTarget["stateDatabase"],
   readSourceDatabases: () => GatewaySessionStoreReadSources | undefined,
@@ -227,8 +226,10 @@ export function createReadonlySessionHistoryReader(
         const { channel, accountId, target: address, threadId, nativeChannelId } = conversation;
         return { channel, accountId, target: address, threadId, nativeChannelId };
       }),
-    readTranscriptBinding: () =>
-      readSnapshot((projection) => readSessionTranscriptBindingFromProjection(projection)),
+    readTranscriptBinding: (ancestorOfSessionId?: string) =>
+      readSnapshot((projection) =>
+        readSessionTranscriptBindingFromProjection(projection, ancestorOfSessionId),
+      ),
     readTranscriptDisplayDelta: (limits: SessionTranscriptRawDeltaLimits) =>
       readSnapshot((projection) => readTranscriptDisplayDeltaFromProjection(projection, limits)),
     ...createSessionTranscriptReader({

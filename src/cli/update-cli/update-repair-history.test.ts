@@ -1,4 +1,3 @@
-// Register shared mocks before importing the production CLI graph.
 import "./update-repair.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";

@@ -107,6 +107,7 @@ export default definePluginEntry({
             model: "text-to-image",
           },
           timeoutMs: req.timeoutMs,
+          signal: req.signal,
           ssrfPolicy: req.ssrfPolicy,
         });
         return {

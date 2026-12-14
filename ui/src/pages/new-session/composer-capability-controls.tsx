@@ -131,9 +131,13 @@ export function StartControl(props: {
         aria-label={label()}
         onClick={() => props.onSubmit()}
       >
-        <Icon
-          name={busy() ? "loader" : props.options.nativeTerminal ? "squareTerminal" : "arrowUp"}
-        />
+        {}
+        <Show
+          when={busy()}
+          fallback={<Icon name={props.options.nativeTerminal ? "squareTerminal" : "arrowUp"} />}
+        >
+          <Icon name="loader" />
+        </Show>
       </button>
     </openclaw-tooltip>
   );

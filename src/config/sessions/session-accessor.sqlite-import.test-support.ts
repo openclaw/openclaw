@@ -19,7 +19,6 @@ export async function importSqliteSessionRows(
   return (await importSqliteSessionRowsBatch([params]))[0]!;
 }
 
-/** Reproduces the byte-only handoff written by older legacy-main migrations. */
 export async function seedUnindexedTranscriptForTest(
   params: Pick<SessionAccessScope, "agentId" | "env" | "sessionKey" | "storePath"> & {
     entry: SessionEntry;

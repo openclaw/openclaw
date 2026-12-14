@@ -26,7 +26,6 @@ export type BlockReplyPipeline = {
   stop: () => void;
   hasBuffered: () => boolean;
   didStream: () => boolean;
-  /** True only after a final-answer lane payload is sent. */
   didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
@@ -117,11 +116,9 @@ function createBlockReplyCoalescer(params: {
     (!payload.replyToId || bufferedPayload.replyToId === payload.replyToId);
 
   const mergeSource = (text: string, source: typeof bufferSource): typeof bufferSource => ({
-    // The first buffered block owns its leading boundary, including with media.
     streamedSourceBoundary: bufferText
       ? bufferSource.streamedSourceBoundary
       : source.streamedSourceBoundary,
-    // Source coverage excludes the transport joiner.
     blockSourceText:
       bufferSource.blockSourceText !== undefined || source.blockSourceText !== undefined
         ? (bufferSource.blockSourceText ?? bufferText) + (source.blockSourceText ?? text)
@@ -188,7 +185,6 @@ function createBlockReplyCoalescer(params: {
         bufferedPayload.isCompactionNotice !== payload.isCompactionNotice ||
         bufferedPayload.isFallbackNotice !== payload.isFallbackNotice ||
         isReplyPayloadStatusNotice(bufferedPayload) !== isReplyPayloadStatusNotice(payload));
-    // Flush before changing reply target, audio mode, or visibility class.
     if (
       bufferText &&
       (replyToConflict ||
@@ -216,7 +212,6 @@ function createBlockReplyCoalescer(params: {
       nextText = text;
     }
 
-    // Overflow replaces even a buffer populated by synchronous onFlush reentry.
     bufferSource = replaceSource ? source : mergeSource(text, source);
     bufferText = nextText;
     if (bufferText.length >= maxChars) {
@@ -260,9 +255,6 @@ function createBlockReplyPayloadKey(payload: ReplyPayload): string {
 }
 
 export function createBlockReplyContentKey(payload: ReplyPayload): string {
-  // Content-only key used for final-payload suppression after block streaming.
-  // This intentionally ignores replyToId so a streamed threaded payload and the
-  // later final payload still collapse when they carry the same content.
   return JSON.stringify(createBlockReplyContentIdentity(payload));
 }
 
@@ -281,7 +273,6 @@ export function createBlockReplyPipeline(params: {
   ) => Promise<void> | void;
   timeoutMs: number;
   coalescing?: BlockStreamingCoalescing;
-  /** Buffer audio until its voice presentation metadata has arrived. */
   isAudioPayload?: (payload: ReplyPayload) => boolean;
 }): BlockReplyPipeline {
   const { onBlockReply, coalescing, isAudioPayload } = params;
@@ -362,7 +353,6 @@ export function createBlockReplyPipeline(params: {
     attempts.push(attempt);
     blockAttemptsByMessage.set(index, attempts);
 
-    // Preserve outbound order by chaining sends; abort after timeout to avoid stale blocks.
     let timeoutSignal: AbortSignal | undefined;
     sendChain = sendChain
       .then(async () => {
@@ -434,7 +424,7 @@ export function createBlockReplyPipeline(params: {
         shouldAbort: () => aborted,
         onFlush: (payload) => {
           bufferedAssistantMessageIndex = undefined;
-          sendPayload(payload, /* bypassSeenCheck */ true);
+          sendPayload(payload, true);
         },
       })
     : null;
@@ -458,7 +448,7 @@ export function createBlockReplyPipeline(params: {
       const finalPayload = seenAudioAsVoice
         ? copyReplyPayloadMetadata(payload, { ...payload, audioAsVoice: true })
         : payload;
-      sendPayload(finalPayload, /* bypassSeenCheck */ true);
+      sendPayload(finalPayload, true);
     }
     bufferedPayloads.length = 0;
   };
@@ -474,9 +464,6 @@ export function createBlockReplyPipeline(params: {
       assistantMessageIndex !== bufferedAssistantMessageIndex &&
       coalescer.hasBuffered()
     ) {
-      // Logical assistant blocks must not be merged together by the generic
-      // coalescer. Force-flush the previous buffered block before starting a
-      // new assistant-message block.
       flushBufferedAssistantBlock();
     }
     const payloadKey = createBlockReplyPayloadKey(payload);
@@ -502,7 +489,6 @@ export function createBlockReplyPipeline(params: {
       flushBufferedAssistantBlock();
       return;
     }
-    // Buffered audio is an ordering boundary, even when voice metadata arrives later.
     flushBuffered();
     const hasNonTextContent = hasOutboundReplyContent(
       { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
@@ -513,7 +499,7 @@ export function createBlockReplyPipeline(params: {
       return;
     }
     void coalescer?.flush({ force: true });
-    sendPayload(payload, /* bypassSeenCheck */ false);
+    sendPayload(payload, false);
   };
 
   const flush = async (options?: { force?: boolean }) => {
@@ -523,9 +509,6 @@ export function createBlockReplyPipeline(params: {
     await sendChain;
   };
 
-  // A final payload joins every text item of its physical assistant message, and each item
-  // streamed under its own index (hidden commentary items take indexes without blocks), so
-  // also match item runs back to the message start.
   const matchingTerminalAttempts = function* (payload: ReplyPayload) {
     const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
     if (index === undefined) {

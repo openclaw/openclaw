@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Trusted helpers for the release Telegram workflow. Keep policy here so it can
-// be exercised directly rather than inferred from a workflow shell snippet.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 
 const SHA = /^[a-f0-9]{40}$/u;

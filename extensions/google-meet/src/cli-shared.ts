@@ -28,7 +28,6 @@ export type JoinOptions = {
 };
 
 export function readCliJoinOptions(options: JoinOptions) {
-  // An explicit empty CLI message suppresses the configured intro during local fallback.
   const { message, dialInNumber, pin, dtmfSequence } = options;
   return { ...parseGoogleMeetJoinRoute(options), message, dialInNumber, pin, dtmfSequence };
 }
@@ -159,12 +158,8 @@ function isGatewayUnavailableForLocalFallback(
   method: GoogleMeetGatewayMethod,
 ): boolean {
   if (isGatewayTransportError(err)) {
-    // Fall back only when nothing serves the gateway URL (connect-time socket
-    // failures: kind "closed" with no WS close code). A coded close (e.g. 1006
-    // during restart) means a live gateway may still own Meet sessions — surface it.
     return err.kind === "closed" && err.code === undefined;
   }
-  // Gateway alive but the Meet methods are not registered there: run locally.
   return isGatewayClientRequestError(err) && err.message.includes(`unknown method: ${method}`);
 }
 
@@ -192,13 +187,17 @@ export async function writeCliOutput(options: { output?: string }, text: string)
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
-export async function promptInput(message: string): Promise<string> {
+export async function promptInput(message: string, signal?: AbortSignal): Promise<string> {
   const rl = createInterface({
     input: process.stdin,
     output: process.stderr,
   });
+  const interrupted = new AbortController();
+  rl.once("SIGINT", () => interrupted.abort(new Error("Sign-in cancelled.")));
   try {
-    return await rl.question(message);
+    return await rl.question(message, {
+      signal: signal ? AbortSignal.any([signal, interrupted.signal]) : interrupted.signal,
+    });
   } finally {
     rl.close();
   }
@@ -276,7 +275,6 @@ export async function callGoogleMeetGateway(params: {
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<GoogleMeetGatewayCallResult> {
-  // Ctrl+C or SIGTERM cancels reads only; an interrupted read never falls back or prints.
   const signal =
     params.method === "googlemeet.status" || params.method === "googlemeet.transcript"
       ? getAsyncWorkSignal()

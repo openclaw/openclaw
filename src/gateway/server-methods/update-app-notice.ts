@@ -5,7 +5,6 @@ import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "../events.js";
 import { readOperatorToolRunAuthority } from "../operator-invocation-authority.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Internal app requests surface through the durable run instead of writing a chat notice. */
 export function appUpdateNoticePublisher(
   { client, context }: GatewayRequestHandlerOptions,
   requesterChannel: string | undefined,
@@ -24,7 +23,6 @@ export function appUpdateNoticePublisher(
   ) {
     return undefined;
   }
-  // Brief terminal refusals can settle before the update watcher samples the active ledger.
   return ({ runId, phase, status, updatedAtMs }: UpdateRunRecord) =>
     context.broadcast?.(GATEWAY_EVENT_UPDATE_RUN_CHANGED, { runId, phase, status, updatedAtMs });
 }

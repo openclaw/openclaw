@@ -81,7 +81,6 @@ afterEach(async () => {
   await server.claim.release();
   await state.cleanup();
 });
-// afterEach hooks unwind in reverse order, so workers settle before state is removed.
 const { retireAfterTest } = usePreparedCatalogWorkerFixtures();
 
 function config(
@@ -194,10 +193,8 @@ it.each(["provider", "profile"] as const)(
         profiles: { [`${provider}:default`]: { type: "api_key", provider, keyRef: ref } },
       });
     }
-    // Only the absent Gateway transport is replaced; config, SecretRefs, and discovery stay real.
     vi.spyOn(gateway, "callGateway").mockRejectedValue(new Error("Gateway is not running"));
     const runtime = createNonExitingRuntimeEnv();
-    // A refresh must wait beyond the ordinary preparation budget, without printing partial rows.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let completed = false;
     const command = modelsListCommand({ provider, refresh: true, json: true }, runtime).finally(

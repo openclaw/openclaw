@@ -97,7 +97,6 @@ it("does not dispatch hooks from a disabled plugin", async () => {
 });
 
 it("blocks a tool call through the run's before_tool_call hook when no process registry was activated", async () => {
-  // Headless agent exec must enforce hooks without a global registry (#158824).
   resetGlobalHookRunner();
   const plugin = writePlugin({
     id: "headless-tool-guard",
@@ -175,7 +174,6 @@ it("retains resolved capabilities through nested runtime scopes without pinning 
       try {
         expect(instance(empty.id).retainedWorkCount).toBe(0);
         expect(instance(tool.id).retainedWorkCount).toBe(0);
-        // Late terminal hooks and fallback providers cannot discard their captured generation.
         expect(instance(hook.id).retainedWorkCount).toBe(17);
         expect(instance(provider.id).retainedWorkCount).toBe(17);
         await leases[0]!.run(() =>

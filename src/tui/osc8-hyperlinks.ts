@@ -2,16 +2,9 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { iterateAnsiSegments } from "../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 
-/** Allow one level of balanced parentheses inside a URL so markdown link
- *  targets like `https://en.wikipedia.org/wiki/URL_(disambiguation)` are
- *  fully captured instead of truncated at the first `)`. */
 const URL_PATH_WITH_PARENS =
   /https?:\/\/[^()\s<>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+(?:\([^()\s<>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*\)[^()\s<>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*)*/g;
 
-/** Strip GFM sentence punctuation and unmatched closing parentheses from bare
- *  URLs, while preserving balanced parentheses and exact authored Markdown
- *  destinations. `(see https://example.com/path).` must link only the URL,
- *  but `[label](https://example.com/path.)` must retain its authored dot. */
 function trimUrlTrailingPunctuation(url: string, knownUrls?: ReadonlySet<string>): string {
   let open = 0;
   for (let index = 0; index < url.length; index++) {
@@ -43,7 +36,6 @@ function hasUrlContent(url: string): boolean {
 export function extractUrls(markdown: string): ReadonlySet<string> {
   const urls = new Set<string>();
 
-  // Markdown link hrefs: [text](url), with optional <...> and optional title.
   const mdLinkRe = new RegExp(
     `\\[(?:[^\\]]*)\\]\\(\\s*<?(${URL_PATH_WITH_PARENS.source})>?(?:\\s+["'][^"']*["'])?\\s*\\)`,
     "g",
@@ -55,7 +47,6 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
     return "";
   });
 
-  // Bare URLs (markdown links were removed above to avoid double-matching)
   let m: RegExpExecArray | null;
   const bareRe =
     /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
@@ -70,8 +61,8 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
 }
 
 interface UrlRange {
-  start: number; // visible text start index
-  end: number; // visible text end index (exclusive)
+  start: number;
+  end: number;
   url: string;
 }
 
@@ -130,9 +121,6 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
       let resolvedUrl = fragment;
       let found = false;
 
-      // A wrap may split immediately after the scheme. Only accept that fragment
-      // when the next line actually continues a known URL; otherwise a stray
-      // `https://` could inherit an unrelated target from the URL list.
       if (!hasUrlContent(fragment)) {
         const hasUnpunctuatedSchemeAtLineEnd =
           fragment === match[0] && visibleText.slice(start + match[0].length).trim().length === 0;
@@ -203,7 +191,6 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
           code = code.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
           const body = code.slice(4, code.endsWith("\x1b\\") ? -2 : -1);
           rendererLink = body.slice(body.indexOf(";") + 1).length > 0;
-          // The parsed Markdown href owns this span, even when its label is another URL.
           activeUrl = null;
         }
         result += code;
@@ -232,8 +219,6 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
                 segment.value.length,
                 offset + (visiblePos < range.start ? range.start : range.end) - visiblePos,
               );
-        // UTF-16 range boundaries must keep whole code points, even when a wrapped
-        // continuation matched only a leading surrogate.
         const last = segment.value.charCodeAt(end - 1);
         const next = segment.value.charCodeAt(end);
         if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {

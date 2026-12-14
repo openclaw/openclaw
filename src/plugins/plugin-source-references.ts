@@ -17,8 +17,6 @@ import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 
 let parser: typeof import("acorn") | undefined;
 
-// Package captures and URL/package-map helpers do not parse source. Load the ESM
-// entry on demand so other host Acorn imports retain the same module identity.
 function parse(...args: Parameters<typeof import("acorn").parse>): Program {
   if (!parser) {
     const entry = moduleResolve("acorn", new URL(import.meta.url), new Set(["node", "import"]));
@@ -38,7 +36,6 @@ export function capturedPluginModuleUrl(
     !conditions.includes("require") &&
     (specifier.startsWith(".") || specifier.startsWith("file:") || path.isAbsolute(specifier))
   ) {
-    // URL suffixes distinguish ESM instances without changing the captured file bytes.
     const requested = new URL(specifier, url);
     url.search = requested.search;
     url.hash = requested.hash;
@@ -50,7 +47,6 @@ function isPackageMapError(error: unknown, code: string): error is Error & { url
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-/** Package metadata selects a target before its deferred body has been captured. */
 export function resolvePluginPackageMapTarget(
   specifier: string,
   importer: string,
@@ -60,7 +56,6 @@ export function resolvePluginPackageMapTarget(
   try {
     selected = moduleResolve(specifier, pathToFileURL(importer), new Set(conditions));
   } catch (error) {
-    // Bun owns its built-in target exception and validation of other URL-shaped targets.
     if (conditions.includes("bun") && isPackageMapError(error, "ERR_INVALID_PACKAGE_TARGET")) {
       return undefined;
     }
@@ -70,13 +65,11 @@ export function resolvePluginPackageMapTarget(
     if (typeof error.url !== "string") {
       return undefined;
     }
-    // Node chose this target from immutable metadata; only its body is still uncaptured.
     selected = new URL(error.url);
   }
   return selected.protocol === "file:" ? selected : undefined;
 }
 
-/** Missing physical inputs stay absent without poisoning another condition's selected target. */
 export function createPluginPackageMapReferences() {
   const missingTargets = new Set<string>();
   const recordMissingTarget = (filename: string) => {
@@ -95,7 +88,6 @@ export function createPluginPackageMapReferences() {
             recordMissingTarget(fileURLToPath(target));
           }
         }
-        // Optional invalid metadata is reported only when its branch is executed.
         return undefined;
       }
     },
@@ -122,7 +114,6 @@ function staticString(node: StaticStringNode | null | undefined): string | undef
   return undefined;
 }
 
-/** Whether this expression receives a value, directly or through a destructuring pattern. */
 function isAssignmentTarget(target: NodePath): boolean {
   let child = target;
   for (let parent = target.parentPath; parent?.node; parent = parent.parentPath) {
@@ -153,7 +144,6 @@ function isAssignmentTarget(target: NodePath): boolean {
 
 function unwrapReferenceArgument(input: NodePath | undefined) {
   let argument = input;
-  // TypeScript erases these wrappers without evaluating another value.
   while (
     argument?.isTSAsExpression() ||
     argument?.isTSTypeAssertion() ||
@@ -166,7 +156,6 @@ function unwrapReferenceArgument(input: NodePath | undefined) {
   return argument;
 }
 
-/** Inspect authored TypeScript syntax before Jiti rewrites module operations. */
 export function inspectPluginTypeScriptExecutionFacts(
   source: string,
   sourceText: string,
@@ -232,7 +221,6 @@ export function inspectPluginTypeScriptExecutionFacts(
   };
 }
 
-/** Read the native factory binding before Jiti rewrites modules and import.meta. */
 function isCurrentFileRequire(call: NodePath<CallExpression>): boolean {
   const callee = call.get("callee");
   const reference =
@@ -279,7 +267,6 @@ function isCurrentFileRequire(call: NodePath<CallExpression>): boolean {
   );
 }
 
-// These imports and native anchors need Jiti's binding-aware prepass or rewritten callee names.
 const TRANSFORMED_REFERENCE_NAMES = new Set([
   "createRequire",
   "URL",
@@ -340,8 +327,6 @@ function parseNativePluginJavaScript(source: string, sourceText: string): Progra
       ) {
         return true;
       }
-      // These value reads do not become new literal references when Jiti inlines
-      // the URL. Assignment targets and other metadata still need its prepass.
       return !(
         grandparent?.type === "ArrayExpression" ||
         (grandparent?.type === "ReturnStatement" && grandparent.argument === parent) ||
@@ -352,21 +337,18 @@ function parseNativePluginJavaScript(source: string, sourceText: string): Progra
           grandparent.arguments[1] === parent)
       );
     }
-    // Jiti moves declarations around resource disposal blocks, changing reference order.
     if (
       node.type === "VariableDeclaration" &&
       (node.kind === "using" || node.kind === "await using")
     ) {
       return true;
     }
-    // Jiti moves module-binding loop assignments into the body or removes their targets.
     if (
       (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
       node.left.type !== "VariableDeclaration"
     ) {
       return true;
     }
-    // Jiti rejects reserved exports before visiting references, including declaration bindings.
     const exported =
       node.type === "ExportSpecifier" || node.type === "ExportAllDeclaration"
         ? node.exported
@@ -377,7 +359,6 @@ function parseNativePluginJavaScript(source: string, sourceText: string): Progra
     ) {
       return true;
     }
-    // Jiti renames local require/__dirname bindings before the reference visitor runs.
     if (node.type === "Identifier" && (node.name === "require" || node.name === "__dirname")) {
       return true;
     }
@@ -430,7 +411,6 @@ function parseTransformedPluginSource(source: string, code: string): Program {
   try {
     return parse(code, {
       ecmaVersion: "latest",
-      // Jiti can retain import.meta in its mixed ESM/CommonJS inspection output.
       allowImportExportEverywhere: true,
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
@@ -439,7 +419,6 @@ function parseTransformedPluginSource(source: string, code: string): Program {
     if (!(error instanceof SyntaxError)) {
       throw error;
     }
-    // Name the blocking file; positions refer to the Jiti output, not the authored source.
     throw markPluginSourceAcquisitionError(
       new SyntaxError(`${source}: could not parse transformed source: ${error.message}`, {
         cause: error,
@@ -448,13 +427,10 @@ function parseTransformedPluginSource(source: string, code: string): Program {
   }
 }
 
-// Parser literals may be slices of a whole module. Only the selected UTF-16 code
-// units belong to a generation's retained import, dependency and asset facts.
 function copySourceReference(value: string): string {
   return Buffer.from(value, "utf16le").toString("utf16le");
 }
 
-/** Visit literal module and explicit asset inputs without evaluating plugin code. */
 export function visitPluginSourceReferences(
   source: string,
   sourceText: string,
@@ -469,7 +445,6 @@ export function visitPluginSourceReferences(
       (name === "join" || name === "resolve") &&
       parts.length > 0 &&
       parts.every((part) => part !== undefined) &&
-      // Absolute resolve segments discard the source directory.
       (name === "join" || !parts.some((part) => path.isAbsolute(part)))
     ) {
       visitReference(path.join(".", ...parts), "asset");
@@ -489,7 +464,6 @@ export function visitPluginSourceReferences(
             {
               pre(file: { path: NodePath<BabelProgram> }) {
                 file.path.traverse({
-                  // Native type erasure retains empty requests from specifier-only type syntax.
                   "ImportDeclaration|ExportNamedDeclaration"(
                     declaration: NodePath<ImportDeclaration | ExportNamedDeclaration>,
                   ) {
@@ -510,9 +484,6 @@ export function visitPluginSourceReferences(
                     }
                   },
                   MemberExpression(member) {
-                    // Jiti inlines import.meta.url, dirname and filename as strings, also
-                    // where valid code assigns to them. Inspection reads only references,
-                    // so a plain identifier keeps that target parseable.
                     if (
                       member.get("object").node?.type === "MetaProperty" &&
                       isAssignmentTarget(member)
@@ -522,7 +493,6 @@ export function visitPluginSourceReferences(
                   },
                   CallExpression(call) {
                     const args = call.get("arguments");
-                    // Jiti replaces this anchor with a string; capture its meaning before rewriting.
                     if (unwrapReferenceArgument(args[0])?.matchesPattern("import.meta.dirname")) {
                       const callee = call.get("callee");
                       const member = callee.isMemberExpression() ? callee.get("property") : callee;
@@ -551,7 +521,6 @@ export function visitPluginSourceReferences(
                   },
                 });
               },
-              // Jiti runs these after TypeScript erasure and before lowering module declarations.
               visitor: {
                 "ImportDeclaration|ExportNamedDeclaration|ExportAllDeclaration"(
                   declaration: NodePath<
@@ -584,7 +553,6 @@ export function visitPluginSourceReferences(
       }
     }
   }
-  // Jiti hoists and deduplicates static module sources before the executable body.
   for (const reference of staticImports) {
     onReference(reference, "import");
   }
@@ -597,7 +565,6 @@ export function visitPluginSourceReferences(
     }
     if (node.type === "CallExpression" || node.type === "NewExpression") {
       const { callee: call, arguments: args } = node;
-      // Jiti emits named-import calls as (0, binding); their last expression is the callee.
       const callee = call.type === "SequenceExpression" ? call.expressions.at(-1)! : call;
       const member = callee.type === "MemberExpression" ? callee.property : callee;
       const name = member.type === "Identifier" ? member.name : "";
@@ -611,8 +578,6 @@ export function visitPluginSourceReferences(
       const asset =
         (node.type === "NewExpression" && name === "URL" && !discardedResult) ||
         ["readFile", "readFileSync", "createReadStream"].includes(name);
-      // Trace module references and explicit asset reads. Ordinary strings
-      // (labels, descriptions, prompts) never confer ownership of sibling files.
       const reference = staticString(args[0]);
       if ((module || asset) && reference !== undefined) {
         visitReference(
@@ -629,7 +594,6 @@ export function visitPluginSourceReferences(
       }
     }
     for (const child of sourceChildren(node)) {
-      // An unused URL or its .href is not an asset read; its arguments still need inspection.
       const discardedChild =
         (node.type === "ExpressionStatement" && child === node.expression) ||
         (discardedResult && node.type === "MemberExpression" && child === node.object);
