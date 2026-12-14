@@ -109,6 +109,11 @@ async function runManagedRepair(
       vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
         false,
       );
+      const packages = await import("../infra/package-json.js");
+      const readName = packages.readPackageName;
+      vi.spyOn(packages, "readPackageName").mockImplementation(async (root) =>
+        root === "/opt/clawdbot" ? "clawdbot" : readName(root),
+      );
       vi.stubEnv("XDG_CONFIG_HOME", state.stateDir);
       await state.writeText(
         "systemd/user/clawdbot-gateway.service",

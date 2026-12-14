@@ -104,7 +104,6 @@ beforeEach(() => {
   mocks.findExtraGatewayServices.mockResolvedValue({ services: [], errors: [] });
   mocks.renderGatewayServiceCleanupHints.mockReturnValue([]);
   mocks.isSystemdUnitActive.mockResolvedValue(ok(false));
-  mocks.uninstallLegacySystemdUnits.mockResolvedValue([]);
   mocks.execLaunchctl.mockReset().mockResolvedValue(launchctlResult());
 });
 
@@ -248,21 +247,37 @@ it("names only removable LaunchAgents and defaults to keeping them", async () =>
 it("removes only the orphaned backup without stopping a same-named unit", async () => {
   mockProcessPlatform("linux");
   const unit = fileService("linux", "clawdbot-gateway.service", "user", true);
-  const sourcePath = `${unit.sourcePath}.bak`;
-  inventory([{ ...unit, sourcePath }]);
-  const unlink = vi.spyOn(fs, "unlink").mockResolvedValue(undefined);
-  const prompts = makeDoctorPrompts();
-  await scan(false, undefined, prompts);
-  expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
-  expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
-  expect(unlink).toHaveBeenCalledExactlyOnceWith(sourcePath);
-  expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
-    expect.objectContaining({ message: "Remove the backup file clawdbot-gateway.service.bak?" }),
-  );
+  await withTempDir("legacy-backup-", async (dir) => {
+    const sourcePath = path.join(dir, `${unit.label}.bak`).replaceAll("\\", "/");
+    await fs.writeFile(sourcePath, "[Service]\n", { mode: 0o600 });
+    inventory([{ ...unit, sourcePath }]);
+    const unlink = vi.spyOn(fs, "unlink");
+    const prompts = makeDoctorPrompts();
+    await scan(false, undefined, prompts);
+    expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(sourcePath);
+    await expect(fs.stat(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Remove the backup file clawdbot-gateway.service.bak?" }),
+    );
+  });
 });
 
-it.each(["recognized", "unsupported", "external", "shadowed", "changed", "reloaded"])(
-  "handles %s legacy Linux services without unrelated cleanup",
+const linuxCleanupCases = [
+  "recognized",
+  "unsupported",
+  "external",
+  "shadowed",
+  "changed",
+  "reloaded",
+  "worker",
+  "offline-worker",
+  "unverified",
+  "unreadable",
+  "backup-error",
+];
+it.each(linuxCleanupCases)(
+  "limits %s legacy Linux cleanup to the verified service without touching other units",
   async (kind) => {
     mockProcessPlatform("linux");
     const label =
@@ -270,17 +285,35 @@ it.each(["recognized", "unsupported", "external", "shadowed", "changed", "reload
     const service = fileService("linux", label, "user", true);
     inventory([service]);
     vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
-      true,
+      kind !== "offline-worker",
+    );
+    vi.spyOn(await import("../infra/path-existence.js"), "realpathOrResolve").mockImplementation(
+      async (file) => file,
+    );
+    vi.spyOn(await import("../infra/package-json.js"), "readPackageName").mockResolvedValue(
+      kind.endsWith("worker") || kind === "unverified" ? null : "clawdbot",
     );
     const read = vi.spyOn(
       await import("../daemon/systemd-service-files.js"),
       "readSystemdServiceExecStart",
     );
     const command = {
-      programArguments: ["/usr/bin/clawdbot", "gateway"],
+      programArguments: [
+        "/usr/bin/node",
+        kind.endsWith("worker")
+          ? "/srv/clawdbot-tools/dist/entry.js"
+          : "/opt/clawdbot/dist/entry.js",
+        "gateway",
+      ],
       sourcePath: service.sourcePath,
     };
     read.mockResolvedValue(command);
+    if (kind === "unreadable") {
+      read.mockRejectedValue(Object.assign(new Error("access denied"), { code: "EACCES" }));
+    }
+    if (kind === "backup-error") {
+      vi.spyOn(fs, "access").mockRejectedValue(Object.assign(new Error("I/O"), { code: "EIO" }));
+    }
     vi.spyOn(
       await import("../daemon/systemd-runtime.js"),
       "readSystemdServiceRuntime",
@@ -310,7 +343,6 @@ it.each(["recognized", "unsupported", "external", "shadowed", "changed", "reload
     } else {
       expect(prompts.confirmRuntimeRepair).toHaveBeenCalledTimes(kind === "changed" ? 1 : 0);
       expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
-      expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
       expect(mocks.note.mock.calls.some(([, title]) => title === "Legacy gateway removed")).toBe(
         false,
       );
@@ -321,7 +353,7 @@ it.each(["recognized", "unsupported", "external", "shadowed", "changed", "reload
         );
       } else if (kind !== "unsupported") {
         expectNoteContaining(
-          "could not verify which service would stop",
+          `systemctl --user status -- ${label}`,
           "Legacy gateway cleanup skipped",
         );
       } else {

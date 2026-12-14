@@ -1,6 +1,7 @@
+import fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "../daemon/constants.js";
-import { detectSystemdGatewayExecutionMarker } from "../daemon/inspect-markers.js";
+import { detectGatewayLauncherMarker } from "../daemon/inspect-markers.js";
 import type { ExtraGatewayService } from "../daemon/inspect.js";
 import {
   hasGatewayServiceLauncherOverride,
@@ -10,32 +11,37 @@ import { isSystemctlAvailable } from "../daemon/systemd-exec.js";
 import { readSystemdServiceRuntime } from "../daemon/systemd-runtime.js";
 import { readSystemdServiceExecStart } from "../daemon/systemd-service-files.js";
 import { uninstallUserSystemdGatewayUnit } from "../daemon/systemd.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
 
 async function matchesLegacyUnit(target: SystemdServiceReadTarget): Promise<boolean> {
   try {
-    if (!(await isSystemctlAvailable(process.env))) {
-      return true;
-    }
+    const available = await isSystemctlAvailable(process.env);
     const command = await readSystemdServiceExecStart(process.env, {
       systemdReadTarget: target,
-      requireEffective: true,
+      requireEffective: available,
     });
     if (
       !command ||
       command.sourcePath !== target.unitPath ||
-      hasGatewayServiceLauncherOverride(command)
+      (available && hasGatewayServiceLauncherOverride(command))
     ) {
       return false;
     }
-    const { programArguments } = command;
-    const marker = detectSystemdGatewayExecutionMarker([
-      { path: programArguments[0] ?? "", programArguments },
-    ]);
-    if (marker !== "clawdbot") {
+    const { programArguments, workingDirectory } = available
+      ? command
+      : (command.managedDefinition ?? command);
+    if (
+      (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) !==
+      "clawdbot"
+    ) {
       return false;
+    }
+    await fs.access(`${target.unitPath}.bak`).catch(ignoreMissingPath);
+    if (!available) {
+      return true;
     }
     const { status, pid } = await readSystemdServiceRuntime(process.env, {
       systemdReadTarget: target,
@@ -52,6 +58,10 @@ async function matchesLegacyUnit(target: SystemdServiceReadTarget): Promise<bool
     }
     return false;
   }
+}
+
+function unverifiedUnit(unitName: string) {
+  return `${unitName} may not be an old Gateway. Check it with systemctl --user status -- ${unitName}`;
 }
 
 export async function classifyLegacyServices(services: ExtraGatewayService[]) {
@@ -83,7 +93,7 @@ export async function classifyLegacyServices(services: ExtraGatewayService[]) {
       if (target.unitPath && (await matchesLegacyUnit(target))) {
         linuxUserServices.push(target);
       } else {
-        failed.push(`${svc.label} (could not verify which service would stop)`);
+        failed.push(unverifiedUnit(svc.label));
       }
     }
   }
@@ -104,7 +114,7 @@ export async function cleanupLegacyLinuxUserServices(
 
   for (const target of services) {
     if (!(await matchesLegacyUnit(target))) {
-      failed.push(`${target.unitName} (could not verify which service would stop)`);
+      failed.push(unverifiedUnit(target.unitName));
       continue;
     }
     try {

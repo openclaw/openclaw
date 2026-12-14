@@ -154,15 +154,25 @@ export async function detectLaunchdGatewayExecutionMarker(
   const programArguments =
     typeof plist.Program === "string" ? [plist.Program, ...args.slice(1)] : args;
   const layout = resolveGeneratedEnvWrapperLayout(programArguments);
-  const command = resolveGatewayCommand(
+  return detectGatewayLauncherMarker(
+    "darwin",
     layout ? programArguments.slice(layout.commandStartIndex) : programArguments,
+    plist.WorkingDirectory,
   );
+}
+
+export async function detectGatewayLauncherMarker(
+  platform: "darwin" | "linux",
+  programArguments: string[],
+  workingDirectory?: unknown,
+): Promise<Marker | "unverified" | null> {
+  const command = resolveGatewayCommand(programArguments);
   if (!command?.runsGateway) {
     return null;
   }
   const raw = command.args[command.entryIndex]!;
   const rawEntry = normalizeLowercaseStringOrEmpty(raw);
-  const cwd = command.entryIndex > 0 || raw.includes("/") ? plist.WorkingDirectory : undefined;
+  const cwd = command.entryIndex > 0 || raw.includes("/") ? workingDirectory : undefined;
   const script = path.isAbsolute(raw)
     ? await realpathOrResolve(raw)
     : typeof cwd === "string" && path.isAbsolute(cwd)
@@ -177,7 +187,7 @@ export async function detectLaunchdGatewayExecutionMarker(
     if (name) {
       return name === "openclaw" || name === "clawdbot" ? name : null;
     }
-    if (dist && root.endsWith("/node_modules/clawdbot")) {
+    if (platform === "darwin" && dist && root.endsWith("/node_modules/clawdbot")) {
       return "clawdbot";
     }
   }

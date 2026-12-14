@@ -33,9 +33,22 @@ it.each([
 ] as const)(
   "reports inventory with verified cleanup (dryRun=%s, empty=%s)",
   async (dryRun, empty) => {
+    vi.spyOn(await import("../infra/path-existence.js"), "realpathOrResolve").mockImplementation(
+      async (file) => file,
+    );
+    vi.spyOn(await import("../infra/package-json.js"), "readPackageName").mockResolvedValue(
+      "clawdbot",
+    );
     vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
       false,
     );
+    vi.spyOn(
+      await import("../daemon/systemd-service-files.js"),
+      "readSystemdServiceExecStart",
+    ).mockResolvedValue({
+      sourcePath: "/home/test/.config/systemd/user/clawdbot-gateway.service",
+      programArguments: ["/usr/bin/node", "/opt/node_modules/clawdbot/dist/entry.js", "gateway"],
+    });
     mocks.detectExtraGatewayServiceIssues.mockResolvedValue({
       services: empty
         ? []
