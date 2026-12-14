@@ -278,7 +278,7 @@ export async function reportStatusScanFailureUnlessInterrupted(
           target = inspection.systemdReadTarget;
         }
       },
-      ...(process.platform === "win32" ? { requireLoaded: true } : {}),
+      ...(process.platform === "win32" ? { requireLoaded: true, deadline: serviceDeadline } : {}),
     });
     if (!command) {
       return undefined;
