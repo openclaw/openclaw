@@ -390,7 +390,16 @@ describe("buildContextReply", () => {
   });
 
   it("shows bootstrap truncation warning in list output when context exceeds configured limits", async () => {
-    const result = await buildContextReply(makeParams("/context list", true));
+    const params = makeParams("/context list", true, { layeredAgents: true });
+    const skipped = expectDefined(
+      params.sessionEntry?.systemPromptReport?.injectedWorkspaceFiles[1],
+      "second workspace file",
+    );
+    skipped.injectionStatus = "overridden";
+    skipped.injectedChars = 0;
+    const result = await buildContextReply(params);
+    expect(result.text).toContain("Codex used AGENTS.override.md instead");
+    expect(result.text).toContain("200,000 raw chars -> 12,000 injected chars");
     expect(result.text).toContain("Bootstrap max/total: 60,000 chars");
     expect(result.text).toContain("⚠ Bootstrap context is over configured limits");
     expect(result.text).toContain("Causes: 1 file(s) exceeded max/file.");
@@ -405,11 +414,8 @@ describe("buildContextReply", () => {
 
     expect(result.text).toContain("(Project Context 500 chars (~125 tok); estimated 400 chars");
     expect(result.text).toContain(
-      "- AGENTS.md: NATIVE/UNVERIFIED | raw(local) 10,000 chars (~2,500 tok) | injected unknown",
+      "- AGENTS.md: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded. If instructions seem missing, check the file in your project folder.",
     );
-    expect(result.text).toContain("one aggregate root-to-CWD byte budget");
-    expect(result.text).toContain("later AGENTS.md files can be partial");
-    expect(result.text).toContain("read the relevant scoped file directly");
     expect(result.text).not.toContain("Bootstrap context is over configured limits");
     expect(result.text).not.toContain("agents.entries.*.bootstrapMaxChars");
   });

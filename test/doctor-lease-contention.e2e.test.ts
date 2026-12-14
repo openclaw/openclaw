@@ -33,8 +33,6 @@ afterEach(() => {
   controls.entries = [];
 });
 
-// Opt-in release proof: the reporter's 61.748 s of real SQLite lock occupancy
-// must span the production 60 s lease while its independent worker keeps time.
 it.runIf(process.env.OPENCLAW_DOCTOR_LEASE_CONTENTION_PROOF === "1")(
   "Doctor repairs after nine main-thread transactions outlive the maintenance lease",
   async () => {
@@ -73,8 +71,6 @@ it.runIf(process.env.OPENCLAW_DOCTOR_LEASE_CONTENTION_PROOF === "1")(
                 );
                 finalExpiry = readLease();
                 if (index < durations.length - 1) {
-                  // Keep the parent blocked during a known unlocked window. The
-                  // 25 ms worker retry can renew; a 20 s retry misses these gaps.
                   Atomics.wait(blocker, 0, 0, 100);
                 }
               }

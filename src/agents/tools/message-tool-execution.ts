@@ -130,10 +130,9 @@ import {
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
 import { SessionAccessTargetChangedError } from "./scoped-session-access.js";
-import { readSessionsSendContent } from "./sessions-send-tool.input.js";
-import { SESSIONS_SEND_DESCRIPTION_MAX_LENGTH } from "./sessions-send-tool.schema.js";
 import { PostedSessionReply } from "./sessions-send-tool.types.js";
 
+const MAX_RUN_MESSAGE_LENGTH = 280;
 const uncertainRunNotice =
   "Post unconfirmed. Do not resend; inspect the destination before deciding what to do next.";
 const partialRunNotice =
@@ -587,11 +586,14 @@ function* createMessageToolSteps(
         caller.assertToolAllowed("sessions_send");
         beforeTextSend = {
           validate(message) {
-            try {
-              readSessionsSendContent({ message });
-            } catch {
+            if (
+              !message.trim() ||
+              message.length > MAX_RUN_MESSAGE_LENGTH * 2 ||
+              (message.length > MAX_RUN_MESSAGE_LENGTH &&
+                Array.from(message).length > MAX_RUN_MESSAGE_LENGTH)
+            ) {
               throw new Error(
-                `Run needs nonempty text up to ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters. Nothing was posted; shorten the request or omit run.`,
+                `Run needs nonempty text up to ${MAX_RUN_MESSAGE_LENGTH} characters. Nothing was posted; shorten the request or omit run.`,
               );
             }
             const { ir, hasTables } = markdownToIRWithMeta(message, {

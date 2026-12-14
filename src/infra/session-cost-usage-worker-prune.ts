@@ -11,7 +11,7 @@ import {
 } from "./session-cost-usage-partitions.js";
 import {
   decodeUsageCostRollup,
-  isUsageCostRollupFresh,
+  matchesUsageJsonlCheckpoint,
   USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
   type UsageCostRollupEnvelope,
@@ -145,6 +145,6 @@ export function isCarriedArchiveCurrent(
   return (
     checkpoint?.kind === "jsonl" &&
     checkpoint.undecodable !== undefined &&
-    isUsageCostRollupFresh({ checkpoint: { ...checkpoint, undecodable: undefined }, file })
+    matchesUsageJsonlCheckpoint(checkpoint, file)
   );
 }

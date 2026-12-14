@@ -34,6 +34,7 @@ import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import { limitSessionList, projectSessionList, SessionList } from "./session-list.tsx";
 import { SessionSkeletonRows } from "./session-skeleton-rows.tsx";
 import { countActiveSessionFilters, SessionsAdvancedFilters } from "./sessions-filters.tsx";
+import { SessionsSearch } from "./sessions-search.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
 import type { SessionsProps } from "./view-types.ts";
@@ -56,8 +57,6 @@ export function SessionsView(props: SessionsProps) {
   );
   const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false);
   const [selecting, setSelecting] = createSignal(false);
-  const rows = createMemo(() => props.result?.sessions ?? []);
-  const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -135,7 +134,7 @@ export function SessionsView(props: SessionsProps) {
               <SessionsControls
                 {...props}
                 phoneLayout={phoneLayout()}
-                archivedCount={archivedCount()}
+                archivedCount={props.statusFilter === "archived" ? projection().rootKeys.length : 0}
                 onSelect={() => setSelecting(true)}
               />
             }
@@ -254,19 +253,11 @@ function SessionsControls(
   const application = useOptionalApplication();
   return (
     <>
-      <div class="sessions-search">
-        <span class="sessions-search__icon" aria-hidden="true">
-          <Icon name="search" />
-        </span>
-        <input
-          type="search"
-          class="sessions-search__input"
-          value={props.searchQuery}
-          aria-label={t("sessionsView.searchPlaceholder")}
-          placeholder={t("sessionsView.searchPlaceholder")}
-          onInput={(event) => props.onSearchChange(event.currentTarget.value)}
-        />
-      </div>
+      <SessionsSearch
+        label={t("sessionsView.searchPlaceholder")}
+        value={props.searchQuery}
+        onInput={(value) => props.onSearchChange(value)}
+      />
       <TranscriptSearchForm {...props} phoneLayout />
       <div class="sessions-state" role="group" aria-label={t("sessionsView.sessionState")}>
         <For each={STATUS_FILTERS}>
@@ -448,14 +439,16 @@ function SessionsListArea(
     onTogglePinned: () => void;
   },
 ) {
+  const hasMore = () =>
+    props.projection.hiddenCount > 0 || (props.result?.hasMore && props.result.nextOffset != null);
   const empty = () =>
+    !hasMore() &&
     props.projection.groups.every((group) => !group.collapsed && group.rows.length === 0);
   const emptyBecauseFiltered = () =>
-    (props.result?.sessions.length ?? 0) === 0 &&
-    (normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
-      parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
-      !props.includeGlobal ||
-      countActiveSessionFilters(props) > 0);
+    normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
+    parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
+    !props.includeGlobal ||
+    countActiveSessionFilters(props) > 0;
   const emptyStateMessage = () =>
     t(
       emptyBecauseFiltered()
@@ -495,12 +488,7 @@ function SessionsListArea(
         <ListStatus />
       </Loading>
       <SessionList {...props} />
-      <Show
-        when={
-          props.projection.hiddenCount > 0 ||
-          (props.result?.hasMore && props.result.nextOffset != null)
-        }
-      >
+      <Show when={hasMore()}>
         <SessionsLoadMore
           page={
             props.projection.hiddenCount > 0

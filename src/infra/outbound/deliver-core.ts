@@ -38,6 +38,7 @@ import {
 } from "./deliver-payload.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
   type OutboundPayloadDeliveryOutcome,
@@ -623,6 +624,7 @@ export async function deliverOutboundPayloadsCore(
           err = rejection;
         }
       }
+      const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
@@ -640,7 +642,7 @@ export async function deliverOutboundPayloadsCore(
         sentBeforeError:
           failedPayloadResults.length > 0 ||
           payloadEvidence.suppressionReason === "adapter_returned_no_identity",
-        stage: "platform_send",
+        stage,
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
@@ -652,14 +654,14 @@ export async function deliverOutboundPayloadsCore(
           ? { messageId: failedPayloadResults.at(-1)!.messageId }
           : {}),
       });
-      if (!params.bestEffort) {
+      if (stage === "queue" || !params.bestEffort) {
         throw err instanceof OutboundDeliveryError
           ? err
           : new OutboundDeliveryError(formatErrorMessage(err), {
               cause: err,
               results,
               payloadOutcomes,
-              stage: "platform_send",
+              stage,
             });
       }
       params.onError?.(err, payloadSummary);

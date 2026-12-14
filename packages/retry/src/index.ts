@@ -387,6 +387,9 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
         };
         const retryAfterMs = options.retryAfterMs?.(err);
         const hasRetryAfter = typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs);
+        if (hasRetryAfter && retryAfterMs > retryAfterMaxDelayMs) {
+          break;
+        }
         const configuredDelay =
           typeof options.delayMs === "function" ? options.delayMs(context) : options.delayMs;
         const resolvedConfiguredDelay =
@@ -399,9 +402,7 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
         const delayCap = hasRetryAfter ? retryAfterMaxDelayMs : maxDelayMs;
         let delay = Math.min(baseDelay, delayCap);
 
-        const canHonorRetryAfter = hasRetryAfter && (retryAfterMs ?? 0) <= delayCap;
-        const wantsPositiveDraw =
-          resolved.jitter === "full" ? !hasRetryAfter || canHonorRetryAfter : canHonorRetryAfter;
+        const wantsPositiveDraw = resolved.jitter === "full" || hasRetryAfter;
         delay = applyJitter(
           delay,
           resolved.jitter,
