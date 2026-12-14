@@ -143,6 +143,19 @@
   border-radius: var(--radius-md);
 }
 
+.chat-details-subagents--mobile .chat-details-subagents__item[data-actionable] {
+  .chat-details-subagents__row {
+    padding-inline-end: 52px;
+  }
+
+  .chat-details-processes__stop {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .chat-details-subagents--mobile .chat-details-subagents__name {
   overflow: visible;
   overflow-wrap: anywhere;
