@@ -210,8 +210,10 @@ for sessions someone is watching in the Control UI, and a terminal digest when a
 observed run ends. Sessions nobody watches have no health, so they match only run
 and pull-request rules. Reads follow the current caller's session visibility; board specs and
 pins follow the Gateway's trusted-operator model. Interactive edits are admitted
-under the caller's live authority immediately before the write. Explicitly submitted
-session references must be readable, including references already saved on a board.
+under the caller's live authority immediately before the write. Agent tools require explicitly
+submitted session references to be readable, including references already saved on a board.
+Trusted operator edits validate new references and retain existing picks when their facts
+are temporarily unavailable.
 Agent tools receive the dock's `agentSessionKey` only when their session policy
 allows reading it.
 An edit that omits unreadable saved references preserves them. Sandboxed agents

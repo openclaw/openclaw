@@ -364,12 +364,16 @@ it("logs saved-reference removal reader failures without mutating the board", as
   expect((await board.stored()).sessions.scope).toEqual({});
 });
 
-it("rejects explicitly submitted unreadable picks and exclusions without mutating the board", async () => {
+it("rejects explicitly submitted unreadable agent picks and exclusions without mutating the board", async () => {
   const [visible, unreadable, legacy] = [facts("visible"), facts("unreadable"), facts("legacy")];
   const board = await createFixture([visible], {
     spec: { scope: { includeSessionKeys: [legacy.key] } },
   });
   const before = await board.stored();
+  const caller = {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === visible.key,
+  };
   for (const patch of [
     { scope: { includeSessionKeys: [legacy.key] } },
     { scopeChanges: { includeSessionKeys: [legacy.key] } },
@@ -378,11 +382,11 @@ it("rejects explicitly submitted unreadable picks and exclusions without mutatin
     { scopeChanges: { includeSessionKeys: [unreadable.key] } },
     { scopeChanges: { hideSessionKey: unreadable.key } },
   ]) {
-    await expect(board.update(patch)).rejects.toThrow(/not available/i);
+    await expect(board.update(patch, caller)).rejects.toThrow(/not available/i);
     expect(await board.stored()).toEqual(before);
   }
-  await board.update({ scope: { includeSessionKeys: [visible.key] } });
-  await board.update({ scopeChanges: { hideSessionKey: visible.key } });
+  await board.update({ scope: { includeSessionKeys: [visible.key] } }, caller);
+  await board.update({ scopeChanges: { hideSessionKey: visible.key } }, caller);
   expect((await board.stored()).sessions.scope).toEqual({
     includeSessionKeys: [visible.key, legacy.key],
     hiddenSessionKeys: [visible.key],

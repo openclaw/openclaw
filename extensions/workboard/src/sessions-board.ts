@@ -560,18 +560,20 @@ function createOwner(
           removed[field] = [...before].filter((key) => !after.has(key));
         }
         const additions = [...added];
-        const submitted = patchWorkboardSessionsBoardSpec(
-          { columns: saved.columns, scope: {} },
-          patch,
-        );
+        const submitted = caller?.canRead
+          ? sessionReferenceKeys(
+              {
+                sessions: patchWorkboardSessionsBoardSpec(
+                  { columns: saved.columns, scope: {} },
+                  patch,
+                ),
+              },
+              true,
+            )
+          : [];
         await requireReadableSessionReferences(
           params.gateway,
-          [
-            ...new Set([
-              ...additions,
-              ...sessionReferenceKeys({ sessions: submitted }, caller?.canRead !== undefined),
-            ]),
-          ],
+          [...new Set([...additions, ...submitted])],
           caller?.canRead,
         );
 
