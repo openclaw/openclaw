@@ -38,6 +38,7 @@ import {
 } from "./incomplete-turn-recovery.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
+import { createCutOffSummaryNotice } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalTimeout,
   resolveEmbeddedRunAttemptTerminalOutcome,
@@ -351,9 +352,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     finalizedPrepared.payloadsWithToolMedia?.length &&
     isSettledTurnCutOffByLengthLimit(initial.attempt)
   ) {
-    finalizedPrepared.payloadsWithToolMedia.push(
-      setReplyPayloadMetadata({ text: CUT_OFF_SUMMARY_NOTICE_TEXT }, { hostNotice: true }),
-    );
+    finalizedPrepared.payloadsWithToolMedia.push(createCutOffSummaryNotice());
   }
   finalizedPrepared.payloadsWithToolMedia?.forEach((payload) => {
     if (

@@ -155,8 +155,16 @@ suite.define(() => {
           await header.getByRole("button", { name: "Back", exact: true }).click();
           await waitForControlUiRoute(page, {
             routeId: destination.from,
-            pathname: pathForRoute(destination.from),
+            pathname:
+              destination.from === "memory"
+                ? "/settings/memory/settings"
+                : pathForRoute(destination.from),
           });
+          if (destination.from === "memory") {
+            await page
+              .getByRole("tab", { name: destination.tab, exact: true, selected: true })
+              .waitFor();
+          }
 
           await page.goto(
             new URL(pathForRoute(destination.route), suite.server.baseUrl).toString(),

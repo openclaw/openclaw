@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Exercise publication and provisioning boundaries without signing, service control, or operator state.
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -124,7 +123,6 @@ const inventory = "scripts/lib/mac-native-inventory.py";
 type MaterializationFixture = Awaited<ReturnType<typeof materializationFixture>>;
 
 async function observeMaterialization(fixture: MaterializationFixture, prelude: string) {
-  // Assert in Vitest: Python atexit exceptions do not change the process exit status.
   const result = await fixture.run("arm64", {
     prelude: `import atexit, json, os, shutil, subprocess
 initial_fds = len(os.listdir("/dev/fd"))
@@ -209,7 +207,6 @@ async function materializationFixture(mac: MacScriptFixture, complete = false) {
   }
   await put("nested/win32/build.mjs", "// nonbinary resource remains byte-identical\n", 0o640);
   await put("engine.wasm", Buffer.from("0061736d01000000", "hex"));
-  // Java and fat Mach-O share CAFEBABE. Classifier-owned non-native resources survive.
   await put(
     "Example.class",
     Buffer.from("cafebabe0000003400010001000000000000000000000000", "hex"),
@@ -393,7 +390,6 @@ if (fs.existsSync(${JSON.stringify(path.join(root, "reject-verification"))})) pr
     path.join(packageRoot, "node_modules/.bin/native"),
   );
   await write(path.join(canonical, "lib/libsqlite3.dylib"), binaries.universalLibrary);
-  // The fixture Bun is an explicit execution mock; no native payload is launched.
   await write(
     path.join(canonical, "bin/bun"),
     `#!/bin/bash
@@ -630,7 +626,6 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime materialization", ()
         const intel = arch === "x86_64";
         const cpu = intel ? "x64" : "arm64";
         const machine = intel ? "x86_64" : "aarch64";
-        // Exercise a hoisted arm64 package and an x64 optional package nested under the launcher.
         const platform = `${intel ? "@openai/codex/node_modules/" : ""}@openai/codex-darwin-${cpu}`;
         const vendor = `${platform}/vendor/${machine}-apple-darwin`;
         vendorPaths.push({ arch, vendor });
@@ -884,8 +879,6 @@ shutil.copyfileobj = copy
         const resource = fixture.at("scripts", name);
         await write(resource, contents, mode);
       }
-      // Establish the source filesystem's actual name equivalence; never guess
-      // which Unicode spelling readdir returns or fold component text in the test.
       for (const [name, literal, alias] of [
         ["Library/addon.node", "library/ADDON.NODE", "0-case-alias"],
         ["Café.txt", "Cafe\u0301.txt", "0-unicode-alias"],
@@ -1344,8 +1337,6 @@ fs.writeFileSync(file, "fixture");
 console.log(file);
 `,
     );
-    // Stop at the download boundary after the real installer resolves its
-    // version. No downloads, app signing, service control, or native build.
     put(
       "scripts/install-cli.sh",
       `${readStandaloneInstaller(process.cwd(), "install-cli.sh")}
@@ -1436,8 +1427,6 @@ install_node() {
       mkdirSync(home);
       put(sentinel, "operator-owned");
       const nodeDir = path.join(prefix, "tools", "node-v24.22.1");
-      // Only npm/network is replaced. The real install_openclaw implementation
-      // must remain a provision-only seam even when a loaded Gateway is reported.
       link(testNodeExecPath, "private/tools/node-v24.22.1/bin/node");
       put(
         "private/tools/node-v24.22.1/bin/npm",
@@ -1523,8 +1512,6 @@ describe.runIf(process.platform === "darwin")("Mac runtime portability inventory
       "-o",
       path.join(binaries, "OpenClaw"),
     ]);
-    // A toolchain copy exists, but neither it nor the main app's runpath can
-    // satisfy this separate process's dependency in the distributed app.
     await cp(span, path.join(root, "libswiftCompatibilitySpan.dylib"));
     await compile("helper", "int span(void); int main(void) { return span(); }", [
       span,
@@ -1559,7 +1546,6 @@ describe.runIf(process.platform === "darwin")("Mac runtime portability inventory
     expect(missingHelperPath.status).not.toBe(0);
     expect(missingHelperPath.stderr).toContain("openclaw-mlx-tts");
     expect(missingHelperPath.stderr).toContain("@rpath/libswiftCompatibilitySpan.dylib");
-    // Exercise the packager's actual pre-signing install-name repair.
     const repair = packager.slice(
       packager.indexOf("  /usr/bin/install_name_tool -change"),
       packager.indexOf("\nfi\n\nSPARKLE_FRAMEWORK_PRIMARY="),
@@ -1869,7 +1855,6 @@ with rejects(ValueError): tree.validate()
     const { audit, machoFixture } = await portabilityFixture(root);
     const addon = path.join(root, "addon");
     const thin = nativeImage(machoFixture(64, true, false, 6), loadCommand(0xc, library, 24));
-    // On-disk fat headers are big endian; the arm64 slice is little endian.
     const payload =
       format === "fat64"
         ? Buffer.concat([machoFixture(64, false, true, 6).subarray(0, 4096), thin])

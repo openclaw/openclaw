@@ -217,6 +217,7 @@ export type CronTriggerEvalOutcome = {
 export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
+    hasNoticeOverflow?: true;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;
@@ -284,6 +285,7 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
+  restartRetryConsumed?: true;
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   pluginCommandRuns?: number;
@@ -412,6 +414,7 @@ type CronJobStateInput = Partial<
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
+    | "restartRetryConsumed"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"

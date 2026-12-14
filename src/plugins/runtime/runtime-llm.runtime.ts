@@ -281,6 +281,8 @@ export function createRuntimeLlm(
           agentId,
           provider: selection.provider,
           model: selection.modelId,
+          assertFallbackAllowed:
+            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
             executionProfile ??
             requestedModelProfile ??

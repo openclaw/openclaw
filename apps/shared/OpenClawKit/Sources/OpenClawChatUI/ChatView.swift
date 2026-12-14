@@ -28,7 +28,6 @@ public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
     private let viewModel: OpenClawChatViewModel
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
     @Environment(\.openClawChatUsesFloatingComposer) private var usesFloatingComposer
@@ -193,7 +192,10 @@ public struct OpenClawChatView: View {
         .onChange(of: ObjectIdentifier(self.viewModel)) { _, _ in
             self.viewModel.refreshSourceContext()
         }
-        .modifier(ChatPresentationActivity(viewModel: self.viewModel, isOnScreen: self.isOnScreen))
+        .modifier(ChatPresentationActivity(
+            viewModel: self.viewModel,
+            isOnScreen: self.isOnScreen,
+            speech: self.speech))
         .modifier(ChatTranscriptRoom.Provider())
         #if !os(iOS)
         .onChange(of: self.showsTurnRecap ? self.turnRecapObservation : nil, initial: true) { _, observation in
@@ -590,7 +592,9 @@ extension OpenClawChatView {
                     self.handleTranscriptDistanceChange(distanceFromBottom)
                 }
                 #endif
-                .onScrollPhaseChange { _, phase in self.handleTranscriptScrollPhase(phase) }
+                .onScrollPhaseChange { _, phase in
+                    self.handleTranscriptScrollPhase(phase, hasVisibleContent: hasVisibleContent)
+                }
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
@@ -649,13 +653,6 @@ extension OpenClawChatView {
         .onChange(of: self.viewModel.currentSessionTarget) { _, _ in
             self.resetTranscriptSession()
         }
-        .onChange(of: self.scenePhase) { _, newValue in
-            if newValue == .background {
-                self.speech?.stop()
-            }
-            guard newValue == .active else { return }
-            self.viewModel.resumeFromForeground()
-        }
         .onDisappear {
             self.isOnScreen = false
             #if os(iOS)
@@ -666,6 +663,11 @@ extension OpenClawChatView {
             self.scrollCommand.cancel()
         }
         #if os(iOS)
+        .onChange(of: self.viewModel.isShowingCachedTranscript) { _, cached in
+            guard !cached, self.hasPerformedInitialScroll, self.scroll.followTarget == nil,
+                  self.searchMessageID == nil else { return }
+            self.scroll.pinHistory(from: self.viewModel, refreshing: true)
+        }
         .onChange(of: self.viewModel.localSendRevision) { _, _ in
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.scroll.releaseHistory()
@@ -732,15 +734,21 @@ extension OpenClawChatView {
     #if os(iOS)
     /// Older page from the reader's top sentinel or the retry row; the reading position stays put.
     private func loadOlderHistory() {
-        self.olderHistory.load(self.viewModel, readingPosition: self.scroll.readingPosition)
+        let viewModel = self.viewModel
+        guard viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory else { return }
+        Task { @MainActor in await viewModel.loadOlderHistory() }
     }
     #endif
 
-    private func handleTranscriptScrollPhase(_ phase: ScrollPhase) {
-        guard self.hasPerformedInitialScroll else { return }
+    private func handleTranscriptScrollPhase(_ phase: ScrollPhase, hasVisibleContent: Bool) {
         #if os(iOS)
+        if !self.hasPerformedInitialScroll {
+            guard phase == .interacting, hasVisibleContent else { return }
+            self.hasPerformedInitialScroll = true
+        }
         let keyboardTransition = self.scroll.isKeyboardTransitioning
         #else
+        guard self.hasPerformedInitialScroll else { return }
         let keyboardTransition = false
         #endif
         if chatReaderScrollReleasesFollow(phase, keyboardTransition: keyboardTransition) {
@@ -1161,8 +1169,8 @@ extension OpenClawChatView {
                             .Failure(message: viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
                     }
                 }) : nil)
-            .environment(\.openClawOpenToolSheet) {
-                self.selectedWork = .calls($0, source: msg.id, runID: msg.workRunID)
+            .environment(\.openClawOpenToolSheet) { [source = msg.id, runID = msg.workRunID] items in
+                self.selectedWork = .calls(items, source: source, runID: runID)
             }
             #endif
             #if os(iOS)

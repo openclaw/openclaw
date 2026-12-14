@@ -32,7 +32,6 @@ function fixture(candidateProjection = false, baselineVersion = "2026.9.4") {
   }
   const databasePath = path.join(state, "state/openclaw.sqlite");
   using db = new DatabaseSync(databasePath);
-  // Exact released 9.4 table: the fixture must not depend on candidate grant columns.
   db.exec(`CREATE TABLE cron_jobs (
       store_key TEXT NOT NULL, job_id TEXT NOT NULL, declaration_key TEXT, owner_agent_id TEXT,
       name TEXT NOT NULL, description TEXT, enabled INTEGER NOT NULL, agent_id TEXT,

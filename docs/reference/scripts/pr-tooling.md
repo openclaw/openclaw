@@ -54,9 +54,12 @@ See the [merge recovery contract](/reference/scripts/merge-recovery).
 ## Wrapper execution and dependencies
 
 Revision exports read only the selected tree paths and their blobs through one
-`git cat-file --batch` process. A disposable index containing only those entries
-lets Git batch any missing blobs through its existing promisor routing before
-export; it never replaces the working index. Exports preserve raw blob bytes, executable modes,
+`git cat-file --batch` process. A local batch check first confirms which blobs are
+available. When all are present, the export skips the temporary index and leaves
+no extra tree objects in the repository. If any are missing or Git lacks
+`--no-lazy-fetch`, a disposable index lets Git fetch the selected blobs in one
+batch through its configured promisor remote. The working index stays intact.
+Exports preserve raw blob bytes, executable modes,
 and symlinks without applying archive attributes or checkout filters. The
 bootstrap exporter itself comes directly from the authenticated main revision;
 the existing verification still checks extracted helpers before execution.
@@ -815,11 +818,15 @@ ambiguous directories remain preserved; recovery never deletes their seed branch
 ## Captured baseline evidence hashes
 
 Baseline evidence hashes and reconstructed blobs pass the already-captured bytes
-through a pipe to the selected Git executable's `hash-object --no-filters --stdin`.
+through an asynchronously drained pipe to the selected Git executable's
+`hash-object --no-filters --stdin`. The input owner explicitly ends stdin and
+waits for input completion, child exit, and output closure before returning.
 Git never reopens the authority pathname, and hashing does not spool captured bytes
 to temporary storage. Reconstructed blobs still use Git's `-w` object write;
 signatures, authority checks, and operation supervision are unchanged. Pipe, spawn,
-and Git failures fail closed.
+and Git failures fail closed after the child and its streams settle. Temporary
+index updates and commit payloads use the same captured-input owner; read-only
+Git queries keep their existing synchronous path.
 Within one invocation, repeated non-writing hashes reuse a successful native Git
 result only after the captured bytes compare equal. Reuse retains at most 1,024
 payloads and 8 MiB; larger or excess payloads still use Git. Every authority file

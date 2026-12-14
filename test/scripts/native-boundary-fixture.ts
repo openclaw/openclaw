@@ -10,17 +10,14 @@ const platformPackage = `@typescript/typescript-${process.platform}-${process.ar
 const nativeExecutable = process.platform === "win32" ? "tsc.exe" : "tsc";
 
 function resolvePlatformPackageDir() {
-  // The platform binary belongs to the native compiler's optional dependencies.
   const nativeRequire = createRequire(require.resolve("typescript/package.json"));
   return path.dirname(nativeRequire.resolve(`${platformPackage}/package.json`));
 }
 
-/** The installed binary, for fixtures that intercept compiler launches themselves. */
 export function resolveInstalledNativeCompiler() {
   return path.join(resolvePlatformPackageDir(), "lib", nativeExecutable);
 }
 
-/** Availability only; integration assertions still verify the actual kernel scope. */
 export function hasSemanticTestBackend(env: NodeJS.ProcessEnv = process.env): boolean {
   if (process.platform !== "linux") {
     return false;
@@ -39,11 +36,6 @@ export function hasSemanticTestBackend(env: NodeJS.ProcessEnv = process.env): bo
   }
 }
 
-/**
- * Native receipts and default libraries must belong to the fixture's own install.
- * Fixtures that only launch the compiler can omit its JavaScript API (`dist/`,
- * `vendor/`); toolchain identity and fixture-resolved API imports need it.
- */
 export function materializeNativeCompiler(rootDir: string, { javaScriptApi = true } = {}) {
   const root = fs.realpathSync.native(rootDir);
   const installedExecutable = resolveInstalledNativeCompiler();
@@ -59,8 +51,6 @@ export function materializeNativeCompiler(rootDir: string, { javaScriptApi = tru
   if (fs.realpathSync.native(modules) !== modules) {
     throw new Error("Native compiler fixtures need their own node_modules directory");
   }
-  // Shared declaration fixtures start with tool links. Detach those fixture-owned
-  // links before copying so no write can follow them back into the real install.
   for (const name of [".bin", "@typescript", "typescript", platformPackage]) {
     const target = path.join(root, "node_modules", name);
     if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
@@ -92,7 +82,6 @@ export function materializeNativeCompiler(rootDir: string, { javaScriptApi = tru
   return fixtureExecutable;
 }
 
-// Only this child opens the executable writable; sibling test forks cannot inherit its descriptor.
 function copyExecutableOutOfProcess(source: string, destination: string) {
   execFileSync(process.execPath, [
     "--input-type=module",
@@ -103,10 +92,9 @@ function copyExecutableOutOfProcess(source: string, destination: string) {
   ]);
 }
 
-/** run-tsgo type checks with tsrs; give the fixture its own tsrs launcher and platform binary. */
 export function materializeTypeChecker(rootDir: string) {
   if (resolveTypeCheckTool() !== "tsrs") {
-    return; // tsgo hosts already type check with materializeNativeCompiler's install.
+    return;
   }
   const root = fs.realpathSync.native(rootDir);
   const source = path.dirname(require.resolve("tsrs/package.json"));
@@ -133,10 +121,6 @@ export function materializeTypeChecker(rootDir: string) {
   );
 }
 
-/**
- * Intercept fixture compiler processes without changing the production resolver.
- * Covers both native packages: tsgo (`typescript`) emits declarations, tsrs type checks.
- */
 export function overrideNativeFixtureExecutable(root: string, executable: string) {
   const launcher = process.platform === "win32" ? `${executable}.cmd` : executable;
   for (const name of ["typescript", "tsrs"]) {
@@ -158,7 +142,6 @@ export function resolveNativeFixtureShortPath(directory: string) {
     ["/d", "/c", 'for %I in ("%DECLARATION_ALIAS_ROOT%") do @echo %~sI'],
     {
       encoding: "utf8",
-      // cmd.exe owns these quotes; libuv must not backslash-escape them.
       windowsVerbatimArguments: true,
       env: { ...process.env, DECLARATION_ALIAS_ROOT: directory },
     },
@@ -184,7 +167,6 @@ export function writeNativeFixtureFile(root: string, file: string, text: string)
   return target;
 }
 
-/** Conflicting ancestor and importer-local @types exercise native triple-reference priority. */
 export function installNativeAncestorTypes(ancestor: string, root: string) {
   const write = (file: string, text: string) => writeNativeFixtureFile(root, file, text);
   const core = (origin: string) =>
