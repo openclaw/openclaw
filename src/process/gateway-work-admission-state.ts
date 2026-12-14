@@ -48,6 +48,8 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     shutdownCleanupController: AbortController;
     restartSignalPending: boolean;
     restartSignalGeneration: number;
+    autonomousWorkHolds: Set<object>;
+    autonomousWorkListeners: Set<() => void>;
     suspendPhase: GatewaySuspendAdmissionPhase;
     suspendGeneration: number;
     suspendAttribution?: string;
@@ -62,6 +64,8 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     shutdownCleanupController: createShutdownCleanupController(),
     restartSignalPending: false,
     restartSignalGeneration: 0,
+    autonomousWorkHolds: new Set(),
+    autonomousWorkListeners: new Set(),
     suspendPhase: "accepting",
     suspendGeneration: 0,
     activeRootWork: new Set(),

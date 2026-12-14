@@ -8367,6 +8367,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
+            #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }

@@ -35,7 +35,7 @@ import {
 import {
   isGatewayWorkAdmissionClosed,
   onGatewaySuspendAdmissionChange,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayAutonomousRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { onMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
 import { prepareScratchMaintenanceTargets } from "./scratch-maintenance-custody.js";
@@ -139,7 +139,7 @@ export function startWorktreeMaintenance(params: {
         id: "maintenance:worktrees:warm-pool",
         delayMs: 0,
         run: () =>
-          runWithGatewayIndependentRootWorkAdmission(
+          runWithGatewayAutonomousRootWorkAdmission(
             async () => {
               await previousDrain;
               while (warmPending.size && isActive()) {
@@ -274,7 +274,7 @@ export function startWorktreeMaintenance(params: {
               batchStartedAt = scheduler.now();
               batchItems = 0;
             };
-            return runWithGatewayIndependentRootWorkAdmission(
+            return runWithGatewayAutonomousRootWorkAdmission(
               async () => {
                 stopObserving = onGatewaySuspendAdmissionChange((phase) => {
                   if (phase !== "accepting") {
@@ -453,7 +453,7 @@ export function startWorktreeMaintenance(params: {
     everyMs: PRESSURE_BACKOFF_MS,
     phase: "maintenance",
     run: () =>
-      runWithGatewayIndependentRootWorkAdmission(
+      runWithGatewayAutonomousRootWorkAdmission(
         async () => {
           await previousDrain;
           assertActive();

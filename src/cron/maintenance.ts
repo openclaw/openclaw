@@ -12,7 +12,7 @@ import { normalizeDatabasePath } from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isGatewayRestartDrainError,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayAutonomousRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
@@ -93,7 +93,7 @@ async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
   }
   let admitted = false;
   try {
-    await runWithGatewayIndependentRootWorkAdmission(
+    await runWithGatewayAutonomousRootWorkAdmission(
       async () => {
         admitted = true;
         const context = captureOpenClawStateWorkerContext();

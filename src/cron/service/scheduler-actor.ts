@@ -6,6 +6,7 @@ import { isAbortError, waitForAbortSignal } from "../../infra/abort-signal.js";
 import {
   beginGatewayRootWorkAdmissionWhenOpen,
   GatewayDrainingError,
+  onGatewayAutonomousWorkChange,
 } from "../../process/gateway-work-admission.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
@@ -33,6 +34,7 @@ import {
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import { runCronSchedulerMaintenance } from "./scheduler-maintenance.js";
+import { isCronSchedulingPaused } from "./scheduling-pause.js";
 import { emit, type CronServiceState } from "./state.js";
 import { noteLoadedCronStoreCommit, runPostPersistCronNotifications } from "./store.js";
 
@@ -176,7 +178,7 @@ export async function startCronScheduler(
     },
   });
   channel.addEventListener("message", () => {
-    if (connections.get(state) !== connection || state.stopped || state.schedulingPaused) {
+    if (connections.get(state) !== connection || state.stopped || isCronSchedulingPaused(state)) {
       return;
     }
     void runInDetachedAsyncContext(async () => {
@@ -197,7 +199,14 @@ export async function startCronScheduler(
     }
     refreshCronScheduler(state);
   });
+  const stopActivationWatch = onGatewayAutonomousWorkChange(() => {
+    refreshCronScheduler(state);
+    void drainCronRunQueue(state).catch((error: unknown) =>
+      state.deps.log.warn({ err: String(error) }, "cron: activation queue refresh delayed"),
+    );
+  });
   connection.unsubscribe = () => {
+    stopActivationWatch();
     stopConfigWatch();
     stopPushbackWatch();
   };
@@ -216,7 +225,7 @@ export async function startCronScheduler(
         skipJobIds: [...skipJobIds],
         deferAgentWork: true,
         liveSinceMs: state.liveSinceMs,
-        paused: state.schedulingPaused,
+        paused: isCronSchedulingPaused(state),
         requests: getCronRunQueueRequests(state),
       },
     });
@@ -255,7 +264,7 @@ export async function startCronScheduler(
 }
 
 function recoverCronScheduler(state: CronServiceState): void {
-  if (recoveries.has(state) || state.schedulingPaused) {
+  if (recoveries.has(state) || isCronSchedulingPaused(state)) {
     return;
   }
   recoveries.add(state);
@@ -267,7 +276,7 @@ function recoverCronScheduler(state: CronServiceState): void {
         lost?.nativeLost === true &&
         connections.get(state) === lost &&
         !state.stopped &&
-        !state.schedulingPaused &&
+        !isCronSchedulingPaused(state) &&
         !state.schedulerScope.signal.aborted &&
         state.lifecycleGeneration === generation;
       if (!lost || !current()) {
@@ -315,7 +324,7 @@ function recoverCronScheduler(state: CronServiceState): void {
 
 function tickCronScheduler(state: CronServiceState): Promise<void> {
   const connection = connections.get(state);
-  if (!connection?.lease || state.stopped || state.schedulingPaused) {
+  if (!connection?.lease || state.stopped || isCronSchedulingPaused(state)) {
     return Promise.resolve();
   }
   const tick = connection.pending
@@ -330,7 +339,12 @@ async function runCronSchedulerTick(
   connection: ActorConnection,
 ): Promise<void> {
   const lease = connection.lease;
-  if (!lease || connections.get(state) !== connection || state.stopped || state.schedulingPaused) {
+  if (
+    !lease ||
+    connections.get(state) !== connection ||
+    state.stopped ||
+    isCronSchedulingPaused(state)
+  ) {
     return;
   }
   const generation = state.lifecycleGeneration;
@@ -351,7 +365,7 @@ async function runCronSchedulerTick(
   }
   try {
     await admission.run(async () => {
-      if (connections.get(state) !== connection || state.stopped || state.schedulingPaused) {
+      if (connections.get(state) !== connection || state.stopped || isCronSchedulingPaused(state)) {
         return;
       }
       await runCronSchedulerMaintenance(state);
@@ -361,7 +375,7 @@ async function runCronSchedulerTick(
         input: {
           storeKey: state.deps.storeKey,
           channelName: connection.channelName,
-          paused: false,
+          paused: isCronSchedulingPaused(state),
           requests: getCronRunQueueRequests(state),
           snapshot: await captureCronSchedulerSnapshot(state),
           nowMs: state.deps.nowMs(),
@@ -411,7 +425,7 @@ export function refreshCronScheduler(state: CronServiceState): void {
             storeKey: state.deps.storeKey,
             snapshot,
             channelName: connection.channelName,
-            paused: state.schedulingPaused,
+            paused: isCronSchedulingPaused(state),
             nowMs: state.deps.nowMs(),
           },
         }),

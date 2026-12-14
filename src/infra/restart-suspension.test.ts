@@ -4,6 +4,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import {
   getActiveGatewayRootWorkCount,
   isGatewayWorkAdmissionClosed,
+  isGatewayAutonomousWorkHeld,
+  tryBeginGatewayAutonomousRootWorkAdmission,
   markGatewayRestartDraining,
   tryBeginGatewayPreparedRestartRootWorkAdmission,
   resetGatewayWorkAdmission,
@@ -100,6 +102,71 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   process.removeListener("SIGUSR2", restartSignalHandler);
+});
+
+describe("prepared activation autonomous admission", () => {
+  it("keeps one hold across coalescing and earlier reschedule until the signal fence takes over", async () => {
+    let pending = 1;
+    setPreRestartDeferralCheck(() => pending);
+    scheduleGatewayRestart({ delayMs: 5_000, deferAutonomousWork: true });
+    scheduleGatewayRestart({ delayMs: 10_000 });
+    scheduleGatewayRestart({ delayMs: 0 });
+    expect(isGatewayAutonomousWorkHeld()).toBe(true);
+    expect(tryBeginGatewayAutonomousRootWorkAdmission("maintenance")).toBeNull();
+    const chat = tryBeginGatewayRootWorkAdmission("chat");
+    expect(chat).not.toBeNull();
+    chat?.release();
+    await advanceRestart(0, 0);
+    pending = 0;
+    await advanceRestart(500, 1);
+    expect(isGatewayAutonomousWorkHeld()).toBe(false);
+    expect(isGatewayWorkAdmissionClosed()).toBe(true);
+    expect(tryBeginGatewayAutonomousRootWorkAdmission("maintenance")).toBeNull();
+  });
+
+  it.each(["reset", "revoked", "failed"] as const)(
+    "releases a terminal activation hold after %s",
+    async (finish) => {
+      let current = true;
+      scheduleGatewayRestart({
+        delayMs: finish === "reset" ? 5_000 : 0,
+        deferAutonomousWork: true,
+        emitHooks: {
+          assertCurrent: () => {
+            if (!current) {
+              throw new Error("revoked");
+            }
+          },
+          ...(finish === "failed" ? { emitRestart: () => ({ status: "failed" as const }) } : {}),
+        },
+      });
+      expect(isGatewayAutonomousWorkHeld()).toBe(true);
+      if (finish === "reset") {
+        resetGatewayRestartStateForInProcessRestart();
+      }
+      if (finish === "revoked") {
+        current = false;
+      }
+      await advanceRestart(0, 0);
+      expect(isGatewayAutonomousWorkHeld()).toBe(false);
+      expect(isGatewayWorkAdmissionClosed()).toBe(false);
+    },
+  );
+
+  it("releases the hold when optional notification preparation fails but restart proceeds", async () => {
+    scheduleGatewayRestart({
+      delayMs: 0,
+      deferAutonomousWork: true,
+      emitHooks: {
+        beforeEmit: async () => {
+          throw new Error("preparation failed");
+        },
+      },
+    });
+    await advanceRestart(0, 1);
+    expect(isGatewayAutonomousWorkHeld()).toBe(false);
+    expect(isGatewayWorkAdmissionClosed()).toBe(true);
+  });
 });
 
 describe("deferGatewayRestartUntilIdle timeout", () => {

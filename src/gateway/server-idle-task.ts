@@ -3,7 +3,7 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
   getGatewayRestartDrainSignal,
   isGatewayRestartDrainError,
-  tryBeginGatewayIndependentRootWorkAdmission,
+  tryBeginGatewayAutonomousRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 
 export type GatewayIdleTaskHandle = {
@@ -49,7 +49,7 @@ export function scheduleGatewayIdleTask(params: {
         }
         const admission = params.isBusy()
           ? null
-          : tryBeginGatewayIndependentRootWorkAdmission("idle-task");
+          : tryBeginGatewayAutonomousRootWorkAdmission("idle-task");
         if (!admission) {
           schedule(params.retryDelayMs);
           return undefined;

@@ -32,6 +32,15 @@ openclaw update status
 ```
 
 The next version is prepared beside the serving installation, not over it.
+After preparation, a pending activation defers new scheduled cron occurrences
+and optional built-in maintenance while admitted work finishes. Interactive
+conversations, controls, required persistence and delivery continue. Cancelling
+the pending restart resumes those producers without clearing another scheduling
+pause. The existing restart timeout and write-custody protections still apply;
+long-running work can still reach the bounded shutdown deadline. This requires
+the serving Gateway to contain the admission fix: candidate code cannot change
+an older running Gateway’s first update. Arbitrary third-party plugin timers
+and externally forced service stops retain their existing behavior.
 Git installs build a detached worktree. For package installs under Node, npm
 installs the downloaded package into a private staging directory, preserving
 the dependencies bundled in the release. Before staging, the updater checks for

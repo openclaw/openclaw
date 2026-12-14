@@ -46,6 +46,7 @@ export function createSafeGatewayRestartPreflight() {
 export function scheduleSafeGatewayRestart(
   opts: {
     reason?: string;
+    deferAutonomousWork?: boolean;
     skipDeferral?: boolean;
     sessionKey?: string;
     emitHooks?: RestartEmitHooks;
@@ -54,6 +55,7 @@ export function scheduleSafeGatewayRestart(
   const preflight = createSafeGatewayRestartPreflight();
   const skipDeferral = opts.skipDeferral === true;
   const restart = scheduleGatewayRestart({
+    deferAutonomousWork: opts.deferAutonomousWork,
     delayMs: 0,
     reason: opts.reason ?? "gateway.restart.safe",
     ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),

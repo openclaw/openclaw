@@ -56,7 +56,7 @@ it.each([false, true])(
           .spyOn(hostMemory, "isMemoryPressureHigh")
           .mockReturnValue(pressure);
         const delay = pressure ? 120_000 : 0;
-        const admission = vi.spyOn(workAdmission, "runWithGatewayIndependentRootWorkAdmission");
+        const admission = vi.spyOn(workAdmission, "runWithGatewayAutonomousRootWorkAdmission");
         try {
           const config: OpenClawConfig = {
             cron: { enabled: false },

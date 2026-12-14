@@ -76,9 +76,9 @@ export async function runAutoUpdateCommand(
     );
   }
   {
-    const [{ prepareUpdate }, { scheduleGatewayRestart }] = await Promise.all([
+    const [{ prepareUpdate }, { schedulePreparedUpdateRestart }] = await Promise.all([
       import("../update/run.js"),
-      import("./restart.js"),
+      import("../update/restart.js"),
     ]);
     const outcome = await prepareUpdate({
       runId: params.runId,
@@ -91,7 +91,7 @@ export async function runAutoUpdateCommand(
     });
     if (outcome.status === "current") {
       if (outcome.pluginsChanged) {
-        scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
+        schedulePreparedUpdateRestart({ reason: "update.auto", updateRunId: params.runId });
       }
       return failure(
         "already-current",
@@ -103,7 +103,7 @@ export async function runAutoUpdateCommand(
       return failure(outcome.reason, outcome.message);
     }
     await recordUpdateRunPhase(params.runId, "restarting");
-    scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
+    schedulePreparedUpdateRestart({ reason: "update.auto", updateRunId: params.runId });
     return { status: "handoff" };
   }
 }

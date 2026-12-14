@@ -55,6 +55,7 @@ import {
   cronMemoryAllowsExtraRun,
   preparingCronAgentIds,
 } from "./scheduler-config.js";
+import { isCronSchedulingPaused } from "./scheduling-pause.js";
 import {
   emit,
   isImmediateCronRunMode,
@@ -360,7 +361,7 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
             nowMs: state.deps.nowMs(),
             defaultAgentId: resolveCurrentDefaultAgentId(state),
             maxConcurrentRuns: DEFAULT_CRON_MAX_CONCURRENT_RUNS,
-            schedulingPaused: state.schedulingPaused || isGatewayRestartDraining(),
+            schedulingPaused: isCronSchedulingPaused(state) || isGatewayRestartDraining(),
             preparingAgentIds: preparingCronAgentIds(state.deps.env),
             busyConversationJobIds: busyConversationCronJobIds(state),
             memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),

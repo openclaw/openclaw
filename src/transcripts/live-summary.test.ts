@@ -53,7 +53,7 @@ async function pendingInterval() {
 const inference = (index = 0) => complete.mock.calls[index]![0];
 const expectCalls = (count: number) => expect(complete).toHaveBeenCalledTimes(count);
 function trackSummaryUpdates() {
-  return vi.spyOn(gatewayWorkAdmission, "runWithGatewayDetachedWorkAdmission");
+  return vi.spyOn(gatewayWorkAdmission, "runWithGatewayAutonomousDetachedWorkAdmission");
 }
 async function settleSummaryUpdates(updates: ReturnType<typeof trackSummaryUpdates>) {
   await Promise.all(updates.mock.results.map(({ value }) => value));
@@ -278,7 +278,7 @@ describe("live meeting summaries", () => {
     expect(fixture.ctx.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining("Snapshot unavailable"),
     );
-    vi.mocked(gatewayWorkAdmission.runWithGatewayDetachedWorkAdmission).mockClear();
+    vi.mocked(gatewayWorkAdmission.runWithGatewayAutonomousDetachedWorkAdmission).mockClear();
     await fixture.advance();
     await fixture.expectSummary({ source: "model", transcript: ["Saved speech"] }, 1);
   });

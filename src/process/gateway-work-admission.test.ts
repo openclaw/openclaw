@@ -22,6 +22,9 @@ import {
   isGatewayRestartDrainError,
   isGatewaySubordinateWorkAdmissionClosed,
   isGatewayWorkAdmissionClosed,
+  holdGatewayAutonomousWork,
+  runWithGatewayAutonomousRootWorkAdmission,
+  tryBeginGatewayAutonomousRootWorkAdmission,
   markGatewayRestartDraining,
   onGatewaySuspendAdmissionChange,
   retainGatewayRootWorkAdmissionContinuationScope,
@@ -41,6 +44,26 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "./gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "./gateway-work-admission.test-helpers.js";
+
+it("holds autonomous starts without blocking interactive roots or admitted continuations", async () => {
+  const admitted = tryBeginGatewayRootWorkAdmission("admitted");
+  const release = holdGatewayAutonomousWork();
+  const later = vi.fn(async () => {});
+  const pending = runWithGatewayAutonomousRootWorkAdmission(later, "optional");
+  expect(tryBeginGatewayAutonomousRootWorkAdmission("optional")).toBeNull();
+  const chat = tryBeginGatewayRootWorkAdmission("ws:chat.send");
+  expect(chat).not.toBeNull();
+  await admitted?.run(() => runWithGatewayIndependentRootWorkContinuation(async () => {}));
+  expect(later).not.toHaveBeenCalled();
+  expect(isGatewayWorkAdmissionClosed()).toBe(false);
+  chat?.release();
+  admitted?.release();
+  release();
+  release();
+  await pending;
+  expect(later).toHaveBeenCalledOnce();
+  expect(getActiveGatewayRootWorkCount()).toBe(0);
+});
 
 beforeEach(resetGatewayWorkAdmission);
 afterEach(resetGatewayWorkAdmission);

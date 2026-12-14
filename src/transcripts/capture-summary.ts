@@ -2,7 +2,7 @@ import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isGatewayRestartDraining,
-  runWithGatewayDetachedWorkAdmission,
+  runWithGatewayAutonomousDetachedWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -250,7 +250,7 @@ export async function createTranscriptSummaryUpdates(
         timer = setTimeout(() => {
           timer = undefined;
           pendingUpdate = runInDetachedAsyncContext(() =>
-            runWithGatewayDetachedWorkAdmission(
+            runWithGatewayAutonomousDetachedWorkAdmission(
               update,
               "transcripts:live-summary",
               lifetime.signal,

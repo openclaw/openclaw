@@ -29,7 +29,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { runWithGatewayAutonomousRootWorkAdmission } from "../process/gateway-work-admission.js";
 import {
   isCompletionReportInputProvenance,
   isHostGeneratedInputProvenance,
@@ -961,7 +961,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
   }
   if (!state.recovered) {
     state.recovered = true;
-    await runWithGatewayIndependentRootWorkAdmission(
+    await runWithGatewayAutonomousRootWorkAdmission(
       () => recoverCandidates(cfg, Date.now()),
       "prompt-cache-keep-warm",
       signal,
@@ -978,7 +978,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     }
     let next: number | undefined;
     try {
-      next = await runWithGatewayIndependentRootWorkAdmission(
+      next = await runWithGatewayAutonomousRootWorkAdmission(
         () => processCandidate(cfg, candidate, signal),
         "prompt-cache-keep-warm",
         signal,

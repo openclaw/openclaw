@@ -222,6 +222,11 @@ it.each([
   await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
   await prepareUpdate.mock.results[0]?.value;
   expect(scheduleGatewayRestart).toHaveBeenCalledTimes(restart ? 1 : 0);
+  if (restart) {
+    expect(scheduleGatewayRestart).toHaveBeenCalledWith(
+      expect.objectContaining({ deferAutonomousWork: true }),
+    );
+  }
 });
 
 it("refuses an app-owned Gateway update before delegation, history, or restart effects", async () => {
@@ -334,7 +339,12 @@ it("restarts into the prepared release after the requested delay", async () => {
   expect(payload).toMatchObject({ ok: true });
   await vi.waitFor(() =>
     expect(scheduleGatewayRestart).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: "update.run", updateRunId: payload.runId, delayMs: 7000 }),
+      expect.objectContaining({
+        reason: "update.run",
+        updateRunId: payload.runId,
+        delayMs: 7000,
+        deferAutonomousWork: true,
+      }),
     ),
   );
 });

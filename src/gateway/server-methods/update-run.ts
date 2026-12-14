@@ -2,7 +2,7 @@ import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-fac
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
-import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
+import { normalizeGatewayRestartDelayMs } from "../../infra/restart.js";
 import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
@@ -17,6 +17,7 @@ import {
   recordUpdateRunPhaseAsync,
 } from "../../infra/update-run-write.async.js";
 import { resolveUnmanagedUpdateInstallReason } from "../../infra/update-runner-install-surface.js";
+import { schedulePreparedUpdateRestart } from "../../update/restart.js";
 import { prepareUpdate } from "../../update/run.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -219,7 +220,7 @@ async function runUpdateInBackground(
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
   if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
-    scheduleGatewayRestart(restart);
+    schedulePreparedUpdateRestart(restart);
     if (outcome.status === "pending") {
       await recordUpdateRunPhaseAsync(runId, "restarting");
     }

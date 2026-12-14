@@ -2,11 +2,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as cron from "../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { scheduleGatewayIdleTask } from "../gateway/server-idle-task.js";
 import {
   applyGatewayLaneConcurrency,
   resolveGatewayLaneConcurrency,
 } from "../gateway/server-lanes.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import {
+  resetGatewayRestartStateForInProcessRestart,
+  scheduleGatewayRestart,
+  setPreRestartDeferralCheck,
+} from "../infra/restart.js";
 import {
   enqueueCommandInLane,
   getCommandLaneSnapshot,
@@ -19,7 +25,13 @@ import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
-import { handOver, start, stop } from "./service/ops-lifecycle.js";
+import {
+  handOver,
+  pauseScheduling,
+  resumeScheduling,
+  start,
+  stop,
+} from "./service/ops-lifecycle.js";
 import {
   captureCronProviderBackoff,
   watchCronProviderPushback,
@@ -59,6 +71,84 @@ function blockedJob(id: string, nowMs: number, nextRunAtMs: number) {
 afterEach(work.resetGatewayWorkAdmission);
 beforeEach(() => {
   mockCronAvailableMemory(0);
+});
+
+it("defers later cron and idle starts during activation without consuming their occurrences", async () => {
+  const t0 = Date.now();
+  const jobs = ["existing", "fleet-health", "autoprize"].map((id, index) =>
+    dueJob(id, t0, t0 + 1_000 + index * 1_000),
+  );
+  const store = await seedJobs(jobs);
+  const release = createDeferred();
+  const starts: string[] = [];
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => Date.now(),
+    runIsolatedAgentJob: async ({ job }) => {
+      starts.push(job.id);
+      await release.promise;
+      return { status: "ok" as const };
+    },
+  });
+  const idleClock = clocks.createGatewaySchedulerClock(t0);
+  const scheduler = clocks.createTestGatewayScheduler(idleClock.clock);
+  const maintenance = vi.fn(async () => {});
+  const idle = scheduleGatewayIdleTask({
+    id: "activation-maintenance",
+    scheduler,
+    delayMs: 0,
+    retryDelayMs: 1_000,
+    isClosing: () => false,
+    isBusy: () => false,
+    run: maintenance,
+    log: { warn: vi.fn() },
+    errorMessage: "maintenance failed",
+  });
+  const { wake } = await captureCronSchedulerWakeForTest(() =>
+    startCronScheduler(state, new Set()),
+  );
+  setPreRestartDeferralCheck(() => 1);
+  try {
+    vi.setSystemTime(t0 + 1_000);
+    await wake(state);
+    await vi.waitFor(() => expect(starts).toEqual(["existing"]));
+    scheduleGatewayRestart({
+      reason: "update.run",
+      updateRunId: "prepared-activation",
+      delayMs: 0,
+      deferAutonomousWork: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const chat = work.tryBeginGatewayRootWorkAdmission("ws:chat.send");
+    expect(chat).not.toBeNull();
+    chat?.release();
+    vi.setSystemTime(t0 + 3_000);
+    await wake(state);
+    expect(store.receipt(jobs[1])).toBeUndefined();
+    expect(store.receipt(jobs[2])).toBeUndefined();
+    expect(starts).toEqual(["existing"]);
+    await idleClock.wake();
+    expect(maintenance).not.toHaveBeenCalled();
+    pauseScheduling(state);
+    resetGatewayRestartStateForInProcessRestart();
+    await wake(state);
+    expect(store.receipt(jobs[1])).toBeUndefined();
+    resumeScheduling(state);
+    await wake(state);
+    await vi.waitFor(() => expect(starts).toEqual(["existing", "fleet-health", "autoprize"]));
+    await wake(state);
+    expect(starts).toHaveLength(3);
+    await idleClock.advanceBy(1_000);
+    expect(maintenance).toHaveBeenCalledOnce();
+  } finally {
+    resetGatewayRestartStateForInProcessRestart();
+    release.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+    await state.schedulerDrain;
+    await idle.stop();
+    await scheduler.stop();
+  }
 });
 
 it("runs the next future wake under its own Gateway root while an earlier batch runs", async () => {

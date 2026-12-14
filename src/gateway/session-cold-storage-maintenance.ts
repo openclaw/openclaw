@@ -7,7 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
   isGatewayWorkAdmissionClosed,
-  runWithGatewayDetachedWorkAdmission,
+  runWithGatewayAutonomousDetachedWorkAdmission,
 } from "../process/gateway-work-admission.js";
 
 type MaintenanceStatus = SessionsStorageStatusResult["maintenance"];
@@ -79,7 +79,7 @@ export function startSessionColdStorageMaintenance(params: {
       status.archivedTranscripts = 0;
       status.externalizedTranscripts = 0;
       delete status.detachedSessions;
-      inFlight = runWithGatewayDetachedWorkAdmission(
+      inFlight = runWithGatewayAutonomousDetachedWorkAdmission(
         async () => {
           await previousDrain;
           assertCurrent();

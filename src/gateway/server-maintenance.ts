@@ -32,6 +32,7 @@ import {
   getGatewayRestartDrainSignal,
   isGatewayWorkAdmissionClosed,
   runWithGatewayDetachedWorkAdmission,
+  runWithGatewayAutonomousDetachedWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { listRpcSourceEntries } from "../sessions/session-controller.rpc-sources.js";
@@ -380,7 +381,7 @@ export function startGatewayMaintenanceTimers(params: {
       ) {
         return;
       }
-      await runWithGatewayDetachedWorkAdmission(
+      await runWithGatewayAutonomousDetachedWorkAdmission(
         async () => {
           const cfg = params.getRuntimeConfig();
           if (subagentArchiveSweep?.cfg !== cfg) {
@@ -515,7 +516,7 @@ export function startGatewayMaintenanceTimers(params: {
       if (mediaScheduler.signal.aborted || isGatewayWorkAdmissionClosed()) {
         return;
       }
-      await runWithGatewayDetachedWorkAdmission(
+      await runWithGatewayAutonomousDetachedWorkAdmission(
         () =>
           pruneRegisteredAgentToolUsage({
             now: mediaScheduler.now(),

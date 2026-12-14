@@ -257,6 +257,32 @@ export function isGatewayWorkAdmissionClosed(): boolean {
   return isGatewayRestartDraining() || GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting";
 }
 
+export function isGatewayAutonomousWorkHeld(): boolean {
+  return GATEWAY_WORK_ADMISSION_STATE.autonomousWorkHolds.size > 0;
+}
+
+export function onGatewayAutonomousWorkChange(listener: () => void): () => void {
+  return registerListener(GATEWAY_WORK_ADMISSION_STATE.autonomousWorkListeners, listener);
+}
+
+function notifyGatewayAutonomousWorkChange(): void {
+  resolveSuspendOpenWaiters();
+  notifyListeners([...GATEWAY_WORK_ADMISSION_STATE.autonomousWorkListeners], undefined, (error) => {
+    admissionLog.warn(`autonomous work observer failed: ${String(error)}`);
+  });
+}
+
+export function holdGatewayAutonomousWork(): () => void {
+  const owner = {};
+  GATEWAY_WORK_ADMISSION_STATE.autonomousWorkHolds.add(owner);
+  notifyGatewayAutonomousWorkChange();
+  return () => {
+    if (GATEWAY_WORK_ADMISSION_STATE.autonomousWorkHolds.delete(owner)) {
+      notifyGatewayAutonomousWorkChange();
+    }
+  };
+}
+
 export function isGatewaySubordinateWorkAdmissionClosed(): boolean {
   if (isGatewayRestartDraining()) {
     return true;
@@ -408,6 +434,12 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
+export function tryBeginGatewayAutonomousRootWorkAdmission(
+  origin: string,
+): GatewayRootWorkAdmissionLease | null {
+  return isGatewayAutonomousWorkHeld() ? null : tryBeginGatewayIndependentRootWorkAdmission(origin);
+}
+
 async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
   const wake = createDeferredCore();
   GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
@@ -451,20 +483,38 @@ export function runWithGatewayDetachedWorkAdmission<T>(
   return runWithGatewayNewRootWorkAdmission(run, origin, signal, true);
 }
 
+export function runWithGatewayAutonomousRootWorkAdmission<T>(
+  run: () => Promise<T>,
+  origin?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  return runWithGatewayNewRootWorkAdmission(run, origin, signal, false, true);
+}
+
+export function runWithGatewayAutonomousDetachedWorkAdmission<T>(
+  run: () => Promise<T>,
+  origin?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  return runWithGatewayNewRootWorkAdmission(run, origin, signal, true, true);
+}
+
 async function runWithGatewayNewRootWorkAdmission<T>(
   run: () => Promise<T>,
   origin: string | undefined,
   signal: AbortSignal | undefined,
   detachedWork: boolean,
+  autonomous = false,
 ): Promise<T> {
   while (true) {
     signal?.throwIfAborted();
     if (GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined) {
       throw new GatewayDrainingError();
     }
-    const admission = isGatewayWorkAdmissionClosed()
-      ? null
-      : createGatewayRootWorkAdmission(origin ?? "independent", detachedWork);
+    const admission =
+      isGatewayWorkAdmissionClosed() || (autonomous && isGatewayAutonomousWorkHeld())
+        ? null
+        : createGatewayRootWorkAdmission(origin ?? "independent", detachedWork);
     if (admission) {
       try {
         return await admission.run(run);
@@ -680,5 +730,6 @@ export function resetGatewayWorkAdmission(): void {
     GATEWAY_WORK_ADMISSION_STATE.suspendGeneration += 1;
     GATEWAY_WORK_ADMISSION_STATE.suspendInvalidated = undefined;
   }
-  resolveSuspendOpenWaiters();
+  GATEWAY_WORK_ADMISSION_STATE.autonomousWorkHolds.clear();
+  notifyGatewayAutonomousWorkChange();
 }

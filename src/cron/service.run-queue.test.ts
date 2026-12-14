@@ -7,6 +7,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { holdGatewayAutonomousWork } from "../process/gateway-work-admission.js";
 import {
   createAgentDatabaseInspectionRefusal,
   readAgentDatabaseAdmissionRefusal,
@@ -167,6 +168,36 @@ function commandJob(id: string, nextRunAtMs = NOW + 60_000): CronJob {
     payload: { kind: "command", argv: ["synthetic", id] },
   };
 }
+
+it("keeps scheduled receipts queued during activation while manual requests finish", async () => {
+  const scheduled = commandJob("parked-scheduled", NOW);
+  const manual = commandJob("interactive-manual");
+  const storePath = await storeJobs([scheduled, manual]);
+  const receiptId = createCronScheduledRunId(storePath, scheduled.id, NOW);
+  await requestStoredRun(storePath, scheduled, receiptId, true);
+  const runCommandJob = vi.fn(async (_request: { job: CronJob }) => ({ status: "ok" as const }));
+  const { cron, state } = service(storePath, { runCommandJob });
+  state.store = await loadCronStore(storePath);
+  const releaseHold = holdGatewayAutonomousWork();
+  try {
+    await drainCronRunQueue(state);
+    expect(readReceipt(receiptId)).toMatchObject({ status: "queued" });
+    expect(runCommandJob).not.toHaveBeenCalled();
+    await expect(cron.run(manual.id, "force")).resolves.toMatchObject({ ok: true, ran: true });
+    expect(runCommandJob).toHaveBeenCalledTimes(1);
+    expect(runCommandJob.mock.calls[0]?.[0]).toMatchObject({ job: { id: manual.id } });
+    expect(readReceipt(receiptId)).toMatchObject({ status: "queued" });
+    releaseHold();
+    await drainCronRunQueue(state);
+    await waitForCronRunQueue(state);
+    await drainCronRunQueue(state);
+    expect(runCommandJob).toHaveBeenCalledTimes(2);
+    expect(runCommandJob.mock.calls[1]?.[0]).toMatchObject({ job: { id: scheduled.id } });
+  } finally {
+    releaseHold();
+    await stopServices(cron);
+  }
+});
 
 it("finishes cron initialization while missed command jobs await their agents", async ({
   signal,

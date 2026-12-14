@@ -103,6 +103,7 @@ export class PendingGatewayRestart {
   emitHooks: GatewayRestartRequest | undefined;
   sessionKey: string | undefined;
   updateRunId: GatewayRestartIntent["updateRunId"];
+  releaseAutonomousWork: (() => void) | undefined;
 
   admit(hooks: RestartEmitHooks | undefined): GatewayRestartRequest {
     const request = new GatewayRestartRequest(hooks);

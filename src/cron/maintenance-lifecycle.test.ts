@@ -510,7 +510,7 @@ describe("Cron maintenance admission diagnostics", () => {
 
   it("reports an unexpected admission failure even during restart drain", async () => {
     const failure = new Error("synthetic admission failure");
-    vi.spyOn(gatewayWork, "runWithGatewayIndependentRootWorkAdmission").mockRejectedValueOnce(
+    vi.spyOn(gatewayWork, "runWithGatewayAutonomousRootWorkAdmission").mockRejectedValueOnce(
       failure,
     );
 

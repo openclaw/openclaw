@@ -3,6 +3,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   beginGatewayRestartSignalAdmission,
   getActiveGatewayRootWorkCount,
+  holdGatewayAutonomousWork,
   isGatewayRestartDraining,
   rollbackGatewayRestartSignalFence,
   runWithGatewayDetachedWorkAdmission,
@@ -74,7 +75,10 @@ function coalesceUpdateRunId(
   return incoming === undefined || incoming === current ? current : null;
 }
 
-function clearPendingScheduledRestart(): void {
+function clearPendingScheduledRestart(preserveRequest = false): void {
+  if (!preserveRequest) {
+    pendingRestartRequest?.releaseAutonomousWork?.();
+  }
   clearTimeout(pendingGatewayRestart.timer ?? undefined);
   pendingGatewayRestart.timer = null;
   pendingRestartDueAt = 0;
@@ -535,6 +539,9 @@ async function emitPreparedGatewayRestart(
             () => fenceActive && !signal?.aborted,
             scheduledRequest,
           );
+          if (emitResult && scheduledRequest && pendingRestartRequest === scheduledRequest) {
+            clearPendingScheduledRestart();
+          }
           if (
             emitResult &&
             (emitResult.status === "emitted" ||
@@ -773,6 +780,7 @@ export function triggerOpenClawRestart(): RestartAttempt {
 }
 
 export function scheduleGatewayRestart(opts?: {
+  deferAutonomousWork?: boolean;
   delayMs?: number;
   reason?: string;
   audit?: RestartAuditInfo;
@@ -841,6 +849,9 @@ export function scheduleGatewayRestart(opts?: {
   }
 
   const requestOwner = (pendingRestartRequest ??= new PendingGatewayRestart());
+  if (opts?.deferAutonomousWork && !requestOwner.releaseAutonomousWork) {
+    requestOwner.releaseAutonomousWork = holdGatewayAutonomousWork();
+  }
   const requester = requestOwner.admit(opts?.emitHooks);
   requestOwner.updateRunId = coalesceUpdateRunId(requestOwner.updateRunId, opts?.updateRunId);
   let nextPendingEmitHooks = opts?.emitHooks ? requester : undefined;
@@ -898,7 +909,7 @@ export function scheduleGatewayRestart(opts?: {
       restartLog.warn(
         `restart request rescheduled earlier reason=${reason ?? "unspecified"} pendingReason=${pendingRestartReason ?? "unspecified"} oldDelayMs=${remainingMs} newDelayMs=${Math.max(0, requestedDueAt - nowMs)} ${formatRestartAudit(opts?.audit)}`,
       );
-      clearPendingScheduledRestart();
+      clearPendingScheduledRestart(true);
     } else {
       const restartReasonPromoted = shouldPreferRestartReason(reason, pendingRestartReason);
       if (restartReasonPromoted) {
