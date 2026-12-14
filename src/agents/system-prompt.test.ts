@@ -624,8 +624,12 @@ describe("buildAgentSystemPrompt", () => {
   it("gates sub-agent orchestration guidance on available tools", () => {
     const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
     const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });
-    expect(msg).not.toContain("delegate bounded independent work via `sessions_spawn`");
-    expect(spawn).toContain("delegate bounded independent work via `sessions_spawn`");
+    expect(msg).not.toContain(
+      "use `sessions_spawn` only when asked or for independent parallel work",
+    );
+    expect(spawn).toContain(
+      "use `sessions_spawn` only when asked or for independent parallel work",
+    );
   });
 
   it("keeps prefer delegation out of minimal prompts and conditions follow-up guidance", () => {
@@ -974,13 +978,16 @@ describe("system prompt memory and runtime cache boundary", () => {
       },
       { proactiveSubagentOrchestration: true },
       [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
-      [["## Care", "## Delegation", "Execute work directly by default;"], ["Ultra active"]],
+      [
+        ["## Care", "## Delegation", "Work directly; use `sessions_spawn` only when asked"],
+        ["Ultra active"],
+      ],
       [
         [
           "## Care",
           "## Proactive Sub-Agent Orchestration",
           "Ultra active",
-          "Execute work directly by default;",
+          "Work directly; use `sessions_spawn` only when asked",
         ],
         ["## Delegation"],
       ],
