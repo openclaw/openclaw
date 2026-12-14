@@ -6,6 +6,7 @@ import {
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
@@ -279,5 +280,35 @@ describe("CLI scheduler add evidence", () => {
       markMcpLoopbackToolCallFinished(capture);
       tracking.finalizeCapture(() => {});
     }
+  });
+});
+
+describe("CLI message send evidence", () => {
+  it("keeps a final send that repeats an earlier progress send", () => {
+    const tracking = createCliToolTracking(buildPreparedCliRunContext());
+    const name = "mcp__openclaw__message";
+    for (const final of [false, true]) {
+      const toolCallId = `send-final-${final}`;
+      tracking.handleCliToolUseStart({
+        toolCallId,
+        name,
+        kind: "mcp_tool_use",
+        args: {
+          action: "send",
+          channel: "test-channel",
+          target: "chat123",
+          message: "done",
+          final,
+        },
+      });
+      tracking.handleCliToolResult({
+        toolCallId,
+        name,
+        isError: false,
+        result: { details: { status: "sent" } },
+      });
+    }
+    const result = tracking.withExecutionEvidence({ text: "done" });
+    expect(result.messagingToolSentTargets?.map(isProgressSend)).toEqual([true, false]);
   });
 });

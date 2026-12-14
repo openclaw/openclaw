@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 
 export const deliveredMessageTextKey = Symbol.for("openclaw.messageDelivery.deliveredText");
 export const progressPostKey = Symbol.for("openclaw.messageDelivery.progressPost");
+export const progressSendKey = Symbol.for("openclaw.messageDelivery.progressSend");
 export type ProgressPost = {
   text: string;
   normalized: string;
@@ -18,6 +19,7 @@ export function visibleMessageText(text: string) {
 export type MessagingToolEvidence = {
   [deliveredMessageTextKey]?: string;
   [progressPostKey]?: ProgressPost;
+  [progressSendKey]?: true;
 };
 
 export type MessagingToolText = MessagingToolEvidence & { text?: string };
@@ -28,6 +30,10 @@ export function currentMessagingToolText(target: MessagingToolText): string | un
 
 export function getProgressPost(owner?: object & MessagingToolEvidence) {
   return owner?.[progressPostKey];
+}
+
+export function isProgressSend(send: object & MessagingToolEvidence) {
+  return send[progressSendKey] === true;
 }
 
 export function projectMessagingToolText(

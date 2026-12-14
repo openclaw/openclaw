@@ -21,6 +21,7 @@ import {
   deliveredMessageTextKey,
   getProgressPost,
   progressPostKey,
+  progressSendKey,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   readDeliveredMessageText,
@@ -321,6 +322,7 @@ export function extractMessagingToolSend(
     accountId: resolvedAccountId,
     to,
     ...threadEvidence,
+    ...(args.final === false ? { [progressSendKey]: true as const } : {}),
   };
 }
 
