@@ -443,11 +443,11 @@ export function prepareSessionToolSurface(
   const reported = params.sessionId
     ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
     : new Set<string>();
-  for (let i = 0; pinned && i < pinned.length; i++) {
-    const pin = pinned[i]!;
+  const savedTools = pinned ?? [];
+  for (const [i, pin] of savedTools.entries()) {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
     if (tool && pending?.has(pin.name) && pin.mcpIdentity === sessionToolMcpIdentity(tool)) {
-      (recovered ??= pinned.slice())[i] = {
+      (recovered ??= savedTools.slice())[i] = {
         ...describeSessionToolDefinition(tool),
         name: pin.name,
       };
