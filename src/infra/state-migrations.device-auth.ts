@@ -50,8 +50,8 @@ function sourceCandidates(source: LegacyDeviceAuthSource): string[] {
 }
 
 function consumedProfiles(stateDir: string, env = process.env): string[] {
-  const retained = LEGACY_SOURCES.filter((source) => {
-    const exists = sourceCandidates(stateDir, source).map((candidate) => fs.existsSync(candidate));
+  const retained = legacySources(stateDir).filter((source) => {
+    const exists = sourceCandidates(source).map((candidate) => fs.existsSync(candidate));
     return exists[0] === true && !exists.slice(1).some(Boolean);
   });
   if (retained.length === 0) {
@@ -90,10 +90,10 @@ export function detectPendingLegacyDeviceAuth(
   const consumed = consumedProfiles(params.stateDir, params.env);
   return {
     ...detected,
-    hasLegacy: LEGACY_SOURCES.some(
+    hasLegacy: legacySources(params.stateDir).some(
       (source) =>
         !consumed.includes(source.profile) &&
-        sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate)),
+        sourceCandidates(source).some((candidate) => fs.existsSync(candidate)),
     ),
   };
 }
