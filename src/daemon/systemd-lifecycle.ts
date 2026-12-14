@@ -1,10 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
-import {
-  classifyOpenClawArgv,
-  readProcessPackageIdentity,
-} from "../infra/gateway-process-argv.js";
+import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import { hasGatewaySubcommandArg } from "./inspect-markers.js";
