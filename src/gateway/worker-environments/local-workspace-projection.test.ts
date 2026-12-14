@@ -56,6 +56,7 @@ import {
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
 import {
+  checkpointLocalWorkspace,
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
   withSettledLocalWorkspace,
@@ -224,6 +225,21 @@ it("keeps projection-free settlement independent of runtime config", async () =>
 it("checkpoints sandbox file writes once", () => proveSandboxMutationCheckpoints(owner));
 
 registerSandboxCheckpointTests(() => owner, checkpointLog);
+
+it.each([
+  ["ordinary", "z-link", "a-file"],
+  ["Unicode", "\u00e9", "e\u0301"],
+])("preserves %s paths and contents when checkpointing", async (_label, link, file) => {
+  const projection = await prepare();
+  await fs.symlink("source.txt", path.join(projection, link));
+  await writeText(projection, file, "AB");
+  expect(await fs.readlink(path.join(projection, link))).toBe("source.txt");
+  await expectText(projection, file, "AB");
+  await checkpointLocalWorkspace(owner, { knownMutation: true });
+  expect(await fs.readlink(path.join(canonical, link))).toBe("source.txt");
+  await expectText(canonical, file, "AB");
+  expect((await readProjection())?.pending_ref).toBeNull();
+});
 
 it.each(["canonical", "projection"] as const)(
   "quarantines rejected checkpoints while allowing new agent work: %s",
