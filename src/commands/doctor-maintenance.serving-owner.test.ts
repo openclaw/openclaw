@@ -311,6 +311,7 @@ it.for([
         const before = fs.readFileSync(databasePath);
         const executable = resolveTestNodeExecPath();
         const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
+        const holdBeforeInspection = !mode.interactive;
         const holder = spawn(
           executable,
           [
@@ -322,7 +323,7 @@ it.for([
              databasePath: ${JSON.stringify(databasePath)},
              payload: { pid: process.pid, role: "sqlite-maintenance", createdAt: new Date().toISOString() }
            });
-           let owner = acquire();
+           let owner = ${holdBeforeInspection ? "acquire()" : "undefined"};
            process.on("message", (action) => {
              if (action === "acquire") owner = acquire();
              else owner.release();
@@ -358,6 +359,7 @@ it.for([
         let nativeReadCancelled = false;
         let drained: Promise<unknown> | undefined;
         let stopped = false;
+        let startupRuntimeReads = 0;
         const reachedStop = new Error("normal service stop reached after maintenance");
         boundary.stop.mockReset().mockImplementation(async (params) => {
           params.assertCurrent?.();
@@ -383,10 +385,13 @@ it.for([
         vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
           createMockGatewayService({
             readCommand: async () => {
-              await changeLease("acquire");
+              if (holdBeforeInspection) {
+                await changeLease("acquire");
+              }
               return null;
             },
             readRuntime: async (_env, opts) => {
+              startupRuntimeReads++;
               expect(fs.readFileSync(databasePath)).toEqual(before);
               if (interrupt) {
                 drained = waitForSignalExitBarriers(undefined, "startup inspection").catch(
@@ -422,6 +427,9 @@ it.for([
                 : "undergoing offline maintenance",
           );
           expect(stopped).toBe(mode.update && mode.managed && !interrupt);
+          if (mode.interactive) {
+            expect(startupRuntimeReads).toBe(1);
+          }
           if (interrupt) {
             expect(nativeReadCancelled).toBe(true);
           }

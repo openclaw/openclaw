@@ -4405,7 +4405,6 @@
 ["src/gateway/server-methods/presence.test.ts","../server-plugin-in-process-dispatch.js","20e638fb0789add1e3e8cf3436890bc6ae4901f4e3d17780e6694a69bf47ce9f",1]
 ["src/gateway/server-methods/progress-card-refresh.queued.test.ts","../../auto-reply/reply/agent-runner-result-accounting.js","7d2d1e74afa477e3629a333de1384e1116567e765d118aaaffadfc6d0534e34f",1]
 ["src/gateway/server-methods/progress-card-refresh.queued.test.ts","../../auto-reply/reply/followup-delivery.js","ba019fca3d8c8de031fa439ca0fb6e9d75adb7a7a3ce2dbdedb790cdc3d47d58",1]
-["src/gateway/server-methods/progress-card-refresh.queued.test.ts","../../auto-reply/reply/followup-turn-execution.js","27eb602ad998deda581135f4642c0dfc78c99ef26c409c7fae3a8da3af8bad71",1]
 ["src/gateway/server-methods/progress-card-refresh.queued.test.ts","./chat-send-handler.js","e4cb1abbb7b1fb89cb98dd76809c9ac51b6c194acd61ebcfc72fee31be1eade4",1]
 ["src/gateway/server-methods/progress-card-refresh.queued.test.ts","./chat-send-source-finalization.js","d71463234b74c712093eded17094dd2b069869479a2cec6c07ac8e81697f0d68",1]
 ["src/gateway/server-methods/progress-card-refresh.test.ts","./chat-send-handler.js","0c9ffc5bfb41569fe27c91580039c05275ba2c5a86a60d349af096e561c05acb",1]
