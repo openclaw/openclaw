@@ -78,7 +78,7 @@ export interface ProcessSession {
   notifySessionTarget?: SessionEventTarget;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
-  resumesYieldedRun?: true;
+  resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -203,7 +203,10 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
 }
 
 export function hasExecYieldWake(chat: ExecChat): boolean {
-  if (hasPendingExitWake(chat) || listYieldAwaitableExecs(chat).length > 0) {
+  if (
+    hasPendingExitWake(chat) ||
+    listYieldAwaitableExecs(chat).some((session) => session.resumesYieldedRun !== false)
+  ) {
     return true;
   }
   const key = execChatKey(chat);
@@ -270,8 +273,7 @@ export function retireExecYieldWake(runId: string, sessionKey: string, agentId?:
       continue;
     }
     delete session.yieldWaiterRunId;
-    delete session.resumesYieldedRun;
-    session.notifyOnExit = false;
+    session.resumesYieldedRun = false;
     removeNotifyOnExit(session);
     queueProcessChange(session);
   }
@@ -574,7 +576,11 @@ export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (session.terminalPollObserved || session.requestCancelled || session.notifyOnExit === false) {
+  if (
+    session.terminalPollObserved ||
+    session.requestCancelled ||
+    session.resumesYieldedRun === false
+  ) {
     remove();
     return;
   }

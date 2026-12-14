@@ -276,6 +276,7 @@ function prepareExecExitWake(
   if (
     !session.backgrounded ||
     !session.notifyOnExit ||
+    session.resumesYieldedRun === false ||
     session.requestCancelled ||
     readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
     session.terminalPollObserved ||

@@ -750,9 +750,21 @@ describe("requester yield ownership", () => {
       expect(hasExecYieldWake(chat)).toBe(false);
       expect(service.cancellationRequested).not.toBe(true);
       if (phase === "running") {
-        recordNotifyOnExitRemoval(service, cancel);
+        await seedNativeChild({
+          runId: "new-request",
+          childSessionKey: sessionKey,
+          childAgentId: chat.agentId,
+          spawnMode: "session",
+        });
+        await expectYield(watcherTool({ runId: "new-request", onYield: vi.fn() }), "yielded");
+        expect(hasExecYieldWake(chat)).toBe(true);
+        return;
       }
       expect(cancel).toHaveBeenCalledOnce();
+      delete service.notifyOnExit;
+      const retry = vi.fn(() => true);
+      recordNotifyOnExitRemoval(service, retry);
+      expect(retry).toHaveBeenCalledOnce();
     },
   );
 
