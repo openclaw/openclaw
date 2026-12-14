@@ -297,6 +297,7 @@ describe("system-scope effective command", () => {
           workingDirectory: "/home/gateway",
           sourcePath: target.unitPath,
           baseCommandUnverified: true,
+          mainPid: 123,
         },
       });
       expect(reads.mock.calls.some(([file]) => file === protectedFile)).toBe(false);

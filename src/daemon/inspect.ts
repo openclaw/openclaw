@@ -24,6 +24,7 @@ import {
 import {
   areSystemdCommandsMaintenance,
   detectGatewayCommandMarker,
+  isCurrentOrUnreadableGateway,
   hasGatewayServiceMarker,
   detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
@@ -399,12 +400,20 @@ async function scanGatewayServices(
               svc.legacy =
                 marker === "clawdbot" &&
                 command.sourcePath === svc.sourcePath &&
-                !command.baseCommandUnverified;
+                !command.baseCommandUnverified &&
+                (!command.mainPid || !isCurrentOrUnreadableGateway(command.mainPid));
             } else {
               const dirs =
                 loadDirs ?? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.());
+              const names = [
+                `${svc.label}.d`,
+                svc.label.replace(/-[^-]+\.service$/u, "-.service.d"),
+                "service.d",
+              ];
               const overrides = await Promise.all(
-                dirs.userDirs.map((dir) => pathEntryExists(path.join(dir, `${svc.label}.d`))),
+                dirs.userDirs.flatMap((dir) =>
+                  names.map((name) => pathEntryExists(path.join(dir, name))),
+                ),
               );
               if (!dirs.complete || overrides.some(Boolean)) {
                 svc.marker = undefined;

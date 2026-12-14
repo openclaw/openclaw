@@ -9,6 +9,7 @@ import { resolveGatewayCommandPath } from "../cli/gateway-run-argv.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { classifyOpenClawArgv, readProcessPackageIdentity } from "../infra/gateway-process-argv.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import {
@@ -92,10 +93,9 @@ function classifyGatewayCommand(
     if (!compound || (typeof job === "object" && job.marker === "openclaw")) {
       return job;
     }
-    if (typeof job === "object" && (!job.marker || (index > 0 && result === "unknown"))) {
-      return "unknown";
-    }
-    if (index === 0 || typeof job === "object") {
+    if (typeof job === "object") {
+      result = { marker: null };
+    } else if (index === 0) {
       result = job;
     }
   }
@@ -130,7 +130,7 @@ function classifyGatewayArgv(
   if (marker && subcommand !== undefined && subcommand !== "run") {
     return "maintenance";
   }
-  return { marker };
+  return { marker: marker === "clawdbot" && !path.win32.isAbsolute(script) ? null : marker };
 }
 
 function detectGatewayEntrypointMarker(script: string, environment?: unknown): Marker | null {
@@ -187,6 +187,13 @@ export function detectGatewayCommandMarker(
   }
   const text = normalizeLowercaseStringOrEmpty(hint ?? args.join("\n"));
   return EXTRA_MARKERS.find((marker) => text.includes(marker)) ?? null;
+}
+
+export function isCurrentOrUnreadableGateway(pid: number): boolean {
+  const argv = readGatewayLockProcessCmdline(pid, "linux", 1000);
+  return (
+    !argv?.length || classifyOpenClawArgv(argv, { pid, command: "gateway" }).kind === "openclaw"
+  );
 }
 
 export function detectSystemdServiceMarker(

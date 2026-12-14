@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as gatewayProcess from "../infra/gateway-lock-process.js";
 import {
   findExtraGatewayServices,
   findSystemGatewayServices,
@@ -247,16 +248,20 @@ it("offers cleanup only when the loaded legacy command agrees with the running s
     sourcePath,
     programArguments: ["node", "/opt/clawdbot-prod/dist/entry.js", "gateway"],
   };
-  vi.mocked(systemdFiles.readSystemdServiceCommandLocation)
-    .mockResolvedValueOnce({
+  vi.spyOn(gatewayProcess, "readGatewayLockProcessCmdline").mockReturnValue(["openclaw-gateway"]);
+  for (const [command, eligible] of [
+    [{ ...legacy, mainPid: 123 }, false],
+    [{ ...legacy, baseCommandUnverified: true }, false],
+    [legacy, true],
+  ] as const) {
+    vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
       kind: "command",
-      command: { ...legacy, baseCommandUnverified: true },
-    })
-    .mockResolvedValueOnce({ kind: "command", command: legacy });
-  expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: false }]);
-  expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: true }]);
+      command,
+    });
+    expect((await findExtraGatewayServices(env)).services).toMatchObject([{ legacy: eligible }]);
+  }
   await write(
-    path.join(home, ".local/share/systemd/user/clawdbot-gateway.service.d/override.conf"),
+    path.join(home, ".local/share/systemd/user/clawdbot-.service.d/override.conf"),
     "[Service]\nExecStart=\nExecStart=openclaw gateway\n",
   );
   vi.mocked(systemdFiles.readSystemdServiceCommandLocation).mockResolvedValue({
@@ -381,6 +386,7 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
     "env-cd",
     '/usr/bin/env -S "--chdir=%h/current/openclaw node dist/entry.js gateway"\nWorkingDirectory=%h/clawdbot',
   );
+  await writeCommand("alias", "/usr/bin/env PATH=/opt/openclaw/bin clawdbot gateway");
   await fs.mkdir(path.join(home, "apps"));
   await fs.symlink(path.join(home, "clawdbot"), path.join(home, "apps/openclaw"), "junction");
   await writeCommand(
@@ -399,10 +405,10 @@ it("includes current, sibling, custom, and template systemd Gateways while prese
 
   const managed = await expectProjections(home, {
     managed: unitLabels(
-      "clawdbot-upgraded env-cd openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell vendor-gateway",
+      "alias clawdbot-upgraded env-cd openclaw-gateway-dev openclaw-gateway openclaw@ rescue shell-cd shell vendor-gateway",
     ),
     extras: unitLabels(
-      "clawdbot-gateway clawdbot-upgraded env-cd env openclaw@ rescue runtime-options shell vendor-gateway",
+      "alias clawdbot-gateway clawdbot-upgraded env-cd env openclaw@ rescue runtime-options shell-cd shell vendor-gateway",
     ),
     selected: unitLabels("rescue clawdbot-gateway clawdbot-upgraded vendor-gateway"),
     selector: "OPENCLAW_SYSTEMD_UNIT",

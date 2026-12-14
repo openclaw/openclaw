@@ -117,7 +117,10 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
-type SystemdCommand = GatewayServiceCommandConfig & { baseCommandUnverified?: true };
+type SystemdCommand = GatewayServiceCommandConfig & {
+  baseCommandUnverified?: true;
+  mainPid?: number;
+};
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
@@ -339,6 +342,7 @@ async function readSystemdManagerCommand(
         programArguments,
         workingDirectory: workingDirectory.replace(/^!/, ""),
         sourcePath: effectiveSourcePath,
+        ...(running && typeof mainPid === "number" && mainPid > 0 ? { mainPid } : {}),
         ...(reloadPending ||
         dropInPaths.length > 0 ||
         (running && (!execStartPid || execStartPid !== mainPid))
@@ -461,7 +465,7 @@ export async function readSystemdServiceCommandLocation(
       kind: "command";
       command: Pick<
         SystemdCommand,
-        "programArguments" | "workingDirectory" | "sourcePath" | "baseCommandUnverified"
+        "programArguments" | "workingDirectory" | "sourcePath" | "baseCommandUnverified" | "mainPid"
       >;
     }
 > {
