@@ -651,7 +651,7 @@ describe("automatic security review event resolution", () => {
 });
 
 describe("scheduled reconciliation", () => {
-  it("reselects pending completion from the retained successful-pass anchor until settlement", () => {
+  it("reselects pending completion after failed passes retain the successful-pass anchor until settlement", () => {
     let statuses = [gateStatus("pending", at("23:30"))];
     for (const [time, settled] of [
       ["00:00", false],

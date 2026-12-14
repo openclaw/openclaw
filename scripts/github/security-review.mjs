@@ -23,6 +23,8 @@ import {
 } from "./guard-shared.mjs";
 import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
 
+const observedCiRuns = new Map();
+
 function ciRunState(run) {
   if (
     !Number.isSafeInteger(run.id) ||
@@ -60,6 +62,39 @@ function assertCiRunIdentity(current, expected) {
     (expected.event === "workflow_dispatch" && current.display_title !== expected.display_title)
   ) {
     throw new Error("The CI run identity changed during security review.");
+  }
+}
+
+function isSkippedPrRun(run) {
+  return run.event === "pull_request" && run.status === "completed" && run.conclusion === "skipped";
+}
+
+function observeCiRun(run) {
+  const previous = run && observedCiRuns.get(run.id);
+  const active = [...observedCiRuns.values()].filter((observed) => !isSkippedPrRun(observed));
+  if (
+    (!run && active.length > 0) ||
+    (previous &&
+      (run.run_number !== previous.run_number || run.run_attempt < previous.run_attempt)) ||
+    (run &&
+      !isSkippedPrRun(run) &&
+      active.some((observed) => observed.id !== run.id && observed.run_number >= run.run_number))
+  ) {
+    throw new GitHubCiEvidenceError("CI returned an older or inconsistent run observation.");
+  }
+  if (run) {
+    observedCiRuns.set(run.id, run);
+  }
+}
+
+async function readCiRun(api, root, id) {
+  try {
+    return await api.request(`${root}/actions/runs/${id}`);
+  } catch (error) {
+    if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
+      throw error;
+    }
+    throw new GitHubCiEvidenceError("The CI run observation is unavailable.", { cause: error });
   }
 }
 
@@ -176,28 +211,37 @@ async function ciState(review) {
   for (const candidate of candidates.toSorted(
     (left, right) => right.run_number - left.run_number,
   )) {
-    if (
-      candidate.status === "completed" &&
-      (candidate.event !== "pull_request" || candidate.conclusion !== "skipped")
-    ) {
+    if (candidate.status === "completed" && !isSkippedPrRun(candidate)) {
       run = candidate;
       break;
     }
     // Completion events can precede the run-list projection. Refresh the exact
     // run before waiting; skipped entries can also already have a new attempt.
-    const current = await api.request(`${root}/actions/runs/${candidate.id}`);
-    const currentState = ciRunState(current);
-    assertCiRunIdentity(current, candidate);
+    const observed = observedCiRuns.get(candidate.id);
     if (
-      current.event !== "pull_request" ||
-      currentState !== "completed" ||
-      current.conclusion !== "skipped"
+      candidate.status !== "completed" &&
+      (!observed || candidate.run_attempt > observed.run_attempt)
     ) {
+      observeCiRun(candidate);
+    }
+    const current = await readCiRun(api, root, candidate.id);
+    ciRunState(current);
+    assertCiRunIdentity(current, candidate);
+    observeCiRun(current);
+    if (!isSkippedPrRun(current)) {
       run = current;
       break;
     }
   }
+  const observed = run && observedCiRuns.get(run.id);
+  if (observed && run.run_attempt < observed.run_attempt) {
+    const current = await readCiRun(api, root, run.id);
+    ciRunState(current);
+    assertCiRunIdentity(current, run);
+    run = current;
+  }
   assertCompletedRunObserved(run);
+  observeCiRun(run);
   if (!run || run.status !== "completed") {
     return "pending";
   }
@@ -241,23 +285,28 @@ async function ciState(review) {
             (job.head_sha !== undefined && job.head_sha !== run.head_sha),
         )
       ) {
-        return "pending";
+        throw new GitHubCiEvidenceError("CI returned inconsistent primary gate evidence.");
       }
       passed =
         gates.length === 1 && gates[0].status === "completed" && gates[0].conclusion === "success";
     } catch (error) {
-      if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
+      if (
+        error instanceof GitHubCiEvidenceError ||
+        error instanceof GitHubRateLimitError ||
+        error instanceof ObsoleteReviewError
+      ) {
         throw error;
       }
       try {
-        const current = await api.request(`${root}/actions/runs/${run.id}`);
+        const current = await readCiRun(api, root, run.id);
         const currentState = ciRunState(current);
         assertCiRunIdentity(current, run);
         assertCompletedRunObserved(current);
+        observeCiRun(current);
         if (currentState === "pending") {
           return "pending";
         }
-        if (current.run_attempt !== run.run_attempt) {
+        if (current.run_attempt > run.run_attempt) {
           run = current;
           continue;
         }
@@ -266,6 +315,7 @@ async function ciState(review) {
         checkSuiteId = run.check_suite_id;
       } catch (fallbackError) {
         if (
+          fallbackError instanceof GitHubCiEvidenceError ||
           fallbackError instanceof GitHubRateLimitError ||
           fallbackError instanceof ObsoleteReviewError
         ) {
@@ -276,14 +326,15 @@ async function ciState(review) {
         });
       }
     }
-    const current = await api.request(`${root}/actions/runs/${run.id}`);
+    const current = await readCiRun(api, root, run.id);
     const currentState = ciRunState(current);
     assertCiRunIdentity(current, run);
     assertCompletedRunObserved(current);
+    observeCiRun(current);
     if (currentState === "pending") {
       return "pending";
     }
-    if (current.run_attempt !== run.run_attempt) {
+    if (current.run_attempt > run.run_attempt) {
       run = current;
       continue;
     }

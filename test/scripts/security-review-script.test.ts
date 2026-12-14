@@ -125,7 +125,10 @@ function evaluate(
   writeFileSync(logPath, "");
   writeFileSync(
     eventPath,
-    JSON.stringify({ repository: { default_branch: "main" }, workflow_run: { id: 10 } }),
+    JSON.stringify({
+      repository: { full_name: "openclaw/openclaw", default_branch: "main" },
+      workflow_run: { id: 10 },
+    }),
   );
   writeFileSync(
     fixturePath,
@@ -152,7 +155,7 @@ function evaluate(
     [
       "--import",
       path.resolve("test/fixtures/github-guard-fetch.mjs"),
-      path.resolve("scripts/github/security-review.mjs"),
+      path.resolve(`scripts/github/security-review${mode === "schedule" ? "-event" : ""}.mjs`),
     ],
     {
       encoding: "utf8",
@@ -164,6 +167,7 @@ function evaluate(
           ? {}
           : { OPENCLAW_SECURITY_REVIEW_DEADLINE_MS: String(deadline) }),
         GITHUB_EVENT_PATH: eventPath,
+        ...(mode === "schedule" ? { GITHUB_EVENT_NAME: "schedule" } : {}),
         ...(completedCi
           ? {
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: String(completedCi.id),
@@ -1496,18 +1500,63 @@ describe("combined security review entry point", () => {
     { field: "run_id", value: 99 },
     { field: "run_attempt", value: 2 },
     { field: "head_sha", value: "d".repeat(40) },
-  ])("keeps a mismatched primary $field pending without consulting Checks", ({ field, value }) => {
-    const job = { ...gate, [field]: value };
-    const result = evaluate({
-      [jobsPath]: { total_count: 1, jobs: [job] },
-      [checksPath]: checks,
-      [gatePath]: job,
-    });
-    expectReview(result, ["pending", "pending"], 0, []);
-    expect(requestsFor(result, jobsPath)).toHaveLength(1);
-    expect(requestsFor(result, checksPath)).toHaveLength(0);
-    expect(requestsFor(result, gatePath)).toHaveLength(0);
-  });
+  ])(
+    "fails the pass with mismatched primary $field while retaining pending",
+    ({ field, value }) => {
+      const job = { ...gate, [field]: value };
+      const result = evaluate({
+        [jobsPath]: { total_count: 1, jobs: [job] },
+        [checksPath]: checks,
+        [gatePath]: job,
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(result.output).not.toContain("completed=true");
+      expect(requestsFor(result, jobsPath)).toHaveLength(4);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+      expect(requestsFor(result, gatePath)).toHaveLength(0);
+      if (field === "run_id") {
+        const reconciled = evaluate(
+          {
+            [`GET ${actions}/workflows/security-review.yml/runs?event=schedule&status=success&per_page=1`]:
+              {
+                workflow_runs: [{ created_at: "2026-01-01T23:45:00Z" }],
+              },
+            [`${runsPath}?event=pull_request&status=completed&created=2026-01-01T20%3A40%3A00.000Z..2026-01-02T00%3A00%3A00.000Z&per_page=100&page=1`]:
+              {
+                total_count: 1,
+                workflow_runs: [
+                  {
+                    ...run,
+                    repository: { full_name: "openclaw/openclaw" },
+                    head_repository: { id: pr.head.repo.id },
+                    pull_requests: [{ number: pr.number }],
+                    conclusion: "success",
+                    updated_at: "2026-01-01T23:43:00Z",
+                  },
+                ],
+              },
+            [`GET ${pullPath}`]: {
+              ...pr,
+              base: { ...pr.base, repo: { ...pr.base.repo, full_name: "openclaw/openclaw" } },
+            },
+            [historyPath]: result.requests
+              .filter(({ body }) => body?.context === "openclaw/ci-gate")
+              .map(({ body }) =>
+                Object.assign({}, body, {
+                  creator: { login: "github-actions[bot]", type: "Bot" },
+                }),
+              ),
+          },
+          "schedule",
+        );
+        expectReview(reconciled, ["pending"], 0, []);
+        expect(JSON.parse(reconciled.stdout).include).toEqual([
+          { pr: 7, head, ciRunId: 10, ciRunNumber: 20, ciRunAttempt: 1 },
+        ]);
+      }
+    },
+  );
 
   it.each(["primary", "fallback"])(
     "verifies a changed completed attempt after the %s read without waiting for the run list",
@@ -1526,6 +1575,71 @@ describe("combined security review entry point", () => {
       expect(requestsFor(result, checksPath)).toHaveLength(0);
     },
   );
+
+  it.each([
+    { name: "an older exact attempt", retry: false, latest: { ...run, run_attempt: 2 } },
+    {
+      name: "an older refresh of an unfinished attempt",
+      retry: false,
+      latest: { ...run, run_attempt: 2, status: "in_progress" },
+    },
+    { name: "a stale attempt relist", retry: true, latest: { ...run, run_attempt: 2 } },
+    { name: "a stale run relist", retry: true, latest: { ...run, id: 11, run_number: 21 } },
+  ])(
+    "rejects $name without a completion hint or forgetting newer evidence",
+    ({ retry, latest }) => {
+      const result = evaluate({
+        [runsPath]: {
+          responses: [
+            { total_count: 1, workflow_runs: [latest] },
+            { total_count: 1, workflow_runs: [retry ? run : latest] },
+          ],
+        },
+        [`GET ${actions}/runs/${latest.id}`]: { responses: [retry ? latest : run, run] },
+        [`GET ${actions}/runs/${latest.id}/attempts/${latest.run_attempt}/jobs`]: retry
+          ? { httpError: 400 }
+          : { total_count: 1, jobs: [secondGate] },
+        [checksPath]: { total_count: 0, check_runs: [] },
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(requestsFor(result, runsPath)).toHaveLength(4);
+      expect(requestsFor(result, jobsPath)).toHaveLength(0);
+      expect(result.output).not.toContain("completed=true");
+    },
+  );
+
+  it.each(
+    ["primary", "fallback"].flatMap((phase) =>
+      [true, false].map((recovers) => ({ phase, recovers })),
+    ),
+  )("keeps the final $phase run-read outage non-red, recovery=$recovers", ({ phase, recovers }) => {
+    const outage = Array.from({ length: recovers ? 1 : 4 }, () => [
+      ...(phase === "fallback" ? [run] : []),
+      ...Array.from({ length: 4 }, () => ({ httpError: 503 })),
+    ]).flat();
+    const result = evaluate({
+      [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
+      [checksPath]: checks,
+      [gatePath]: gate,
+      [`GET ${actions}/runs/10`]: { responses: [...outage, ...(recovers ? [run] : [])] },
+    });
+    expectReview(
+      result,
+      recovers ? ["pending", "pending", "success"] : ["pending", "pending", "pending", "pending"],
+      recovers ? 0 : 1,
+    );
+    expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 2 : 4);
+    expect(requestsFor(result, checksPath)).toHaveLength(
+      phase === "primary" ? 0 : recovers ? 2 : 4,
+    );
+    expect(result.waits).toHaveLength(recovers ? 4 : 15);
+    expect(result.waits.every((delay) => delay > 0 && delay <= 4_000)).toBe(true);
+    if (!recovers) {
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(result.output).not.toContain("completed=true");
+    }
+  });
 
   it("keeps normal read retries before verifying the gate after all job page sizes fail", () => {
     const result = evaluate({
@@ -1567,10 +1681,7 @@ describe("combined security review entry point", () => {
       ...listedRuns([changes ? run : current]),
       [`GET ${actions}/runs/10`]: changes
         ? {
-            responses: Array.from({ length: 4 }, () => [
-              current,
-              { ...run, run_attempt: 3 },
-            ]).flat(),
+            responses: [current, { ...run, run_attempt: 3 }, current],
           }
         : current,
       [jobsPath]: { httpError: 400 },
@@ -1587,7 +1698,7 @@ describe("combined security review entry point", () => {
     expect(result.stderr).toContain("CI evidence recovery budget exhausted");
     expect(requestsFor(result, runsPath)).toHaveLength(4);
     if (changes) {
-      expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(8);
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
       expect(requestsFor(result, checksPath)).toHaveLength(0);
     }
     expect(result.waits).toEqual(
