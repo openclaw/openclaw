@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import type { OpenClawConfig } from "../src/config/config.js";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.js";
 import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../src/state/openclaw-state-schema.js";
@@ -12,8 +14,123 @@ import {
   writeJson,
   runIsolatedCli,
   cliCase,
+  preloadArgs,
 } from "./cli-json-stdout-contract.test-support.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
+
+it("preserves saved credentials when an explicit model agent is rejected", async () => {
+  await withCliHome(async (home) => {
+    const stateDir = path.join(home, ".openclaw");
+    const configPath = path.join(home, "openclaw.json");
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    const workspace = path.join(home, "workspace");
+    const profileId = "openai:manual";
+    const fakeKey = `sk-${"synthetic".repeat(4)}`;
+    const config: OpenClawConfig = {
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      agents: {
+        ownership: "explicit",
+        entries: { main: { workspace } },
+      },
+    };
+    await fs.mkdir(workspace, { recursive: true });
+    await writeJson(configPath, config, true);
+    const env = {
+      OPENCLAW_CONFIG_PATH: configPath,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_TEST_FAST: undefined,
+      OPENCLAW_NO_RESPAWN: "1",
+      CI: "1",
+      NO_COLOR: "1",
+    };
+    const execArgv = preloadArgs([
+      'import net from "node:net";',
+      'net.Socket.prototype.connect = function () { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',
+      'globalThis.fetch = async () => { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',
+    ]);
+    const run = (args: string[], status = 0, input?: string) => {
+      const result = runBuiltCli(home, args, env, {
+        inheritEnvironment: false,
+        execArgv,
+        input,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      expect(!result.stdout.includes(fakeKey) && !result.stderr.includes(fakeKey)).toBe(true);
+      expect(result.status, result.stderr.replaceAll(fakeKey, "<synthetic-key>")).toBe(status);
+      return result;
+    };
+    run(
+      [
+        "models",
+        "auth",
+        "paste-api-key",
+        "--provider",
+        "openai",
+        "--profile-id",
+        profileId,
+        "--agent",
+        "main",
+      ],
+      0,
+      `${fakeKey}\n`,
+    );
+
+    const { ensureAuthProfileStoreAsync } = await import("openclaw/plugin-sdk/provider-auth");
+    const snapshot = async () => {
+      const store = await ensureAuthProfileStoreAsync(agentDir, {
+        config,
+        readOnly: true,
+        syncExternalCli: false,
+        allowKeychainPrompt: false,
+        externalCliProviderIds: [],
+        externalCliProfileIds: [],
+      });
+      const profile = store.profiles[profileId];
+      return {
+        present: Boolean(profile),
+        keyMatches: profile?.type === "api_key" && profile.key === fakeKey,
+        digest: profile ? createHash("sha256").update(JSON.stringify(profile)).digest("hex") : null,
+      };
+    };
+    const before = await snapshot();
+    expect(before.present && before.keyMatches).toBe(true);
+    const beforeConfig = await fs.readFile(configPath);
+    const expectPreserved = async () => {
+      expect((await fs.readFile(configPath)).equals(beforeConfig)).toBe(true);
+      expect(await snapshot()).toEqual(before);
+    };
+
+    for (const agent of ["客服", "---", "🚀", "", "   "]) {
+      const result = run(["models", "auth", "logout", profileId, "--agent", agent, "--yes"], 1);
+      const message = agent.trim()
+        ? `Unknown agent id "${agent}". Use "openclaw agents list" to see configured agents.`
+        : "--agent must not be blank";
+      expect(result.stderr.trim()).toBe(message);
+      await expectPreserved();
+    }
+    for (const [agent, displayed] of [
+      ["客服", "客服"],
+      ["\u001b[31mghost\u001b[0m\r\n\t\u202e客服\u202c", "ghost\\r\\n\\t客服"],
+    ] as const) {
+      const result = run(["models", "status", "--agent", agent], 1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr.trim().split("\n")).toEqual([
+        `Unknown agent id "${displayed}". Use "openclaw agents list" to see configured agents.`,
+      ]);
+      await expectPreserved();
+    }
+
+    const listed = run(["models", "auth", "list", "--agent", "MAIN", "--json"]);
+    expect(JSON.parse(listed.stdout)).toMatchObject({
+      agentId: "main",
+      profiles: expect.arrayContaining([expect.objectContaining({ id: profileId })]),
+    });
+    run(["models", "auth", "logout", profileId, "--agent", "MAIN", "--yes"]);
+    expect((await snapshot()).present).toBe(false);
+  });
+});
 
 async function seedPendingStateMigration(stateDir: string) {
   const databasePath = path.join(stateDir, "state", "openclaw.sqlite");

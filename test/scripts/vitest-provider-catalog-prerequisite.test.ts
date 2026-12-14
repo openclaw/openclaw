@@ -41,6 +41,20 @@ it("prepares the cold ClawRouter catalog E2E worker runtime", () => {
   ).toBe("runtime");
 });
 
+it("prepares the selected built models CLI and excludes unrelated E2E files", () => {
+  const config = "test/vitest/vitest.e2e.config.ts";
+  const file = "test/cli-json-stdout.models.e2e.test.ts";
+  expect(listVitestRuntimeConsumerFiles([config])).toContain(file);
+  expect(resolveVitestPretestBuildMode([{ configs: [config], includePatterns: [file] }])).toBe(
+    "runtime",
+  );
+  expect(
+    resolveVitestPretestBuildMode([
+      { configs: [config], includePatterns: ["test/cli-json-stdout.hooks.e2e.test.ts"] },
+    ]),
+  ).toBeUndefined();
+});
+
 it.each(["test/vitest/vitest.agents-core.config.ts", "test/vitest/vitest.agents.config.ts"])(
   "honors direct provider-runtime selection and exclusion in %s",
   (config) => {
