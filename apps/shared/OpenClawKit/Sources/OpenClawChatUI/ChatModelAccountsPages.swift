@@ -280,9 +280,6 @@ private struct ChatModelAccountSections: View {
         }
         if self.runningStep == nil {
             ChatProviderCatalogSection(accountID: self.account.id, viewModel: self.viewModel)
-            if self.model.outcome == .signOutFailed {
-                ChatRemoveProviderSignInRecovery(model: self.model)
-            }
         }
     }
 

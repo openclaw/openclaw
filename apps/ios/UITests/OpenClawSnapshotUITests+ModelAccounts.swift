@@ -99,6 +99,51 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(second.exists, "Removing the token must leave the other account in place")
     }
 
+    func testProviderDetailRemovalFailureStaysWithItsAction() throws {
+        launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-model-sign-in-fixture", "provider-detail-actions", "--openclaw-model-sign-in-wait", "0",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let chip = inlineModelChip(in: app)
+        XCTAssertTrue(chip.waitForExistence(timeout: 8))
+        chip.tap()
+        expandModelPickerSheet(in: app)
+        pickerSignInRow(in: app).tap()
+        app.buttons["model-auth-provider-anthropic"].tap()
+        let option = app.buttons["model-auth-option-anthropic-oauth"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        if !option.isHittable { app.swipeDown() }
+        option.tap()
+        let proceed = app.buttons["model-auth-continue"]
+        XCTAssertTrue(proceed.waitForExistence(timeout: 5))
+        if !proceed.isHittable { app.swipeUp() }
+        proceed.tap()
+        let menu = app.buttons["model-auth-remove"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), app.debugDescription)
+        menu.tap()
+        let second = app.buttons["model-auth-remove-anthropic:second"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(second.label, "Work account")
+        second.tap()
+        let confirm = app.buttons["model-auth-confirm-removal"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let warning = app.staticTexts["Couldn’t confirm removal."]
+        let refresh = app.buttons["model-auth-refresh-after-removal"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(refresh.isHittable, "The recovery sits with the action, not below the catalog")
+        XCTAssertTrue(menu.isHittable)
+        attachScreenshot(named: "provider-removal-failed")
+        refresh.tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5), "A successful refresh clears the warning")
+        XCTAssertTrue(menu.exists, "The failed sign-in is still there to remove")
+        attachScreenshot(named: "provider-removal-refreshed")
+        app.buttons["BackButton"].tap()
+        app.buttons["model-auth-provider-clawrouter"].tap()
+        XCTAssertTrue(app.navigationBars["ClawRouter"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Couldn’t confirm removal."].exists)
+    }
+
     func testProviderAccountsOpenFromModelSheetRoot() throws {
         let app = try self.openProviderAccounts()
         XCTAssertTrue(app.buttons["model-auth-provider-openai"].exists)

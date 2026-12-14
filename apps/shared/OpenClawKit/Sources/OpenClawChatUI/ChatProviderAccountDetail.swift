@@ -164,6 +164,7 @@ struct ChatRemoveProviderSignIn: View {
     let removable: [Removable]
     @State private var pending: Removable?
     @State private var confirming = false
+    @State private var failed = false
 
     static func action(for profile: ChatModelAuthStatus.Profile) -> String {
         switch profile.type {
@@ -174,6 +175,39 @@ struct ChatRemoveProviderSignIn: View {
     }
 
     var body: some View {
+        VStack(spacing: 10) {
+            if self.failed {
+                self.recovery
+            }
+            self.removeControl
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .confirmationDialog(
+            Text(verbatim: self.pending.map { Self.action(for: $0.profile) } ?? ""),
+            isPresented: self.$confirming,
+            titleVisibility: .visible,
+            presenting: self.pending)
+        { item in
+            Button(role: .destructive) {
+                Task {
+                    self.failed = false
+                    await self.model.removeSignIn(provider: self.account.id, profileID: item.profile.profileId)
+                    self.failed = self.model.outcome == .signOutFailed
+                }
+            } label: {
+                Text(verbatim: Self.action(for: item.profile))
+            }
+            .accessibilityIdentifier("model-auth-confirm-removal")
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(verbatim: String(
+                format: String(localized: "This removes the credential for %@ from OpenClaw, not from the provider."),
+                self.identity(item)))
+        }
+    }
+
+    private var removeControl: some View {
         HStack {
             Spacer(minLength: 0)
             if self.removable.count == 1, let only = self.removable.first {
@@ -199,26 +233,26 @@ struct ChatRemoveProviderSignIn: View {
             Spacer(minLength: 0)
         }
         .disabled(self.model.busy || self.model.sessionID != nil)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .confirmationDialog(
-            Text(verbatim: self.pending.map { Self.action(for: $0.profile) } ?? ""),
-            isPresented: self.$confirming,
-            titleVisibility: .visible,
-            presenting: self.pending)
-        { item in
-            Button(role: .destructive) {
-                Task { await self.model.removeSignIn(provider: self.account.id, profileID: item.profile.profileId) }
+    }
+
+    private var recovery: some View {
+        HStack(spacing: 12) {
+            Text("Couldn’t confirm removal.")
+                .font(OpenClawChatTypography.settingsFootnote)
+                .foregroundStyle(OpenClawChatTheme.warning)
+            Button {
+                Task {
+                    await self.model.reload()
+                    self.failed = self.model.outcome == .loadFailed || self.model.outcome == .statusNotReady
+                }
             } label: {
-                Text(verbatim: Self.action(for: item.profile))
+                Text("Refresh account").font(OpenClawChatTypography.settingsFootnote.weight(.semibold))
             }
-            .accessibilityIdentifier("model-auth-confirm-removal")
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text(verbatim: String(
-                format: String(localized: "This removes the credential for %@ from OpenClaw, not from the provider."),
-                self.identity(item)))
+            .disabled(self.model.busy || self.model.sessionID != nil)
+            .accessibilityIdentifier("model-auth-refresh-after-removal")
         }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
     }
 
     private func confirm(_ item: Removable) {
@@ -227,6 +261,21 @@ struct ChatRemoveProviderSignIn: View {
     }
 
     private func identity(_ item: Removable) -> String {
+        let name = self.name(item)
+        guard self.removable.contains(where: {
+            $0.profile.profileId != item.profile.profileId && self.name($0) == name
+        }) else { return name }
+        if let email = item.profile.email?.trimmedNonEmpty, email != name,
+           !self.removable.contains(where: {
+               $0.profile.profileId != item.profile.profileId && $0.profile.email?.trimmedNonEmpty == email
+           })
+        {
+            return "\(name) · \(email)"
+        }
+        return String(format: String(localized: "Account %lld"), Int64(item.index + 1))
+    }
+
+    private func name(_ item: Removable) -> String {
         item.profile.displayName?.trimmedNonEmpty ?? item.profile.email?.trimmedNonEmpty
             ?? (self.account.profiles.count > 1
                 ? String(format: String(localized: "Account %lld"), Int64(item.index + 1))
@@ -241,25 +290,6 @@ struct ChatRemoveProviderSignIn: View {
             Text(verbatim: title)
         }
         .foregroundStyle(Color(uiColor: .systemRed))
-    }
-}
-
-struct ChatRemoveProviderSignInRecovery: View {
-    let model: ChatModelSignInModel
-
-    var body: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Couldn’t confirm removal.")
-                    .font(OpenClawChatTypography.settingsFootnote).foregroundStyle(OpenClawChatTheme.warning)
-                Button {
-                    Task { await self.model.reload() }
-                } label: {
-                    Text("Refresh account").font(OpenClawChatTypography.settingsBody)
-                }
-                .disabled(self.model.busy || self.model.sessionID != nil)
-            }
-        }
     }
 }
 
