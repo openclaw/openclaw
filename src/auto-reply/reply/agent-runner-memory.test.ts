@@ -1,4 +1,3 @@
-import fsCore from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -544,54 +543,30 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
   });
 
-  it.each<{
-    stage: string;
-    setup: (error: Error) => void | (() => void);
-  }>([
-    {
-      stage: "initial plan resolution",
-      setup: (error: Error) => {
-        const resolver = vi
+  it.each(["initial plan resolution", "target validation"])(
+    "records a failed %s attempt, cleans up, and retries",
+    async (stage) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      const sessionStore = { main: sessionEntry };
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      registerMemoryFlushPlanResolverForTest(
+        vi
           .fn<MemoryFlushPlanResolver>()
           .mockImplementationOnce(() => {
-            throw error;
-          })
-          .mockImplementation(createMemoryFlushPlan);
-        registerMemoryFlushPlanResolverForTest(resolver);
-      },
-    },
-    {
-      stage: "target preparation",
-      setup: (error: Error) => {
-        const originalOpen = fsCore.promises.open.bind(fsCore.promises);
-        const targetPath = path.join(rootDir, "memory/2023-11-14.md");
-        const openSpy = vi
-          .spyOn(fsCore.promises, "open")
-          .mockImplementation(async (target, flags, mode) => {
-            if (target === targetPath) {
-              openSpy.mockRestore();
-              throw error;
+            if (stage === "initial plan resolution") {
+              throw new Error("initial plan resolution failed");
             }
-            return await originalOpen(target, flags, mode);
-          });
-        return () => openSpy.mockRestore();
-      },
-    },
-  ])("records a failed $stage attempt, cleans up, and retries", async (failure) => {
-    const storePath = path.join(rootDir, "sessions.json");
-    const sessionEntry = createFlushSessionEntry();
-    const sessionStore = { main: sessionEntry };
-    await writeTestSessionStore(storePath, "main", sessionEntry);
-    const message = `${failure.stage} failed`;
-    const error = new Error(message);
-    const cleanup = failure.setup(error);
-    const overrides: Partial<MemoryFlushTestParams> = {
-      followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
-      sessionStore,
-      storePath,
-    };
+            return { ...createMemoryFlushPlan(), relativePath: "../outside.md" };
+          })
+          .mockImplementation(createMemoryFlushPlan),
+      );
+      const overrides: Partial<MemoryFlushTestParams> = {
+        followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+        sessionStore,
+        storePath,
+      };
 
-    try {
       const result = await runDefaultMemoryFlush(sessionEntry, overrides);
 
       expect(result.outcome).toBe("failed");
@@ -612,12 +587,8 @@ describe("runMemoryFlushIfNeeded", () => {
         kind: "succeeded",
         compactionCount: 1,
       });
-    } finally {
-      if (cleanup) {
-        cleanup();
-      }
-    }
-  });
+    },
+  );
 
   it.each(["entry flag", "key after process-local state is gone"] as const)(
     "skips incognito memory flush identified by its %s",
@@ -752,11 +723,35 @@ describe("runMemoryFlushIfNeeded", () => {
           await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
         }
       } else {
-        await expect(fs.stat(targetPath)).resolves.toBeDefined();
+        await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
         expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
       }
     },
   );
+
+  it("leaves the daily note absent when routing selects a provider that denies write", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    runWithModelFallbackMock.mockImplementationOnce((params: ModelFallbackParams) =>
+      runSelectedMemoryModel({ ...params, provider: "openai", model: "gpt-4o" }),
+    );
+
+    await runDefaultMemoryFlush(sessionEntry, {
+      cfg: {
+        ...compactionConfig({ memoryFlush: {} }),
+        tools: { byProvider: { openai: { deny: ["write"] } } },
+      },
+      followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+      sessionStore: { main: sessionEntry },
+      storePath,
+    });
+
+    const attempt: EmbeddedAgentParams = runEmbeddedAgentMock.mock.calls[0][0];
+    expect(attempt.provider).toBe("openai");
+    expect(attempt.memoryFlushWritePath).toBe("memory/2023-11-14.md");
+    await expect(fs.stat(path.join(rootDir, "memory"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it.each([
     { key: "anthropic", existing: false, expectedOutcome: "skipped" },
@@ -796,7 +791,7 @@ describe("runMemoryFlushIfNeeded", () => {
           });
         }
       } else {
-        await expect(fs.stat(targetPath)).resolves.toBeDefined();
+        await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
         expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
       }
     },

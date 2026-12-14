@@ -25,8 +25,8 @@ import {
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
 import {
+  assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
-  ensureMemoryFlushTargetFile,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
@@ -178,10 +178,9 @@ export async function prepareMemoryFlushAttempt(params: {
       signal: params.abortSignal,
     });
     if (!isToolsMemoryFlushPlan(plan)) {
-      await ensureMemoryFlushTargetFile({
+      assertMemoryFlushTargetPath({
         workspaceDir: followupRun.run.workspaceDir,
         relativePath: plan.relativePath,
-        assertCurrent: params.assertCurrent,
       });
     }
     const systemPrompt = [followupRun.run.extraSystemPrompt, plan.systemPrompt]
