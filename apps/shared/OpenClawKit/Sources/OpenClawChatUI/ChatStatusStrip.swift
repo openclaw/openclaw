@@ -117,6 +117,8 @@ public enum OpenClawChatStatusPriority {
     public static let composerReplacement = 65
     /// A failed reply left the chat in a state the next message would run into.
     public static let runBlocked = 50
+    /// Your turn waits for the session creator's approval.
+    public static let participantApproval = 30
 }
 
 /// The one owner of what the strip above the composer shows. One per chat view model.
