@@ -56,6 +56,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -200,8 +201,13 @@ class SettingsDetailInsetsTest {
       fun capture(name: String) {
         System.getenv("OPENCLAW_SYSTEM_AGENT_APPROVAL_PROOF_DIR")?.let { directory ->
           File(directory).mkdirs()
+          val bitmap =
+            composeRule
+              .onRoot()
+              .captureToImage()
+              .asAndroidBitmap()
           File(directory, "$name.png").outputStream().use {
-            assertTrue(composeRule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it))
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
           }
         }
       }
@@ -219,7 +225,7 @@ class SettingsDetailInsetsTest {
       composeRule.onAllNodesWithText(question, substring = true).assertCountEquals(1)
       composeRule.onNodeWithText("Yes").assertIsNotEnabled()
       composeRule.onNodeWithText("No").assertIsNotEnabled()
-      composeRule.onNodeWithText("Skip for now").assertIsNotEnabled()
+      composeRule.onNode(hasText("Skip for now") and hasClickAction()).assertIsNotEnabled()
       capture("approval-skipped")
     }
   }
