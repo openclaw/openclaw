@@ -15,7 +15,11 @@ import { agentSessionQueuePromptContext } from "../../sessions/agent-session-pro
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,
@@ -36,7 +40,10 @@ import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
-import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
+import {
+  buildSystemUpdateMessage,
+  type RuntimeContextCustomMessage,
+} from "./runtime-context-prompt.js";
 import {
   buildRepetitionRecoveryReminder,
   TRANSCRIPT_CONTINUATION_PROMPT,
@@ -126,8 +133,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
       ? undefined
       : userTurnRecorder;
   const currentUserIdempotencyKey =
-    attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
-      ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
+    attempt.skipPreparedUserTurnMessage !== true
+      ? persistedUserTurnKey(userTurnRecorder)
       : undefined;
   const continueFromTranscript =
     attempt.replayCurrentTranscript !== undefined &&
@@ -145,15 +152,16 @@ export async function submitEmbeddedAttemptPrompt(input: {
     ? TRANSCRIPT_CONTINUATION_PROMPT
     : input.transcriptPrompt;
 
-  const replayInstruction =
-    attempt.replayCurrentTranscript === "with_tool_failure_instruction"
-      ? {
-          role: "user" as const,
-          content: TOOL_FAILURE_INSTRUCTION,
-          operatorMessage: { turnScoped: true },
-          timestamp: Date.now(),
-        }
-      : undefined;
+  const promptContextMessages = [
+    ...(input.runtimeContextMessage ? [input.runtimeContextMessage] : []),
+    ...(attempt.replayCurrentTranscript === "with_tool_failure_instruction" &&
+    !turnHoldsToolFailureInstruction(activeSession.messages, currentUserIdempotencyKey)
+      ? [buildSystemUpdateMessage(TOOL_FAILURE_INSTRUCTION, "runtime-context", true, "append")]
+      : []),
+    ...(attempt.afterRepetition && attempt.skipPreparedUserTurnMessage
+      ? [buildRepetitionRecoveryReminder()]
+      : []),
+  ];
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
@@ -177,29 +185,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
           await input.persistToolResultProjections();
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
-          const afterRepetition =
-            !attemptDispatched && attempt.afterRepetition && attempt.skipPreparedUserTurnMessage;
-          const requestContext =
-            foregroundRequest && (replayInstruction || afterRepetition)
-              ? {
-                  ...context,
-                  messages: [
-                    ...context.messages,
-                    ...(replayInstruction ? [replayInstruction] : []),
-                    ...(afterRepetition ? [buildRepetitionRecoveryReminder()] : []),
-                  ],
-                }
-              : context;
           const fixedTokenPressure = foregroundRequest
-            ? input.prepareRequestTokenPressure?.(requestContext)
+            ? input.prepareRequestTokenPressure?.(context)
             : undefined;
           const requestAnchor = foregroundRequest
-            ? await input.onModelRequest?.(
-                model,
-                requestContext,
-                options?.signal,
-                fixedTokenPressure,
-              )
+            ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
             : undefined;
           assertRequestCurrent();
           if (foregroundRequest && input.compactBeforeRequest) {
@@ -218,7 +208,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               model,
               context,
               options,
-              requestContext === context ? requestAnchor : undefined,
+              requestAnchor,
               fixedTokenPressure,
               assembledView,
             );
@@ -244,7 +234,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
-          const stream = await baseStreamFn(model, requestContext, options);
+          const stream = await baseStreamFn(model, context, options);
           return stream;
         },
         { checkAfter: false },
@@ -328,16 +318,18 @@ export async function submitEmbeddedAttemptPrompt(input: {
     input.setNextUserMessagePersistence?.("runtime");
   }
   try {
-    const cleanupRuntimeContextMessage = input.runtimeContextMessage
-      ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
-      : () => {};
+    const cleanupPromptContext = promptContextMessages.map((message) =>
+      activeSession[agentSessionQueuePromptContext](message),
+    );
     try {
       await attempt.beforePrompt?.();
       attempt.abortSignal?.throwIfAborted();
       input.assertHostActive?.();
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
-      cleanupRuntimeContextMessage();
+      for (const cleanup of cleanupPromptContext) {
+        cleanup();
+      }
     }
   } finally {
     if (modelOnlyPrompt) {
