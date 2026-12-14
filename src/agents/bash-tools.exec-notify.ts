@@ -39,6 +39,7 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  beginNotifyOnExit,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -517,6 +518,7 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,
             {

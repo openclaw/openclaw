@@ -589,6 +589,9 @@ export function recordNotifyOnExitRemoval(
     return;
   }
   session.notifyOnExitRemoval = remove;
+}
+
+export function beginNotifyOnExit(session: ProcessSession) {
   if (session.yieldWaiterRunId) {
     pendingYieldWakes.add(session);
   }

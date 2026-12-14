@@ -24,10 +24,12 @@ import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   addSession,
+  beginNotifyOnExit,
   deleteSession,
   hasExecYieldWake,
   markExited,
   recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -715,7 +717,7 @@ describe("requester yield ownership", () => {
     },
   );
 
-  it.each(["running", "queued"])(
+  it.each(["running", "queued", "retrying"])(
     "retires a stopped follow-up's %s exec wake without stopping its independent service",
     async (phase) => {
       const sessionKey = "agent:main:subagent:watcher";
@@ -742,9 +744,12 @@ describe("requester yield ownership", () => {
       await expectYield(watcherTool({ onYield: vi.fn() }), "yielded");
       expect(hasExecYieldWake(chat)).toBe(true);
       const cancel = vi.fn(() => true);
-      if (phase === "queued") {
+      if (phase !== "running") {
+        beginNotifyOnExit(service);
         markExited(service, 0, null, "completed");
-        recordNotifyOnExitRemoval(service, cancel);
+        if (phase === "queued") {
+          recordNotifyOnExitRemoval(service, cancel);
+        }
         delete service.sessionKey;
         deleteSession(service.id);
       }
@@ -762,11 +767,12 @@ describe("requester yield ownership", () => {
         expect(hasExecYieldWake(chat)).toBe(true);
         return;
       }
-      expect(cancel).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledTimes(phase === "queued" ? 1 : 0);
       delete service.notifyOnExit;
       const retry = vi.fn(() => true);
       recordNotifyOnExitRemoval(service, retry);
       expect(retry).toHaveBeenCalledOnce();
+      settleNotifyOnExit(service);
     },
   );
 

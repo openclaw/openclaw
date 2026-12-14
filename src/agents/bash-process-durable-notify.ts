@@ -62,7 +62,12 @@ export async function prepareAdoptedDurableProcessNotification(
       const { getLatestLiveSubagentRunByChildSessionKey } =
         await import("./subagents/registry/subagent-registry-read.js");
       const run = getLatestLiveSubagentRunByChildSessionKey(sessionKey, undefined, agentId);
-      if (run?.pauseReason !== "sessions_yield" || run.killIntent || run.killReconciliation) {
+      if (
+        run?.pauseReason !== "sessions_yield" ||
+        run.killIntent ||
+        run.killReconciliation ||
+        (session.exited && session.yieldWaiterRunId !== run.runId)
+      ) {
         session.notifyOnExit = false;
         return;
       }

@@ -956,6 +956,16 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
         await prepareAdoptedDurableProcessNotification(adopted);
         assert.equal(adopted.resumesYieldedRun, false);
         assert.equal(adopted.yieldWaiterRunId, undefined);
+        const unarmed = createProcessSessionFixture({ id: "unarmed", backgrounded: true });
+        Object.assign(unarmed, {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          notifyOnExit: true,
+          exited: true,
+        });
+        await prepareAdoptedDurableProcessNotification(unarmed);
+        assert.equal(unarmed.notifyOnExit, false);
+        assert.equal(unarmed.yieldWaiterRunId, undefined);
       }
     }
   });
