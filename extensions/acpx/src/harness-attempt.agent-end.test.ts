@@ -2358,21 +2358,21 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
 
   const handoffInput = (contextTokenBudget?: number) => {
     const history: AgentMessage = { role: "user", content: "OLD-HISTORY", timestamp: 1 };
-    const admitted = {
+    const admitted: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
       role: "user",
       content: "ADMITTED-ASK",
       timestamp: 2,
       idempotencyKey: "admitted-key",
-    } as unknown as AgentMessage;
+    };
     const refresh: AgentMessage = { role: "user", content: "REFRESH-NOTE", timestamp: 3 };
-    const tool = {
+    const tool: Extract<AgentMessage, { role: "toolResult" }> = {
       role: "toolResult",
       toolCallId: "call-1",
       toolName: "read",
       content: [{ type: "text", text: `TOOL-START ${"r".repeat(100_000)} TOOL-END` }],
       isError: false,
       timestamp: 4,
-    } as unknown as AgentMessage;
+    };
     const input = makeInput({
       prompt: "CONTINUE-PROMPT",
       skipPreparedUserTurnMessage: true,
