@@ -687,7 +687,7 @@ describe("plugin-state-store.runtime", () => {
     },
   );
   it.for(["runtime", "direct", "core", "withCurrent"] as const)(
-    "preserves the %s action-authority receiver through commit admission",
+    "preserves the %s action-authority binding and receiver through commit admission",
     async (entrypoint, { state }) => {
       const pluginId = `authority-receiver-${entrypoint}`;
       const runtime = setup(pluginId).runtime;
@@ -718,6 +718,7 @@ describe("plugin-state-store.runtime", () => {
       expect(() => open(entrypoint === "withCurrent" ? 10 : 1)).toThrow("Action expired");
       authority.current = true;
       const store = open(10);
+      authority.assertCurrent = () => {};
       await store.register("key", "before");
       expect(await store.lookup("key")).toBe("before");
       const stages: string[] = [];

@@ -166,16 +166,18 @@ function createKeyedStoreForPluginId<T>(
       assertPluginActive,
     ),
     withCurrent: (authority) => {
-      if (typeof authority.assertCurrent !== "function") {
+      const assertCurrent = authority.assertCurrent;
+      if (typeof assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
       }
+      const assertActionCurrent = assertCurrent.bind(authority);
       assertStoreActive();
-      authority.assertCurrent();
+      assertActionCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
         () => {
           assertActive?.();
-          authority.assertCurrent();
+          assertActionCurrent();
         },
         authority.sessionEntryCurrent,
         moduleSource,
@@ -457,13 +459,15 @@ export function createPluginStateKeyedStoreV2<T>(
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
-  if (typeof authority.assertCurrent !== "function") {
+  const assertCurrent = authority.assertCurrent;
+  if (typeof assertCurrent !== "function") {
     throw invalidInput("Plugin state action authority requires assertCurrent.");
   }
-  authority.assertCurrent();
+  const assertActionCurrent = assertCurrent.bind(authority);
+  assertActionCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    () => authority.assertCurrent(),
+    assertActionCurrent,
     authority.sessionEntryCurrent,
     moduleSource,
   );
@@ -493,10 +497,11 @@ export function createPluginStateRuntimeStores(
       authority?: PluginStateActionAuthority,
     ) => {
       assertRuntimeCurrent();
-      authority?.assertCurrent();
+      const assertActionCurrent = authority?.assertCurrent.bind(authority);
+      assertActionCurrent?.();
       return createAsyncKeyedStore<T>(
         prepareKeyedStoreOptions(pluginId, options),
-        authority ? () => authority.assertCurrent() : undefined,
+        assertActionCurrent,
         authority?.sessionEntryCurrent,
         captureModuleSource?.(),
         assertRuntimeCurrent,
@@ -631,13 +636,15 @@ export function createCorePluginStateKeyedStoreV2<T>(
   options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}` },
   authority: PluginStateActionAuthority,
 ): PluginStateKeyedStore<T, 2> {
-  if (typeof authority.assertCurrent !== "function") {
+  const assertCurrent = authority.assertCurrent;
+  if (typeof assertCurrent !== "function") {
     throw invalidInput("Plugin state action authority requires assertCurrent.");
   }
-  authority.assertCurrent();
+  const assertActionCurrent = assertCurrent.bind(authority);
+  assertActionCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(options.ownerId, options),
-    () => authority.assertCurrent(),
+    assertActionCurrent,
     authority.sessionEntryCurrent,
   );
 }
