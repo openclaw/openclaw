@@ -802,7 +802,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
-      silentExpected: true,
+      silentExpected: !params.onBlockReply,
       allowEmptyAssistantReplyAsSilent: true,
       terminalReplyExpectation: "optional",
       cleanupBundleMcpOnRunEnd: true,

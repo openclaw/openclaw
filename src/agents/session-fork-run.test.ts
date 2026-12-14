@@ -229,6 +229,7 @@ it("forwards the tool refusal note to the fork run", async () => {
       prompt: "what is it doing?",
       sessionForkRequest: { toolRefusalNote: "Do not continue the task." },
     });
+    expect(spy.mock.calls[0]?.[0]?.silentExpected).toBe(true);
   });
 });
 
@@ -391,6 +392,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     expect(capturedCall?.onBlockReply).toBe(onBlockReply);
     expect(capturedCall?.blockReplyChunking).toEqual(blockReplyChunking);
     expect(capturedCall?.blockReplyBreak).toBe("text_end");
+    expect(capturedCall?.silentExpected).toBe(false);
   });
 
   it("runs a prewarm under its source conversation's peer, as that conversation's turns read history", async () => {
