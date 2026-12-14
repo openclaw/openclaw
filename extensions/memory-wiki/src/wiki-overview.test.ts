@@ -45,7 +45,7 @@ it("groups wiki pages by kind and surfaces claims, questions, and contradictions
       updatedAt: "2026-04-09T08:00:00.000Z",
       claims: [{ text: "He prefers compact, inspectable systems." }],
     },
-    "Fixture page.",
+    "# Mariano\rPrefers short summaries.\rMore notes.",
   );
 
   await compileMemoryWikiVault(config);
@@ -76,7 +76,13 @@ it("groups wiki pages by kind and surfaces claims, questions, and contradictions
           },
         ],
       },
-      { key: "entity", label: "Entities", itemCount: 1, claimCount: 1 },
+      {
+        key: "entity",
+        label: "Entities",
+        itemCount: 1,
+        claimCount: 1,
+        items: [{ snippet: "Prefers short summaries." }],
+      },
     ],
   });
   expect(result.pageCounts).toEqual({
