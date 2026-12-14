@@ -26,7 +26,6 @@ function firstSentences(utterances: TranscriptDisplayTurn[], limit: number): str
   const sentences: string[] = [];
   for (const match of text.matchAll(/[^.!?]+[.!?]?/g)) {
     sentences.push(match[0]);
-    // Whitespace-only matches count toward the limit before normalization.
     if (sentences.length >= limit) {
       break;
     }
@@ -45,7 +44,6 @@ function collectMatches(utterances: TranscriptDisplayTurn[], pattern: RegExp): s
   return matches;
 }
 
-/** Prepare notes for direct callers that supply original capture utterances. */
 export function summarizeTranscripts(
   params: { session: TranscriptSessionDescriptor; utterances: TranscriptUtterance[] },
   speakerLabel = createTranscriptSpeakerLabels(),
@@ -60,7 +58,6 @@ export function summarizeTranscripts(
   return summarizeTranscriptTurns(params.session, turns, params.utterances.length);
 }
 
-/** Summarize already-presented turns in speech order. The count includes filtered rows. */
 export function summarizeTranscriptTurns(
   session: TranscriptSessionDescriptor,
   utterances: TranscriptDisplayTurn[],
@@ -91,7 +88,6 @@ function renderList(items: string[]): string {
   return items.length > 0 ? items.map((item) => `- ${item}`).join("\n") : "- None captured";
 }
 
-/** Render a transcript summary as markdown for local artifacts. */
 export function renderTranscriptsMarkdown(summary: TranscriptsSummary): string {
   return [
     `# ${summary.title}`,
@@ -103,7 +99,6 @@ export function renderTranscriptsMarkdown(summary: TranscriptsSummary): string {
     summary.overview,
     "",
     "## Participants",
-    // Persisted summaries from before participant metadata remain renderable.
     renderList(summary.participants ?? []),
     "",
     "## Decisions",
@@ -115,7 +110,6 @@ export function renderTranscriptsMarkdown(summary: TranscriptsSummary): string {
     "## Risks",
     renderList(summary.risks),
     "",
-    // Keep notes ahead of the transcript for bounded readers such as tool show.
     "## Transcript",
     renderList(summary.transcript),
     "",

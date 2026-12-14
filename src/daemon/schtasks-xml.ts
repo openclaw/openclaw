@@ -5,7 +5,6 @@ import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 import { escapeXml } from "../shared/xml.js";
 import { publishServiceFile } from "./service-stage.js";
 
-// Node hosts need the user's desktop; Gateway services must also start before logon.
 export function buildScheduledTaskXml(params: {
   taskDescription: string;
   taskUser: string | null;
@@ -73,7 +72,6 @@ export function buildScheduledTaskXml(params: {
 export async function writeTaskXmlTempFile(xml: string): Promise<string> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-task-xml-"));
   const xmlPath = path.join(tmpDir, "task.xml");
-  // Task Scheduler `/XML` expects UTF-16 LE with a BOM on every locale.
   const bom = Buffer.from([0xff, 0xfe]);
   const body = Buffer.from(xml, "utf16le");
   await publishServiceFile({

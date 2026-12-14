@@ -16,13 +16,11 @@ export type CommunicationApproval = {
   automatic?: true;
 };
 
-/** Policies constrain peers, not completion already owned by a host task lifecycle. */
 export function planSessionCommunication(params: {
   config: OpenClawConfig;
   source: readonly CommunicationEndpoint[];
   target: readonly CommunicationEndpoint[];
   ownedTask: boolean;
-  /** Source turn retained its explicit session consent after permission tightening. */
   sourceFullAccessConsent?: boolean;
 }): { allowed: true; approvals: CommunicationApproval[] } | { allowed: false; error: string } {
   const source = params.source[0];
@@ -56,8 +54,6 @@ export function planSessionCommunication(params: {
         };
       }
       if (mode === "ask") {
-        // Each direct endpoint owns its consent. Neither endpoint's selection
-        // approves the other endpoint or an ancestor's independent restriction.
         const automatic =
           endpoint === endpoints[0] &&
           resolveSessionFullAccessConsent(endpoint.entry) !== undefined &&
@@ -69,7 +65,6 @@ export function planSessionCommunication(params: {
   return { allowed: true, approvals };
 }
 
-/** Only communication-relevant facts bind an approval, not token/preview updates. */
 export function communicationEndpointBinding(endpoint: CommunicationEndpoint): string {
   return JSON.stringify([
     endpoint.agentId,
@@ -79,7 +74,6 @@ export function communicationEndpointBinding(endpoint: CommunicationEndpoint): s
   ]);
 }
 
-/** Stored-policy projection carried by the existing committed row publication owner. */
 export function communicationEntryBinding(entry: SessionEntry | undefined): string {
   return JSON.stringify([
     entry?.sessionId,

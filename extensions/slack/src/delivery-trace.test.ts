@@ -1,6 +1,4 @@
 import type { WebClient } from "@slack/web-api";
-// Scripted agent turns drive real dispatch, delivery, and SDK buffering; only
-// Slack I/O is recorded. Refresh goldens with OPENCLAW_TRACE_UPDATE=1.
 import { ChatStreamer } from "@slack/web-api/dist/chat-stream.js";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -61,7 +59,6 @@ type SlackTraceState = {
   scriptTurn?: (turn: CapturedTurn) => Promise<TurnOutcome>;
   dispatchDone: Promise<void> | null;
   tsCounter: number;
-  /** Scripted benign rejection for the next chat.startStream call (scenario-owned). */
   rejectStartStreamCode: string | undefined;
   rejectStreamCode?: string;
 };
@@ -79,7 +76,6 @@ const traceState = vi.hoisted((): SlackTraceState => ({
   rejectStartStreamCode: undefined,
 }));
 
-// Replace the agent turn, not the downstream delivery lifecycle.
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>();
   return {
@@ -102,8 +98,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   };
 });
 
-// send.ts/actions.ts build their own WebClient from tokens; route every client
-// resolution to the scenario's recording client so all wire calls are captured.
 vi.mock("./client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./client.js")>();
   const traceClient = () => {
@@ -131,8 +125,6 @@ afterAll(() => {
 });
 
 afterEach(async () => {
-  // Unblock a failed run's pending turn so its dispatch promise settles instead
-  // of leaking a forever-pending await into later tests.
   traceState.turnOutcome?.resolve({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
   await traceState.dispatchDone?.catch(() => {});
   traceState.client = null;
@@ -148,7 +140,6 @@ afterEach(async () => {
 const CHANNEL_ID = "C0TRACE";
 const USER_ID = "U0TRACE";
 const TEAM_ID = "T0TRACE";
-// Matches the harness's fake-clock epoch.
 const INBOUND_TS = "1767225600.000100";
 
 type SlackTraceScenarioName =
@@ -184,7 +175,6 @@ function turnSteps(...steps: DeliveryTraceStep[]): DeliveryTraceStep[] {
   return [{ kind: "reply-start" }, ...steps, { kind: "idle" }];
 }
 
-// Scenario names key the golden filenames.
 const slackTraceScenarios: Record<
   Exclude<SlackTraceScenarioName, "streaming-happy-native">,
   readonly DeliveryTraceStep[]
@@ -199,8 +189,6 @@ const slackTraceScenarios: Record<
     { kind: "partial", text: "Working on the fix" },
     { kind: "advance", ms: 300 },
     { kind: "partial", text: "Working on the fix: patching now." },
-    // Past the draft throttle (1000ms) so the second preview edit lands
-    // before the run is aborted.
     { kind: "advance", ms: 1100 },
     { kind: "cancel" },
   ),
@@ -244,12 +232,10 @@ function nextSlackTs(): string {
   return `1767225601.${String(traceState.tsCounter).padStart(6, "0")}`;
 }
 
-/** Wire args are untyped records; targets only ever carry string ids. */
 function asWireString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-/** Drop credential-bearing fields so tokens can never reach committed goldens. */
 function stripToken(args: Record<string, unknown>): Record<string, unknown> {
   const { token: _token, ...rest } = args;
   return rest;
@@ -275,7 +261,6 @@ function createRecordingSlackClient(): Record<string, unknown> {
   const acknowledge =
     (method: string, includeChannel = false) =>
     async (args: Record<string, unknown>) => {
-      // An expired stream keeps rejecting appends and stop requests.
       const error = method === "chat.update" ? undefined : traceState.rejectStreamCode;
       if (error) {
         record(method, args, args.ts, { ok: false, error });
@@ -342,7 +327,6 @@ function createRecordingSlackClient(): Record<string, unknown> {
       ]),
     ),
   };
-  // Let the real SDK own buffering.
   client.chatStream = (args: unknown) =>
     new ChatStreamer(client as never, { debug: () => {} } as never, args as never, {});
   return client;
@@ -479,8 +463,6 @@ async function setupSlackTrace(
       await delivery.deliver(transformed, { kind });
       counts[kind] += 1;
     } catch (err) {
-      // Mirrors the reply dispatcher: failed deliveries report onError and are
-      // not counted as dispatched.
       delivery.onError?.(err, { kind });
     }
   };
@@ -523,7 +505,6 @@ async function setupSlackTrace(
         if (step.phase === "start") {
           await replyOptions.onToolStart?.(activity);
         }
-        // Mirror the core dispatcher's default tool progress delivery.
         if (replyOptions.suppressDefaultToolProgressMessages !== true) {
           await deliver({ text: `Using tool: ${step.name} (${step.phase})` }, "tool");
         }
@@ -543,13 +524,10 @@ async function setupSlackTrace(
         );
         break;
       case "cancel":
-        // An aborted run stops emitting payloads; closeout happens on idle.
         break;
       case "idle": {
         options?.typingCallbacks?.onIdle?.();
         options?.typingCallbacks?.onCleanup?.();
-        // Let the fire-and-forget typing stop record before post-turn finalize,
-        // matching the production settle-then-finalize order.
         await vi.advanceTimersByTimeAsync(0);
         traceState.turnOutcome?.resolve({
           queuedFinal: counts.final > 0,
@@ -559,8 +537,6 @@ async function setupSlackTrace(
         break;
       }
       case "block-final":
-        // Native streaming turns run with disableBlockStreaming=true, so the
-        // dispatcher never emits block-kind payloads on this wiring.
         throw new Error("slack trace scenarios do not script block-final steps");
       case "wire-fault":
         throw new Error("slack trace scenarios script wire faults via the recording client");
@@ -688,7 +664,6 @@ describe("slack delivery trace goldens", () => {
           phase: "end",
           progressText: COMPACT_COMMENTARY_TEXT,
         });
-        // A preamble alone does not open compact progress: the tool starts the grace period.
         await turn.replyOptions?.onItemEvent?.(
           projectAgentToolActivity({ name: "read", toolCallId: "read-1", phase: "start" }),
         );
@@ -1011,11 +986,9 @@ describe("slack delivery trace goldens", () => {
             await traceState.turn?.replyOptions?.onReasoningStream?.({
               text: "Waiting for checks.",
             });
-            // Slack ends this stream: its appends and stop fail from now on.
             traceState.rejectStreamCode = code;
           }
           if (step.text === "Checking the third file.") {
-            // Only the ended stream rejects; the continuation is a new stream.
             traceState.rejectStreamCode = undefined;
           }
         },
@@ -1027,8 +1000,6 @@ describe("slack delivery trace goldens", () => {
           JSON.stringify(event.data).includes(`"error":"${code}"`),
       );
       expect(rejected).toBeGreaterThan(-1);
-      // The card continues on a new stream in the thread, carrying the row the
-      // ended stream never showed; no stop is sent to the ended stream.
       const reopened = methods.indexOf("chat.startStream", rejected);
       expect(reopened).toBeGreaterThan(rejected);
       expect(methods.slice(rejected, reopened)).not.toContain("chat.stopStream");
@@ -1041,12 +1012,10 @@ describe("slack delivery trace goldens", () => {
           }),
         }),
       });
-      // No draft card stands in for the native one.
       expect(wirePayloads(events, "chat.update")).toEqual([]);
       expect(
         collectSlackWireTexts(events).filter((text) => text.includes("All files checked.")),
       ).toHaveLength(1);
-      // The finished card lands on the new stream, which is then stopped.
       expect(wirePayloads(events.slice(reopened), "chat.appendStream")).toContainEqual(
         expect.objectContaining({
           chunks: expect.arrayContaining([
@@ -1065,7 +1034,6 @@ describe("slack delivery trace goldens", () => {
       steps: turnSteps(
         { kind: "partial", text: NATIVE_PROGRESS_NARRATION },
         { kind: "tool-progress", name: "write", phase: "start" },
-        // The progress compositor emits its initial card at 1500ms.
         { kind: "advance", ms: 2000 },
         { kind: "cancel" },
         { kind: "final", text: "Late answer that must not be posted" },

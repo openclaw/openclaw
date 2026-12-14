@@ -45,7 +45,6 @@ function WorktreeFields(props: {
     setSuggestionsOpen(false);
     clearActiveSuggestion();
   };
-  // Native selection commits synchronously, including consecutive keys before Solid settles.
   const handleBranchKeydown = (event: KeyboardEvent) => {
     const rows = suggestions().flatMap((branch) => suggestionRefs.get(branch.name) ?? []);
     if (event.currentTarget !== baseRef || rows.length === 0) {
@@ -104,7 +103,6 @@ function WorktreeFields(props: {
   const suggestions = createMemo(() => {
     const all = branches()?.branches ?? [];
     const query = props.params.place.baseRef.trim().toLowerCase();
-    // Keep the Gateway's default/current/recent order, with prefix and segment matches first.
     const limit = 8;
     if (!query) {
       return all.slice(0, limit);
@@ -248,7 +246,6 @@ function WorktreeFields(props: {
             data-worktree-name=""
             disabled={props.params.submitting || props.params.pendingPlacement}
             placeholder={t("newSession.worktreeNamePlaceholder")}
-            // The placeholder covers the blank case; a typed name maps to its branch on hover.
             title={
               branchName()
                 ? t("newSession.worktreeBranchNote", { branch: `openclaw/${branchName()}` })

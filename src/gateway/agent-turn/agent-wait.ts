@@ -20,15 +20,12 @@ import type { AgentJobObservation } from "./types.js";
 type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
   Partial<Pick<GatewayRequestContext, "resolveGatewayContext">>;
 
-/** How long `agent.wait` waits for a run's result when the caller names no `timeoutMs`. */
 export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
 
-/** Turn observation preserves byte-exact protocol run IDs. */
 export function prepareExactAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
   return prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
 }
 
-/** Capture an agent wait's initial session and defer its terminal or queued result. */
 export function prepareAgentWaitForTurn(
   context: AgentWaitContext,
   params: AgentWaitParams,
@@ -56,7 +53,6 @@ export function prepareAgentWaitForTurn(
       : undefined;
   };
   const queuedBeforeWait = queuedResult();
-  // Compaction updates this registration; a reused run ID must not replace it.
   const runContext = getAgentRunContext(runId);
   const initialSession =
     queuedBeforeWait?.session ??

@@ -1,4 +1,3 @@
-// Google tests cover thinking plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   isGoogleGemini3ThinkingLevelModel,
@@ -63,6 +62,7 @@ describe("Google transport thinking config", () => {
     ...[
       { id: "gemini-pro-latest", thinkingLevel: "LOW" },
       { id: "gemini-flash-lite-latest", thinkingLevel: "MINIMAL" },
+      { id: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
       { id: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
       { id: "gemini-3.7-flash", thinkingLevel: "LOW" },
       { id: "gemini-3.8-flash", thinkingLevel: "LOW" },

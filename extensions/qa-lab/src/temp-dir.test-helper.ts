@@ -1,4 +1,3 @@
-// Qa Lab plugin module implements temp dir helper behavior.
 import { realpath } from "node:fs/promises";
 import {
   tempWorkspace,

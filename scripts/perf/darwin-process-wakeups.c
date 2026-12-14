@@ -1,4 +1,4 @@
-// Benchmark-only Darwin endpoint counters for explicit owned Chromium PIDs.
+
 #define _DARWIN_C_SOURCE 1
 #include <errno.h>
 #include <inttypes.h>

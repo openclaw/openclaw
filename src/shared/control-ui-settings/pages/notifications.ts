@@ -1,6 +1,5 @@
 import { defineSettingsPage } from "../define.js";
 
-// Push preferences are saved by the Gateway per account and per browser or app, not in config.
 export const NOTIFICATIONS_SETTINGS = defineSettingsPage({
   path: "/settings/notifications",
   title: "Notifications",

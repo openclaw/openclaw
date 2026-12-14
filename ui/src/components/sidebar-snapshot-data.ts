@@ -217,8 +217,6 @@ export type SidebarSnapshotModel = json.SnapshotValue<typeof sidebarSnapshotSche
 
 export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | null {
   const model = json.parseSnapshot(sidebarSnapshotSchema, value);
-  // Older owner-scoped snapshots cannot identify which sidebar pins match.
-  // Leave other cached views usable and let the live roster recapture this one.
   if (
     model?.ownerId &&
     !model.ownerScopedPinKeys &&
@@ -226,7 +224,6 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   ) {
     return null;
   }
-  // Old navigation rows with a shared page id cannot identify the link they opened.
   if (model?.plugins.some((tab) => !tab.href && tab.key !== `${tab.pluginId}/${tab.id}`)) {
     return null;
   }

@@ -71,7 +71,6 @@ async function run(command: HandoffWorkerCommand): Promise<HandoffWorkerResult> 
   }
 }
 
-// Both snapshot inspection and the serving parent's lease metadata belong off-thread.
 serveWorkerTasks<
   "sqlite" | "postgres" | undefined | HandoffWorkerReply,
   string | HandoffWorkerCommand

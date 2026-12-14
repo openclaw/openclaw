@@ -1,10 +1,6 @@
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 
-/**
- * A fork succeeded only when the model and runtime finished without error. Tool errors the model
- * saw and recovered from (warning payloads) do not fail the fork.
- */
 export function assertSessionForkRunSucceeded(
   result: Pick<EmbeddedAgentRunResult, "meta" | "payloads">,
 ): void {

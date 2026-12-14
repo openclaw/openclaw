@@ -1028,8 +1028,9 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     list, agents keep only `WebSearch`: Claude Code's server-side search, billed to
     the Claude login, so no OpenClaw search provider is needed. It is kept only
     while the agent's tool policy allows `web_search`, web search is enabled, and
-    no OpenClaw search provider is configured; a configured provider keeps search
-    on OpenClaw's `web_search`. `default` applies to every agent and replaces the
+    no OpenClaw search provider is pinned; it then replaces OpenClaw's managed
+    `web_search`, even when a provider's credentials are configured. A pinned
+    `tools.web.search.provider` keeps search on OpenClaw's `web_search`. `default` applies to every agent and replaces the
     built-in list; `agents.<id>` replaces it for one agent. Set `default: []` to
     turn native web search off, or `[]` for one agent.
     Accepted values: `Agent`, `Workflow`, `WebSearch`.

@@ -1,6 +1,5 @@
 import type { StateCore, Token } from "markdown-it";
 
-/** Yield each mutable inline token list without copying or precollecting blocks. */
 export function* markdownInlineChildren(tokens: readonly Token[]): Generator<Token[]> {
   for (const token of tokens) {
     if (token.type === "inline" && token.children) {
@@ -9,7 +8,6 @@ export function* markdownInlineChildren(tokens: readonly Token[]): Generator<Tok
   }
 }
 
-/** Replace accepted prose matches once; generated tokens are not scanned again. */
 export function replaceMarkdownTextMatches(
   state: Pick<StateCore, "Token">,
   children: Token[],
@@ -44,7 +42,6 @@ export function replaceMarkdownTextMatches(
   return index;
 }
 
-/** Decorate prose after link classification and before text_join drops reference metadata. */
 export function replaceMarkdownProseMatches(
   state: StateCore,
   marker: string,

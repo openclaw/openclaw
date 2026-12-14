@@ -44,8 +44,6 @@ function resolveHistoryBoundaryQueryShape(
   if (projection.state.activeEventCount >= projection.state.indexedSeq) {
     return "markers";
   }
-  // A branch can retain most messages but few markers, or discard a marker-heavy
-  // past. Probe only up to the active-row count using the covering type index.
   const db = getActiveTranscriptKysely(projection.database);
   const markerBudget = executeSqliteQueryTakeFirstSync(
     projection.database.db,
@@ -77,7 +75,6 @@ function selectVisibleHistoryBoundaries(
     .selectFrom("transcript_event_identities")
     .select(["session_id", "event_id", "seq", "event_type"])
     .modifyEnd(
-      // Whole-session reads select marker types; branches and resets join exact active rows.
       engineIndexHint(
         database.db,
         shape === "markers"
@@ -86,8 +83,6 @@ function selectVisibleHistoryBoundaries(
       ),
     )
     .as("identity");
-  // Pin the selected driving set even without ANALYZE: branches must not scan
-  // discarded markers, and sparse marker reads must not scan every active message.
   const query =
     shape === "markers"
       ? db.selectFrom(identity).crossJoin("session_transcript_active_events as active")
@@ -134,7 +129,6 @@ function getHistoryCountReader(
   const readers = historyCountReaders(database.db);
   let read = readers.get(shape);
   if (!read) {
-    // Retain compilation only; each snapshot supplies its current session and reset bound.
     read = prepareSqliteQueryTakeFirstSync<
       HistoryCountParameters,
       { event_count: number; navigation_valid: number | null }
@@ -180,7 +174,6 @@ export function resolveVisibleHistoryEventCount(projection: CurrentTranscriptPro
 export function resolveVisibleHistoryProjection(
   projection: CurrentTranscriptProjection,
 ): VisibleHistoryProjection {
-  // The deprecated synchronous SDK title reader keeps the canonical uncached builder.
   return (
     projection.resolveVisibleHistory?.(projection) ?? buildVisibleHistoryProjection(projection)
   );
@@ -271,16 +264,12 @@ export function buildVisibleHistoryProjection(
   const boundaries = rows.map((row, index): VisibleHistoryBoundary => {
     let nextMessagePosition = row.following_message_position;
     if (nextMessagePosition === null) {
-      // Ordered markers share the next message until its position is crossed.
-      // Scan each intervening gap once, including an exhausted trailing gap.
       if (!searched || (nextMessage && nextMessage.active_position < row.active_position)) {
         nextMessage = readNextMessage(row.active_position).rows[0];
         searched = true;
       }
       nextMessagePosition = nextMessage?.message_position ?? projection.state.activeMessageCount;
     }
-    // Kept messages precede the latest reset; later markers share its logical window.
-    // Rebase raw positions so discarded messages cannot shift those markers.
     const messagePosition =
       visibleMessages.kept.length + Math.max(0, nextMessagePosition - visibleMessages.postStart);
     return {
@@ -308,7 +297,6 @@ export function resolveVisibleHistoryRange(
 ) {
   const boundedStart = Math.min(Math.max(0, start), history.total);
   const boundedEnd = Math.min(Math.max(boundedStart, endExclusive), history.total);
-  // Projected display positions are strictly increasing, including adjacent markers.
   let boundariesBefore = 0;
   let end = history.boundaries.length;
   while (boundariesBefore < end) {
@@ -344,12 +332,10 @@ export function resolveHistoryMessageSequence(
   if (logicalPosition < 0) {
     return undefined;
   }
-  // Boundaries follow active order; equal positions all precede this message.
   let precedingBoundaries = 0;
   let end = history.boundaries.length;
   while (precedingBoundaries < end) {
     const middle = Math.floor((precedingBoundaries + end) / 2);
-    // The half-open search range stays inside the dense boundary projection.
     if (history.boundaries[middle]!.messagePosition <= logicalPosition) {
       precedingBoundaries = middle + 1;
     } else {
@@ -404,7 +390,6 @@ export function resolveHistoryReadWindowChange(
     : { anchorSeq: seq };
 }
 
-/** Resolve an indexed coordinate without decoding its message or control payload. */
 export function readActiveTranscriptCoordinate(
   projection: CurrentTranscriptProjection,
   selection: { eventSeq: number } | { activePosition: number },

@@ -125,18 +125,6 @@ const MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE
 const MINIMAX_H3_MAX_INPUT_VIDEOS_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_VIDEOS);
 const MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_AUDIOS);
 
-const MINIMAX_V1_MODE_CAPABILITIES: VideoGenerationModeCapabilities = {
-  maxDurationSeconds: 10,
-  resolutions: ["768P", "1080P"],
-  aspectRatios: undefined,
-  supportsAspectRatio: false,
-};
-const MINIMAX_V1_CAPABILITIES_OVERLAY: VideoGenerationProviderCapabilities = {
-  generate: MINIMAX_V1_MODE_CAPABILITIES,
-  imageToVideo: { ...MINIMAX_V1_MODE_CAPABILITIES, enabled: true },
-  videoToVideo: { enabled: false },
-};
-
 type MinimaxQueryResponse = {
   task_id?: string;
   status?: string;
@@ -173,20 +161,58 @@ function resolveMinimaxModelCapabilities(
 ): VideoGenerationProviderCapabilities | undefined {
   const h3Spec = getMinimaxH3ModelSpec(model);
   if (h3Spec) {
-    const modeOverlay: VideoGenerationModeCapabilities = {
+    const modeCapabilities: VideoGenerationModeCapabilities = {
+      maxVideos: 1,
       maxDurationSeconds: 15,
       supportedDurationSeconds: h3Spec.durations,
       resolutions: h3Spec.resolutions,
       aspectRatios: MINIMAX_H3_ASPECT_RATIOS,
+      supportsResolution: true,
       supportsAspectRatio: true,
+      supportsWatermark: false,
+      maxInputAudios: MINIMAX_H3_MAX_REFERENCE_AUDIOS,
     };
     return {
-      generate: modeOverlay,
-      imageToVideo: { ...modeOverlay, enabled: true },
-      videoToVideo: { ...modeOverlay, enabled: true },
+      generate: modeCapabilities,
+      imageToVideo: {
+        ...modeCapabilities,
+        enabled: true,
+        maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
+      },
+      videoToVideo: {
+        ...modeCapabilities,
+        enabled: true,
+        maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
+        maxInputVideos: MINIMAX_H3_MAX_REFERENCE_VIDEOS,
+      },
     };
   }
-  return MINIMAX_V1_VIDEO_MODEL_SET.has(model) ? MINIMAX_V1_CAPABILITIES_OVERLAY : undefined;
+  if (!MINIMAX_V1_VIDEO_MODEL_SET.has(model)) {
+    return undefined;
+  }
+  const supportedDurationSeconds = Object.hasOwn(MINIMAX_MODEL_ALLOWED_DURATIONS, model)
+    ? MINIMAX_MODEL_ALLOWED_DURATIONS[model]
+    : undefined;
+  const modeCapabilities: VideoGenerationModeCapabilities = {
+    maxVideos: 1,
+    maxDurationSeconds: 10,
+    ...(supportedDurationSeconds ? { supportedDurationSeconds } : {}),
+    resolutions: ["768P", "1080P"],
+    aspectRatios: undefined,
+    supportsResolution: true,
+    supportsAspectRatio: false,
+    supportsWatermark: false,
+    maxInputAudios: 0,
+  };
+  return {
+    generate: modeCapabilities,
+    imageToVideo: {
+      ...modeCapabilities,
+      enabled: true,
+      maxInputImages: 1,
+    },
+    videoToVideo: { enabled: false },
+  };
 }
 
 function getResolutionRank(resolution: string): number | undefined {
@@ -471,13 +497,22 @@ export function buildMinimaxVideoGenerationProvider(
     supportsWatermark: false,
   };
 
+  const models = [...MINIMAX_V1_VIDEO_MODELS, ...MINIMAX_H3_VIDEO_MODELS];
+  const catalogByModel = Object.fromEntries(
+    models.flatMap((model) => {
+      const capabilities = resolveMinimaxModelCapabilities(model);
+      return capabilities ? [[model, { capabilities }]] : [];
+    }),
+  );
+
   return {
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_VIDEO_MODEL,
-    models: [...MINIMAX_V1_VIDEO_MODELS, ...MINIMAX_H3_VIDEO_MODELS],
+    models,
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveMinimaxModelCapabilities(model),
+    catalogByModel,
     capabilities: {
       generate: {
         ...sharedModeCapabilities,

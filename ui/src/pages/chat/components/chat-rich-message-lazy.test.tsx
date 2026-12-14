@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal, For } from "solid-js";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -17,7 +17,6 @@ it("keeps ordinary transcript text synchronous", () => {
       options={{ isStreaming: false, showReasoning: false }}
     />
   ));
-  onTestFinished(view.unmount);
   expect(view.container.querySelector(".chat-text")?.textContent?.trim()).toBe("Ready immediately");
 });
 
@@ -34,7 +33,6 @@ it("renders submitted App references synchronously when a user message acquires 
       options={{ isStreaming: false, showReasoning: false }}
     />
   ));
-  onTestFinished(view.unmount);
   expect(view.container.textContent).toContain("Describe this shell.");
   expect(view.container.querySelector(".mcp-app-context")).toBeNull();
   setAppContext([{ title: "Helmet shell" }, { title: "Tiger cowrie" }]);
@@ -79,7 +77,6 @@ it("renders rich history and retires a superseded message", async () => {
       )}
     </For>
   ));
-  onTestFinished(view.unmount);
   expect(view.container.textContent).toContain("Visible immediately");
   expect(view.container.querySelector(".chat-tool-msg-collapse")).not.toBeNull();
   expect(view.container.querySelector(".chat-question-summary")?.textContent).toContain(

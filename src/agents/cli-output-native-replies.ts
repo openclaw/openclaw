@@ -38,12 +38,6 @@ export function createClaudeNativeReplies(
     get rejectedAt() {
       return rejectedAt;
     },
-    /**
-     * Tracks the parent message and classifies Stop hook records. A blocking hook sends its
-     * feedback as Claude's own input after an eligible reply, also on repeated blocks and
-     * before a slower hook releases the notification. A warning sends only the
-     * notification, which ends the reply segment without refusing the reply.
-     */
     observe(record: Record<string, unknown>): "refused" | "boundary" | undefined {
       if (isClaudeSubagentRecord(record)) {
         return undefined;
@@ -69,8 +63,6 @@ export function createClaudeNativeReplies(
       if (!isRecord(record.message)) {
         return false;
       }
-      // Deltas can arrive before their first identified snapshot. Naming that
-      // message must not move its boundary past the text already on screen.
       if (messageId === undefined && typeof record.message.id === "string") {
         messageId = record.message.id;
       } else {

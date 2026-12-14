@@ -25,8 +25,6 @@ function shouldIncludeLegacyRuleForTouchedPaths(
   if (!touchedPaths || touchedPaths.length === 0) {
     return true;
   }
-  // A rule is relevant when either side is a prefix of the other. This lets a
-  // changed parent path include child rules without scanning all config rules.
   return touchedPaths.some((touchedPath) => {
     const sharedLength = Math.min(rulePath.length, touchedPath.length);
     for (let index = 0; index < sharedLength; index += 1) {
@@ -64,8 +62,6 @@ function collectRelevantChannelIdsForTouchedPaths(params: {
     if (!channelId || isChannelConfigMetadataKey(channelId)) {
       continue;
     }
-    // Channel ids are the second segment under channels.*; deeper touched paths
-    // still map back to the owning channel for rule collection.
     touchedChannelIds.add(channelId);
   }
 
@@ -102,8 +98,6 @@ export function collectChannelLegacyConfigRules(
       continue;
     }
 
-    // Unknown configured channels may be externally installed plugins. Ask the
-    // plugin doctor registry only after bundled/bootstrap lookups miss.
     unresolvedChannelIds.push(channelId);
   }
   if (unresolvedChannelIds.length > 0) {

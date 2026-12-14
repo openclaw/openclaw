@@ -41,7 +41,6 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
   const [open, setOpen] = createSignal(false);
   let popover: PopoverHandle | undefined;
   const idle = createMemo(() => !props.progress && !props.busy);
-  // An idle action retires pinning; progress updates preserve the operator's choice.
   const [pinned, setPinned] = createSignal<boolean>((previous) => !idle() && Boolean(previous));
   let hovering = false;
   const progressId = `plugin-install-progress-${generateUUID()}`;
@@ -69,7 +68,6 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
     if (!failed() || !intent) {
       return undefined;
     }
-    // Full-page install can replay an unsaved attempt; only catalog rows also recover saved activation.
     return props.onRetry ?? (intent.kind === "install" ? props.onInstall : undefined);
   };
   const rowRetry = () => props.onRetry && retry();
@@ -127,7 +125,6 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
           }
         }}
         onFocusIn={(event: FocusEvent) => {
-          // The owner's return focus during close must not reopen the panel.
           if (
             popover?.overlay.phase !== "closing" &&
             !(event.relatedTarget instanceof Node && host.contains(event.relatedTarget))

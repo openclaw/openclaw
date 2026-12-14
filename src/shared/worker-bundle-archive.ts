@@ -57,9 +57,6 @@ export async function readWorkerBundleArchiveManifest(
   let expandedBytes = 0;
   let decompressedBytes = 0;
   let compressedBytes = 0;
-  // Read the compressed stream here so the admission bound counts the bytes
-  // this reader feeds to the decompressor. The totals do not depend on how
-  // tar groups chunks, so a future tar change cannot weaken the bound.
   const input = fsSync.createReadStream(tarballPath, { highWaterMark: 16 * 1024 * 1024 });
   async function* compressedInput(): AsyncGenerator<Uint8Array> {
     try {
@@ -68,7 +65,6 @@ export async function readWorkerBundleArchiveManifest(
         yield chunk;
       }
     } finally {
-      // TarReader.return() cancels this iterable; close the file before settling.
       if (!input.closed) {
         input.destroy();
         await finished(input).catch(() => undefined);
@@ -164,7 +160,6 @@ export async function readWorkerBundleDirectoryManifest(params: {
       if (!stats.isFile()) {
         throw new Error(`Worker bundle contains an unsupported entry: ${relative}`);
       }
-      // Keep literal inventory names such as "~/worker.mjs" from expanding to the home directory.
       const opened = await root.open(absolute, { symlinks: "reject", hardlinks: "allow" });
       try {
         totalBytes += opened.stat.size;

@@ -17,7 +17,6 @@ import { run } from "./ops-run.js";
 import { createCronRunFixture, createHeldCronRunner } from "./ops.test-support.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-disable-running-" });
-// Scheduled runs check that the recorded human owner still exists.
 let profiles: OpenClawTestState | undefined;
 let owners: { alice: string; bob: string };
 beforeEach(async () => {
@@ -61,7 +60,6 @@ it.each([
       });
       expect(signal?.aborted).toBe(false);
 
-      // Teardown can retire the registry while this occurrence still owns its marker.
       retireActiveCronTaskRunTracking();
       await update(
         state,
@@ -69,7 +67,6 @@ it.each([
         "ownerProfileId" in patch ? { ownerProfileId: owners.bob } : patch,
       );
       if (enabled && "ownerProfileId" in patch) {
-        // Offering a still-running job does not cancel its current occurrence.
         expect(signal?.aborted).toBe(false);
         const offered = await readJob();
         expect(offered).toMatchObject({

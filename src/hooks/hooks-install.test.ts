@@ -72,7 +72,6 @@ describe.each([false, true])("hooks install (link=%s)", (link) => {
           }),
           "utf-8",
         );
-        // A package manifest selects its hooks; neither root nor nested siblings are implicit hooks.
         writeHook(path.join(sourceDir, "unlisted-root"), "unlisted-root");
         writeHook(path.join(sourceDir, "hooks", "unlisted-nested"), "unlisted-nested");
       }

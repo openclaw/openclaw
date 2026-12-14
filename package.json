@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.6",
+  "version": "2026.12.10",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -18,7 +18,7 @@
     ],
     "schemaVersions": {
       "state": 42,
-      "agent": 47
+      "agent": 48
     }
   },
   "description": "Multi-channel AI gateway with extensible messaging integrations",
@@ -437,6 +437,22 @@
     "!docs/assets/**",
     "!docs/images/**",
     "!docs/maturity/taxonomy.md",
+    "!docs/plugins/reference/*.md",
+    "docs/plugins/reference/acpx.md",
+    "docs/plugins/reference/advisor.md",
+    "docs/plugins/reference/anthropic-vertex.md",
+    "docs/plugins/reference/anthropic.md",
+    "docs/plugins/reference/clickclack.md",
+    "docs/plugins/reference/crabbox.md",
+    "docs/plugins/reference/diffs-language-pack.md",
+    "docs/plugins/reference/file-transfer.md",
+    "docs/plugins/reference/llama-cpp.md",
+    "docs/plugins/reference/microsoft-foundry.md",
+    "docs/plugins/reference/opencode.md",
+    "docs/plugins/reference/policy.md",
+    "docs/plugins/reference/talk-voice.md",
+    "docs/plugins/reference/tokenjuice.md",
+    "docs/plugins/reference/visitor-access.md",
     "!docs/refactor/**",
     "!docs/releases/**",
     "!docs/**/*.jpg",
@@ -1605,6 +1621,10 @@
     "./plugin-sdk/provider-catalog-live-runtime": {
       "default": "./dist/plugin-sdk/provider-catalog-live-runtime.js"
     },
+    "./plugin-sdk/vendor-model-row-runtime": {
+      "types": "./dist/plugin-sdk/vendor-model-row-runtime.d.ts",
+      "default": "./dist/plugin-sdk/vendor-model-row-runtime.js"
+    },
     "./plugin-sdk/provider-catalog-runtime": {
       "types": "./dist/plugin-sdk/provider-catalog-runtime.d.ts",
       "default": "./dist/plugin-sdk/provider-catalog-runtime.js"
@@ -1911,6 +1931,7 @@
     "check:timed": "node --import ./scripts/tsx.mjs scripts/check-timed.mts",
     "check:timed:all-types": "node --import ./scripts/tsx.mjs scripts/check-timed.mts --include-test-types",
     "check:timed:architecture": "node --import ./scripts/tsx.mjs scripts/check-timed.mts --include-architecture",
+    "check:updater-size": "node scripts/check-updater-size.mts",
     "check:workflows": "node --import ./scripts/tsx.mjs scripts/check-workflows.mts",
     "ci:full-release": "node scripts/full-release-validation-at-sha.mjs",
     "ci:git-owner:check": "node scripts/generate-ci-git-owner.mts --check",
@@ -2328,9 +2349,10 @@
     "test:live:media:music": "node --import ./scripts/tsx.mjs test/e2e/qa-lab/media/hosted-media-provider-live.ts music",
     "test:live:media:video": "node --import ./scripts/tsx.mjs test/e2e/qa-lab/media/hosted-media-provider-live.ts video",
     "test:live:models-profiles": "node --import ./scripts/tsx.mjs scripts/test-live.mts -- src/agents/models.profiles.live.test.ts",
-    "test:macos:ci": "pnpm test:macos:ci:1 && pnpm test:macos:ci:2",
+    "test:macos:ci": "pnpm test:macos:ci:1 && pnpm test:macos:ci:2 && pnpm test:macos:ci:3",
     "test:macos:ci:1": "node scripts/test-projects.mts test/scripts/mac-elevation-host.test.ts src/skills/runtime/discovery.integration.test.ts src/skills/runtime/refresh.workspace.test.ts src/daemon/launchd.test.ts src/daemon/runtime-paths.test.ts src/daemon/runtime-binary.test.ts src/gateway/worker-environments/workspace-rsync-path.test.ts src/infra/brew.test.ts src/infra/stable-node-path.test.ts src/process/supervisor/adapters/child.service-lifecycle.test.ts src/plugins/install.npm-spec.seatbelt.test.ts",
     "test:macos:ci:2": "node scripts/test-projects.mts test/scripts/vitest-process-group.test.ts test/scripts/package-mac-app.test.ts test/scripts/generate-gateway-protocol-plugin.test.ts test/scripts/stage-cloudflared-macos.test.ts test/scripts/stage-openclaw-bun.test.ts test/scripts/build-mac-sqlite.test.ts test/scripts/restart-mac.test.ts test/scripts/mac-runtime.test.ts test/scripts/package-mac-dist.test.ts test/scripts/codesign-mac-app.test.ts test/scripts/notarize-mac-artifact.test.ts test/scripts/mac-elevation-artifact.test.ts test/scripts/ci-platform-checkout.test.ts test/scripts/macos-native-test-launch.test.ts test/scripts/verify-mac-runtime-fs.test.ts test/scripts/create-dmg.test.ts",
+    "test:macos:ci:3": "node scripts/test-projects.mts src/commands/cleanup-path-dependencies.test.ts src/commands/cleanup-live-state.test.ts",
     "test:max": "node scripts/test-projects-max.mts",
     "test:parallels:linux": "/bin/bash scripts/e2e/parallels-linux-smoke.sh",
     "test:parallels:macos": "/bin/bash scripts/e2e/parallels-macos-smoke.sh",
@@ -2478,7 +2500,7 @@
     "@mozilla/readability": "0.6.0",
     "@openclaw/ai": "workspace:*",
     "@openclaw/fs-safe": "0.28.2",
-    "@openclaw/proc-safe": "0.6.0",
+    "@openclaw/proc-safe": "0.7.0",
     "@openclaw/proxyline": "0.4.3",
     "@opentelemetry/semantic-conventions": "1.44.0",
     "@resvg/resvg-js": "2.6.2",
@@ -2489,7 +2511,7 @@
     "agentprofiles": "0.2.0",
     "chalk": "6.0.1",
     "chrome-devtools-mcp": "1.12.0",
-    "clawpdf": "0.3.2",
+    "clawpdf": "0.3.4",
     "commander": "15.1.0",
     "croner": "10.0.1",
     "diff": "9.0.0",
@@ -2521,7 +2543,7 @@
     "pg": "8.23.1",
     "playwright-core": "1.64.1",
     "proxy-from-env": "2.1.0",
-    "rastermill": "0.4.1",
+    "rastermill": "0.4.2",
     "semver": "7.8.6",
     "tslog": "5.5.0",
     "typebox": "1.4.5",

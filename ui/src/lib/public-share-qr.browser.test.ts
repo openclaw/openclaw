@@ -55,13 +55,9 @@ it("keeps function marks, centers and quiet zone exact while the surrounding cel
       }
     }
   }
-  // Recover the artwork from eligible peripheral cells, not the overlaid QR bits.
-  // The rounded pincer has an upper notch and a centered wrist.
   expect(notch.filter(Boolean).length / notch.length).toBeLessThan(0.1);
   expect(wrist.filter(Boolean).length / wrist.length).toBeGreaterThan(0.9);
   expect(incorrect).toBe(0);
-  // The previous 0–64/192–255 periphery never crossed a QR bit's threshold,
-  // so its almost invisible artwork could pass a mere "pixels changed" test.
   expect(imageLed).toBeGreaterThan((image.width * image.height) / 5);
 });
 

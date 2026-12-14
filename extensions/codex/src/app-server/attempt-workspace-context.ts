@@ -48,7 +48,6 @@ export type CodexWorkspaceBootstrapContext = {
   sessionProjectGuidance?: string;
 };
 
-/** A child baseline reads the bounded workspace snapshot without invoking admission hooks. */
 export async function prepareCodexWorkspaceDeveloperInstructions(params: {
   config: CodexRunAttemptParams["config"];
   agentId: string;
@@ -162,7 +161,6 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       memoryToolNames,
       memoryToolRouted,
       promptContext: renderCodexWorkspaceBootstrapPromptContext(promptContextFiles),
-      // Keep the last delivered instructions only when the current file is empty or missing.
       threadDeveloperInstructions: includeAgentWorkspaceInstructions
         ? instructionSnapshot.instructions || params.agentWorkspaceDeveloperInstructions || ""
         : undefined,
@@ -257,10 +255,6 @@ function renderCodexMemoryToolSearchBridge(toolNames: readonly string[]): string
   return `Codex may expose ${memoryToolNames.join(" and ")} as deferred tools. When the memory guidance above calls for memory recall, use an already-loaded memory tool directly. If the needed memory tool is deferred and not currently callable, use \`tool_search\` to load it, then call that memory tool.`;
 }
 
-/**
- * Remaps bootstrap file paths from the resolved workspace to the effective Codex
- * workspace while preserving platform path separators.
- */
 function remapCodexContextFilePath(params: {
   filePath: string;
   sourceWorkspaceDir: string;

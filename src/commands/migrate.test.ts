@@ -1,4 +1,3 @@
-// Top-level migrate command tests cover provider planning, interactive selection, apply flow, and JSON output.
 import fs from "node:fs/promises";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,9 +35,6 @@ vi.mock("../config/config.js", () => ({
   loadConfig: () => ({}),
 }));
 
-// Per-run unique + realpath'd state dir: the apply flow writes real report dirs under it and
-// the suite rm -rf's it, so concurrent runs on one machine must never share the root (macOS
-// os.tmpdir() is a /var -> /private/var symlink).
 const testStateDir = await vi.hoisted(async () => {
   const { mkdtemp, realpath } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

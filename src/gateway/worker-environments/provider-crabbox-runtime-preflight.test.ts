@@ -348,7 +348,6 @@ describe("Crabbox runtime preflight cleanup", () => {
       return commandResult();
     });
     const provider = await registerProvider();
-    // Seed the real persisted provider snapshot without allocating any cloud resource.
     const intent = await support.testState.store.createIntent({
       environmentId,
       providerId: "crabbox",
@@ -758,7 +757,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     },
   );
 
-  // Synthetic CLI diagnostics exercise the real error producer, not captured native output.
   it.each([
     { kind: "config", name: "config command failure", result: commandResult({ code: 2 }) },
     { kind: "config", name: "invalid config JSON", result: commandResult({ stdout: "{" }) },
@@ -791,7 +789,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     };
     support.getDevelopmentProfile().provider = "crabbox";
     support.getDevelopmentProfile().settings = profile;
-    // This replay fixture owns lifecycle commands; periodic heartbeats have separate coverage.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let changed = false;
     let live = false;

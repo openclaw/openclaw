@@ -1,4 +1,3 @@
-/** Reads the real native-hook relay identity encoded into a Codex thread request. */
 export function extractRelayIdFromThreadRequest(params: unknown): string {
   const command = extractNativeHookRelayCommandFromThreadRequest(params);
   const match = command.match(/--relay-id ([^ ]+)/);

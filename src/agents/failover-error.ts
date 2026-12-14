@@ -104,9 +104,7 @@ function resolveNestedErrors(candidate: Record<string, unknown>): unknown[] {
   const nested = [candidate.error, candidate.cause, ...(Array.isArray(errors) ? errors : [])];
   try {
     nested.push(candidate.suppressed);
-  } catch {
-    // An opaque disposal branch must not hide the other recorded CLI facts.
-  }
+  } catch {}
   return nested;
 }
 
@@ -122,8 +120,6 @@ function findCliFailoverError<T extends FailoverError>(
   if (!err || typeof err !== "object" || seen.has(err)) {
     return undefined;
   }
-  // Preserve depth-first error/cause/aggregate order for both CLI facts,
-  // including a terminal run wrapped by a fork-persistence failure.
   seen.add(err);
   for (const value of resolveNestedErrors(err as Record<string, unknown>)) {
     const found = findCliFailoverError(value, match, seen);
@@ -134,8 +130,6 @@ function findCliFailoverError<T extends FailoverError>(
   return undefined;
 }
 
-// Codes for turns the CLI backend ended itself. Their tool effects already ran,
-// so replay, model rotation, and generic failure copy must all defer to them.
 const CLI_TERMINAL_STOP_CODES = new Set(["cli_max_turns", "cli_turn_stopped"]);
 
 export function isCliTerminalStopCode(code: string | undefined): boolean {
@@ -177,7 +171,6 @@ export function findCliTimeoutError(
   );
 }
 
-/** Map a failover reason to the closest HTTP-like status code. */
 export function resolveFailoverStatus(reason: FailoverReason, code?: string): number | undefined {
   return normalizeFailoverStatus(FAILOVER_STATUS.get(reason), code);
 }
@@ -341,7 +334,6 @@ function hasDirectProviderFailureIdentity(err: unknown): boolean {
   return Boolean(signal.status || signal.code || signal.errorType || signal.provider);
 }
 
-/** Local coordination failures stop fallback because changing models cannot repair them. */
 export function isNonProviderRuntimeCoordinationError(err: unknown): boolean {
   return resolveModelFallbackError(err).kind === "coordination";
 }
@@ -351,7 +343,6 @@ function normalizeErrorSignal(
   providerHint?: string,
   scope: "direct" | "nested" = "nested",
 ): FailoverSignal {
-  // The wrapper code (e.g. "output-rejected") describes the completion, not the provider.
   if (scope === "nested" && err instanceof IsolatedCompletionError && err.cause) {
     return { ...err.cause, message: err.cause.message ?? err.message };
   }
@@ -438,12 +429,15 @@ function resolveFailoverClassificationFromErrorInternal(
       ...normalizeErrorSignal(err, providerHint),
       message: err.rawError ?? err.message,
     });
-    if (classification?.kind === "reason" && classification.sameModelRetry === false) {
-      return { kind: "reason", reason: err.reason, sameModelRetry: false };
-    }
     return {
       kind: "reason",
       reason: err.reason,
+      ...(classification?.kind === "reason"
+        ? {
+            sameModelRetry: classification.sameModelRetry,
+            retryDelaysMs: classification.retryDelaysMs,
+          }
+        : {}),
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);
@@ -498,8 +492,6 @@ export function resolveFailoverClassificationFromError(
   err: unknown,
   providerHint?: string,
 ): FailoverClassification | null {
-  // A direct preflight owns the refusal; its cause is diagnostic, not a failed
-  // provider attempt that may rotate credentials or replay the turn.
   if (
     isAgentHarnessPreflightError(err) ||
     findLocalWorkerTaskFailure(err) ||
@@ -509,7 +501,6 @@ export function resolveFailoverClassificationFromError(
   ) {
     return null;
   }
-  // Local coordination codes such as SQLite "overloaded" are not provider signals.
   if (!isFailoverError(err) && hasRuntimeCoordinationFailure(err)) {
     return null;
   }
@@ -525,7 +516,6 @@ export function resolveFailoverReasonFromError(
   );
 }
 
-/** Build a copy-pasteable reauthentication hint for attributed auth failures. */
 export function buildFailoverRemediationHint(err: unknown): string | undefined {
   if (!isFailoverError(err) || err.code === "selected_auth_profile_unavailable") {
     return undefined;
@@ -614,7 +604,6 @@ type ModelFallbackErrorResolution =
   | { kind: "coordination"; error: unknown }
   | { kind: "unknown"; error: unknown };
 
-/** Convert a classified raw error into a FailoverError with optional request context. */
 export function coerceToFailoverError(
   err: unknown,
   context?: FailoverErrorContext,
@@ -680,7 +669,6 @@ export function coerceToFailoverError(
   const retryAfterMs =
     reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
 
-  // Suspend when hitting rate limits or billing issues in an attributed session
   const shouldSuspend =
     Boolean(context?.sessionId) && (reason === "rate_limit" || reason === "billing");
 
@@ -709,7 +697,6 @@ export function coerceToFailoverError(
   );
 }
 
-/** Classify one candidate failure once so fallback routing and diagnostics share it. */
 export function resolveModelFallbackError(
   err: unknown,
   context?: FailoverErrorContext,
@@ -720,13 +707,9 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  // Prepared-owner publication is an OpenClaw runtime fact, not a provider
-  // failure. Changing models cannot republish the current owner.
   if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
     return { kind: "coordination", error: err };
   }
-  // Gateway admission can fail before any provider turn starts. Preserve that
-  // identity through wrappers and aggregates so fallback cannot blame a model.
   if (hasRuntimeCoordinationFailure(err) || findLocalWorkerTaskFailure(err)) {
     return { kind: "coordination", error: err };
   }
@@ -737,13 +720,9 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  // The in-transaction transcript fence owns writer supersession. A rebound is
-  // local coordination failure even when provider-looking wrappers contain it.
   if (hasSessionTranscriptWriterClaimRebound(err)) {
     return { kind: "coordination", error: err };
   }
-  // Recorded terminal stops prohibit replay regardless of provider policy.
-  // Keep the wrapper identity before coercion can discard the terminal fact.
   if (hasModelFallbackStop(err)) {
     return { kind: "terminal", error: err };
   }

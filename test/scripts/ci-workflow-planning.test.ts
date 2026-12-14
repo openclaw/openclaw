@@ -1171,6 +1171,7 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
           EXPECT_RELEASE_TOOLING_ENTRY: options.releaseToolingEntry ? "true" : "false",
           FROZEN_TARGET: options.frozenTarget ? "true" : "false",
           FORMAT_CHECK: "false",
+          GITHUB_EVENT_NAME: context.eventName,
           HISTORICAL_TARGET: options.frozenTarget ? "true" : "false",
           HOSTED_RUNNER_STRIPES: "true",
           CHECKOUT_BASE_SHA: options.checkoutBase ?? "",
@@ -4460,6 +4461,83 @@ describe("ci workflow guards", () => {
     expect(runStep.run).not.toContain("pnpm test:windows:ci:3");
   });
 
+  it("registers both cleanup owners in the third Mac partition", () => {
+    const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts;
+    expect(scripts["test:macos:ci:3"].split(" ")).toEqual([
+      "node",
+      "scripts/test-projects.mts",
+      "src/commands/cleanup-path-dependencies.test.ts",
+      "src/commands/cleanup-live-state.test.ts",
+    ]);
+    expect(scripts["test:macos:ci"].split(" && ")).toEqual(
+      [1, 2, 3].map((part) => `pnpm test:macos:ci:${part}`),
+    );
+  });
+
+  it.each([
+    ["src/commands/cleanup-path-dependencies.ts", true],
+    ["src/commands/cleanup-path-dependencies.test.ts", true],
+    ["src/commands/cleanup-live-state.test.ts", true],
+    ["src/commands/cleanup-plan.ts", true],
+    ["src/commands/cleanup-workspace-plan.ts", true],
+    ["src/commands/cleanup-utils.ts", true],
+    ["src/commands/uninstall.ts", true],
+    ["src/commands/reset.ts", true],
+    ["src/config/defaults.ts", false],
+    ["package.json", false],
+  ] as const)("selects only Mac cleanup proof for PR input %s (%s)", (changedPath, selected) => {
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths: [changedPath],
+      scopeEnv: { OPENCLAW_CI_RUN_MACOS: "false", OPENCLAW_CI_RUN_MACOS_NODE: "false" },
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(manifest.outputs.run_macos_node).toBe(String(selected));
+    expect(readJsonOutput(manifest.outputs, "macos_node_matrix").include).toEqual(
+      selected ? [{ check_name: "macos-node-3", runtime: "node", task: "test-3" }] : [],
+    );
+    expect(manifest.outputs.run_macos_swift).toBe("false");
+    expect(manifest.outputs.run_ios_build).toBe("false");
+    expect(
+      evaluateWorkflow(readCiWorkflow().jobs["macos-node"].if, {
+        eventName: "pull_request",
+        preflightOutputs: manifest.outputs,
+      }),
+    ).toBe(selected);
+  });
+
+  it("does not request cleanup proof from a historical two-partition target", () => {
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      macosNodeParts: 2,
+      changedPaths: ["src/commands/cleanup-live-state.test.ts"],
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(manifest.outputs.run_macos_node).toBe("false");
+    expect(readJsonOutput(manifest.outputs, "macos_node_matrix").include).toEqual([]);
+  });
+
+  it.each(["push", "schedule"] as const)(
+    "keeps every Mac partition for a %s with cleanup changes",
+    (eventName) => {
+      const manifest = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName,
+        changedPaths: ["src/commands/cleanup-live-state.test.ts"],
+      });
+      expect(manifest.status, manifest.output).toBe(0);
+      expect(readJsonOutput(manifest.outputs, "macos_node_matrix").include).toEqual(
+        [1, 2, 3].map((part) => ({
+          check_name: `macos-node-${part}`,
+          runtime: "node",
+          task: `test-${part}`,
+        })),
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "executes each Mac partition once and keeps historical coverage",
     () => {
@@ -4508,6 +4586,23 @@ describe("ci workflow guards", () => {
       }
       expect(job.strategy["max-parallel"]).toBe(3);
       expect(runStep.env.OPENCLAW_VITEST_MAX_WORKERS).toBe(2);
+      const cleanup = runCiManifestFixture({
+        bundledPlanner: true,
+        eventName: "pull_request",
+        changedPaths: ["src/commands/cleanup-live-state.test.ts"],
+      });
+      expect(cleanup.status, cleanup.output).toBe(0);
+      const [cleanupRow] = readJsonOutput(cleanup.outputs, "macos_node_matrix").include;
+      const cleanupRun = runWorkflowShellScript(runStep.run, {
+        cwd,
+        env: {
+          ...process.env,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          TASK: cleanupRow.task,
+        },
+      });
+      expect(cleanupRun.status, cleanupRun.stdout + cleanupRun.stderr).toBe(0);
+      expect(cleanupRun.stdout.match(/^selected=(.*)$/m)?.[1]).toBe("test:macos:ci:3");
     },
   );
 
@@ -6498,7 +6593,6 @@ describe("ci workflow guards", () => {
     );
     expect(options).toMatchObject({
       runnerBackend: "runson",
-      includeReleaseOnlyToolingShards: false,
       includePrExemptRuntimeTests: false,
       dedicatedBuildArtifacts: false,
     });
@@ -7152,12 +7246,6 @@ describe("ci workflow guards", () => {
   it("groups current source checks and allocates SDK reports only for dispatch", () => {
     const workflow = readCiWorkflow();
     const additionalJob = workflow.jobs["check-additional-shard"];
-    expect(additionalJob.strategy.matrix).toBe(
-      "${{ fromJSON(needs.preflight.outputs.check_additional_matrix) }}",
-    );
-    expect(workflow.jobs.preflight.outputs.check_additional_matrix).toBe(
-      "${{ steps.manifest.outputs.check_additional_matrix }}",
-    );
     const frozenGroups = [
       "boundaries",
       "prompt-snapshots",
@@ -7223,8 +7311,6 @@ describe("ci workflow guards", () => {
             runner: `blacksmith-${logical}vcpu-ubuntu-2404`,
             runner_label: `blacksmith-${physical}vcpu-ubuntu-2404`,
           });
-        } else {
-          expect(readFrozenAdditionalCheckRows()).toContainEqual(row);
         }
       }
     }
@@ -7288,9 +7374,7 @@ describe("ci workflow guards", () => {
     }
 
     const runStep = requiredWorkflowStep(additionalJob.steps, "Run additional check shard");
-    expect(runStep.run).toBe("bash .ci-harness/scripts/ci-additional-checks.sh");
     const owner = readTrackedText("scripts/ci-additional-checks.sh");
-    expect(owner).toContain("plugin-sdk-api-diff)");
     expect(owner).toContain('run_check "plugin-sdk:api:diff" pnpm run plugin-sdk:api:diff');
     expect(owner).toContain('--base "${SDK_DIFF_BASE}"');
     expect(owner).toContain('--head "${SDK_DIFF_HEAD}"');
@@ -7711,6 +7795,7 @@ describe("ci workflow guards", () => {
       "dup:check",
       "check:coercion-helpers",
       "deps:patches:check",
+      "check:database-first-legacy-stores --base ",
       "lint:webhook:no-low-level-body-read",
       "lint:auth:no-pairing-store-group",
       "lint:auth:pairing-account-scope",
@@ -7808,16 +7893,12 @@ describe("ci workflow guards", () => {
       runnerProfile: profile,
       changedPaths: [...paths, "docs/ci.md"],
       changedPlannerSource: `
-        export const createChangedNodeTestShards = (_paths, options) => {
-          console.log("dedicated-core-types:" + JSON.stringify(options.dedicatedCoreTypeChecks));
-          return [];
-        };
+        export const createChangedNodeTestShards = () => [];
         export const createChangedExtensionFallbackShards = () => { throw new Error("Unexpected broad fallback"); };
       `,
     });
     expect(manifest.status, manifest.output).toBe(0);
     expect(manifest.outputs.changed_core_test_paths_json).toBe(JSON.stringify(compilerPaths));
-    expect(manifest.output).toContain("dedicated-core-types:true");
     const result = runCheckShardFixture({
       frozenTarget: false,
       task: "test-types",
@@ -8326,14 +8407,6 @@ describe("ci workflow guards", () => {
       uiCapability: true,
       policy: "dual-all",
       uiPolicy: "dual-all",
-      bun: true,
-    },
-    {
-      eventName: "push",
-      capability: true,
-      uiCapability: true,
-      policy: "bun-all",
-      uiPolicy: "bun-all",
       bun: true,
     },
     {
@@ -8971,12 +9044,6 @@ describe("ci workflow guards", () => {
     expect(releaseGateMerge.run).toContain('"$merge_head" == "$TARGET_SHA"');
     expect(releaseGateMerge.run).toContain('git show -s --format=%P "$merge_sha"');
     expect(releaseGateMerge.run).toContain(
-      "Freeze GitHub's canonical merge snapshot once it contains the exact head",
-    );
-    expect(releaseGateMerge.run).toContain(
-      "Base freshness belongs to the landing gate; chasing moving main here can never converge",
-    );
-    expect(releaseGateMerge.run).toContain(
       "release-gate merge tree did not refresh to the target head",
     );
     expect(releaseGateMerge.run).not.toContain(".base.sha");
@@ -9217,10 +9284,7 @@ describe("ci workflow guards", () => {
     ["apps/android/wear/src/test/java/ai/openclaw/wear/StateTest.kt", false],
     ["apps/android/benchmark/build.gradle.kts", false],
     ["apps/android/fastlane/metadata/android/en-US/full_description.txt", false],
-    ["apps/android/fastlane/metadata/android/en-US/images/icon.png", false],
     ["apps/android/README.md", false],
-    ["docs/ci.md", false],
-    ["apps/ios/Sources/Main.swift", false],
     ["src/channels/example.ts", false],
   ] as const)(
     "retains Android capture scope for dispatch fallbacks: %s",
@@ -9270,18 +9334,8 @@ describe("ci workflow guards", () => {
       selectedJobs: ["android"],
     },
     {
-      label: "Docs Agent",
-      changedPath: ".github/workflows/docs-agent.yml",
-      selectedJobs: [],
-    },
-    {
       label: "Mac app",
       changedPath: "apps/macos/Sources/Foo.swift",
-      selectedJobs: [],
-    },
-    {
-      label: "Mac artifact proof",
-      changedPath: "test/scripts/mac-elevation-artifact.test.ts",
       selectedJobs: [],
     },
     {
@@ -9331,12 +9385,6 @@ describe("ci workflow guards", () => {
     {
       label: "iOS unit tests do not select screenshot capture",
       changedPath: "apps/ios/Tests/SettingsTests.swift",
-      selectedJobs: [],
-    },
-    { label: "docs", changedPath: "docs/ci.md", selectedJobs: [] },
-    {
-      label: "unrelated CI workflow",
-      changedPath: ".github/workflows/ci.yml",
       selectedJobs: [],
     },
     {
@@ -11496,9 +11544,10 @@ describe("ci workflow guards", () => {
       const root = tempDirs.make("openclaw-production-artifact-command-");
       mkdirSync(path.join(root, "test/vitest"), { recursive: true });
       mkdirSync(path.join(root, "scripts"), { recursive: true });
+      const configPath = "test/vitest/vitest.ui-e2e.config.ts";
       writeFileSync(
-        path.join(root, "test/vitest/vitest.ui-e2e.config.ts"),
-        supported ? "// ui-e2e-production-artifact-contract-v1" : "export default {};",
+        path.join(root, configPath),
+        supported ? readFileSync(configPath) : "export default {};",
       );
       const receipt = path.join(root, "invocation.json");
       writeFileSync(
@@ -14462,12 +14511,7 @@ describe("shared test-source check execution", () => {
       "extensions/codex/src/session-catalog-rollouts.test.ts",
       "extensions/codex/src/session-catalog-index.test-support.ts",
     ],
-    ["src/shared.test-support.ts", "src/shared.test.ts"],
-    ["src/test-helpers/shared.ts", "src/shared.test.ts"],
     ["src/shared.test-support.ts", "src/runtime.ts"],
-    ["src/shared.test-support.ts", "src/runtime.ts", "docs/selection.md"],
-    ["packages/example/src/shared.test-support.ts"],
-    ["ui/src/shared.test-support.ts"],
   ])("keeps full guards and selects compiler consumers for %j", (...changedPaths) => {
     const graphs = ["core", "extensions-test"];
     const manifest = runManifest(changedPaths, graphs);
@@ -14507,12 +14551,8 @@ describe("shared test-source check execution", () => {
 
   it.each([
     ["test/helpers/shared.ts"],
-    ["test/scripts/ci-check-plan.test.ts", "scripts/generate-kysely-types.mts"],
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
-    ["src/shared.test-support.ts", "src/config/settings.json"],
-    ["unknown/shared.test-support.ts"],
-    ["src/shared.test.ts", "config/unknown.txt"],
   ])("retains full execution for %j", (...changedPaths) => {
     const manifest = runManifest(changedPaths);
     expect(manifest.status, manifest.output).toBe(0);

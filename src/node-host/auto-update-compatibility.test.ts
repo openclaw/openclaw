@@ -302,12 +302,10 @@ describe("Bun private node runtime installation", () => {
     mocks.command.mockImplementation(
       async (argv: string[], options: { env: NodeJS.ProcessEnv; cwd?: string }) => {
         if (options.cwd) {
-          // A real spawn fails with ENOENT when its working directory is missing.
           await fs.access(options.cwd);
         }
         const { BUN_INSTALL_GLOBAL_DIR: project, BUN_INSTALL_BIN: bin } = options.env;
         if (argv.join(" ") === [process.execPath, "pm", "bin", "-g"].join(" ")) {
-          // Bun requires its global project manifest before any global command.
           await fs.access(path.join(project!, "package.json"));
           return commandResult(`${bin}\n`);
         }
@@ -372,7 +370,6 @@ describe("Bun private node runtime installation", () => {
 
   it("keeps npm metadata and packing on Windows under Bun", async () => {
     const stateDir = tempDirs.make("openclaw-node-bun-windows-");
-    // Simulating Windows must not change the host filesystem's temp-path semantics.
     const hostTmpDir = tmpOpenClawDir.resolvePreferredOpenClawTmpDir();
     vi.spyOn(tmpOpenClawDir, "resolvePreferredOpenClawTmpDir").mockReturnValue(hostTmpDir);
     Object.defineProperty(process, "platform", { value: "win32" });

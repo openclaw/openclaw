@@ -256,7 +256,6 @@ it.each(["storage-failed", "conflict"])(
     };
     createAsyncQuestionPresentation(current, answeredProps);
     await settled(current);
-    // Storage completion causes a render; follow-up renders must not repeat failed I/O.
     for (let index = 0; index < 3; index += 1) {
       createAsyncQuestionPresentation(current, answeredProps);
       await settled(current);
@@ -405,8 +404,6 @@ it.each(["gatewayOwner", "recoveryScope"] as const)(
       asyncQuestionStorage: { ...owner, [ownerField]: "different-owner" },
     });
     await settled(current);
-    // The first identity is retired while another authenticated owner is active.
-    // Returning to it must read current storage, not revive a cached loaded map.
     present(current);
     await settled(current);
     const restored = present(current);
@@ -494,10 +491,7 @@ it.each(["Undo", "Answer"])(
     expect(summary.querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
     view.dispose();
 
-    // Establish that the reopening transaction has reached its held write before
-    // mounting a second reader; this is the delayed commit boundary under test.
     await vi.waitFor(() => expect(storage.write).toHaveBeenCalledTimes(writesBeforeReopen + 1));
-    // Reload before the transaction commits still reads dismissed, not a claimed restore.
     const duringSave = state();
     createAsyncQuestionPresentation(duringSave, activeProps);
     await settled(duringSave);

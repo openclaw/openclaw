@@ -324,14 +324,12 @@ it.each(["active", "replaced extension"])("binds atomic creation to %s", async (
   const command = socket.frames().at(-1);
   expect(command).toMatchObject({ type: "createTab", url: "about:blank" });
   sendResult(extension, command?.seq, { tabId: 99, targetId: "created-target" });
-  // Resolve the old promise, then replace its owner before its continuation.
   if (lifecycle === "replaced extension") {
     sendHello(wireExtension(bridge).handlers, []);
   }
   await flush();
   expect(frames(socket, "attach")).toEqual([]);
   if (lifecycle === "active") {
-    // The attach keeps the tab rendering while hidden before announcing the target.
     const focus = frames(socket, "cdp")[0];
     expect(focus).toMatchObject({
       tabId: 99,

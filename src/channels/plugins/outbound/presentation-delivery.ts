@@ -13,7 +13,6 @@ function withoutPresentation(payload: ReplyPayload): ReplyPayload {
   return rest;
 }
 
-/** Apply the same native rendering and fallback policy to every channel delivery path. */
 export async function renderPresentationForDelivery(
   handler: {
     presentationCapabilities?: ChannelPresentationCapabilities;
@@ -39,9 +38,6 @@ export async function renderPresentationForDelivery(
   const hasInteractiveBlocks = presentation.blocks.some(
     (block) => block.type === "buttons" || block.type === "select",
   );
-  // When every structured data block degraded to text and nothing interactive
-  // remains, the producer's authored fallback text beats generic block
-  // flattening; skip the channel renderer so that text survives verbatim.
   if (
     authoredFallbackText &&
     !hasInteractiveBlocks &&
@@ -61,7 +57,6 @@ export async function renderPresentationForDelivery(
   if (rendered) {
     return withoutPresentation(rendered);
   }
-  // Native controls may be clipped or split; plain fallback must retain authored labels.
   return {
     ...withoutPresentation(payload),
     text:

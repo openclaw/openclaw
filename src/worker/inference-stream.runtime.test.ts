@@ -396,7 +396,6 @@ it.each([false, true])(
       WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
     );
     if (oversized) {
-      // Several removals must not re-encode all stable screenshots for every candidate.
       expect(serializedBytes).toBeLessThan(originalBytes * 2);
     } else {
       expect(frameMessageCounts).toEqual([messages.length]);

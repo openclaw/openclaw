@@ -266,6 +266,50 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(retained?.roster.pinKeys, [pin.key])
     }
 
+    func testConnectedGatewaySwitchRestoresConfirmedRowsUntilLiveReplacement() async {
+        let atlas = UUID().uuidString
+        let birch = UUID().uuidString
+        let app = NodeAppModel()
+        let device = DeviceIdentityStore.loadOrCreate()
+        for gateway in [atlas, birch] {
+            DeviceAuthStore.storeToken(
+                deviceId: device.deviceId,
+                role: "operator",
+                token: UUID().uuidString,
+                gatewayID: gateway)
+        }
+        defer {
+            for gateway in [atlas, birch] {
+                DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway)
+            }
+        }
+        app.connectedGatewayID = atlas
+        app.gatewayDefaultAgentId = "main"
+        app.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let drawer = RootSidebarModel()
+        let old = OpenClawChatSessionEntry(key: "agent:main:notes", kind: "direct", label: "Atlas notes")
+        drawer.testRosterLoad = { .init(sessions: [old], isCached: false) }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        app.connectedGatewayID = birch
+        let other = OpenClawChatSessionEntry(key: old.key, kind: "direct", label: "Birch notes")
+        drawer.testRosterLoad = {
+            XCTAssertTrue(drawer.isPreparingDrawerSessions(appModel: app))
+            XCTAssertTrue(drawer.sessions.isEmpty)
+            return .init(sessions: [other], isCached: false)
+        }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        app.connectedGatewayID = atlas
+        let updated = OpenClawChatSessionEntry(key: old.key, kind: "direct", label: "Atlas revised notes")
+        drawer.testRosterLoad = {
+            XCTAssertFalse(drawer.isPreparingDrawerSessions(appModel: app))
+            XCTAssertEqual(drawer.sessions.map(\.label), [old.label])
+            return .init(sessions: [updated], isCached: false)
+        }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        XCTAssertEqual(drawer.sessions.map(\.key), [updated.key])
+        XCTAssertEqual(drawer.sessions.map(\.label), [updated.label])
+    }
+
     func testAgentSwitchRestoresCachedPinsOfflineAndShowsPartialResultsOnline() async throws {
         let gateway = UUID().uuidString
         let model = NodeAppModel()

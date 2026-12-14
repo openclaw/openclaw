@@ -10,9 +10,6 @@ describe("provider readiness wait clock domain", () => {
   });
 
   it("fails the readiness wait at its monotonic deadline when the wall clock rewinds", async () => {
-    // Everything runs on real time: the spawned child process, its real HTTP
-    // health endpoint, the probes, and the readiness sleeps. Only the wall
-    // clock reading is rewound mid-wait, like an NTP correction or VM resume.
     const startedAt = Date.now();
     const wallClock = vi.spyOn(Date, "now");
     const port = await fixture.claimPort();
@@ -25,7 +22,6 @@ describe("provider readiness wait clock domain", () => {
             baseUrl,
             models: [],
             localService: {
-              // A real local service whose /models health endpoint never turns healthy.
               command: process.execPath,
               args: [
                 "-e",
@@ -42,8 +38,6 @@ describe("provider readiness wait clock domain", () => {
     const target = {
       providerId: "local-never-ready",
       baseUrl,
-      // The wait hook fires once the readiness wait starts after the first
-      // real probe: rewind the wall clock from inside the real wait.
       onReadinessWait: (waiting: boolean) => {
         if (waiting && !rewound) {
           rewound = true;

@@ -15,7 +15,6 @@ export function absoluteBunSqliteLibraryPath(candidate: string, cwd = process.cw
     : path.format({ root: path.parse(cwd).root, dir: cwd, base: candidate });
 }
 
-/** Each candidate gets a fresh process because Bun's SQLite selection is one-shot. */
 export function probeBunSqliteLibrary(candidate: string): SqliteLibraryProbe {
   const script = materializeRuntimeProcessScriptFile({
     fileName: runtimeProcessScriptEntrypoints.bunSqliteLibraryProbe.fileName,
@@ -25,7 +24,6 @@ export function probeBunSqliteLibrary(candidate: string): SqliteLibraryProbe {
     const scriptPath = fileURLToPath(script.url);
     const directory = path.dirname(scriptPath);
     const configPath = path.join(directory, "bunfig.toml");
-    // Project preloads can open SQLite or write to stdout before the fixed probe runs.
     fs.writeFileSync(configPath, "", { mode: 0o600, flag: "wx" });
     const env: NodeJS.ProcessEnv = {};
     for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"]) {
@@ -56,7 +54,6 @@ export function probeBunSqliteLibrary(candidate: string): SqliteLibraryProbe {
       throw result.error;
     }
     const facts = parseProbeFacts(result.stdout);
-    // A crashed or killed child leaves no facts; report its exit, not its empty output.
     if (result.status !== 0) {
       throw new Error(
         facts && "error" in facts && typeof facts.error === "string"

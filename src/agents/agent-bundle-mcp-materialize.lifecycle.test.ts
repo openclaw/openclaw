@@ -53,7 +53,6 @@ it.each(["shared", "personal"] as const)(
   },
 );
 
-// The manager may be loaded by acquisition, but a new importer still needs its file.
 vi.mock("./agent-bundle-mcp-manager-api.js", () => {
   throw new Error("ERR_MODULE_NOT_FOUND: replaced MCP manager chunk");
 });

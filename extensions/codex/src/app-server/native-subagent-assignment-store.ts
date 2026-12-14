@@ -11,7 +11,6 @@ import type {
   CodexBindingAuthority,
 } from "./session-binding.js";
 
-/** Accepted child writes retain the captured parent lifecycle beyond foreground settlement. */
 export function createNativeSubagentSessionAuthority(
   parent: Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>> | undefined,
 ): CodexBindingAuthority | undefined {
@@ -102,7 +101,6 @@ export function createNativeSubagentAssignmentStore(params: {
             throw new Error(`Native completion note was ${note.kind}.`);
           }
         } catch (error) {
-          // A failed notice must never restart the retired completion's delivery.
           embeddedAgentLog.warn("Could not persist native completion retirement note", {
             childSessionKey: assignment.runId,
             error: formatErrorMessage(error),

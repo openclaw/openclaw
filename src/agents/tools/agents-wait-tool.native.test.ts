@@ -73,7 +73,6 @@ describe("native collector requester ownership", () => {
       expect(result.completed).toMatchObject([
         { runId: "done", result: "reviewed", status: "done" },
       ]);
-      // The chat owns its collectors: a reset does not hide a run that an earlier session started.
       expect(result.pending).toEqual(["pending", "reset"]);
       expect(result.errors).toEqual([
         { runId: "foreign", error: "not_owner" },
@@ -153,7 +152,6 @@ describe("collector receipts", () => {
           expectsCompletionMessage,
           collector: true as const,
         });
-        // sessions_spawn records each receipt on the admitted run when it executes.
         mergeAcceptedSessionSpawnsForRun(run, [receipt("done"), receipt("cancelled", true)]);
         mergeAcceptedSessionSpawnsForRun(run, [
           receipt("failed"),
@@ -174,9 +172,7 @@ describe("collector receipts", () => {
           },
         );
 
-        // Harnesses that only project sessions_spawn receipts (Copilot) settle through the run.
         const settled = mergeAcceptedSessionSpawnsForRun(run, [receipt("done")]);
-        // A child still running, or never passed to agents_wait, is still owed.
         expect(settled).toEqual([
           settledReceipt("done"),
           settledReceipt("cancelled"),

@@ -1,16 +1,3 @@
-/**
- * Owner-only inventory benchmark, not whole-Gateway latency evidence.
- * Run unchanged on base/candidate, alternating revisions and retaining each JSON:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/channels-status-inventory.ts \
- *   --scenario blocked --mode timing --iterations 3000
- * Repeat with --scenario registered and with --mode allocation (traced separately).
- * Forty synthetic bundled channels, two saved-auth checkers doing tiny real file
- * reads, prepared metadata, and registered channel stubs. The fixture-only trust
- * switch admits its generated bundled root; no installed plugin or real auth runs.
- * Acceptance: identical inventory, zero unnecessary auth reads, lower CPU/allocation
- * per read; timing tails are context on shared hosts. Eligible discovery is tested
- * separately by read-only.test.ts. Fixture files are removed when the process exits.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

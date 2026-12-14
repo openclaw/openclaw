@@ -101,7 +101,6 @@ function gateway(beforeWrite?: () => Promise<void>, configOverride?: OpenClawCon
     if (!handler) {
       throw new Error(`Missing handler: ${method}`);
     }
-    // The captured handler reads only these authenticated request fields.
     await handler({
       params,
       respond,
@@ -397,7 +396,6 @@ describe("X allowlist Gateway methods", () => {
   });
 
   it("never writes a named account's guest mode to the channel root", async () => {
-    // Root guest settings apply to every account; an id without a config entry must fail instead.
     const { invoke, getConfig } = gatewayForX({
       accounts: { "Work Bot": { userId: "101", username: "work_bot" } },
     });

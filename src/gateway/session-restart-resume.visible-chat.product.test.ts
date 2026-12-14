@@ -1,4 +1,3 @@
-// Load the runtime before starting the bounded Gateway fixture.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID } from "node:crypto";
@@ -41,7 +40,7 @@ it(
           }
           if (body.includes(prompt)) {
             reached.resolve();
-            return undefined; // Keep the actual user turn live until the Gateway stops it.
+            return undefined;
           }
           throw new Error("Unexpected fixture model request");
         },
@@ -53,7 +52,7 @@ it(
             sessionId: target.sessionId,
             updatedAt: Date.now(),
             status: "done",
-            displayName: "Retained task chat", // The finished task is already named.
+            displayName: "Retained task chat",
             createdVia: "spawn",
             spawnedBy: parent,
             spawnDepth: 1,

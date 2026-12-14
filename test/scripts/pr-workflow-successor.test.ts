@@ -694,8 +694,26 @@ exec '${process.execPath}' "$@"
 });
 
 describePosix("ordinary READY workflow succession", () => {
-  it("upgrades the published READY workflow through the real entrypoint without changing source", () => {
+  it("upgrades the READY workflow across an owner profile-name change without rewriting evidence", () => {
     const f = readyFixture();
+    mkdirSync(join(f.repo, ".local"), { recursive: true });
+    writeFileSync(
+      join(f.repo, ".local", "live.json"),
+      JSON.stringify({
+        head: {
+          ref: "topic",
+          sha: f.head,
+          repo: {
+            id: 1,
+            node_id: "R_fixture",
+            full_name: "fixture/repo",
+            name: "repo",
+            html_url: "https://github.com/fixture/repo",
+            owner: { login: "fixture", name: "Profile Name" },
+          },
+        },
+      }),
+    );
     const result = f.run("prepare-workflow-successor", f.args);
     expectExit(result, 0);
     f.expectSnapshot(f.files);
@@ -1712,6 +1730,7 @@ process.exit(result.status??1);
         "Unsigned correction",
       );
       f.review.pr.headSha = f.prepGit("rev-parse", "HEAD");
+      f.review.simplification.head = f.review.pr.headSha;
       f.review.correction.proofPublication.headSha = f.review.pr.headSha;
       f.writeReview();
     }
@@ -1878,6 +1897,7 @@ process.exit(result.status??1);
       const head = f.prepGit("rev-parse", "HEAD");
       f.prepGit("verify-commit", head);
       f.review.pr.headSha = head;
+      f.review.simplification.head = head;
       f.review.correction.proofPublication.headSha = head;
       f.writeReview();
       f.git(f.repo, "update-ref", "refs/heads/topic", head);
