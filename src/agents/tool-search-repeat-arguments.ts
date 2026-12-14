@@ -6,6 +6,7 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { isGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import { hasGatewayToolPolicyGate } from "./execution-authority.js";
+import { lookupToolSearchTarget } from "./tool-search-target.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -40,11 +41,8 @@ export function bindDispatchRepeatArguments(
       }
       // Client appends, restrictions, replacements and teardown can all change a bare name's
       // meaning after compaction. Consult callable entries, not cached descriptors or aliases.
-      const entries = catalogRef.current?.entries;
-      const exact = entries?.find((entry) => entry.id === id);
-      const named = !exact && entries?.filter((entry) => entry.name === id);
-      const entry =
-        exact ?? (named && named.length === 1 && !named[0]?.requiresExactId ? named[0] : undefined);
+      const target = lookupToolSearchTarget(catalogRef.current?.entries ?? [], id);
+      const entry = target.kind === "found" ? target.entry : undefined;
       if (entry?.source !== "openclaw" || entry.sourceName !== "core" || entry.name !== "exec") {
         return args;
       }

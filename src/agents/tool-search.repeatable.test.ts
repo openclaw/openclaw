@@ -184,7 +184,7 @@ function inertExecCatalog() {
     ...ctx,
     tools: [...createToolSearchTools(ctx), exec],
   });
-  return { tools, payloads };
+  return { tools, payloads, catalogRef };
 }
 
 async function captureDispatchedExec(
@@ -250,11 +250,50 @@ it.each([
   },
 );
 
+it.each(["ambiguous", "exact-only", "missing"] as const)(
+  "uses the dispatch target for repeat comparison when the bare name becomes %s",
+  async (state) => {
+    const { tools, payloads, catalogRef } = inertExecCatalog();
+    const dispatch = tools.find((tool) => tool.name === "dispatch_action")!;
+    const project = getInternalToolRepeatArguments(dispatch)!;
+    const catalog = catalogRef.current!;
+    const exec = catalog.entries.find((entry) => entry.name === "exec")!;
+    const nested = { command: "fixture-operation", description: "Target label" };
+    const bare = { id: exec.name, args: nested };
+    const projected = { command: nested.command };
+    expect(project(bare)).toEqual({ ...bare, args: projected });
+
+    // A live catalog can gain a client sibling, retain only an exact-id entry, or lose it.
+    catalog.entries =
+      state === "missing"
+        ? []
+        : state === "exact-only"
+          ? [{ ...exec, requiresExactId: true }]
+          : [exec, { ...exec, id: "client:exec", source: "client" }];
+    expect(project(bare)).toBe(bare);
+    await expect(dispatch.execute("bare", bare)).rejects.toThrow(
+      state === "missing"
+        ? "Unknown tool id: exec."
+        : "Ambiguous tool name: exec; use an exact tool id.",
+    );
+    expect(payloads).toEqual([]);
+    if (state !== "missing") {
+      const exact = { ...bare, id: exec.id };
+      expect(project(exact)).toEqual({ ...exact, args: projected });
+      await dispatch.execute("exact", exact);
+      expect(payloads).toEqual([nested]);
+    }
+  },
+);
+
 it("keeps malformed selectors and nonstandard alias wrappers unchanged for repeat comparison", () => {
   const dispatch = inertExecCatalog().tools.find((tool) => tool.name === "dispatch_action")!;
   const project = getInternalToolRepeatArguments(dispatch)!;
   const args = { command: "fixture-operation", description: "Target label" };
   for (const call of [
+    { id: "exec", args: { description: "No command" } },
+    { id: "exec", args: { command: 42 } },
+    { id: "exec", args, "args.timeoutSeconds": 1 },
     { id: " ", toolId: "exec", args },
     { id: null, toolId: "exec", args },
     { toolId: null, name: "exec", args },
