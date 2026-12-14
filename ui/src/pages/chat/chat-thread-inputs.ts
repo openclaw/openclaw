@@ -18,7 +18,7 @@ import {
 } from "./chat-thread-items.ts";
 import { createRunTurnLookup } from "./chat-thread-run-identity.ts";
 import { chatInputSuccessors, selectChatInputDisplay } from "./history-merge.ts";
-import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
 type InputBlock = {
@@ -243,7 +243,7 @@ export function placeChatInputs(
       if (
         identity?.role === "user" &&
         !identity.isImported &&
-        persistedSteerTargetRunId(item.message) === block.runId
+        steerTargetRunId(item.message) === block.runId
       ) {
         index = Math.min(index, at);
       }
