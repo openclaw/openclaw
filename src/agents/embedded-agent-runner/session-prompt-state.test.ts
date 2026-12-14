@@ -793,32 +793,36 @@ describe("session tool surface", () => {
     });
   });
 
-  it.each(["policy-a", "policy-b"])(
-    "restores an absent ordinary tool under %s",
-    async (toolPolicy) => {
-      const entries: SessionEntry[] = [];
-      checkpointWriter(entries)("openclaw.system-prompt", {
-        prefix: "Base.",
-        routeKey,
-        historyId: null,
-        toolPolicy: "policy-a",
-        tools: definitions([tool("gateway", "Legacy description")]),
-      });
-      expect((await surface([], entries)[0]!.execute("absent", {})).details).toMatchObject({
-        gated: true,
-      });
-      await persist(entries);
-      fixture.reload();
-      const tools = [tool("gateway")];
-      const input = { state: fixture.state, routeKey, entries, tools, toolPolicy };
-      const [restored] = prepareSessionToolSurface({
-        ...input,
-        legacyRefusalAliases: readSessionToolReservations(input, tools),
-      });
-      expect(restored!.execute).toBe(tools[0]!.execute);
-      expect(restored!.description).toBe(tools[0]!.description);
-    },
-  );
+  it.each([
+    ["policy-a", "policy-a"],
+    ["policy-a", "policy-b"],
+    ["policy-b", "policy-b"],
+  ])("restores an absent ordinary tool from %s to %s", async (offlinePolicy, toolPolicy) => {
+    const entries: SessionEntry[] = [];
+    checkpointWriter(entries)("openclaw.system-prompt", {
+      prefix: "Base.",
+      routeKey,
+      historyId: null,
+      toolPolicy: "policy-a",
+      tools: definitions([tool("gateway", "Legacy description")]),
+    });
+    const offline = surface([], entries, routeKey, offlinePolicy);
+    if (offlinePolicy === "policy-a") {
+      expect((await offline[0]!.execute("absent", {})).details).toMatchObject({ gated: true });
+    } else {
+      expect(offline).toEqual([]);
+    }
+    await persist(entries);
+    fixture.reload();
+    const tools = [tool("gateway")];
+    const input = { state: fixture.state, routeKey, entries, tools, toolPolicy };
+    const [restored] = prepareSessionToolSurface({
+      ...input,
+      legacyRefusalAliases: readSessionToolReservations(input, tools),
+    });
+    expect(restored!.execute).toBe(tools[0]!.execute);
+    expect(restored!.description).toBe(tools[0]!.description);
+  });
 
   it("keeps every pinned definition on a turn that builds fewer tools and refuses the missing ones", async () => {
     const entries: SessionEntry[] = [];

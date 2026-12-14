@@ -471,14 +471,16 @@ export function prepareSessionToolSurface(
   }
   let additions: AnyAgentTool[] | undefined;
   const legacy = pinned?.some((tool) => tool.mcpIdentity === undefined);
-  if (pinned && !legacy && params.legacyRefusalAliases?.size) {
-    const listed = new Set(pinned.map((tool) => tool.mcpIdentity));
+  if (pinned && !legacy && (params.legacyRefusalAliases?.size || pending?.size)) {
+    const listed = new Set(pinned.map((tool) => tool.mcpIdentity ?? tool.name));
     for (const [identity, tool] of built) {
-      if (
-        params.legacyRefusalAliases.has(tool.name) &&
-        getPluginToolMeta(tool)?.mcp &&
-        !listed.has(identity)
-      ) {
+      if (listed.has(identity)) {
+        continue;
+      }
+      const returning = getPluginToolMeta(tool)?.mcp
+        ? params.legacyRefusalAliases?.has(tool.name)
+        : pending?.has(tool.name) && !isUnverifiedMcpName(tool.name);
+      if (returning) {
         (additions ??= []).push(tool);
       }
     }
