@@ -1271,6 +1271,112 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
+  it.each([
+    { reportedMessageId: "post-1", expectedMessageId: "post-1" },
+    { reportedMessageId: "post-2", expectedMessageId: "post-3" },
+  ])(
+    "preserves confirmed ids outside an overlapping partial receipt ($reportedMessageId)",
+    async ({ reportedMessageId, expectedMessageId }) => {
+      const progressReceipt = {
+        primaryPlatformMessageId: "post-1",
+        platformMessageIds: ["post-1", "post-2"],
+        parts: [
+          {
+            platformMessageId: "post-1",
+            kind: "media" as const,
+            index: 0,
+            threadId: "thread-1",
+            replyToId: "reply-1",
+          },
+          { platformMessageId: "post-2", kind: "media" as const, index: 1, threadId: "thread-1" },
+        ],
+        threadId: "thread-1",
+        sentAt: 1000,
+        sourceResults: [
+          { channel: "matrix", messageId: "post-1" },
+          { channel: "matrix", messageId: "post-2" },
+        ],
+      };
+      const partialReceipt = {
+        primaryPlatformMessageId: "post-2",
+        platformMessageIds: ["post-2", "post-3"],
+        parts: [
+          { platformMessageId: "post-2", kind: "text" as const, index: 0 },
+          { platformMessageId: "post-3", kind: "text" as const, index: 1 },
+        ],
+        sentAt: 2000,
+        sourceResults: [
+          { channel: "matrix", messageId: "post-2" },
+          { channel: "matrix", messageId: "post-3" },
+        ],
+      };
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: reportedMessageId,
+          receipt: progressReceipt,
+        });
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: ["post-2", "post-3"],
+          receipt: partialReceipt,
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.messageId).toBe(expectedMessageId);
+      expect(results[0]?.receipt?.primaryPlatformMessageId).toBe("post-1");
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(["post-1", "post-2", "post-3"]);
+      expect(results[0]?.receipt?.parts).toEqual([
+        expect.objectContaining({
+          platformMessageId: "post-1",
+          kind: "media",
+          index: 0,
+          threadId: "thread-1",
+          replyToId: "reply-1",
+        }),
+        expect.objectContaining({
+          platformMessageId: "post-2",
+          kind: "text",
+          index: 1,
+          threadId: "thread-1",
+        }),
+        expect.objectContaining({ platformMessageId: "post-3", kind: "text", index: 2 }),
+      ]);
+      expect(results[0]?.receipt?.threadId).toBe("thread-1");
+      expect(results[0]?.receipt?.sourceResults?.map((source) => source.messageId)).toEqual([
+        "post-1",
+        "post-2",
+        "post-3",
+      ]);
+      expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+      expect(onDeliveryResult.mock.calls.at(-1)?.[0]?.messageId).toBe(expectedMessageId);
+      expect(onDeliveryResult.mock.calls.at(-1)?.[0]?.receipt?.platformMessageIds).toEqual([
+        "post-1",
+        "post-2",
+        "post-3",
+      ]);
+    },
+  );
+
   it("groups mixed Matrix attachments only for non-durable delivery", async () => {
     const mediaUrls = ["https://example.com/missing.png", "https://example.com/good.png"];
     const missing = Object.assign(new Error("missing attachment"), { status: 404 });
