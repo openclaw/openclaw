@@ -197,7 +197,9 @@ export function readPluginInstallIndex(options = {}) {
 }
 
 export function readPluginInstallRecords(options = {}) {
-  return readPluginInstallIndex(options).installRecords;
+  // Install receipts are kept whole; only catalog metadata is projected away, so large
+  // published catalogs stay within the bounded reader.
+  return readPluginInstallIndex({ ...options, summary: true }).installRecords;
 }
 
 export function writePluginInstallIndexForE2E(index, options = {}) {
