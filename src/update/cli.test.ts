@@ -259,6 +259,10 @@ it.each([false, true])(
 );
 
 it("keeps a replacement SHA local when an older Gateway still serves", async () => {
+  const release = path.join(resolvePrefix(), "releases/old/openclaw");
+  await fs.mkdir(path.dirname(release), { recursive: true });
+  await fs.rename(root, release);
+  await switchLink(release);
   await createTrialPending({
     runId: "pending",
     target: "releases/new/openclaw",
@@ -266,9 +270,16 @@ it("keeps a replacement SHA local when an older Gateway still serves", async () 
     version: VERSION,
   });
   const sha = "a".repeat(40);
-  await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, sha });
+  const opts = { json: true, restart: true, runningRoot: release };
+  await runReleaseUpdateCli({ ...opts, sha });
+  await writeTrial(null);
+  const next = "b".repeat(40);
+  await runReleaseUpdateCli({ ...opts, sha: next });
   expect(sent).toEqual([]);
-  expect(prepared).toEqual([expect.objectContaining({ sha })]);
+  expect(prepared).toEqual([
+    expect.objectContaining({ sha }),
+    expect.objectContaining({ sha: next }),
+  ]);
 });
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {

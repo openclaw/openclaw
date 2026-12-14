@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
+import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
@@ -35,6 +37,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
+import { legacyLauncherSource } from "./legacy-launcher.test-support.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
@@ -854,6 +857,50 @@ describe("preparing the selected Git release", () => {
       expect(await fs.realpath(slot)).toBe(await fs.realpath(releaseRoot));
     },
   );
+
+  it("keeps the candidate when the nested launcher starts immediately after publication", async () => {
+    const { prefix, serving, checkout, targetSha, slot } = await selectedRelease(
+      "lib/node_modules/openclaw",
+    );
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    await fs.writeFile(
+      launcher,
+      legacyLauncherSource.replace(
+        'path.join(prefix, "openclaw")',
+        'path.join(prefix, "lib", "node_modules", "openclaw")',
+      ),
+    );
+    await fs.writeFile(path.join(serving, "dist/index.js"), "console.log('old');");
+    const publish = updateStore.createTrialPending;
+    let candidate = "";
+    vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
+      const trial = await publish(...args);
+      candidate = path.resolve(prefix, trial.target);
+      await fs.writeFile(
+        path.join(candidate, "dist/index.js"),
+        "process.on('message', () => process.exit(0)); console.log('new');",
+      );
+      const gateway = spawn(node, [launcher, "gateway"]);
+      try {
+        await once(gateway.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+      } finally {
+        await stopChildProcess(gateway, 5_000);
+      }
+      return trial;
+    });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot: checkout,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: targetSha,
+      node,
+    });
+    expect(result.status).toBe("pending");
+    expect(await readTrial()).toMatchObject({ runId, phase: "trial", attempts: 1 });
+    expect(await fs.realpath(slot)).toBe(await fs.realpath(candidate));
+  });
 
   const servingScenarios = [
     "serving",
