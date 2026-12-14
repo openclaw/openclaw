@@ -524,7 +524,10 @@ async function notifyOnExit(
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
-          ).finally(() => release?.());
+          ).finally(() => {
+            delete session.notifyOnExitRemoval;
+            release?.();
+          });
         }),
       );
     } catch (error) {
