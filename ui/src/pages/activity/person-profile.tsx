@@ -1,5 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, createUniqueId, For, Loading, onCleanup, Show } from "solid-js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
@@ -23,7 +25,8 @@ import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
-import { requestActivityUsage, requestSessionUsage } from "../../lib/sessions/usage.ts";
+import type { SessionRequestClient } from "../../lib/sessions/session-capability.ts";
+import { buildSessionUsageDateParams, requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { accessPageHref } from "../access/access-location.ts";
 import { roleName } from "../access/people-format.ts";
 import {
@@ -483,6 +486,33 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
       </div>
     </>
   );
+}
+
+async function requestActivityUsage(
+  client: SessionRequestClient,
+  personId: string,
+  dates: readonly string[],
+): Promise<ActivityUsageResult | null> {
+  try {
+    return await client.request<ActivityUsageResult>("sessions.usage", {
+      projection: "activity",
+      creatorKey: JSON.stringify(["profile", personId]),
+      agentScope: "all",
+      groupBy: "instance",
+      startDate: dates[0],
+      endDate: dates.at(-1),
+      ...buildSessionUsageDateParams("local"),
+    });
+  } catch (error) {
+    if (
+      error instanceof GatewayRequestError &&
+      error.gatewayCode === "INVALID_REQUEST" &&
+      error.message.startsWith("invalid sessions.usage params: at /projection:")
+    ) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /** Tokens per day for one person; decorative, so hovering shows numbers and never filters. */

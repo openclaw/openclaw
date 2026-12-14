@@ -1,8 +1,4 @@
-import type {
-  ActivityUsageResult,
-  SessionsUsageResult,
-} from "../../../../src/shared/usage-types.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
 import type { SessionRequestClient } from "./session-capability.ts";
 
 export type SessionUsageTarget = { key: string; agentId?: string };
@@ -45,33 +41,6 @@ export function buildSessionUsageDateParams(timeZone: "local" | "utc") {
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         utcOffset: formatUtcOffset(new Date().getTimezoneOffset()),
       };
-}
-
-export async function requestActivityUsage(
-  client: SessionRequestClient,
-  personId: string,
-  dates: readonly string[],
-): Promise<ActivityUsageResult | null> {
-  try {
-    return await client.request<ActivityUsageResult>("sessions.usage", {
-      projection: "activity",
-      creatorKey: JSON.stringify(["profile", personId]),
-      agentScope: "all",
-      groupBy: "instance",
-      startDate: dates[0],
-      endDate: dates.at(-1),
-      ...buildSessionUsageDateParams("local"),
-    });
-  } catch (error) {
-    if (
-      error instanceof GatewayRequestError &&
-      error.gatewayCode === "INVALID_REQUEST" &&
-      error.message.startsWith("invalid sessions.usage params: at /projection:")
-    ) {
-      return null;
-    }
-    throw error;
-  }
 }
 
 export function requestSessionUsage(
