@@ -59,9 +59,9 @@ import type { CustodianMessage } from "./transcript.ts";
 
 registerPluginManagementEnglish();
 
-function toCustodianMessageGroup(message: CustodianMessage): MessageGroupData {
+function toCustodianMessageGroup(message: CustodianMessage, text: string): MessageGroupData {
   const key = `msg-${message.id}`;
-  const rawMessage = { role: message.role, content: message.text };
+  const rawMessage = { role: message.role, content: text };
   const normalized = normalizeMessage(rawMessage);
   const visibleContent = resolveMessageVisibleContent(rawMessage, normalized);
   return {
@@ -92,11 +92,24 @@ function TranscriptEntry(props: {
 }) {
   const question = () => props.message.question;
   const questionKey = () => `${props.message.id}:${question()?.id}`;
+  const text = () => {
+    const approval = question()?.id === "operation-approval" ? question()?.question : undefined;
+    if (!approval) {
+      return props.message.text;
+    }
+    if (props.message.text === approval) {
+      return "";
+    }
+    const suffix = `\n\n${approval}`;
+    return props.message.text.endsWith(suffix)
+      ? props.message.text.slice(0, -suffix.length)
+      : props.message.text;
+  };
   return (
     <>
-      <Show when={props.message.text}>
+      <Show when={text()}>
         <MessageGroup
-          group={toCustodianMessageGroup(props.message)}
+          group={toCustodianMessageGroup(props.message, text())}
           options={{
             showReasoning: false,
             showToolCalls: false,

@@ -72,6 +72,7 @@ it("renders complete operation questions outside message Markdown and sends ordi
   expect(card?.closest("details")).toBeNull();
   expect(card?.querySelector("details")).toBeNull();
   expect(surface.querySelector("details summary")?.textContent).toContain("Model explanation");
+  expect(surface.querySelector("details")?.textContent).not.toContain(text);
   expect(surface.textContent).toContain(text);
   expect(surface.textContent).not.toContain("messages\\.responsePrefix");
   surface.querySelector<HTMLButtonElement>('[data-option-value="No"]')?.click();

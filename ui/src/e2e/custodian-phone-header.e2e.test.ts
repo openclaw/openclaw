@@ -87,7 +87,7 @@ suite.define(() => {
           methodResponses: {
             "openclaw.chat": {
               sessionId: "custodian-exact-approval",
-              reply: "Review the complete value before applying it.",
+              reply: `Review the complete value before applying it.\n\n${question}`,
               action: "none",
               question: {
                 id: "operation-approval",
