@@ -152,8 +152,8 @@ it.each([
   [npmName, "2026.12.10", "2026.12.10", "latest"],
   [npmName, "2026.12.12-beta.2", "2026.12.12-beta.2", "beta"],
   [npmName, "2026.12.8", "2026.12.12-beta.3", "beta"],
-  [npmName + "@beta", "2026.12.10", "2026.12.10", "latest"],
-  [npmName + "@beta", "2026.12.12-beta.2", "2026.12.12-beta.2", "beta"],
+  [npmName + "@latest", "2026.12.10", "2026.12.10", "latest"],
+  [npmName + "@beta", "2026.12.10", "2026.12.12-beta.3", "beta"],
 ] as const)(
   "beta channel %s on plugin API %s installs the newest compatible %s",
   async (requestSpec, coreVersion, version, tag) => {

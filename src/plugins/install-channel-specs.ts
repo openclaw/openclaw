@@ -221,12 +221,15 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   if (!selected.version || !selected.metadata) {
     return { installSpec: `${target.name}@latest`, recordSpec: params.spec };
   }
-  const compatible = await resolveNewestCompatibleBetaChannelVersion({
-    packageName: target.name,
-    selected: selected.metadata,
-    coreVersion: params.coreVersion,
-    timeoutMs: params.timeoutMs,
-  });
+  const compatible =
+    selector === "beta"
+      ? null
+      : await resolveNewestCompatibleBetaChannelVersion({
+          packageName: target.name,
+          selected: selected.metadata,
+          coreVersion: params.coreVersion,
+          timeoutMs: params.timeoutMs,
+        });
   if (compatible?.version) {
     return {
       installSpec: `${target.name}@${compatible.version}`,
