@@ -1,8 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs <this file> --rounds 3000.
-// --append-owner /absolute/base.ts selects the baseline persistence owner.
-// Alternate base/candidate processes; use --allocation for a separate sampled pass.
-// Measures 40 retained messages (20 reasoning/tool-call replies, 20 tool results)
-// after real guarded session append. No Gateway, disk transcript, or provider I/O.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";

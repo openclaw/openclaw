@@ -6,7 +6,6 @@ type CodexOrdinaryElicitation =
   | { kind: "ignored" }
   | { kind: "compiled"; input: StructuredInputCompileResult };
 
-/** Compiles a validated Codex input snapshot before it enters the per-turn queue. */
 export function compileCodexOrdinaryElicitation(params: {
   snapshot: Record<string, unknown>;
   turnId: string;
@@ -47,7 +46,6 @@ export function compileCodexOrdinaryElicitation(params: {
       fallbackMessage: "Codex needs input",
       options: {
         protocolName: mode === "form" ? "MCP" : "OpenAI",
-        // Legacy forms keep their label-based question/answer contract.
         allowRichForms: mode === "openaiForm",
         resourceContext: params.resourceContext,
         allowEmptyForm: true,

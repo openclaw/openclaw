@@ -335,14 +335,15 @@ it("retries the original unpersisted installation exactly once", async () => {
     }
     return next.promise;
   });
-  await consent.install(installRequest, rowKey);
-  expect(progress.get(rowKey)?.retry?.kind).toBe("install");
+  const chatRequest = { ...installRequest, sessionKey: "global", agentId: "research" };
+  await consent.install(chatRequest, rowKey);
+  expect(progress.get(rowKey)?.retry).toEqual({ kind: "install", request: installRequest });
   const pending = consent.retryInstall(rowKey);
   await consent.retryInstall(rowKey);
   next.resolve({ ok: true, plugin: installed, restartRequired: false });
   await pending;
   expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
-    ["plugins.install", installRequest],
+    ["plugins.install", chatRequest],
     ["plugins.install", installRequest],
     ["plugins.list", {}],
   ]);

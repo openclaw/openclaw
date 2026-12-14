@@ -1,10 +1,3 @@
-// Real isolated Gateway subscriptions; fixture preparation stays outside measurement scopes.
-// Mixed workload: --mutation label --list-every 8 --turn-every 10 --mock-port 41568.
-// Prepare the fixture's OpenAI model with applyMockOpenAiModelConfig for that port,
-// a synthetic API key, and the openai plugin enabled. The mock never contacts a provider.
-// --count-checks injects source-only counters: use a separate count pass, never timing gates.
-// Timing/GC runs omit --trace-gc; collect promotion in separate matched traced passes.
-// --startup-timeout-ms extends setup readiness only; fixed warmup and timed work stay unchanged.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -186,7 +179,6 @@ if (values.child) {
   const scopes = new Set<InstanceType<typeof AsyncWorkScope>>();
   // oxlint-disable-next-line typescript/unbound-method -- The proxy forwards the original receiver; arm restores the method.
   const nativeTrack = AsyncWorkScope.prototype.track;
-  // Capture the subscription owner during setup, excluding ingress/connection lifetime scopes.
   AsyncWorkScope.prototype.track = new Proxy(nativeTrack, {
     apply(target, scope: InstanceType<typeof AsyncWorkScope>, args) {
       const caller = new Error().stack?.split("\n")[2] ?? "";
@@ -196,7 +188,6 @@ if (values.child) {
       return Reflect.apply(target, scope, args);
     },
   });
-  // Restored fixtures have new file identities; use the CLI's credential admission owner.
   const { prepareStartupClientCredentials } =
     await import("../../src/commands/startup-client-credentials.ts");
   await prepareStartupClientCredentials({ env: process.env });
@@ -333,7 +324,6 @@ if (values.child) {
   let closing = false;
   const frames: Array<{ client: number; payload: unknown }> = [];
   const key = (index: number) => `agent:main:team-shape-session-${index}`;
-  // Shared visible roots, each with seeded descendants; exclude the fixture's draft rows.
   const keys = Array.from({ length: keyCount }, (_, i) => key(Math.floor(i / 7) * 10 + (i % 7)));
   const subscription = { sessionKeys: keys.slice(0, 1), passiveSessionKeys: keys.slice(1) };
   function snapshotState() {
@@ -641,7 +631,6 @@ if (values.child) {
         },
       });
     }
-    // Long-lived connection work is not part of the subscription owner's completion barrier.
     await command("capture");
     for (const peer of peers) {
       const result = await rpc(peer, "controlUi.sessionPullRequests.subscribe", subscription);
@@ -769,7 +758,6 @@ if (values.child) {
       ? readGatewayGcTrace(path.join(output, "gateway.log"), profilePath)
       : null;
     const family = familyBytes(profilePath);
-    // A response on each transport also consumes all earlier frames sent after settlement.
     for (const peer of peers) {
       await rpc(peer, "sessions.describe", { key: keys[0] });
     }

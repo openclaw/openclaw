@@ -6,7 +6,6 @@ import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedLineAccount } from "./types.js";
 
-// Only LINE API calls are replaced; admission and context creation run together.
 vi.mock("./send.js", () => ({
   getUserProfile: async () => null,
   getLineGroupName: async () => undefined,
@@ -20,7 +19,11 @@ let recordLineSentMessages: typeof import("./outbound-message-log.js").recordLin
 
 beforeEach(async () => {
   const { setLineRuntime } = await import("./runtime.js");
-  setLineRuntime(createPluginRuntimeMock());
+  setLineRuntime(
+    createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    }),
+  );
 });
 
 beforeAll(async () => {
@@ -181,7 +184,6 @@ describe("LINE admission facts on the dispatched turn", () => {
         async () => {},
       );
       await handleLineWebhookEvents([event], {
-        buildContext: buildChannelInboundEventContext,
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },

@@ -1,6 +1,5 @@
 import type { ControlUiE2eFailureFact } from "./control-ui-e2e-diagnostics.ts";
 
-// Playwright serializes this observer; keep runtime dependencies inside its body.
 export function observeChatLayoutMenu(scope: Element) {
   if (!scope.matches(".chat-dashboard-menu")) {
     return null;
@@ -184,7 +183,6 @@ export function observeChatLayoutMenu(scope: Element) {
         ? { x: event.clientX, y: event.clientY, button: event.button }
         : {}),
     });
-    // Capture observes proposals before application listeners; read the final veto after dispatch.
     queueMicrotask(() => {
       entry.prevented = event.defaultPrevented;
     });
@@ -209,7 +207,6 @@ export function observeChatLayoutMenu(scope: Element) {
       const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       const surface = item.closest(".oc-menu");
       const style = surface ? getComputedStyle(surface) : null;
-      // Keep this outside the event ring so later input cannot evict the geometry.
       beforeClick = {
         ms: Math.round(performance.now() - started),
         item: describe(item),

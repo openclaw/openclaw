@@ -107,6 +107,8 @@ The page reports the exact sign-in operation as pending, connected, cancelled, e
 
 Open the model menu in **New session** or an existing chat. Expand the **Account** category to choose one of your saved accounts for the selected provider. The account picker remains available when **Automatic** has no eligible models. In New session, choosing an account previews eligible models before your first message. The selection applies to the session you create and can also be used for [draft-title preparation](/web/control-ui/sessions-and-sidebar#new-session-names) before you press Start. It does not change your new-chat default or saved model preference. Changing accounts discards the old title suggestion. In an existing chat, it changes that chat's selection.
 
+Choose **Manage saved accounts…** in the same menu to open **Saved accounts** on your Profile. Opening it does not change the chat’s account or start sign-in.
+
 The account control shows a person-level label for someone else's personal account, not its private email, provider account label, or account id. The label describes the selection, not a billing receipt: configured shared failover accounts can still be used.
 
 Chat status and model listings identify a selected personal credential as **personal account**, without exposing its private label, email, or account id.
@@ -139,7 +141,7 @@ The sidebar's session filter menu gains an **Owners** section when ownership is 
 
 - **All owners** shows everything (the default).
 - A specific person or agent shows the sessions they currently own.
-- **Involving me** shows sessions you own, have prompted, or have been explicitly mentioned in. A sent mention adds the session immediately, including when you are offline; Inbox dismissal and expiry do not remove it. This filter is evaluated by the Gateway against the full participant history. It matches only your authenticated profile identity. Channel-native sender ids are display-only and never match, so a numeric channel id cannot collide with your profile.
+- **Involving me** shows sessions you own, have prompted, or have been explicitly mentioned in. A sent mention adds the session immediately, including when you are offline; dismissing a mention or letting it expire does not remove it. This filter is evaluated by the Gateway against the full participant history. It matches only your authenticated profile identity. Channel-native sender ids are display-only and never match, so a numeric channel id cannot collide with your profile.
 
 Use **Hide from Involving me** in the session menu to hide a session only from your own filtered list. Ordinary activity does not bring it back, but a new explicit mention does. The session remains discoverable under **All owners**, where **Show in Involving me** restores it. These choices follow your signed-in profile across browsers and Gateway restarts; they do not archive the session or change anyone else’s list.
 
@@ -251,32 +253,58 @@ session. The session shows "Stopped 1 run started by Carol: their access to this
 changed." Their next message is checked against the new access. Configuration reloads and role
 definition edits apply to the next message only. An old message retry cannot restore
 access, even after a restart. A new selected mention from the
-creator or an administrator can invite them again. Access is committed with the message. If the later Inbox notification fails,
+creator or an administrator can invite them again. Access is committed with the message. If the later mention notification fails,
 the sender receives a notice that the message was posted but notifications failed.
 Membership does not grant broader operator scopes. See
 [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
-Session membership follows profile merges. When a profile is merged into another one, for example an invite placeholder folded into an existing account, its session memberships and their access apply to the surviving profile. If several merged profiles held access, the highest level applies. The sharing roster lists the person once under the surviving profile, and changing that person's access or removing them updates every membership they hold through a merged profile. Mentions addressed to the merged profile reach the surviving profile's Inbox. Stored memberships keep their original profile IDs; no session data is rewritten.
+Session membership follows profile merges. When a profile is merged into another one, for example an invite placeholder folded into an existing account, its session memberships and their access apply to the surviving profile. If several merged profiles held access, the highest level applies. The sharing roster lists the person once under the surviving profile, and changing that person's access or removing them updates every membership they hold through a merged profile. Mentions addressed to the merged profile reach the surviving profile in **Notifications → Mentions**. Stored memberships keep their original profile IDs; no session data is rewritten.
 
 A message that starts with a selected person is addressed to them, not to the agent. The Gateway posts it to the transcript and notifies the recipients, but the agent does not reply, steer its current run, or queue a turn; it reads the message as context on its next turn. To involve the agent in the same message, name it in the text using its identity name (or a configured `mentionPatterns` entry), for example `@Bob look at this. Robo, put them on one sheet.` A selected person's own token is never treated as naming the agent. Mentions elsewhere in a request, such as `Please make poster previews. cc @Bob`, notify the person without suppressing the agent turn.
 
 Mentions work for ordinary messages, queued or steered input, and the first message of a new session, including a remotely placed session. They are unavailable in incognito, Goal, catalog, suggestion-only, command-send, or terminal-launch modes. If selected mentions remain after switching to an unsupported mode, the composer blocks the send. It asks you to remove them, or to return to a normal chat. It does not silently discard selected recipients.
 
+### Invite someone new from a mention
+
+When OpenClaw ID is on and you administer the claw, the `@` picker ends with
+**Invite someone new…**. It opens a dialog: enter the person's email and a role
+that can join sessions, then choose **Create invite link**. Only an owner browser
+(one holding this claw's owner key) can create the link. Copy the link and send it
+privately. Choose **Mention them** to put `@<email>` in the composer as a real
+mention with **Can send** access, or the most access the role allows.
+
+The Gateway binds the invite to a placeholder profile named by that email, so the
+mention, session access and Inbox entry exist before the person joins. The picker
+labels the placeholder **Invited · pending**. Nobody can sign in as a placeholder,
+and its email, channel and merge links are refused until you approve the invite.
+When you approve their request on the Access page, their account becomes that
+profile, and they open OpenClaw to the session and the mention in their Inbox. If
+their OpenClaw ID account already belongs to a person here, the placeholder merges
+into that person instead.
+
+A placeholder is deleted after its last open invite is denied, revoked or swept
+after expiry. Its earlier mentions then show as plain `@email` text, and the
+access it was given stays unusable. Another invite to the same email while one is
+still open reuses its placeholder. The Gateway sends the **Invited · pending** label
+only to clients that advertise the `invite-pending-profiles` capability.
+
 <a id="temporary-mentions-inbox" />
 
-## Mentions Inbox
+<a id="mentions-inbox" />
 
-Open **Inbox → Mentions** to see messages addressed to your signed-in profile across accessible agents. Select **Open** on a mention to open its session and dismiss that entry. Expanding the preview leaves the entry in your Inbox. Select **Dismiss** to remove it without opening the session. Dismissals follow the same profile across connected browsers and don't delete chat messages.
+## Mentions tab
 
-Mentions and dismissals survive Gateway restarts and upgrades. Entries keep their original identifiers and expiry times: **up to seven days**, with at most **100 entries per profile** and **10,000 across the Gateway**. Older entries can be evicted earlier by capacity limits. Refreshing or reconnecting reloads the retained Inbox without resending old browser alerts. Old transcript messages are not scanned to rebuild missing entries.
+Open **Notifications → Mentions** to see messages addressed to your signed-in profile across accessible agents. Select **Open** on a mention to open its session and dismiss that entry. Expanding the preview leaves the notification in place. Select **Dismiss** to remove it without opening the session. Dismissals follow the same profile across connected browsers and don't delete chat messages.
 
-Gateway features can also add an agent message that mentions someone on behalf of a signed-in profile, without a model run. The mention appears as a person chip in the agent's message, and the Inbox names that profile as the sender. The same rules apply as for a typed mention: the recipient must be able to read the session, nobody can mention themselves, and incognito sessions never carry mentions. A retried insert reuses the same message and Inbox entry. Clients cannot request these messages.
+Mentions and dismissals survive Gateway restarts and upgrades. Entries keep their original identifiers and expiry times: **up to seven days**, with at most **100 entries per profile** and **10,000 across the Gateway**. Older entries can be evicted earlier by capacity limits. Refreshing or reconnecting reloads retained mentions without resending old browser alerts. Old transcript messages are not scanned to rebuild missing entries.
 
-Personal involvement and hide/show choices live in private metadata on the logical session node, independently of Inbox retention. Hiding or showing a session changes your personal discovery list; ongoing authorized work and saved workspace files remain available to its participants. Reset and session relocation preserve them; deleting the session removes them, and forks do not inherit them. Existing transcript messages are not scanned to backfill involvement. The last committed mention position prevents replay of an old message from undoing a later hide choice, even after the Inbox entry expires.
+Gateway features can also add an agent message that mentions someone on behalf of a signed-in profile, without a model run. The mention appears as a person chip in the agent's message, and the notification names that profile as the sender. The same rules apply as for a typed mention: the recipient must be able to read the session, nobody can mention themselves, and incognito sessions never carry mentions. A retried insert reuses the same message and mention entry. Clients cannot request these messages.
 
-The Inbox and its replay bookkeeping use the shared database's existing machine-state records, with no SQLite schema change. Mention annotations stay in the existing message JSON, and notification preferences use existing preference records. See [Inbox storage and retention](/reference/database-schemas#mentions-inbox).
+Personal involvement and hide/show choices live in private metadata on the logical session node, independently of mention retention. Hiding or showing a session changes your personal discovery list; ongoing authorized work and saved workspace files remain available to its participants. Reset and session relocation preserve them; deleting the session removes them, and forks do not inherit them. Existing transcript messages are not scanned to backfill involvement. The last committed mention position prevents replay of an old message from undoing a later hide choice, even after the mention expires.
 
-The Inbox works without browser notification permission. For optional alerts while away from the Control UI, enable **Someone mentions me** in [Notifications](/web/notifications#receive-human-mention-alerts). The same alerts can also reach your linked chat accounts as direct messages; see [chat app notifications](/web/notifications#receive-notifications-in-chat-apps). See [WebChat](/web/webchat#human-mention-delivery) for the send and retry contract.
+Mention entries and their replay bookkeeping use the shared database's existing machine-state records, with no SQLite schema change. Mention annotations stay in the existing message JSON, and notification preferences use existing preference records. See [mention storage and retention](/reference/database-schemas#mentions-inbox).
+
+The **Mentions** tab works without browser notification permission. For optional alerts while away from the Control UI, enable **Someone mentions me** in [Settings → Notifications](/web/notifications#receive-human-mention-alerts). The same alerts can also reach your linked chat accounts as direct messages; see [chat app notifications](/web/notifications#receive-notifications-in-chat-apps). See [WebChat](/web/webchat#human-mention-delivery) for the send and retry contract.
 
 ## Agent-spawned sessions
 

@@ -1,4 +1,3 @@
-// Extracts channel metadata used by security audit findings.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { wrapExternalContent } from "./external-content.js";
@@ -17,10 +16,6 @@ function truncateText(value: string, maxChars: number): string {
   return truncateWithMarker(value, maxChars, { marker: "...", reserve: 3, trimEnd: true });
 }
 
-/**
- * Build bounded, externally wrapped channel metadata for prompt context.
- * Channel-provided labels can be user-controlled, so keep the result externally wrapped.
- */
 export function buildChannelMetadata(params: {
   source: string;
   label: string;
@@ -30,7 +25,6 @@ export function buildChannelMetadata(params: {
   const cleaned = params.entries
     .map((entry) => (typeof entry === "string" ? normalizeEntry(entry) : ""))
     .filter((entry) => Boolean(entry))
-    // Bound each entry before dedupe so one oversized metadata value cannot crowd out others.
     .map((entry) => truncateText(entry, DEFAULT_MAX_ENTRY_CHARS));
   const deduped = uniqueStrings(cleaned);
   if (deduped.length === 0) {

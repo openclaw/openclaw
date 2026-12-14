@@ -19,6 +19,7 @@ import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/strin
 import type { Dispatcher } from "undici";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { normalizeHostname } from "./hostname.js";
+import type { EnvHttpProxyAgentProxyOptions } from "./proxy-env.js";
 import { hasTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
 import {
   createHttp1Agent,
@@ -48,22 +49,10 @@ export type SsrFPolicy = {
   allowPrivateNetwork?: boolean;
   dangerouslyAllowPrivateNetwork?: boolean;
   allowRfc2544BenchmarkRange?: boolean;
-  /**
-   * Exempt addresses in `fc00::/7` (IPv6 Unique Local Address block, RFC 4193)
-   * from the SSRF private-IP block. Companion to
-   * `allowRfc2544BenchmarkRange` for fake-ip proxy stacks (sing-box, Clash,
-   * Surge) that resolve foreign domains to ULA addresses alongside the IPv4
-   * 198.18.0.0/15 range.
-   */
   allowIpv6UniqueLocalRange?: boolean;
   allowedHostnames?: string[];
-  /**
-   * Exact HTTP origins that may promote only the current request hostname into
-   * `allowedHostnames`. Evaluated per URL inside the redirect loop.
-   */
   allowedOrigins?: string[];
   hostnameAllowlist?: string[];
-  /** Deny exact hosts or wildcard subdomains; "*.example.com" excludes the apex. */
   blockedHostnames?: string[];
 };
 
@@ -72,8 +61,6 @@ function normalizePolicyHostnames(values?: string[]): string[] {
 }
 
 function normalizeSsrFPolicyForComparison(policy?: SsrFPolicy) {
-  // Policy equality needs deterministic set ordering and normalized host/origin
-  // forms so equivalent operator config compares equal.
   if (!policy) {
     return null;
   }
@@ -208,8 +195,6 @@ function shouldSkipPrivateNetworkChecks(hostname: string, policy?: SsrFPolicy): 
 }
 
 export function resolveSsrFPolicyForUrl(url: URL, policy?: SsrFPolicy): SsrFPolicy | undefined {
-  // allowedOrigins trust only the current request hostname for the matching
-  // origin; redirects must re-evaluate against their own URL.
   if (!policy?.allowedOrigins?.length) {
     return policy;
   }
@@ -254,12 +239,9 @@ function looksLikeUnsupportedIpv4Literal(address: string): boolean {
   if (parts.some((part) => part.length === 0)) {
     return true;
   }
-  // Tighten only "ipv4-ish" literals (numbers + optional 0x prefix). Hostnames like
-  // "example.com" must stay in hostname policy handling and not be treated as malformed IPs.
   return parts.every((part) => /^[0-9]+$/.test(part) || /^0x/i.test(part));
 }
 
-// Returns true for private/internal and special-use non-global addresses.
 export function isPrivateIpAddress(address: string, policy?: SsrFPolicy): boolean {
   const normalized = normalizeHostname(address);
   if (!normalized) {
@@ -284,7 +266,6 @@ export function isPrivateIpAddress(address: string, policy?: SsrFPolicy): boolea
     return embeddedIpv4 ? isBlockedSpecialUseIpv4Address(embeddedIpv4, blockOptions) : false;
   }
 
-  // Security-critical parse failures should fail closed for any malformed IPv6 literal.
   if (normalized.includes(":") && !parseLooseIpAddress(normalized)) {
     return true;
   }
@@ -295,7 +276,6 @@ export function isPrivateIpAddress(address: string, policy?: SsrFPolicy): boolea
   return looksLikeUnsupportedIpv4Literal(normalized);
 }
 
-/** True for the cloud-metadata hostname and metadata or link-local IP literals in any encoding. */
 export function isCloudMetadataHostnameOrIp(hostname: string): boolean {
   const host = normalizeHostname(hostname);
   return host === METADATA_HOSTNAME || isLinkLocalIpAddress(host) || isCloudMetadataIpAddress(host);
@@ -333,7 +313,6 @@ function resolveHostnamePolicyChecks(
     throw new Error("Invalid hostname");
   }
 
-  // Operator denials take precedence over every trust exception, before DNS side effects.
   const blockedHostnames = normalizeHostnameAllowlist(policy?.blockedHostnames);
   if (blockedHostnames.some((pattern) => isHostnameAllowedByPattern(normalized, pattern))) {
     throw new SsrFBlockedError(
@@ -361,7 +340,6 @@ function assertAllowedResolvedAddressesOrThrow(
   policy?: SsrFPolicy,
 ): void {
   for (const entry of results) {
-    // Reuse the exact same host/IP classifier as the pre-DNS check to avoid drift.
     if (isBlockedHostnameOrIp(entry.address, policy)) {
       throw new SsrFBlockedError(BLOCKED_RESOLVED_IP_MESSAGE);
     }
@@ -369,8 +347,6 @@ function assertAllowedResolvedAddressesOrThrow(
 }
 
 function isLoopbackIpAddressIncludingEmbeddedIpv4(address: string): boolean {
-  // Keep this stricter SSRF classifier local: locality/auth callers intentionally
-  // recognize only canonical loopback forms, while DNS answers need all encodings.
   if (isLoopbackIpAddress(address)) {
     return true;
   }
@@ -386,8 +362,6 @@ function isBlockedTrustedResolvedIpv6Address(address: string): boolean {
   if (!parsed || isIpv4Address(parsed)) {
     return false;
   }
-  // Trusted exact-origin DNS may still allow ULA/private hosts, but policy can
-  // block unicast-shaped IPv6 ranges that narrower rebound helpers cannot see.
   const range = parsed.range();
   if (range !== "unicast" && range !== "rfc6052") {
     return false;
@@ -404,7 +378,6 @@ function isExplicitLoopbackHostname(hostname: string): boolean {
   );
 }
 
-// These link-local metadata services remain forbidden under the Podman grant.
 const PODMAN_GATEWAY_BLOCKED_LINK_LOCAL_ADDRESSES = new Set([
   "169.254.0.23",
   "169.254.42.42",
@@ -492,8 +465,6 @@ export function createPinnedLookup(params: {
           ? records
           : automaticRecords;
     const usable = candidates.length > 0 ? candidates : automaticRecords;
-    // Match dns.lookup's asynchronous callback contract so connection errors
-    // cannot fire before the socket owner attaches its error listener.
     if (opts.all) {
       process.nextTick(() => {
         cb(null, usable as LookupAddress[]);
@@ -584,16 +555,11 @@ export async function resolvePinnedHostnameWithPolicy(
   }
 
   if (!skipPrivateNetworkChecks) {
-    // Phase 2: re-check DNS answers so public hostnames cannot pivot to private targets.
     assertAllowedResolvedAddressesOrThrow(results, params.policy);
   } else if (!isPrivateNetworkAllowedByPolicy(params.policy)) {
-    // Exact-host trust may allow RFC1918/tailnet/private-DNS provider targets, but
-    // it must not turn metadata/link-local DNS rebinding into an implicit allow.
     assertAllowedTrustedHostnameResolvedAddressesOrThrow(results, normalized, params.policy);
   }
 
-  // Prefer addresses returned as IPv4 by DNS family metadata before other
-  // families so Happy Eyeballs and pinned round-robin both attempt IPv4 first.
   const addresses = dedupeAndPreferIpv4(results);
 
   return {
@@ -657,6 +623,7 @@ export function createPinnedDispatcher(
   ssrfPolicy?: SsrFPolicy,
   timeoutMs?: number,
   streamTimeoutMs?: number,
+  envProxyOptions?: EnvHttpProxyAgentProxyOptions,
 ): Dispatcher {
   const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
   const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
@@ -672,6 +639,7 @@ export function createPinnedDispatcher(
     return createHttp1EnvHttpProxyAgent(
       {
         ...streamTimeouts,
+        ...envProxyOptions,
         connect: withPinnedLookup(lookup, policy.connect),
         ...(policy.proxyTls ? { proxyTls: { ...policy.proxyTls } } : {}),
       },
@@ -685,9 +653,6 @@ export function createPinnedDispatcher(
     {
       ...streamTimeouts,
       uri: proxyUrl,
-      // `PinnedDispatcherPolicy.proxyTls` historically carried target-hop
-      // transport hints for explicit proxies. Translate that to undici's
-      // `requestTls` so HTTPS proxy tunnels keep the pinned DNS lookup.
       requestTls,
     },
     timeoutMs,
@@ -702,9 +667,7 @@ type ClosableDispatcher = {
 function destroyDispatcher(candidate: ClosableDispatcher): void {
   try {
     candidate.destroy?.();
-  } catch {
-    // ignore dispatcher cleanup errors
-  }
+  } catch {}
 }
 
 async function waitForDispatcherClose(candidate: ClosableDispatcher): Promise<void> {
@@ -733,7 +696,5 @@ export async function closeDispatcher(dispatcher?: Dispatcher | null): Promise<v
   const candidate = dispatcher as ClosableDispatcher;
   try {
     await waitForDispatcherClose(candidate);
-  } catch {
-    // ignore dispatcher cleanup errors
-  }
+  } catch {}
 }

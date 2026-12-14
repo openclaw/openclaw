@@ -166,8 +166,6 @@ export default definePluginEntry({
               inferRegionFromBaseUrl(trimExplicitBaseUrl(ctx, STEPFUN_PROVIDER_ID)) ??
               inferRegionFromBaseUrl(trimExplicitBaseUrl(ctx, STEPFUN_PLAN_PROVIDER_ID)) ??
               inferRegionFromProfileId(auth.profileId);
-            // Keep discovery working for legacy/manual auth profiles that resolved a
-            // key but do not encode region in the profile id.
             const baseUrl = explicitBaseUrl ?? provider.baseUrls[region ?? "intl"];
             const providerConfig = provider.buildProvider(baseUrl);
             return await buildOpenAICompatibleLiveProviderCatalog({

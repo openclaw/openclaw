@@ -13,21 +13,10 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
-import {
-  claimResponsesCompactRequest,
-  copyResponsesCompactRequest,
-} from "../transports/openai-responses-compact-request.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  suppressOpenAIResponsesCompaction,
-  type OpenAIResponsesReplayMode,
-} from "../transports/openai-responses-compaction-replay.js";
-import { createResponsesV2CompactionCollector } from "../transports/openai-responses-compaction-v2.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
-  commitResponsesEncryptedContentAttempt,
   isInvalidEncryptedContentError,
   resolveNextResponsesEncryptedContentAttempt,
   type ResponsesEncryptedContentAttempt,
@@ -40,6 +29,7 @@ import {
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
 } from "../transports/openai-transport-shared.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../transports/provider-replay-context.js";
 import {
   assignTransportErrorDetails,
   notifyProviderStreamOpened,
@@ -123,9 +113,6 @@ const dynamicImport: DynamicImport = (specifier) => import(specifier);
 
 const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
 const WEBSOCKET_TRANSPORT_ERROR_CODE = "ERR_WEBSOCKET_TRANSPORT";
-// Only registered server/transport-unavailability closes may authorize retry or
-// settled-turn finalization; peer policy/protocol rejections must fail closed.
-// A normal close (1000) before the terminal event is a dropped stream.
 const RETRYABLE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1011, 1012, 1013, 1014, 1015]);
 const WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE = 1009;
 const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE = "websocket_connection_limit_reached";
@@ -163,7 +150,6 @@ function isRequestTimeoutError(
 
 type StreamFailureKind = "timeout" | "caller-abort" | "provider-failure" | "transport";
 
-/** Local-only failure category for transport diagnostics; never provider text. */
 function classifyStreamFailure(
   error: unknown,
   signal: AbortSignal | undefined,
@@ -175,7 +161,6 @@ function classifyStreamFailure(
   if (signal?.aborted) {
     return "caller-abort";
   }
-  // CodexApiError carries a non-OK HTTP reply; both are provider decisions, not transport faults.
   return error instanceof ResponsesStreamFailure || error instanceof CodexApiError
     ? "provider-failure"
     : "transport";
@@ -216,11 +201,6 @@ export const streamOpenAICodexResponses: StreamFunction<
   OpenAICodexResponsesOptions
 > = (model, context, options) => {
   const stream = new AssistantMessageEventStream();
-  const compactRequest = claimResponsesCompactRequest(options);
-  const v2Compaction =
-    compactRequest?.mode === "v2"
-      ? createResponsesV2CompactionCollector(compactRequest.replayBudget)
-      : undefined;
 
   void (async () => {
     const startedAt = Date.now();
@@ -231,11 +211,7 @@ export const streamOpenAICodexResponses: StreamFunction<
     const output = createResponsesAssistantOutput(model);
 
     try {
-      if (compactRequest && (!v2Compaction || responsesRequestLifecycle.get(options))) {
-        throw new Error("Native ChatGPT compaction requires an unreviewed V2 request");
-      }
       const unresolvedApiKey = requireApiKey(model.provider, options?.apiKey);
-      // WebSocket auth has no fetch seam; unwrap immediately before request construction.
       const transportHost = getAiTransportHost();
       const websocketState = getOpenAICodexWebSocketRuntimeState(transportHost);
       const apiKey = transportHost.resolveSecretSentinel(unresolvedApiKey);
@@ -243,18 +219,11 @@ export const streamOpenAICodexResponses: StreamFunction<
       const optionHeaders = resolveAiTransportHeaderSentinels(options?.headers);
 
       const accountId = extractOpenAICodexAccountId(apiKey);
-      const buildBody = (replayMode: OpenAIResponsesReplayMode) =>
-        buildHookedRequestBody({ model, context, options, replayMode, v2Compaction });
       let semanticAttempt: ResponsesEncryptedContentAttempt<RequestBody> = {
         kind: "initial",
-        request: await buildBody("checkpoint"),
+        request: await buildHookedRequestBody({ model, context, options }),
       };
-      const commitSemanticAttempt = (attempt: ResponsesEncryptedContentAttempt<RequestBody>) =>
-        commitResponsesEncryptedContentAttempt(attempt, (checkpoint) =>
-          suppressOpenAIResponsesCompaction(output, model, options, checkpoint),
-        );
       const observePromptEgress = createResponsesPromptEgressObserver(options, context);
-      // Without a session id, each WebSocket request gets independent affinity.
       const sessionId = clampOpenAIPromptCacheKey(options?.sessionId);
       const stateSessionId = options?.[PROVIDER_STATE_SCOPE]?.sessionId;
       requestTimeoutMs = clampPositiveTimerTimeoutMs(options?.timeoutMs);
@@ -270,49 +239,25 @@ export const streamOpenAICodexResponses: StreamFunction<
       const requestOptions =
         activeSignal === options?.signal ? options : { ...options, signal: activeSignal };
       const processStream: ProcessCodexStream = (events, streamOptions, activitySignal) =>
-        processResponsesStream(
-          v2Compaction ? v2Compaction.observe(events) : events,
-          output,
-          stream,
-          model,
-          {
-            serviceTier: streamOptions?.serviceTier,
-            firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
-            abortFirstEventStream: firstEventAbort?.abort,
-            onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
-            // Activity belongs to the caller signal, not the request-scoped abort composite.
-            signal: activitySignal ?? streamOptions?.signal,
-            reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
-              sessionId: streamOptions?.sessionId,
-            }),
-            resolveServiceTier: resolveCodexServiceTier,
-            applyServiceTierPricing: (usage, serviceTier) =>
-              applyResponsesServiceTierPricing(usage, serviceTier, model),
-          },
-        );
-      const completeStream = (
-        terminal: CompletedResponse | null | undefined,
-        attempt: ResponsesEncryptedContentAttempt<RequestBody>,
-        ErrorType: new (message: string) => Error,
-      ) => {
+        processResponsesStream(events, output, stream, model, {
+          serviceTier: streamOptions?.serviceTier,
+          firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
+          abortFirstEventStream: firstEventAbort?.abort,
+          onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
+          signal: activitySignal ?? streamOptions?.signal,
+          reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
+            sessionId: streamOptions?.sessionId,
+          }),
+          resolveServiceTier: resolveCodexServiceTier,
+          applyServiceTierPricing: (usage, serviceTier) =>
+            applyResponsesServiceTierPricing(usage, serviceTier, model),
+        });
+      const completeStream = (ErrorType: new (message: string) => Error) => {
         if (activeSignal?.aborted) {
           throw transportAbortError(activeSignal);
         }
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new ErrorType(output.errorMessage ?? "An unknown error occurred");
-        }
-        if (v2Compaction && compactRequest) {
-          const compacted = v2Compaction.finish({
-            terminal: terminal ?? undefined,
-            input: attempt.request.input ?? [],
-            model,
-            options: {
-              signal: options?.signal,
-              sessionId: options?.sessionId,
-              authProfileId: options?.authProfileId,
-            },
-          });
-          compactRequest.resolve({ ...compacted, modelUsage: output.usage });
         }
         stream.push({
           type: "done",
@@ -350,7 +295,6 @@ export const streamOpenAICodexResponses: StreamFunction<
           );
         }
       }
-      // Only the writer's scope latches a fallback; without an authority no socket opens anyway.
       const websocketDisabledForSession =
         transport === "auto" &&
         websocketState.sseFallbacks.get(stateSessionId ?? "") === websocketAuthority?.url;
@@ -363,7 +307,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           const dispatch: { request?: RequestBody } = {};
           websocketStarted = false;
           try {
-            const terminal = await processWebSocketStream(
+            await processWebSocketStream(
               websocketState,
               websocketAuthority,
               activeAttempt.request,
@@ -372,9 +316,6 @@ export const streamOpenAICodexResponses: StreamFunction<
               model,
               () => {
                 websocketStarted = true;
-              },
-              () => {
-                commitSemanticAttempt(activeAttempt);
               },
               requestOptions,
               processStream,
@@ -385,29 +326,23 @@ export const streamOpenAICodexResponses: StreamFunction<
               },
               options?.signal,
             );
-            completeStream(terminal, activeAttempt, CodexApiError);
+            completeStream(CodexApiError);
             return;
           } catch (error) {
             const aborted = activeSignal?.aborted;
-            // Observer and local send failures happen before dispatch and must not
-            // be classified as provider rejection of encrypted replay state.
             const nextSemanticAttempt =
               !aborted &&
               dispatch.request &&
               !websocketStarted &&
               error instanceof CodexApiError &&
               isInvalidEncryptedContentError(error)
-                ? await resolveNextResponsesEncryptedContentAttempt(activeAttempt, error, {
-                    buildFullHistoryRequest: () => buildBody("full-history"),
-                  })
+                ? await resolveNextResponsesEncryptedContentAttempt(activeAttempt, error)
                 : undefined;
             if (nextSemanticAttempt) {
               semanticAttempt = nextSemanticAttempt;
               retriedWebSocketRejection = false;
               continue;
             }
-            // Releasing the rejected socket discards its continuation. Retry the
-            // retained full input, including completed tools, without stripping state.
             const reconnectBeforeStart =
               !websocketStarted &&
               (isWebSocketConnectionLimitReachedError(error) ||
@@ -418,7 +353,6 @@ export const streamOpenAICodexResponses: StreamFunction<
               retriedWebSocketRejection = true;
               continue;
             }
-            // After output starts, the runner must continue the transcript instead of replaying.
             const transportError = isWebSocketConnectionLimitReachedError(error)
               ? Object.assign(new Error(error.message, { cause: error }), {
                   code: WEBSOCKET_TRANSPORT_ERROR_CODE,
@@ -525,7 +459,6 @@ export const streamOpenAICodexResponses: StreamFunction<
           if (activeSignal?.aborted) {
             throw transportAbortError(activeSignal);
           }
-          commitSemanticAttempt(activeAttempt);
           break;
         }
 
@@ -556,7 +489,6 @@ export const streamOpenAICodexResponses: StreamFunction<
         const nextSemanticAttempt = await resolveNextResponsesEncryptedContentAttempt(
           activeAttempt,
           terminalResponseError,
-          { buildFullHistoryRequest: () => buildBody("full-history") },
         );
         if (!nextSemanticAttempt) {
           throw terminalResponseError;
@@ -575,10 +507,9 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      const terminal = await processStream(hookedResponseStream, options);
-      completeStream(terminal, semanticAttempt, Error);
+      await processStream(hookedResponseStream, options);
+      completeStream(Error);
     } catch (error) {
-      // A timeout can detach the iterator while its acceptance write is still settling.
       await responsesRequestLifecycle
         .get(options)
         ?.settle()
@@ -590,7 +521,6 @@ export const streamOpenAICodexResponses: StreamFunction<
         requestTimedOut && requestTimeoutMs !== undefined
           ? formatRequestTimeoutError(requestTimeoutMs, error)
           : error;
-      compactRequest?.reject(normalizedError);
       const providerRefusal = readCodexProviderRefusal(normalizedError);
       if (providerRefusal) {
         appendAssistantMessageDiagnostic(output, {
@@ -604,10 +534,6 @@ export const streamOpenAICodexResponses: StreamFunction<
         });
       }
       const terminal = assignTransportErrorDetails(output, normalizedError, options?.signal);
-      // Log only locally-derived facts: timing and a fixed failure category. No
-      // projected provider field (message, body, code, type, name) is logged —
-      // all of them are provider-controlled text that can carry prompt- or
-      // response-derived content.
       getAiTransportHost().logWarn("openai-transport", "ChatGPT Responses stream terminated", {
         provider: model.provider,
         api: model.api,
@@ -639,7 +565,6 @@ export const streamSimpleOpenAICodexResponses: StreamFunction<
       ?.authProfileId,
     reasoningEffort: resolveOpenAISimpleReasoningEffort(model, options?.reasoning),
   } satisfies OpenAICodexResponsesOptions;
-  copyResponsesCompactRequest(options, resolvedOptions);
   responsesPromptObserver.copy(options, resolvedOptions);
   const lifecycle = responsesRequestLifecycle.get(options);
   if (lifecycle) {
@@ -663,14 +588,6 @@ function resolveCodexServiceTier(
 
 type CodexProviderRefusalCategory = "bio" | "cyber" | "misalignment";
 
-/**
- * Structured refusal code carried by the OpenAI Responses transport. Every
- * terminal Responses path preserves it: a non-OK HTTP body parsed by
- * {@link parseErrorResponse}, an SSE/WebSocket `error` event mapped by
- * {@link mapCodexEvents}, and a `response.failed` event normalized into
- * {@link ResponsesStreamFailure}. Only the app-server surface carries the
- * `codexErrorInfo` discriminator, so both shapes must be read here.
- */
 function readCodexProviderRefusal(
   error: unknown,
 ): { category: CodexProviderRefusalCategory; review?: ProviderRefusalReview } | undefined {
@@ -748,8 +665,6 @@ async function getWebSocketConstructor(): Promise<WebSocketConstructor | null> {
     return cachedWebsocket;
   }
 
-  // bun doesn't respect http proxy envs, ref: https://github.com/oven-sh/bun/issues/15489
-  // Keep the fallback until Bun supports proxy envs in websocket.
   if (
     process?.versions?.bun &&
     (process.env.HTTP_PROXY ||
@@ -787,8 +702,6 @@ async function getWebSocketConstructor(): Promise<WebSocketConstructor | null> {
 }
 
 function createWebSocketTransportError(message: string, cause?: Error): Error {
-  // ErrorEvents can flatten the underlying socket failure. Preserve its code
-  // when available and retain a stable producer fact when it is opaque.
   return Object.assign(new Error(message, cause ? { cause } : undefined), {
     code: extractErrorCodeOrErrno(cause) ?? WEBSOCKET_TRANSPORT_ERROR_CODE,
   });
@@ -812,7 +725,6 @@ async function connectWebSocket(
     let socket: WebSocketLike;
 
     try {
-      // The cached socket outlives the turn; its native resources must not retain that turn.
       socket = transportHost.runInDetachedAsyncContext(
         () => new WebSocketCtor(url, { headers: wsHeaders }),
       );
@@ -919,7 +831,6 @@ async function acquireWebSocket(
   }
 
   const socket = await connectWebSocket(authority, signal);
-  // A concurrent winner keeps the cache; this socket then remains transient.
   if (state.sessionCache.has(sessionId)) {
     return lease(socket);
   }
@@ -1009,8 +920,6 @@ async function* parseWebSocket(
         ? (event as { data?: unknown }).data
         : undefined;
     if (typeof data !== "string") {
-      // Codex response events are text frames. Keep malformed transport failures
-      // on the shared marker so callers receive the canonical retry guidance.
       finish(
         new CodexProtocolError(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE, {
           payload: data,
@@ -1127,7 +1036,6 @@ async function processWebSocketStream(
   stream: AssistantMessageEventStream,
   model: Model<"openai-chatgpt-responses">,
   onFirstProviderEvent: () => void,
-  onStart: () => void,
   options: OpenAICodexResponsesOptions | undefined,
   processStream: ProcessCodexStream,
   observePromptEgress?: ObserveResponsesPromptEgress,
@@ -1144,8 +1052,6 @@ async function processWebSocketStream(
   let keepConnection = true;
   const useCachedContext =
     options?.transport === "websocket-cached" || options?.transport === "auto";
-  // ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
-  // WebSocket continuation still works via connection-scoped previous_response_id state.
   const requestBody =
     useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, body) : body;
   async function* acceptedEvents() {
@@ -1158,7 +1064,6 @@ async function processWebSocketStream(
       if (!started) {
         started = true;
         onFirstProviderEvent();
-        onStart();
         await notifyProviderStreamOpened({
           options,
           cancelStream: () => {
@@ -1256,15 +1161,12 @@ async function readChatGptResponsesErrorTextLimited(
       onLimit: () => {},
     });
     completed = !truncated;
-    // A capped prefix may end mid-sequence. Flushing only after EOF avoids
-    // inventing a replacement character while preserving malformed full bodies.
     if (completed) {
       text += decoder.decode();
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
     if (!completed) {
-      // This provider module is browser-safe, so keep error-body cleanup on Web APIs.
       void cancel();
     }
     try {
@@ -1312,8 +1214,6 @@ function parseErrorResponse(raw: string, response: Response): CodexApiError {
   } catch {}
 
   const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
-  // The canonical projection retains HTTP status; retry owners read its bounded
-  // terminal text for pacing, matching Anthropic HTTP error projection.
   const retryAfterSuffix = Number.isFinite(retryAfterSeconds)
     ? `; Retry-After: ${Math.ceil(retryAfterSeconds ?? 0)} seconds`
     : "";

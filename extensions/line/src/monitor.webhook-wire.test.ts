@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { postRawWebhook, withServer } from "openclaw/plugin-sdk/test-env";
@@ -58,7 +57,6 @@ describe("monitorLineProvider webhook body limits over a real connection", () =>
       handleWebhook: vi.fn(async () => "durable" as const),
       stop: vi.fn(async () => undefined),
     }));
-    // Signature matching needs the same target map as the registered route.
     registerWebhookTargetWithPluginRouteMock.mockReset().mockImplementation((params) => {
       const key = params.target.path.toLowerCase();
       const normalizedTarget = { ...params.target, path: key };
@@ -78,7 +76,6 @@ describe("monitorLineProvider webhook body limits over a real connection", () =>
 
   const withLineWebhookWire = async (run: (webhookUrl: string) => Promise<void>) => {
     const monitor = await monitorLineProvider({
-      buildContext: buildChannelInboundEventContext,
       channelAccessToken: "token",
       channelSecret: "secret", // pragma: allowlist secret
       accountId: "default",
@@ -99,7 +96,6 @@ describe("monitorLineProvider webhook body limits over a real connection", () =>
   };
 
   it("counts UTF-8 bytes, not characters, for a chunked non-ASCII webhook", async () => {
-    // The under-cap control proves byte-exact chunk framing, not just rejection.
     await withLineWebhookWire(async (webhookUrl) => {
       const body = (length: number) =>
         JSON.stringify({ events: [{ type: "message" }], padding: "壓".repeat(length) });

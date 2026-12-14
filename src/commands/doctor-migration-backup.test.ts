@@ -292,7 +292,6 @@ describe("Doctor table-scoped migration backup selection", () => {
   let fixture: ReturnType<typeof createFixture>;
 
   beforeEach(() => {
-    // Synthetic scopes isolate selection; full-backup cases retain the real resolver.
     vi.spyOn(schemaScope, "resolveSchemaMigrationBackupTables").mockReturnValue(declaredTables);
     vi.spyOn(stateFastPath, "needsOpenClawStateDatabaseSchemaRepair").mockResolvedValue(false);
     fixture = createFixture(seedDatabase, true);
@@ -537,7 +536,6 @@ describe("Doctor table-scoped migration backup selection", () => {
       const secondAgent = path.join(path.dirname(fixture.agent), "second.sqlite");
       seedDatabase(secondAgent);
       if (kind === "undeclared") {
-        // Keep the declared first target to detect a partial scope map.
         vi.mocked(schemaScope.resolveSchemaMigrationBackupTables)
           .mockReturnValueOnce(declaredTables)
           .mockReturnValueOnce(undefined);

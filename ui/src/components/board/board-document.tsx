@@ -59,7 +59,6 @@ export type BoardDocumentProps = {
   passive?: boolean;
 };
 
-// The provider binding remains synchronous; Solid observes its presentation facts.
 function createBoardDocument(
   props: BoardDocumentProps,
   readPresentationScope: () => object | undefined,
@@ -225,7 +224,6 @@ function createBoardDocument(
         observesSession,
       };
       if (observesSession && sessions && session.agentId) {
-        // Archived descriptors need an observer even when the primary roster excludes them.
         nextBinding.observation = sessions.observeRow(
           { key: session.sessionKey, agentId: session.agentId },
           (row) => {
@@ -264,7 +262,6 @@ function createBoardDocument(
       ownedProvider = provider;
       providerLease = lease;
       ownedBinding = nextBinding;
-      // Reconcile tab intent from provider receipts and preserve ordered focus commands.
       providerSubscriptions.push(
         provider.snapshot$.subscribe(() => reconcileProvider(provider)),
         provider.loadError$.subscribe(() => reconcileProvider(provider)),
@@ -352,7 +349,6 @@ function createBoardDocument(
           }
         : {}),
     } satisfies BoardViewCallbacks;
-    // Previews admit only saved HTML and declared pure core widgets.
     const renderSnapshot = passive
       ? {
           ...snapshot,
@@ -373,9 +369,11 @@ function createBoardDocument(
   return {
     update,
     dispose: releaseProvider,
+    retry: () => providerLease?.retrySnapshot(),
     read: (passive: boolean) => ({
       kind: documentState,
       error: errorText,
+      canRetry: !passive && providerLease !== null && props.gatewaySnapshot?.phase === "connected",
       board: presentation(passive),
     }),
   };
@@ -388,6 +386,7 @@ function BoardDocumentContent(
   host: SolidBridgeElement<BoardDocumentProps>,
 ) {
   const context = useOptionalApplication();
+  let dashboard: HTMLElement | undefined;
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
@@ -410,7 +409,6 @@ function BoardDocumentContent(
       });
     };
     inputUpdates.set(host, scheduleUpdate);
-    // Gateway receipts rebind the provider lease and its admitted capabilities after settlement.
     const unsubscribeGateway = context?.gateway.subscribe(scheduleUpdate);
     document.update();
     return () => {
@@ -428,10 +426,17 @@ function BoardDocumentContent(
         ? t("dashboardDocument.notFound")
         : t("dashboardDocument.unavailable");
   return (
-    <main class="board-document" aria-label={t("board.label")}>
+    <main
+      ref={(node) => {
+        dashboard = node;
+      }}
+      class="board-document"
+      aria-label={t("board.label")}
+      tabindex={-1}
+    >
       {props.onDocumentClose ? (
         <button
-          class="btn btn--ghost board-document__close"
+          class="btn btn--ghost board-document__close board-document__action"
           type="button"
           onClick={() => props.onDocumentClose?.()}
         >
@@ -444,10 +449,40 @@ function BoardDocumentContent(
           <PanelLoadingSkeleton variant="board" label={t("common.loading")} />
         </Show>
         <Show when={state().kind === "error"}>
-          <div class="board-document__state board-document__state--error" role="alert">
-            {props.passive
-              ? state().error
-              : t("dashboardDocument.loadFailed", { error: state().error })}
+          <div class="board-document__state board-document__state--error">
+            <div class="stack">
+              <span role="alert">
+                {props.passive
+                  ? state().error
+                  : t("dashboardDocument.loadFailed", { error: state().error })}
+              </span>
+              <Show when={state().canRetry}>
+                <button
+                  type="button"
+                  class="btn board-document__action board-document__retry"
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    const focused = button.matches(":focus");
+                    void document.retry()?.then(() => {
+                      if (
+                        !dashboard?.isConnected ||
+                        props.passive ||
+                        !focused ||
+                        document.read(false).kind !== "ready"
+                      ) {
+                        return;
+                      }
+                      const { activeElement, body } = dashboard.ownerDocument;
+                      if (activeElement === button || activeElement === body) {
+                        dashboard.focus();
+                      }
+                    });
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+            </div>
           </div>
         </Show>
         <Show when={["missing-session", "not-found", "unavailable"].includes(state().kind)}>

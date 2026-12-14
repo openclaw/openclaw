@@ -50,12 +50,13 @@ export async function runOpenShellCli(params: {
   args: string[];
   cwd?: string;
   timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
 }): Promise<{ code: number; stdout: string; stderr: string }> {
   return await runPluginCommandWithTimeout({
     argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
     cwd: params.cwd,
     timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
-    env: process.env,
+    env: params.env ?? process.env,
   });
 }
 

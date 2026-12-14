@@ -1,4 +1,3 @@
-// The Control UI owners the Access page uses, scoped to one mounted page.
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
@@ -18,15 +17,12 @@ export type AccessRequest = <T = unknown>(
 ) => Promise<T>;
 
 export type AccessHost = {
-  /** Aborted when the page unmounts. */
   readonly signal: AbortSignal;
   redact: (text: string) => string;
   pageHref: (params?: AccessParams) => string;
   readonly connection: { readonly connected: boolean; readonly canAdmin: boolean };
   request: AccessRequest;
-  /** Requests bound to the current connection; they refuse once it or the page ends. */
   bindRequest: () => AccessRequest;
-  /** Called on every Gateway connection change. */
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
   sessions: {
@@ -49,7 +45,6 @@ export type AccessHost = {
   };
 };
 
-// The dock keeps one conversation per opener; every Access page shares this one.
 const dockActivation = {};
 
 export function createAccessHost(context: ApplicationContext, signal: AbortSignal): AccessHost {

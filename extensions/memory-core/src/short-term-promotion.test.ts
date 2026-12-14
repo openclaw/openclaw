@@ -1,4 +1,3 @@
-// Memory Core tests cover short term promotion plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -130,6 +129,10 @@ function recallStoreEntryFixture(
     conceptTags: [],
     ...params,
   };
+}
+
+function recordPhase(workspaceDir: string, phase: "light" | "rem", key: string, nowMs: number) {
+  return recordDreamingPhaseSignals({ workspaceDir, phase, keys: [key], nowMs });
 }
 
 function groundedCandidateFixture(
@@ -738,18 +741,8 @@ describe("short-term promotion", () => {
       const ranked = await rankAllCandidates(workspaceDir, { nowMs });
       candidateKey = requireCandidateKey(ranked[0], "ranked daily");
 
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "light",
-        keys: [candidateKey],
-        nowMs,
-      });
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "rem",
-        keys: [candidateKey],
-        nowMs: nowMs + 60_000,
-      });
+      await recordPhase(workspaceDir, "light", candidateKey, nowMs);
+      await recordPhase(workspaceDir, "rem", candidateKey, nowMs + 60_000);
 
       if (index < 2) {
         const beforeThreshold = await rankShortTermPromotionCandidates({
@@ -841,7 +834,6 @@ describe("short-term promotion", () => {
         signalCount: 2,
       });
       expect(ranked[0]?.key).toMatch(/^memory:claim:/u);
-      // The claim keeps its first citation rather than the later signal's file.
       expect(ranked[0]?.path).toBe("memory/2026-04-01.md");
       expect(ranked[0]?.startLine).toBe(3);
     });
@@ -868,24 +860,9 @@ describe("short-term promotion", () => {
       "pending candidate",
     );
 
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "light",
-      keys: [staleKey],
-      nowMs: nowMs - 60_000,
-    });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [staleKey],
-      nowMs,
-    });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "light",
-      keys: [pendingKey],
-      nowMs: nowMs + 60_000,
-    });
+    await recordPhase(workspaceDir, "light", staleKey, nowMs - 60_000);
+    await recordPhase(workspaceDir, "rem", staleKey, nowMs);
+    await recordPhase(workspaceDir, "light", pendingKey, nowMs + 60_000);
 
     await expect(readLightStagedKeys({ workspaceDir, nowMs: nowMs + 120_000 })).resolves.toEqual(
       new Set([pendingKey]),
@@ -1093,7 +1070,7 @@ describe("short-term promotion", () => {
       "boosted baseline",
     );
     for (const phase of ["light", "rem", "rem", "light"] as const) {
-      await recordDreamingPhaseSignals({ workspaceDir, phase, keys: [boostedKey], nowMs });
+      await recordPhase(workspaceDir, phase, boostedKey, nowMs);
     }
 
     const ranked = await rankAllCandidates(workspaceDir, { nowMs });
@@ -1126,21 +1103,11 @@ describe("short-term promotion", () => {
     });
     const key = requireCandidateKey(rankedBaseline[0], "ranked baseline");
 
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [key],
-      nowMs: Date.parse("2026-02-01T10:00:00.000Z"),
-    });
+    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-02-01T10:00:00.000Z"));
     const staleSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [key],
-      nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
-    });
+    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-04-05T10:00:00.000Z"));
     const freshSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
@@ -1436,29 +1403,17 @@ describe("short-term promotion", () => {
   });
 
   it("does not promote rehydrated candidates whose relocated range covers a managed dreaming fence marker line (#80613)", async (workspaceDir) => {
-    // Daily note: human content + a managed Light Sleep block. The relevant
-    // surface is the marker lines (5 and 8), not the fenced content between
-    // them. The existing fence-overlap guard already blocks ranges between
-    // the markers; this test exercises the residual edge case where the
-    // relocated range covers a marker line itself.
     await writeDailyMemoryNote(workspaceDir, "2026-05-18", [
-      "## Plan", // 1
-      "- Plan switches use exRule, not abConfig", // 2
-      "", // 3
-      "## Light Sleep", // 4
-      "<!-- openclaw:dreaming:light:start -->", // 5
-      "- Candidate: staged dream", // 6
-      "  - confidence: 0.95", // 7
-      "<!-- openclaw:dreaming:light:end -->", // 8
+      "## Plan",
+      "- Plan switches use exRule, not abConfig",
+      "",
+      "## Light Sleep",
+      "<!-- openclaw:dreaming:light:start -->",
+      "- Candidate: staged dream",
+      "  - confidence: 0.95",
+      "<!-- openclaw:dreaming:light:end -->",
     ]);
 
-    // Stored recall snippet equals the marker text exactly, so relocate's
-    // exact-match path resolves to (5, 5) with the marker as its snippet.
-    // The contamination predicate does not flag bare marker text (no
-    // Candidate/Reflections + confidence + evidence + status: staged +
-    // recalls signature), so the only line of defense is the fence-overlap
-    // guard. Pre-patch the guard returns false for a marker-only range and
-    // the marker text leaks into MEMORY.md; post-patch the range is rejected.
     await recordMemoryRecalls(workspaceDir, "marker-line edge case", [
       {
         path: "memory/2026-05-18.md",
@@ -2438,7 +2393,6 @@ describe("short-term promotion", () => {
       acquiredAt: Date.now() - 120_000,
     });
     const originalIsPidDefinitelyDead = processRuntime.isPidDefinitelyDead;
-    // Keep SQLite's platform and coordinator identity native while probing the synthetic owner.
     vi.spyOn(processRuntime, "isPidDefinitelyDead").mockImplementation(
       (pid) => pid === ownerPid || originalIsPidDefinitelyDead(pid),
     );
@@ -2789,94 +2743,52 @@ describe("short-term promotion", () => {
 
   describe("MEMORY.md atomic promotion write", () => {
     baseIt.runIf(process.platform !== "win32")(
-      "preserves a dangling MEMORY.md symlink and its target directory mode",
+      "rejects local MEMORY.md links and still promotes through a workspace alias",
       async () => {
         await withTempWorkspace(async (workspaceDir) => {
-          await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
-            "Keep the shared memory target and directory permissions intact.",
-          ]);
-
-          const aliasParent = path.join(fixtureRoot, `alias-${caseId++}`, "nested");
+          const snippet = "Keep promotions in the workspace memory file.";
+          await writeDailyMemoryNote(workspaceDir, "2026-04-29", [snippet]);
+          const aliasParent = path.join(fixtureRoot, `alias-${caseId++}`);
           const workspaceAlias = path.join(aliasParent, "workspace");
-          const sharedDir = path.join(fixtureRoot, `${path.basename(workspaceDir)}-shared`);
-          const linkedDir = path.join(workspaceDir, "linked");
-          const intermediatePath = path.join(sharedDir, "memory-alias.md");
-          const targetPath = path.join(sharedDir, `${"long".repeat(55)}\\`);
+          const outsideDir = path.join(fixtureRoot, `${path.basename(workspaceDir)}-outside`);
+          const outsidePath = path.join(outsideDir, "notes.md");
+          const insidePath = path.join(workspaceDir, "notes.md");
           const memoryPath = path.join(workspaceDir, "MEMORY.md");
           await fs.mkdir(aliasParent, { recursive: true });
-          await fs.mkdir(path.join(sharedDir, "nested"), { recursive: true });
-          await fs.chmod(sharedDir, 0o755);
+          await fs.mkdir(outsideDir);
           await fs.symlink(workspaceDir, workspaceAlias);
-          await fs.symlink(path.join(sharedDir, "nested"), linkedDir);
-          await fs.symlink(path.basename(targetPath), intermediatePath);
-          await fs.symlink("invalid-target.md/", memoryPath);
-
+          await fs.writeFile(outsidePath, "outside notes\n");
+          await fs.writeFile(insidePath, "workspace notes\n");
           await recordMemoryRecalls(
             workspaceAlias,
-            "shared memory",
-            [
-              memoryRecallResult(
-                "memory/2026-04-29.md",
-                1,
-                1,
-                0.96,
-                "Keep the shared memory target and directory permissions intact.",
-              ),
-            ],
+            "workspace memory",
+            [memoryRecallResult("memory/2026-04-29.md", 1, 1, 0.96, snippet)],
             { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
           );
           const ranked = await rankAllCandidates(workspaceAlias);
 
-          await expect(
-            applyShortTermPromotions({
-              workspaceDir: workspaceAlias,
-              candidates: ranked,
-              minScore: 0,
-              minRecallCount: 0,
-              minUniqueQueries: 0,
-            }),
-          ).rejects.toMatchObject({ code: "ENOENT" });
-          await expectEnoent(fs.lstat(path.join(workspaceDir, "invalid-target.md")));
-          await fs.unlink(memoryPath);
-          await fs.symlink("linked/../memory-alias.md", memoryPath);
-
-          await applyAllCandidates(workspaceAlias, ranked);
-
-          expect((await fs.lstat(memoryPath)).isSymbolicLink()).toBe(true);
-          expect((await fs.lstat(intermediatePath)).isSymbolicLink()).toBe(true);
-          expect(await fs.readFile(targetPath, "utf-8")).toContain(
-            "Keep the shared memory target and directory permissions intact.",
-          );
-          expect((await fs.stat(sharedDir)).mode & 0o7777).toBe(0o755);
-
-          const secondSnippet = "Keep writing through a shared read-only directory.";
-          const lexicalCollisionPath = path.join(workspaceDir, "memory-alias.md");
-          await fs.writeFile(lexicalCollisionPath, "Do not overwrite this lexical collision.");
-          await writeDailyMemoryNote(workspaceDir, "2026-04-30", [secondSnippet]);
-          await recordMemoryRecalls(
-            workspaceAlias,
-            "read-only parent",
-            [memoryRecallResult("memory/2026-04-30.md", 1, 1, 0.96, secondSnippet)],
-            { nowMs: Date.parse("2026-04-30T10:00:00.000Z") },
-          );
-          const secondRanked = await rankAllCandidates(workspaceAlias);
-
-          await fs.chmod(targetPath, 0o600);
-          await fs.chmod(sharedDir, 0o555);
-          try {
-            const applied = await applyAllCandidates(workspaceAlias, secondRanked, {
-              memoryFileMaxChars: 400,
-              maxPriorEntryLossFraction: 1,
-            });
-            expect(applied.applied).toBe(1);
-            expect(await fs.readFile(targetPath, "utf-8")).toContain(secondSnippet);
-            expect(await fs.readFile(lexicalCollisionPath, "utf-8")).toBe(
-              "Do not overwrite this lexical collision.",
+          for (const target of [
+            outsidePath,
+            path.join(outsideDir, "missing.md"),
+            "notes.md",
+            "missing.md",
+          ]) {
+            await fs.symlink(target, memoryPath);
+            await expect(applyAllCandidates(workspaceAlias, ranked)).rejects.toThrow(
+              "Memory promotion cannot use a symlinked MEMORY.md. Preserve the target's contents, replace the workspace link with a regular MEMORY.md, and retry.",
             );
-            expect((await fs.stat(sharedDir)).mode & 0o7777).toBe(0o555);
-          } finally {
-            await fs.chmod(sharedDir, 0o755);
+            expect(await fs.readlink(memoryPath)).toBe(target);
+            await fs.unlink(memoryPath);
           }
+          expect(await fs.readFile(outsidePath, "utf8")).toBe("outside notes\n");
+          expect(await fs.readdir(outsideDir)).toEqual(["notes.md"]);
+          expect(await fs.readFile(insidePath, "utf8")).toBe("workspace notes\n");
+          await expectEnoent(fs.lstat(path.join(workspaceDir, "missing.md")));
+
+          const applied = await applyAllCandidates(workspaceAlias, ranked);
+          expect(applied.applied).toBe(1);
+          expect((await fs.lstat(memoryPath)).isFile()).toBe(true);
+          expect(await fs.readFile(memoryPath, "utf8")).toContain(snippet);
         });
       },
     );

@@ -4,10 +4,7 @@ import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import {
-  getSteeringRuntimeContext,
-  shouldRetainSteeringRuntimeContext,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { getSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type {
   Agent,
   AgentEvent,
@@ -16,6 +13,8 @@ import type {
   AgentTool,
   ThinkingLevel,
 } from "../runtime/index.js";
+import { boundToolOperations } from "../tool-operation-identity.js";
+import { restrictToolOperations } from "../tool-operation-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { persistAgentSessionMessage } from "./agent-session-transcript.js";
 import type {
@@ -26,7 +25,6 @@ import type {
 } from "./agent-session-types.js";
 import { replaceAgentMessageInPlace } from "./agent-session-utils.js";
 import { formatNoApiKeyFoundMessage } from "./auth-guidance.js";
-import type { CompactionRequestBudget } from "./compaction/preparation.types.js";
 import {
   type ExtensionCommandContextActions,
   type ExtensionErrorListener,
@@ -66,17 +64,13 @@ export abstract class AgentSessionBase {
   protected unsubscribeAgent?: () => void;
   private eventListeners: AgentSessionEventListener[] = [];
 
-  /** Tracks pending steering messages for UI display. Removed when delivered. */
   protected steeringMessages: Array<{ text: string }> = [];
-  /** Tracks pending follow-up messages for UI display. Removed when delivered. */
   protected followUpMessages: Array<{ text: string }> = [];
-  /** Messages queued to be included with the next user prompt as context ("asides"). */
   protected pendingNextTurnMessages: CustomMessage[] = [];
 
   protected compactionAbortController: AbortController | undefined = undefined;
   protected autoCompactionAbortController: AbortController | undefined = undefined;
-  protected overflowRecoveryAttempts = 0;
-  protected contextOverflowRecoveryOwner: "session" | "caller";
+  readonly preserveSignedThinkingBeforeCompaction: boolean;
   protected resolveCompactionThinkingLevel?: AgentSessionConfig["resolveCompactionThinkingLevel"];
 
   private extensionModifiedToolResultIds = new Set<string>();
@@ -106,7 +100,6 @@ export abstract class AgentSessionBase {
   protected toolRegistry: Map<string, AgentTool> = new Map();
   protected toolDefinitions: Map<string, RegisteredTool> = new Map();
 
-  // Base system prompt (without extension appends) - used to apply fresh appends each turn
   protected baseSystemPrompt: string;
   protected baseSystemPromptOptions!: BuildSystemPromptOptions;
   protected systemPromptOverride: string | undefined;
@@ -123,7 +116,8 @@ export abstract class AgentSessionBase {
     this.extensionRunnerRef = config.extensionRunnerRef;
     this.allowedToolNames = new Set(config.allowedToolNames);
     this.withExternalSessionWriteSettlement = config.withSessionWriteSettlement;
-    this.contextOverflowRecoveryOwner = config.contextOverflowRecoveryOwner ?? "session";
+    this.preserveSignedThinkingBeforeCompaction =
+      config.preserveSignedThinkingBeforeCompaction ?? false;
     this.resolveCompactionThinkingLevel = config.resolveCompactionThinkingLevel;
   }
 
@@ -178,10 +172,6 @@ export abstract class AgentSessionBase {
       : await run();
   }
 
-  /**
-   * Hooks resolve the current extension runner at execution time so reloads
-   * need no reinstall. Wrappers only adapt registered tools to extension context.
-   */
   protected installAgentToolHooks(): void {
     this.agent.beforeToolCall = async ({ toolCall, args }) => {
       const runner = this.currentExtensionRunner;
@@ -207,7 +197,6 @@ export abstract class AgentSessionBase {
     };
 
     this.agent.afterToolCall = async ({ toolCall, args, result, isError }) => {
-      // Normalize adapted failures before middleware, which may explicitly recover.
       const resultIsError = isError || isToolResultError(result);
       const runner = this.currentExtensionRunner;
       if (!runner.hasHandlers("tool_result")) {
@@ -237,19 +226,16 @@ export abstract class AgentSessionBase {
         isError: hookResult?.isError ?? resultIsError,
       };
     };
-    // Pre-execution failures skip afterToolCall and its recovery handlers.
     this.agent.afterToolOutcome = async ({ executionStarted, result, isError }) =>
       executionStarted ? undefined : { isError: isError || isToolResultError(result) };
   }
 
-  /** Copy-on-write listener registration keeps dispatch stable without per-event snapshots. */
   protected emit(event: AgentSessionEvent): void {
     for (const l of this.eventListeners) {
       void l(event);
     }
   }
 
-  /** Terminal listeners form a barrier before retry, compaction, or queue draining. */
   private async emitTerminal(
     event: Extract<AgentSessionEvent, { type: "agent_end" }>,
   ): Promise<void> {
@@ -289,12 +275,10 @@ export abstract class AgentSessionBase {
     });
   }
 
-  // Track last assistant message for auto-compaction check
   protected lastAssistantMessage: AssistantHistoryMessage | undefined = undefined;
   private lastAssistantEntryId: string | undefined;
   protected lastRunEndedForTurnHandoff = false;
 
-  /** Internal handler for agent events - shared by subscribe and reconnect */
   protected handleAgentEvent = (event: AgentEvent, signal?: AbortSignal): Promise<void> => {
     const prepareToolResult = createSessionToolResultPreparer(this.sessionManager, event);
     if (event.type === "agent_end") {
@@ -309,7 +293,6 @@ export abstract class AgentSessionBase {
       return this.runWithSessionWriteSettlement(() =>
         this.handleAgentEventUnlocked(event, prepareToolResult),
       ).then(async () => {
-        // Supported callbacks can replace the current result.
         await prepareToolResult?.();
       });
     }
@@ -330,22 +313,17 @@ export abstract class AgentSessionBase {
       this.turnIndex = 0;
     }
 
-    // Retire the exact queued display entry before publishing message_start.
     if (event.type === "message_start" && event.message.role === "user") {
-      this.overflowRecoveryAttempts = 0;
       retireQueuedUserMessage(event.message);
     }
 
     let messageChanged = false;
-    // Delta dispatch reaches here synchronously; user-message retirement can run callbacks.
     if (hasExtensionHandlers ?? this.currentExtensionRunner.hasHandlers(event.type)) {
       messageChanged = await this.emitExtensionEvent(event);
     }
-    // Turn numbering belongs to the session, including turns with no extension listeners.
     if (event.type === "turn_end") {
       this.turnIndex++;
     }
-    // Extensions can replace the final result. Bound it before publishing it.
     if (prepareToolResult) {
       messageChanged = (await prepareToolResult()) || messageChanged;
     }
@@ -360,7 +338,6 @@ export abstract class AgentSessionBase {
     } else if (!publishAfterPersistence) {
       this.emit(event);
     }
-    // Persist the same bounded bytes after synchronous listener changes.
     if (prepareToolResult) {
       messageChanged = (await prepareToolResult()) || messageChanged;
     }
@@ -390,12 +367,8 @@ export abstract class AgentSessionBase {
           this.extensionModifiedToolResultIds.delete(event.message.toolCallId);
         try {
           const retainedSteeringContext =
-            event.message.role === "user" && shouldRetainSteeringRuntimeContext(this)
-              ? getSteeringRuntimeContext(event.message)
-              : undefined;
+            event.message.role === "user" ? getSteeringRuntimeContext(event.message) : undefined;
           if (retainedSteeringContext) {
-            // Prefix-bound thinking replays this carrier before its owning user.
-            // Persist that append-only prefix before the user can acquire a signed reply.
             await this.sessionManager.appendCustomMessageEntryAsync(
               retainedSteeringContext.customType,
               retainedSteeringContext.content,
@@ -417,23 +390,16 @@ export abstract class AgentSessionBase {
           throw error;
         }
         if (event.message.role === "user") {
-          // A queued user message_end normally follows a committed append before listeners consume it.
-          // before_message_write suppression marks its recorder blocked first and is terminal without retry.
           this.emit(event);
         }
       }
-      // Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
       if (event.message.role === "assistant") {
         this.lastAssistantMessage = event.message;
       }
     }
-    // Async message fragments do not establish a successful provider response.
     if (event.type === "turn_end" && event.message.role === "assistant") {
       const assistantMsg = event.message;
-      if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
-        this.overflowRecoveryAttempts = 0;
-      }
       if (assistantMsg.stopReason !== "error" && this.retryCount > 0) {
         this.emit({ type: "auto_retry_end" });
         this.retryCount = 0;
@@ -449,11 +415,6 @@ export abstract class AgentSessionBase {
 
     const lastAssistant = event.messages.findLast((message) => message.role === "assistant");
     return lastAssistant !== undefined && this.isRetryableError(lastAssistant);
-  }
-
-  /** Find the last assistant message in agent state (including aborted ones) */
-  protected findLastAssistantMessage(): AssistantHistoryMessage | undefined {
-    return this.agent.state.messages.findLast((message) => message.role === "assistant");
   }
 
   private async emitExtensionEvent(event: AgentEvent): Promise<boolean> {
@@ -508,11 +469,6 @@ export abstract class AgentSessionBase {
     return false;
   }
 
-  /**
-   * Subscribe to agent events.
-   * Session persistence is handled internally (saves messages on message_end).
-   * Multiple listeners can be added. Returns unsubscribe function for this listener.
-   */
   subscribe(listener: AgentSessionEventListener): () => void {
     this.eventListeners = [...this.eventListeners, listener];
 
@@ -524,11 +480,6 @@ export abstract class AgentSessionBase {
     };
   }
 
-  /**
-   * Temporarily disconnect from agent events.
-   * User listeners are preserved and will receive events again after resubscribe().
-   * Used internally during operations that need to pause event processing.
-   */
   protected disconnectFromAgent(): void {
     if (this.unsubscribeAgent) {
       this.unsubscribeAgent();
@@ -536,10 +487,6 @@ export abstract class AgentSessionBase {
     }
   }
 
-  /**
-   * Reconnect to agent events after disconnectFromAgent().
-   * Preserves all existing listeners.
-   */
   protected reconnectToAgent(): void {
     if (this.unsubscribeAgent) {
       return;
@@ -547,10 +494,6 @@ export abstract class AgentSessionBase {
     this.unsubscribeAgent = this.agent.subscribe(this.handleAgentEvent);
   }
 
-  /**
-   * Remove all listeners and disconnect from agent.
-   * Call this when completely done with the session.
-   */
   dispose(): void {
     this.disposeBackgroundResultPlacement();
     setInternalBeforeRequest(this.agent, undefined);
@@ -580,7 +523,6 @@ export abstract class AgentSessionBase {
     return this.agent.state.isStreaming;
   }
 
-  /** Current effective system prompt (includes any per-turn extension modifications) */
   get systemPrompt(): string {
     return this.agent.state.systemPrompt;
   }
@@ -589,7 +531,6 @@ export abstract class AgentSessionBase {
     return this.agent.state.tools.map((t) => t.name);
   }
 
-  /** All configured tools with their schema and source metadata. */
   getAllTools(): ToolInfo[] {
     return Array.from(this.toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
       name: definition.name,
@@ -603,27 +544,32 @@ export abstract class AgentSessionBase {
     return this.toolDefinitions.get(name)?.definition;
   }
 
-  /**
-   * Set active tools by name.
-   * Only tools in the registry can be enabled. Unknown tool names are ignored.
-   * An execution cap preserves these definitions and refuses denied calls.
-   * Refreshes extension prompt metadata while preserving the runtime-owned prompt.
-   * Changes take effect on the next agent turn.
-   */
-  setActiveToolsByName(toolNames: string[], callableToolNames?: readonly string[]): void {
+  setActiveToolsByName(
+    toolNames: string[],
+    callableToolNames?: readonly string[],
+    operationCaps?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): void {
     const tools: AgentTool[] = [];
     const validToolNames: string[] = [];
     const callable = callableToolNames ? new Set(callableToolNames) : undefined;
     for (const name of toolNames) {
       const tool = this.toolRegistry.get(name);
       if (tool) {
-        tools.push(
+        const cap = operationCaps?.get(name);
+        const admitted =
           !callable || callable.has(name)
-            ? tool
-            : gateAgentToolExecution(
-                tool,
-                `${name} is not available in this turn. Do not retry ${name}.`,
-              ),
+            ? cap
+              ? boundToolOperations(tool)
+                ? restrictToolOperations(tool, (id) => cap.has(id))
+                : undefined
+              : tool
+            : undefined;
+        tools.push(
+          admitted ??
+            gateAgentToolExecution(
+              tool,
+              `${name} is not available in this turn. Do not retry ${name}.`,
+            ),
         );
         validToolNames.push(name);
       }
@@ -634,14 +580,12 @@ export abstract class AgentSessionBase {
     this.agent.state.systemPrompt = this.systemPromptOverride ?? this.baseSystemPrompt;
   }
 
-  /** Set an exact base prompt owned by the current runtime. */
   setBaseSystemPrompt(systemPrompt: string): void {
     this.baseSystemPrompt = systemPrompt;
     this.refreshSystemPromptMetadata(this.getActiveToolNames());
     this.agent.state.systemPrompt = systemPrompt;
   }
 
-  /** Whether manual or automatic compaction is currently running */
   get isCompacting(): boolean {
     return (
       this.autoCompactionAbortController !== undefined ||
@@ -649,7 +593,6 @@ export abstract class AgentSessionBase {
     );
   }
 
-  /** All messages including custom types like BashExecutionMessage */
   get messages(): AgentMessage[] {
     return this.agent.state.messages;
   }
@@ -662,12 +605,10 @@ export abstract class AgentSessionBase {
     return this.agent.followUpMode;
   }
 
-  /** Current persisted transcript target, or undefined for in-memory sessions. */
   get sessionTarget() {
     return this.sessionManager.getSessionTarget();
   }
 
-  /** Current persisted session key, or undefined for in-memory sessions. */
   get sessionKey(): string | undefined {
     return this.sessionTarget?.sessionKey;
   }
@@ -685,7 +626,6 @@ export abstract class AgentSessionBase {
     return this.sessionManager.getSessionName();
   }
 
-  /** File-based prompt templates */
   get promptTemplates(): ReadonlyArray<PromptTemplate> {
     return this.sessionResourceLoader.getPrompts().prompts;
   }
@@ -718,11 +658,6 @@ export abstract class AgentSessionBase {
 
   protected abstract isRetryableError(message: AssistantHistoryMessage): boolean;
   protected abstract prepareRetry(message: AssistantHistoryMessage): Promise<boolean>;
-  protected abstract checkCompaction(
-    assistantMessage: AssistantHistoryMessage,
-    skipAbortedCheck?: boolean,
-    requestBudget?: CompactionRequestBudget,
-  ): Promise<boolean>;
   abstract abortRetry(): void;
   abstract abortCompaction(): void;
 }

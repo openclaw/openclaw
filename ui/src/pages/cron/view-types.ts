@@ -7,22 +7,22 @@ type OptionalViewProp =
   | "conversationAgentId"
   | "canLinkReport"
   | "ownerOptions"
+  | "toggleSavingJobId"
   | "reads"
+  | "statusError"
   | "eventSource"
   | "channelLabels"
   | "channelMeta"
   | "highlightedRunId"
-  | "onRunMount";
+  | "onRunMount"
+  | "onAcceptTransfer";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
   Partial<Pick<CronViewProps, OptionalViewProp>> & {
     gateway: CronViewProps["gateway"] | null;
     canCreate?: boolean;
-    /** No sidebar lists the automations (the native embed), so the page lists them itself. */
     listsJobs?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    toggleSavingJobId?: string | null;
-    /** Automations running now, for the list of every automation's runs. */
     runsInProgress?: CronCompactJob[];
   };
 

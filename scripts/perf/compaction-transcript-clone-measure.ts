@@ -1,17 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/compaction-transcript-clone-measure.ts
- *   --scratch /isolated/proof --output /isolated/result.json [--owner-file /isolated/base.ts]
- * Run five counterbalanced A/A and A/B pairs, allocation separately. Acceptance:
- * identical context/rewrite bytes, lower rewrite CPU/allocation, no >20% p95 regression.
- * Measures initial-context publication and a two-entry rewrite of hydrated 1,700-message
- * history. SQL setup/hydration is outside timing; rewrite commit is included.
- * --endpoint measures the real endpoint owner with a synthetic transport response;
- * --owner-file then replaces server-endpoint-compaction.ts. Prepare/commit CPU is
- * also reported; allocation samples cover the entire endpoint operation. Generated
- * IDs and ISO timestamps are fixed so persistedDigests compare raw stored event bytes.
- * --initial-context measures publication alone and replaces immutable-data.ts with
- * --owner-file. Require lower initial CPU/allocation and no >20% pooled p95 regression.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,12 +8,7 @@ import path from "node:path";
 import { mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { claimResponsesCompactRequest } from "../../packages/ai/src/transports/openai-responses-compact-request.js";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "../../packages/ai/src/transports/openai-responses-compaction-replay.js";
-import { createAssistantMessageEventStream } from "../../packages/ai/src/utils/event-stream.js";
 import { sessionManagerReadTranscriptBranch } from "../../src/agents/sessions/session-manager-view-types.js";
-import { makeAgentAssistantMessage } from "../../src/agents/test-helpers/agent-message-fixtures.js";
-import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
@@ -36,7 +17,6 @@ const { values } = parseArgs({
     scratch: { type: "string" },
     output: { type: "string" },
     "owner-file": { type: "string" },
-    endpoint: { type: "boolean", default: false },
     "initial-context": { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
     operations: { type: "string", default: "5" },
@@ -53,15 +33,12 @@ process.env.OPENCLAW_STATE_DIR = directory;
 process.env.OPENCLAW_CONFIG_PATH = path.join(directory, "openclaw.json");
 process.env.OPENCLAW_AGENT_DIR = path.join(directory, "agents/main/agent");
 const ownerUrl = new URL(
-  values.endpoint
-    ? "../../src/agents/embedded-agent-runner/server-endpoint-compaction.ts"
-    : values["initial-context"]
-      ? "../../src/shared/immutable-data.ts"
-      : "../../src/agents/embedded-agent-runner/transcript-rewrite.ts",
+  values["initial-context"]
+    ? "../../src/shared/immutable-data.ts"
+    : "../../src/agents/embedded-agent-runner/transcript-rewrite.ts",
   import.meta.url,
 );
 const replaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
-// Deterministic fixture IDs and event timestamps permit raw persisted-byte comparisons.
 const idUrl = new URL("../../src/agents/sessions/session-manager-id.ts", import.meta.url).href;
 let fixedIdsLoaded = false;
 const idFixture = registerHooks({
@@ -81,8 +58,6 @@ export const createManagedSessionId = generateSessionEntryId;`,
 const isoClock = mock.method(Date.prototype, "toISOString", () => "2026-01-01T00:00:00.000Z");
 const { rewriteTranscriptEntriesInSessionManager: rewrite } =
   await import("../../src/agents/embedded-agent-runner/transcript-rewrite.js");
-const { attemptServerEndpointCompaction } =
-  await import("../../src/agents/embedded-agent-runner/server-endpoint-compaction.js");
 const { SessionManager } = await import("../../src/agents/sessions/session-manager.js");
 const sessionContext = await import("../../src/agents/sessions/session-manager-current-turn.js");
 const { upsertSessionEntryCore, loadTranscriptEvents } =
@@ -165,13 +140,6 @@ const fixtureBytes = Buffer.byteLength(JSON.stringify(events));
 const samples: Array<{ phase: string; wallMs: number; cpuMs: number; bytes?: number }> = [];
 const digests: string[] = [];
 const persistedDigests: string[] = [];
-const model = makeProviderModelFixture({
-  id: "synthetic",
-  api: "openai-responses",
-  provider: "openai",
-  baseUrl: "https://api.openai.com/v1",
-  contextWindow: 100_000_000,
-});
 const inspector = new Session();
 const hostBefore = loadavg();
 async function measure<T>(
@@ -240,54 +208,13 @@ try {
       ...entry.message,
       content: [{ type: "text" as const, text: `compacted result ${iteration}` }],
     };
-    const outcome = await measure(
-      values.endpoint ? "endpoint-rewrite" : "rewrite",
-      iteration,
-      async () =>
-        values.endpoint
-          ? attemptServerEndpointCompaction({
-              trigger: "manual",
-              model,
-              context: { systemPrompt: "synthetic", messages: before.messages },
-              sessionManager: manager,
-              extraParams: {},
-              requestOptions: { sessionId: "synthetic" },
-              streamFn: (_model, _context, options) => {
-                const request = claimResponsesCompactRequest(options);
-                assert(request);
-                const item = {
-                  type: "compaction" as const,
-                  id: `cmp-${iteration}`,
-                  encrypted_content: `synthetic-${iteration}`,
-                };
-                request.resolve({
-                  item,
-                  output: [item],
-                  historyMode: "compacted-prefix",
-                  usage: { input_tokens: 1000, output_tokens: 10 },
-                  model,
-                  replayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
-                    sessionId: "synthetic",
-                  }),
-                });
-                const stream = createAssistantMessageEventStream();
-                void setImmediate().then(() =>
-                  stream.end(
-                    makeAgentAssistantMessage({ content: [{ type: "text", text: "remembered" }] }),
-                  ),
-                );
-                return stream;
-              },
-            })
-          : rewrite({
-              sessionManager: manager,
-              replacements: [{ entryId: entry.id, message: replacement }],
-            }),
+    const outcome = await measure("rewrite", iteration, () =>
+      rewrite({
+        sessionManager: manager,
+        replacements: [{ entryId: entry.id, message: replacement }],
+      }),
     );
-    assert(outcome && outcome !== "context-overflow");
-    if ("changed" in outcome) {
-      assert(outcome.changed);
-    }
+    assert(outcome.changed);
     const after = await manager[sessionContext.sessionManagerReadInitialContext]();
     const expected = before.messages.slice();
     for (const [index, message] of expected.entries()) {
@@ -295,9 +222,7 @@ try {
         expected[index] = { ...message, content: replacement.content };
       }
     }
-    if (!values.endpoint) {
-      assert.equal(JSON.stringify(after.messages), JSON.stringify(expected));
-    }
+    assert.equal(JSON.stringify(after.messages), JSON.stringify(expected));
     const persisted = await loadTranscriptEvents(target);
     await waitForSessionTranscriptProjection(target);
     const reopened = await SessionManager.openAsync(target, directory, { compaction: true });

@@ -78,7 +78,6 @@ export default defineConfig({
         .filter((name) => name.endsWith(".test.ts"))
         .toSorted(),
     );
-    // The fixture tests assert close/skip ordering; this layer checks teardown attribution.
     const failed = report.testResults.filter((file) => file.status === "failed");
     expect(failed.map((file) => path.basename(file.name))).toEqual(["13-a-retained-lease.test.ts"]);
     for (const detail of [

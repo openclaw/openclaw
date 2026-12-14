@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import androidx.browser.customtabs.CustomTabsClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,11 +69,14 @@ internal fun providerLoopbackRedirect(
 
 private const val MAX_LOOPBACK_CLIENTS = 4
 
-internal suspend fun bindLoopbackRedirect(port: Int): ServerSocket? {
+internal suspend fun bindLoopbackRedirect(
+  port: Int,
+  ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): ServerSocket? {
   // Keep the handle even if cancellation discards the return from the IO dispatcher.
   var socket: ServerSocket? = null
   try {
-    withContext(Dispatchers.IO) {
+    withContext(ioDispatcher) {
       socket = ServerSocket(port, MAX_LOOPBACK_CLIENTS, InetAddress.getByName("127.0.0.1"))
     }
     return socket

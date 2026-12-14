@@ -34,7 +34,6 @@ export function agentEngineInput() {
   return getDatabaseEngineInput("agent");
 }
 
-/** Enabled features prepare their definitions; the agent opener retains DDL custody. */
 export function admitAgentEngineSearchExtensions(
   db: EngineConnection,
   definitions: Readonly<Record<string, SearchSchema>>,
@@ -66,7 +65,6 @@ export function admitAgentEngineSearchExtensions(
   );
 }
 
-/** The floor a fresh store publishes; `check:schema-reader-floor` compares it with the policy. */
 const FRESH_AGENT_MIN_READER = agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION);
 
 export const agentEngineSchema: StoreSchema & { postgres: string } = {
@@ -75,7 +73,6 @@ export const agentEngineSchema: StoreSchema & { postgres: string } = {
   minReader: FRESH_AGENT_MIN_READER,
   sqlite: "",
   get postgres() {
-    // SQLite readers import this owner but never consume its PostgreSQL DDL or catalog.
     const value = `${agentPostgresRuntime.sql}\n${agentSearchPostgresRuntime.sql}`;
     Object.defineProperty(this, "postgres", {
       value,
@@ -87,10 +84,9 @@ export const agentEngineSchema: StoreSchema & { postgres: string } = {
   },
   postgresVectorDecoderVersion: 2,
   postgresVectorSearchVersion: 2,
-  postgresTextSearchVersion: 2,
+  postgresTextSearchVersion: 3,
   search: agentTranscriptSearchSchema,
   get postgresMigrations() {
-    // SQLite workers never need historical PostgreSQL schemas. Materialize once on first use.
     const value = createAgentPostgresMigrations(agentEngineSchema.postgres);
     Object.defineProperty(this, "postgresMigrations", {
       value,
@@ -134,34 +130,26 @@ function admitAgentPostgres(
       minReader: FRESH_AGENT_MIN_READER,
     });
   }
-  const metadata = readExistingAgentSchemaMeta(db);
-  assertCurrentAgentSchemaMetadata(
-    metadata,
-    agentId ?? metadata?.agentId ?? "",
-    pathname,
-    agentEngineSchema.version,
-  );
   const facts = getPostgresPhysicalFacts(db);
-  if (
-    !facts ||
-    facts.version < agentEngineSchema.version ||
-    facts.minReader > agentEngineSchema.version ||
-    metadata?.schemaVersion !== facts.version
-  ) {
+  const metadata = readExistingAgentSchemaMeta(db);
+  if (!facts || metadata?.schemaVersion !== facts.version) {
     throw new Error("Agent database has no current PostgreSQL schema admission");
   }
-  // Nested worker writes must see the identity anchor's completed native admission.
+  assertCurrentAgentSchemaMetadata(
+    metadata,
+    agentId ?? metadata.agentId ?? "",
+    pathname,
+    Math.min(facts.version, agentEngineSchema.version),
+  );
   admitSqliteSchema(db.anchor);
 }
 
-/** The existing agent owner retains the anchor and all execution/close custody. */
 export function openAgentEngineStore(
   anchor: DatabaseSync,
   agentId: string | undefined,
   pathname: string,
-  existingOnly = false,
+  existingOnly: boolean | "inspect" = false,
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never,
-  /** Short read-only leases may retain an idle PostgreSQL transport in this worker. */
   reusePostgresConnection = false,
 ) {
   if (agentId === undefined && !existingOnly) {
@@ -183,7 +171,8 @@ export function openAgentEngineStore(
       anchor,
       schema: agentEngineSchema,
       input,
-      existingOnly: existingOnly || retainedPostgres,
+      existingOnly: Boolean(existingOnly || retainedPostgres),
+      existingVersion: existingOnly === "inspect",
       reusePostgresConnection,
       closeOnFailure,
       assertMigrationCurrent: assertAgentDatabaseMaintenanceAuthority,
@@ -192,8 +181,6 @@ export function openAgentEngineStore(
       inspectSqlite,
       admitPostgres: (db, fresh) => admitAgentPostgres(db, agentId, pathname, fresh),
     });
-  // Publish the anchor only after PostgreSQL commits its schema and agent identity.
-  // A crash between commits can leave an unused initialized namespace, never an incomplete anchor.
   return input && !existingOnly && !retainedPostgres
     ? runSqliteImmediateTransactionSync(anchor, open)
     : open();

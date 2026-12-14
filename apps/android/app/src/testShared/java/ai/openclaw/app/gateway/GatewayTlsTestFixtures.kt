@@ -79,9 +79,10 @@ internal data class GatewayTlsTestFixture(
 internal fun gatewayTlsTestFixture(
   blocklisted: Boolean = false,
   platformTrusted: Boolean = false,
+  hostname: String = "localhost",
 ): GatewayTlsTestFixture {
   val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-  val subject = X500Name("CN=localhost")
+  val subject = X500Name("CN=$hostname")
   val intermediate =
     when {
       blocklisted -> decodeTlsTestCertificate(COMPROMISED_INTERMEDIATE)
@@ -99,7 +100,7 @@ internal fun gatewayTlsTestFixture(
   val now = System.currentTimeMillis()
   val extensions =
     ExtensionsGenerator().apply {
-      addExtension(Extension.subjectAlternativeName, false, GeneralNames(GeneralName(GeneralName.dNSName, "localhost")))
+      addExtension(Extension.subjectAlternativeName, false, GeneralNames(GeneralName(GeneralName.dNSName, hostname)))
     }
   val tbs =
     V3TBSCertificateGenerator()

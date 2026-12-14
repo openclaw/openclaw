@@ -51,6 +51,7 @@ type AcpxBackendLifecycle = {
 };
 
 type CreateAcpxRuntimeServiceParams = {
+  runtimeSource?: string;
   probeAtStartup?: boolean;
   startupPurpose?: "gateway" | "inspection";
   assertCurrent?: () => void;
@@ -71,8 +72,6 @@ function resolveAgentProcessEnv(): Record<string, string> | undefined {
   if (process.env.TOKIO_WORKER_THREADS?.trim()) {
     return undefined;
   }
-  // Each managed ACP child owns a Tokio pool; cap its implicit host-wide default
-  // so concurrent children do not multiply the Gateway's scheduler footprint.
   return {
     TOKIO_WORKER_THREADS: String(Math.min(availableParallelism(), MAX_ACPX_TOKIO_WORKER_THREADS)),
   };
@@ -150,8 +149,6 @@ async function reapOpenAcpxProcessLeases(params: {
           assertCurrent,
         });
     terminatedPids.push(...result.terminatedPids);
-    // A missing probe wrapper cannot prove its detached adapter descendants
-    // exited because those descendants do not carry the lease arguments.
     const retryableEvidenceFailure =
       result.skippedReason === "process-list-unavailable" ||
       result.skippedReason === "unsupported-platform" ||
@@ -165,9 +162,6 @@ async function reapOpenAcpxProcessLeases(params: {
       retryableEvidenceFailure ? "open" : result.terminatedPids.length > 0 ? "closed" : "lost",
     );
   }
-  // Preserve the previous narrow trigger for marker cleanup: a pending lease
-  // proves this Gateway had an uncertain spawn. Keep aggregate results wholly
-  // separate from the state transition of any specific lease.
   for (const wrapperRoot of legacyWrapperRoots) {
     const legacyResult = await reapStaleOpenClawOwnedAcpxOrphans({
       wrapperRoot,
@@ -250,6 +244,7 @@ export function createAcpxRuntimeService(
       const pluginConfig = await measureAcpxStartup(ctx, "config.prepare-codex-auth", () =>
         prepareAcpxCodexAuthConfig({
           pluginConfig: basePluginConfig,
+          runtimeSource: params.runtimeSource,
           stateDir: ctx.stateDir,
         }),
       );
@@ -278,15 +273,16 @@ export function createAcpxRuntimeService(
         pluginConfig.probeAgent ??
         getAllowedAgents()?.map(normalizeLowercaseStringOrEmpty).find(Boolean);
       const startedRuntime = await measureAcpxStartup(ctx, "runtime.create", async () => {
-        // Snapshot filenames once under the service owner. Runtime never migrates or reads legacy payloads.
-        const names = await fs
-          .readdir(path.join(pluginConfig.stateDir, "sessions"))
-          .catch((error: unknown) => {
-            if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-              return [];
-            }
-            throw error;
-          });
+        const names =
+          adoption.sessionNames ??
+          (await fs
+            .readdir(path.join(pluginConfig.stateDir, "sessions"))
+            .catch((error: unknown) => {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                return [];
+              }
+              throw error;
+            }));
         const legacyBareSessionKeys = new Set<string>();
         for (const name of names) {
           if (!name.endsWith(".json")) {

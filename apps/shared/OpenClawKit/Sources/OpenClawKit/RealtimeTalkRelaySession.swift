@@ -83,17 +83,20 @@ public struct RealtimeTalkRelayTransport: Sendable {
     /// Whether the socket that owns the relay advertises `talk-session-close-disposition`.
     /// Older Gateways reject unknown close fields, so they omit `disposition` and keep their default close.
     public let supportsCloseDisposition: @Sendable () async -> Bool
+    let makeConsultCompletionSubscription: (@Sendable () async -> GatewayServerEventSubscription)?
 
     public init(
         subscribeServerEvents: @escaping @Sendable (Int) async -> AsyncStream<EventFrame>,
         request: @escaping @Sendable (String, [String: AnyCodable]?, Double) async throws -> Data,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
-        supportsCloseDisposition: @escaping @Sendable () async -> Bool = { false })
+        supportsCloseDisposition: @escaping @Sendable () async -> Bool = { false },
+        makeConsultCompletionSubscription: (@Sendable () async -> GatewayServerEventSubscription)? = nil)
     {
         self.subscribeServerEvents = subscribeServerEvents
         self.request = request
         self.isCurrent = isCurrent
         self.supportsCloseDisposition = supportsCloseDisposition
+        self.makeConsultCompletionSubscription = makeConsultCompletionSubscription
     }
 }
 
@@ -228,7 +231,6 @@ public final class RealtimeTalkRelaySession {
     }
 
     private struct RelayChatEvent: Decodable {
-        let runId: String?
         let state: String?
         let message: AnyCodable?
     }
@@ -950,7 +952,14 @@ extension RealtimeTalkRelaySession {
                     args: payload["args"],
                     lifecycleGeneration: lifecycleGeneration)
             } else {
-                let completionStream = await self.transport.subscribeServerEvents(200)
+                // Register before the RPC: a completion can race the acknowledgement.
+                let completionSubscription = await self.transport.makeConsultCompletionSubscription?()
+                defer { completionSubscription?.cancel() }
+                let completionStream = if let completionSubscription {
+                    completionSubscription.events
+                } else {
+                    await self.transport.subscribeServerEvents(200)
+                }
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
                 let startPayload: [String: AnyCodable] = [
                     "sessionKey": AnyCodable(self.options.sessionKey),
@@ -1060,10 +1069,10 @@ extension RealtimeTalkRelaySession {
                     if Task.isCancelled {
                         return ChatCompletionResult(text: nil, failed: true)
                     }
-                    guard event.event == "chat",
+                    guard GatewayPush.event(event).isTerminalChatEvent,
                           let payload = event.payload,
-                          let chatEvent = try? GatewayPayloadDecoding.decode(payload, as: RelayChatEvent.self),
-                          chatEvent.runId == runId
+                          payload.dictionaryValue?["runId"]?.stringValue == runId,
+                          let chatEvent = try? GatewayPayloadDecoding.decode(payload, as: RelayChatEvent.self)
                     else { continue }
                     if chatEvent.state == "final" {
                         return ChatCompletionResult(

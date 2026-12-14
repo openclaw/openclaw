@@ -60,6 +60,29 @@ export default definePluginEntry({
 });
 ```
 
+### Native-aware attempt contract (V3)
+
+A native harness that owns model selection and authentication can opt into
+`AgentHarnessV3` with `attemptContractVersion: 3`. The host recognizes this
+only on the registered harness captured by native-session preparation. A caller's
+`expectedSessionRuntimeOwnership` field cannot opt a harness in.
+
+V3 keeps the V2 host-prepared branch unchanged: `thinkLevel` and
+`hostCapabilities` remain required. When the captured session owns both the model
+and native authentication, `thinkLevel` instead carries the explicit requested
+intent and may be absent. The host omits levels known to come from host inference;
+an unspecified explicitness flag retains a supplied level for existing callers.
+Absence means preserve the native runtime's configured
+or model default; it does not mean `"off"`. Do not derive a replacement from the
+outer provider/model placeholder.
+
+Type every supplied attempt callback against the same V3 input: `runAttempt`,
+`classify`, and `finalizeSettledTurn`. Their V3 function types reject a callback
+that accepts only V2 input. Finalization retains the native/host distinction and
+removes host capabilities as before. The existing registration method accepts
+V1, V2, and V3 harnesses; V1/V2 required thinking and implicit-default behavior
+remain unchanged. Bundled harnesses adopt V3 separately.
+
 `authBootstrap` is intentionally absent from this generic example. Add
 `authBootstrap: "harness"` only when the harness meets the
 [harness-owned auth bootstrap contract](/plugins/sdk-agent-harness/core-ownership#harness-owned-auth-bootstrap).

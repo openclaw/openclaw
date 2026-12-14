@@ -2,7 +2,6 @@ import type { SessionEntry } from "../config/sessions.js";
 import { canContinueSessionProviderReview } from "../sessions/provider-review.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
-/** Projects only the current session generation's provider review onto its row. */
 export function projectSessionRowProviderReview(
   key: string,
   entry: SessionEntry | undefined,

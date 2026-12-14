@@ -38,6 +38,7 @@ import {
   extractMessagingToolSourceReplyPayload,
   isAsyncStartedToolResult,
   readAsyncStartedTaskIds,
+  readToolExecutionRefusal,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessMessagingDelivery,
   recordAgentHarnessToolResultMedia,
@@ -77,12 +78,6 @@ export type AgentsApiToolSurface = {
   readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
 };
 
-/**
- * The function output: each text block, and a placeholder for each other block, one per line.
- * Without `withText` it is only what serialization adds, which the result bound reserves. The
- * bound never adds a block (its notice goes into a text block it keeps, and it only removes
- * others), so the reserve computed before the cut covers the output after it.
- */
 function serializeFunctionOutput(content: readonly unknown[], withText = true): string {
   return content
     .map((block) =>
@@ -95,7 +90,6 @@ function serializeFunctionOutput(content: readonly unknown[], withText = true): 
     .join("\n");
 }
 
-/** Gateway functions retain host authority; shell and file tools stay in the hosted VM. */
 export async function buildAgentsApiToolSurface(
   params: AgentHarnessAttemptParamsV2,
   signal: AbortSignal,
@@ -196,7 +190,6 @@ export async function buildAgentsApiToolSurface(
   assertCurrent();
   signal.throwIfAborted();
   const tools = applyEmbeddedAttemptToolsAllow(
-    // Search stays native; requester yields and image generation are outside this prototype.
     constructed.filter(
       (tool) =>
         tool.name !== "web_search" &&
@@ -263,8 +256,6 @@ export async function buildAgentsApiToolSurface(
   let lastToolError: AgentsApiToolSurface["lastToolError"];
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
-  // Image placeholders this adapter serializes can still exceed the cap after the bound, which
-  // keeps image blocks; errors arrive already bounded.
   const maxOutputChars =
     contextTokens === undefined
       ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS
@@ -371,7 +362,10 @@ export async function buildAgentsApiToolSurface(
         }
       };
       const dispatchAfterHook = (result?: unknown, error?: string) => {
-        if (afterHookDispatched) {
+        if (
+          afterHookDispatched ||
+          readToolExecutionRefusal(entry?.tool.execute)?.pureGate === true
+        ) {
           return;
         }
         afterHookDispatched = true;
@@ -419,8 +413,6 @@ export async function buildAgentsApiToolSurface(
         runId: params.runId,
         signal,
         boundaries: executionBoundaries,
-        // File tools run in the hosted VM, which cannot open a Gateway file: size-only notice.
-        // The bound reserves the separators and placeholders this adapter adds when it serializes.
         resultBound: {
           contextWindowTokens: contextTokens,
           spill: false,
@@ -489,7 +481,6 @@ export async function buildAgentsApiToolSurface(
                 result: raw,
                 isError: rawIsError,
               });
-              // An omitted final takes the run's default; cron sends do not end the turn.
               const messageFinal = resolveMessageToolSourceReplyFinal(
                 executedArgs,
                 params.messageToolFinalByDefault,
@@ -550,7 +541,6 @@ export async function buildAgentsApiToolSurface(
                 const trustedTools = pluginMeta
                   ? new Set(pluginMeta.trustedLocalMedia === true ? [tool.name] : [])
                   : undefined;
-                // A plugin named after a core tool cannot inherit that core owner's media trust.
                 const mediaToolName =
                   pluginMeta && pluginMeta.trustedLocalMedia !== true ? undefined : tool.name;
                 const media = recordAgentHarnessToolResultMedia({
@@ -571,7 +561,6 @@ export async function buildAgentsApiToolSurface(
                 }
               }
               recordDelivery(sourceRouteDelivered ? messageFinal : undefined);
-              // Presentation failures cannot downgrade a completed host mutation's receipt.
               observeTerminal(
                 raw,
                 rawIsError ? "failure" : "success",

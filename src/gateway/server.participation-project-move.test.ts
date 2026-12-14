@@ -44,36 +44,38 @@ it("lets an invited participant move the conversation into a project their role 
         { ...target, identityId: carol.id, access: "send" },
         { signal },
       );
-      const prompt = "Move this conversation into the private project.";
-      const offered: string[][] = [];
-      const outputs: string[] = [];
-      let readRequested = false;
-      let finished = false;
+      const prompt = "What does marker.txt say in the private project?";
+      const answer = "The marker says PROJECT_MARKER.";
+      let moveRequests = 0;
+      let moveOutput: string | undefined;
       providerReplies.reply = (body, response) => {
         const request = JSON.parse(body) as {
-          input: Array<{ type?: string; output?: string }>;
+          input: Array<{ type?: string; name?: string; call_id?: string; output?: string }>;
           tools?: Array<{ name: string }>;
         };
         const output = request.input.findLast((item) => item.type === "function_call_output");
-        if (body.includes("Moved this conversation")) {
-          if (!readRequested) {
-            readRequested = true;
+        const move = request.input.find(
+          (item) => item.type === "function_call" && item.name === "session_project",
+        );
+        if (move?.call_id && output?.call_id === move.call_id) {
+          moveOutput = output.output;
+          if (body.includes(prompt) && moveOutput?.includes('"status":"moved"')) {
             writeToolCall(response, "read", { path: "marker.txt" });
             return;
           }
-          outputs.push(output?.output ?? "");
-          finished = true;
-        } else if (body.includes(prompt) && !output) {
-          offered.push((request.tools ?? []).map((tool) => tool.name));
+        } else if (
+          body.includes(prompt) &&
+          !output &&
+          request.tools?.some((tool) => tool.name === "session_project")
+        ) {
+          moveRequests++;
           writeToolCall(response, "session_project", { action: "move", projectId: project.id });
           return;
-        } else if (output) {
-          outputs.push(output.output ?? "");
         }
         writeOpenAiResponsesText(response, {
-          text: "Done.",
-          messageId: `guest-move-${outputs.length}`,
-          responseId: `guest-move-response-${outputs.length}`,
+          text: output?.output?.includes("PROJECT_MARKER") ? answer : "No completed result.",
+          messageId: "guest-move-answer",
+          responseId: "guest-move-response",
         });
       };
       await invited.request(
@@ -81,16 +83,24 @@ it("lets an invited participant move the conversation into a project their role 
         { ...target, message: prompt, idempotencyKey: "guest-project-move" },
         { signal },
       );
-      await vi.waitFor(
-        () => {
-          if (!finished) {
-            throw new Error("The moved conversation has not resumed.");
-          }
-        },
-        { timeout: 45_000, interval: 100 },
-      );
-      expect(offered[0]).toContain("session_project");
-      expect(outputs.at(-1)).toContain("PROJECT_MARKER");
+      await expect.poll(() => moveOutput, { timeout: 45_000 }).toBeDefined();
+      expect(moveOutput).toContain('"status":"moved"');
+      await expect
+        .poll(
+          async () => {
+            const { messages } = await invited.request<{
+              messages: { role: string; content?: { type: string; text?: string }[] }[];
+            }>("chat.history", target, { signal });
+            return messages
+              .filter((message) => message.role === "assistant")
+              .flatMap((message) => message.content ?? [])
+              .filter((block) => block.type === "text")
+              .map((block) => block.text);
+          },
+          { timeout: 45_000 },
+        )
+        .toEqual([answer]);
+      expect(moveRequests).toBe(1);
       const { sessions } = await sender.request<{
         sessions: Array<{ key: string; projectId?: string }>;
       }>("sessions.list", { agentId: "main" }, { signal });

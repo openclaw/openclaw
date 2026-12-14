@@ -16,8 +16,6 @@ export const readOnlyWorkerScope = new AsyncContext<SqliteReadOnlyWorkerScope>(
   Symbol("sqliteReadOnlyWorkerScope"),
 );
 
-// Retired scopes keep their cancellation signal. Caller-first ordering preserves the
-// caller's reason when both signals are already aborted.
 export function resolveSqliteInspectionSignal(signal?: AbortSignal): AbortSignal | undefined {
   const scope = readOnlyWorkerScope.getStore();
   return scope
@@ -35,7 +33,6 @@ export class SqliteReadOnlyWorkerScopeClosedError extends Error {
   }
 }
 
-/** Reuse child imports until the lifecycle owner closes; reads reacquire source admission. */
 export function createSqliteReadOnlyWorkerScope(options?: {
   signal: AbortSignal;
   deadlineOwnedByCaller: boolean;
@@ -75,7 +72,6 @@ export function createSqliteReadOnlyWorkerScope(options?: {
   };
 }
 
-/** Carry the owning readers into callbacks without retaining startup or request authority. */
 export function captureSqliteReadOnlyWorkerScope(): <T>(operation: () => T) => T {
   const scope = readOnlyWorkerScope.getStore();
   return (operation) => {

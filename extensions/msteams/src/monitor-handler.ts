@@ -103,8 +103,6 @@ export function createMSTeamsActivityHandler(deps: MSTeamsMessageHandlerDeps) {
           "personal";
         const isPersonal = conversationType === "personal";
         if (isPersonal) {
-          // Installing the app opens the personal chat; keep it so proactive sends
-          // reach this user before they message the bot. dmPolicy gates inbound only.
           await deps.conversationStore
             .upsert(
               normalizeMSTeamsConversationId(ctx.activity.conversation?.id ?? ""),
@@ -129,7 +127,6 @@ export function createMSTeamsActivityHandler(deps: MSTeamsMessageHandlerDeps) {
               {
                 type: "TextBlock",
                 text: `Hi! I'm ${botName}.`,
-                // Adaptive Card TextWeight/TextSize enums are PascalCase.
                 weight: "Bolder",
                 size: "Medium",
               },
@@ -175,7 +172,6 @@ export function createMSTeamsActivityHandler(deps: MSTeamsMessageHandlerDeps) {
     turnAdoptionLifecycle?: MSTeamsIngressLifecycle,
   ): Promise<MSTeamsIngressDispatchResult | void> => {
     const activity = context.activity;
-    // Poll votes are intercepted by monitor.ts, which returns the HTTP invoke response.
     if (activity?.type === "invoke" && activity.name === "adaptiveCard/action") {
       if (await maybeHandleMSTeamsApprovalCardSubmit({ context, deps })) {
         return;

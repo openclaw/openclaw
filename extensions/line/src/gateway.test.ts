@@ -27,7 +27,6 @@ async function startWithProbe(probe: LineProbeResult, account = lineAccount()) {
   const warn = vi.fn<(msg: string) => void>();
   await lineGatewayAdapter.startAccount?.({
     ...createStartAccountContext({ account }),
-    channelRuntime: createPluginRuntimeMock().channel,
     log: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
   });
   return warn;
@@ -68,7 +67,6 @@ describe("lineGatewayAdapter.startAccount", () => {
     expect(monitorLineProviderMock).toHaveBeenCalledTimes(1);
   });
 
-  // Gateway logs must not expose an operator's opaque route.
   it("keeps an opaque configured route out of the startup warning", async () => {
     const warn = await startWithProbe(
       { ok: true, webhook: { status: "unset" } },

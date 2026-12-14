@@ -21,7 +21,6 @@ vi.mock("./send.js", () => ({
   replyMessageLine: vi.fn(),
 }));
 
-// Signed HTTP admission/error mapping lives in monitor.lifecycle.test.ts.
 it.each([
   ["group", "none"],
   ["user", "none"],
@@ -31,7 +30,11 @@ it.each([
   ["group", "allowlist"],
 ] as const)("routes %s with binding-first ownership (rejection=%s)", (kind, rejection) =>
   withTempHome(async () => {
-    setLineRuntime(createPluginRuntimeMock());
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
     const rejected = rejection !== "none";
     const disabled = rejection === "disabled";
     const account = lineAccount({
@@ -90,7 +93,6 @@ it.each([
     );
     const receive = () =>
       handleLineWebhookEvents([event], {
-        buildContext: buildChannelInboundEventContext,
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },

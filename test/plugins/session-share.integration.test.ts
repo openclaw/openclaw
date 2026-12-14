@@ -294,7 +294,6 @@ describe("session-share node commands", () => {
 
   it("publishes selected root sessions while denying grouped subagents, with stable paging", async () => {
     await withCommands(async (fixture) => {
-      // Keep the tied fixture fresh: subsequent writes prune ancient unarchived sessions.
       const recency = Date.now();
       for (const [key, patch] of [
         [
@@ -477,7 +476,6 @@ describe("session-share node commands", () => {
       };
       await withCommands((fixture) =>
         checkSource(fixture).finally(() => {
-          // Cleanup also runs after a failed check. Don't mark that phase complete.
           entered = "fixture-drain";
         }),
       ).finally(() => signal.removeEventListener("abort", report));

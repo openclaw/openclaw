@@ -1,10 +1,13 @@
+import http from "node:http";
 import type { BrowserContext, CDPSession } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
 import type { CdpProtocolSend } from "./cdp-ax.js";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import { snapshotAria, snapshotRoleViaCdp } from "./cdp.js";
+import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { withChromiumPage } from "./pw-chromium.test-support.js";
+import { isPolicyDenyNavigationError } from "./pw-session-navigation.js";
 import {
   getDocumentIdentitiesViaPlaywright,
   getPageForTargetId,
@@ -25,6 +28,14 @@ const controlsHtml =
 
 function withSnapshotPage(html: string, run: Parameters<typeof withChromiumPage>[2]) {
   return withChromiumPage(tempDirs.make("openclaw-role-snapshot-"), html, run);
+}
+
+async function expectPolicyDenied(capture: Promise<unknown>) {
+  const error = await capture.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(isPolicyDenyNavigationError(error)).toBe(true);
 }
 
 function appendControls(controls: { id: string; name: string; native?: boolean }[]) {
@@ -339,8 +350,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             timeoutMs: 1_000,
           });
           expect(await page.locator("output").textContent()).toBe("raw-empty");
-          // Real AX names with unavailable DOM ids exercise the existing role fallback.
-          // Restore onto the launcher's distinct Page wrapper to cross the target cache.
           await storeSnapshotRefsViaPlaywright({
             ...target,
             cdpPolicy: {},
@@ -365,7 +374,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <input aria-label="Card" autocomplete="billing cc-number" value="SECRET-CARD-4242">
         </form>`,
         async ({ page, target }) => {
-          // Script fill leaves the same DOM state as browser autofill.
           await page.getByLabel("Password").fill("SECRET-PASSWORD-xyz");
           const targets = (await fetch(`${target.cdpUrl}/json/list`).then((res) =>
             res.json(),
@@ -400,5 +408,66 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
         },
       );
     }, 30_000);
+
+    it("refuses page-wide snapshots when a frame under an allowed tab is policy-denied", async () => {
+      const served = (body: string) =>
+        http.createServer((_request, response) => {
+          response.setHeader("content-type", "text/html");
+          response.end(body);
+        });
+      const listen = async (server: http.Server) => {
+        await new Promise<void>((resolve) => {
+          server.listen(0, "127.0.0.1", () => resolve());
+        });
+        return (server.address() as { port: number }).port;
+      };
+      const internal = served("<h1>INTERNAL-SECRET</h1>");
+      const internalPort = await listen(internal);
+      const embedder = served(
+        `<p>host</p><iframe src="http://127.0.0.1:${internalPort}/"></iframe><iframe src="http://b.example.localhost:${internalPort}/"></iframe>`,
+      );
+      const embedderPort = await listen(embedder);
+      try {
+        await withSnapshotPage("<p>blank</p>", async ({ page, target }) => {
+          await page.goto(`http://a.example.localhost:${embedderPort}/`);
+          await expect.poll(() => page.frames().length).toBe(3);
+          const strict = { dangerouslyAllowPrivateNetwork: false };
+          const ssrfPolicy = { ...strict, allowedHostnames: ["a.example.localhost"] };
+          const wsUrl = (
+            (await (await fetch(`${target.cdpUrl}/json/list`)).json()) as {
+              id: string;
+              webSocketDebuggerUrl?: string;
+            }[]
+          ).find((entry) => entry.id === target.targetId)!.webSocketDebuggerUrl!;
+          const assertFramesAllowed = (urls: string[]) =>
+            assertBrowserFramesAllowed({ urls, ssrfPolicy });
+          await expectPolicyDenied(
+            snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, ssrfPolicy, refsMode: "aria" }),
+          );
+          await expectPolicyDenied(snapshotRoleViaCdp({ wsUrl, assertFramesAllowed }));
+          const unguarded = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            refsMode: "aria",
+          });
+          expect(unguarded.snapshot).toContain("INTERNAL-SECRET");
+          expect((await snapshotRoleViaCdp({ wsUrl })).snapshot).toContain("INTERNAL-SECRET");
+          const allowAll = {
+            ...strict,
+            allowedHostnames: ["a.example.localhost", "127.0.0.1", "b.example.localhost"],
+          };
+          const allowed = await snapshotRoleViaPlaywright({
+            ...target,
+            cdpPolicy: {},
+            ssrfPolicy: allowAll,
+            refsMode: "aria",
+          });
+          expect(allowed.snapshot).toContain("INTERNAL-SECRET");
+        });
+      } finally {
+        internal.close();
+        embedder.close();
+      }
+    }, 60_000);
   },
 );

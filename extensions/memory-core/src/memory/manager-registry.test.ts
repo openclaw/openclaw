@@ -1,4 +1,3 @@
-// Memory Core tests cover manager registry behavior.
 import path from "node:path";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";

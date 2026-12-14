@@ -1,4 +1,3 @@
-// Docker E2E lane fixture tests keep QA scenario dispatch policy reusable.
 import { describe, expect, it, vi } from "vitest";
 import {
   parseQaDockerE2eLaneArgs,

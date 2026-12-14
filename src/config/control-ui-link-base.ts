@@ -27,15 +27,11 @@ export function resolveControlUiLinkLocation(
 }
 
 export function resolveControlUiSessionLinkBase(cfg: ControlUiLinkConfig): string | undefined {
-  // Session tool descriptions advertise links only when the operator exposes
-  // a public Gateway origin and the Control UI can serve those session routes.
   const location = resolveControlUiLinkLocation(cfg);
   if (!location) {
     return undefined;
   }
   const sessionLinkBase = `${location.origin}${location.basePath}`;
-  // Model-context budget: bound every model-visible injection at its producer.
-  // Omit oversized bases because truncation would produce incorrect URLs.
   return sessionLinkBase.length <= 200 ? sessionLinkBase : undefined;
 }
 
@@ -81,7 +77,6 @@ export function resolveControlUiSessionUrl(
   return url.toString();
 }
 
-/** Canonical chat routes are anonymous only for the current, explicitly published generation. */
 export function resolveControlUiPublicSessionUrl(
   cfg: ControlUiLinkConfig,
   params: {

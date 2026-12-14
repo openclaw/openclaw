@@ -6,7 +6,6 @@ import { captureReplyMessageJoinObservation } from "../../sessions/session-contr
 import { resolveIsolatedCronPromptCacheKey } from "./prompt-cache-key.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 
-/** Keep cron execution observations on the runner's private writer, including failed candidates. */
 export async function runCronEmbeddedAgent(
   params: Parameters<typeof runEmbeddedAgent>[0] & {
     sessionKey: string;
@@ -22,7 +21,7 @@ export async function runCronEmbeddedAgent(
     onDurableFact: () => {},
     refreshSessionEntry: () => {},
   });
-  const candidate = accounting.beginCandidate(params.abortSignal);
+  const candidate = accounting.beginCandidate();
   params.promptCacheKey = resolveIsolatedCronPromptCacheKey({
     job: context.job,
     agentId: context.agentId,
@@ -30,6 +29,9 @@ export async function runCronEmbeddedAgent(
     provider: params.provider,
     model: params.model,
   });
+  if (sessionEntry.permissionMode === "read-only") {
+    params.permissionMode = "read-only";
+  }
   params.onCompactionAccounting = candidate.observe;
   params.joinObservation = captureReplyMessageJoinObservation({
     run: { ...params, sessionFile: params.sessionKey },

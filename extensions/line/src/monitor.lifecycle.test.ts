@@ -3,7 +3,6 @@ import { IncomingMessage, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import type { webhook } from "@line/bot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -77,7 +76,6 @@ vi.mock("./auto-reply-delivery.js", () => ({ deliverLineAutoReply: vi.fn() }));
 
 function startMonitor(options: Partial<Parameters<typeof monitorLineProvider>[0]> = {}) {
   return monitorLineProvider({
-    buildContext: buildChannelInboundEventContext,
     channelAccessToken: "token",
     channelSecret: "secret", // pragma: allowlist secret
     config: {},
@@ -425,7 +423,6 @@ describe("monitorLineProvider lifecycle", () => {
         { from: `line:${directUserId}`, sessionKey: `line:${directUserId}`, userId: directUserId },
         { channels: { line: { channelAccessToken: "token" } } },
       );
-      // Core starts typing only for an admitted reply, so a denied send stays silent.
       expect(loading).not.toHaveBeenCalled();
       const typing = expectDefined(resolvedTurn()?.replyPipeline?.typing, "LINE reply typing");
       await typing.start();
@@ -574,7 +571,6 @@ describe("monitorLineProvider lifecycle", () => {
           expect(message).not.toContain("[object Object]");
           expect(message).not.toContain(bearerToken);
 
-          // Keep the HTTP receipt tied to the real queue, including deliberate non-admission.
           await withQueue(async (queue) => {
             const delivered: webhook.Event[] = [];
             const spool = createLineWebhookSpool({

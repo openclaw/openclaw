@@ -1,4 +1,3 @@
-// Node tool command names shared by routing, auth, and approval surfaces.
 export const NODE_SYSTEM_RUN_COMMANDS = [
   "system.run.prepare",
   "system.run",
@@ -19,7 +18,6 @@ export const NODE_BROWSER_PROXY_COMMANDS = [
 export const NODE_MCP_TOOLS_CALL_COMMAND = "mcp.tools.call.v1";
 export const NODE_MCP_ELICITATION_CAPABILITY = "node-mcp-elicitation-v1";
 export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
-export const NODE_CLAUDE_NATIVE_AUTH_CAPABILITY = "claude-cli-native-auth-v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
 
 export const NODE_WORKER_BUNDLE_INSTALL_COMMAND = "worker.bundle.install.v1";
@@ -54,7 +52,6 @@ export const NODE_WORKER_PRIVATE_COMMANDS = [
 
 const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>(NODE_WORKER_PRIVATE_COMMANDS);
 
-/** Private node controls are never part of advertised or operator-invocable command surfaces. */
 export function isPrivateNodeInvokeCommand(command: unknown): boolean {
   return typeof command === "string" && PRIVATE_NODE_INVOKE_COMMAND_SET.has(command.trim());
 }
@@ -63,8 +60,6 @@ export function filterPublicNodeCommands(commands: readonly string[]): string[] 
   return commands.filter((command) => !isPrivateNodeInvokeCommand(command));
 }
 
-// Node duplex heartbeats must arrive before the Gateway relay declares the
-// invoke idle, so both processes share this timeout contract.
 export const NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS = 30_000;
 
 export const NODE_EXEC_APPROVALS_COMMANDS = [
@@ -72,7 +67,6 @@ export const NODE_EXEC_APPROVALS_COMMANDS = [
   "system.execApprovals.set",
 ] as const;
 
-// Direct node.invoke and pairing approval share this admin-only subset.
 const NODE_ADMIN_ONLY_INVOKE_COMMANDS = [
   ...NODE_BROWSER_PROXY_COMMANDS,
   NODE_FS_LIST_DIR_COMMAND,
@@ -81,12 +75,10 @@ const NODE_ADMIN_ONLY_INVOKE_COMMANDS = [
 
 const NODE_ADMIN_ONLY_INVOKE_COMMAND_SET = new Set<string>(NODE_ADMIN_ONLY_INVOKE_COMMANDS);
 
-/** Returns true when direct node invocation crosses an admin-only host boundary. */
 export function isAdminOnlyNodeInvokeCommand(command: unknown): boolean {
   return typeof command === "string" && NODE_ADMIN_ONLY_INVOKE_COMMAND_SET.has(command);
 }
 
-/** Returns true for every versioned Browser node proxy command. */
 export function isBrowserProxyNodeInvokeCommand(command: unknown): boolean {
   return (
     typeof command === "string" &&
@@ -98,5 +90,4 @@ export const NODE_MCP_TOOL_CALL_TIMEOUT_MS = 120_000;
 export const NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS = NODE_MCP_TOOL_CALL_TIMEOUT_MS + 5_000;
 
 export const NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS = 30_000;
-// Leave the Gateway time to return the node's structured timeout and dispatch status.
 export const NODE_PLUGIN_TOOL_CALL_GATEWAY_TIMEOUT_MS = NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS + 5_000;

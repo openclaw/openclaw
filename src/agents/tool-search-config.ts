@@ -3,12 +3,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
-import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/built-in.js";
+import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
 
-/** In `tools` mode without selectors a session lists one set; an isolated cron run has none to share. */
-export function listsFixedToolSet(c: ToolSearchConfig, on: boolean, sessionKey?: string): boolean {
-  return on && c.mode === "tools" && !c.include && !c.exclude && !isCronRunSessionKey(sessionKey);
+export function listsFixedToolSet(sessionKey?: string): boolean {
+  return Boolean(sessionKey) && !isCronRunSessionKey(sessionKey);
 }
 
 export type ToolSearchLimitAdjustment = {
@@ -45,7 +44,6 @@ function clampToolSearchLimits(
   return { searchDefaultLimit, maxSearchLimit };
 }
 
-/** Serialize the prepared settings without sharing mutable data with the runtime. */
 export function copyToolSearchConfig(
   config: ToolSearchConfig,
 ): AgentToolSurfacePresentation["toolSearch"] {
@@ -77,7 +75,6 @@ function freezeToolSearchConfig(
   return Object.freeze(snapshot);
 }
 
-/** Apply the same limit cap when prepared settings enter through the SDK or worker transport. */
 export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSearchConfig {
   const snapshot = copyToolSearchConfig(config);
   const { maxSearchLimit, searchDefaultLimit } = snapshot;
@@ -89,7 +86,6 @@ export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSea
   ) {
     throw new RangeError("Prepared Tool Search limits must be positive integers.");
   }
-  // SDK and worker payloads remain caller-owned after construction.
   Object.assign(snapshot, clampToolSearchLimits(maxSearchLimit, searchDefaultLimit));
   return freezeToolSearchConfig(snapshot);
 }

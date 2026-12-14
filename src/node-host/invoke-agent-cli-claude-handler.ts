@@ -1,5 +1,4 @@
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { stripCliNativeAuthEnv } from "../agents/cli-runner/execution-env.js";
 import type { DesktopHostConfig } from "../config/types.desktop.js";
 import { createExecApprovalPolicySnapshot } from "../infra/exec-approvals.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
@@ -7,7 +6,6 @@ import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node
 import type { NodeHostClient, NodeInvokeResponder } from "./client.js";
 import {
   decodeClaudeCliNodeRunParams,
-  CLAUDE_NODE_CLEAR_ENV,
   type ClaudeCliNodeRunParams,
   type ClaudeCliNodeRunResult,
 } from "./invoke-agent-cli-claude-params.js";
@@ -59,7 +57,6 @@ function prepareClaudeNodeSecretInput(params: {
     delete params.childEnv[key];
   }
   const value = params.requestEnv?.[selected.requestEnv]?.trim();
-  // An empty descriptor suppresses Claude's healthy native login.
   if (!value) {
     return { cleanup: () => {} };
   }
@@ -119,9 +116,6 @@ export async function handleClaudeCliNodeInvoke(params: {
   };
   let runResult: RunResult | undefined;
   await handleSystemRunInvoke({
-    // The command-specific validator is the execution boundary. Approval sees
-    // every caller-supplied executable argument. The node adds its own prompt,
-    // verified resources, and invocation-only MCP proxy after approval.
     params: {
       command: approvalCommand,
       ...(request.cwd ? { cwd: request.cwd } : {}),
@@ -140,16 +134,8 @@ export async function handleClaudeCliNodeInvoke(params: {
           delete childEnv[key];
         }
       }
-      if (request.nativeAuthOnly) {
-        stripCliNativeAuthEnv(
-          childEnv,
-          { config: getNodeRuntimeConfig(), workspaceDir: cwd ?? process.cwd() },
-          // The node's config directory selects its own native login.
-          [...CLAUDE_NODE_CLEAR_ENV].filter((key) => key !== "CLAUDE_CONFIG_DIR"),
-        );
-      }
       const preparedSecret = prepareClaudeNodeSecretInput({
-        requestEnv: request.nativeAuthOnly ? undefined : request.env,
+        requestEnv: request.env,
         childEnv,
       });
       try {

@@ -34,8 +34,6 @@ describe("resolveOAuthRefreshLockPath", () => {
   });
 
   it("is immune to simple concat collisions at the provider/profile boundary", () => {
-    // With a plain `${provider}:${profileId}` hash input, the pair
-    // ("a", "b:c") would collide with ("a:b", "c"). Tuple encoding rules that out.
     expect(resolveOAuthRefreshLockPath("a", "b:c")).not.toBe(
       resolveOAuthRefreshLockPath("a:b", "c"),
     );

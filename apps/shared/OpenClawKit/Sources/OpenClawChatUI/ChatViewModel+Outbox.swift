@@ -294,6 +294,17 @@ extension OpenClawChatViewModel {
                     }
                 }
             }
+            if !self.reconciledOutboxBranchScopes.isSuperset(of: grouped.keys) {
+                let statuses = await outbox.loadCommandStatusesIfAvailable()
+                guard self.healthOK, self.hasCurrentSessionMetadata, !self.isTransportDetached else { return }
+                let unresolvedIDs = Set(grouped.filter { !self.reconciledOutboxBranchScopes.contains($0.key) }
+                    .values.joined().map(\.id))
+                guard let statuses, !statuses.contains(where: { $0.status != .failed && unresolvedIDs.contains($0.id) })
+                else {
+                    self.scheduleOutboxRetry(afterAttempts: 1)
+                    return
+                }
+            }
             self.flushOutboxIfNeeded()
         }
     }
@@ -370,7 +381,9 @@ extension OpenClawChatViewModel {
     /// change (that park may follow an accepted attempt). It needs a bound
     /// durable draft to move into.
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
-        guard self.composerDraftKey != nil, let state = self.outboxStatesByMessageID[messageID] else { return false }
+        // A reply pill in the composer would claim the moved text; cancel it to edit.
+        guard self.composerDraftKey != nil, self.replyTarget == nil,
+              let state = self.outboxStatesByMessageID[messageID] else { return false }
         guard state.isFailed else { return state == .queued }
         guard let lastError = self.outboxFailuresByMessageID[messageID]?.version.lastError else { return true }
         return lastError != OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError &&
@@ -432,7 +445,7 @@ extension OpenClawChatViewModel {
     private var canRestoreOutboxMessageIntoComposer: Bool {
         self.outboxRestoreEvidence.isComposerPresentationActive && !self.usesWebConversation &&
             !self.isTransportDetached && self.composerDraftKey != nil && self.input.isEmpty &&
-            self.attachments.isEmpty
+            self.attachments.isEmpty && self.replyTarget == nil
     }
 
     /// The proof page belongs to the visible session's delivery target; a row
@@ -576,11 +589,12 @@ extension OpenClawChatViewModel {
     func enqueueOutboxCommand(
         id: String = UUID().uuidString,
         text: String,
-        draftInput: String,
-        draftRevision: UInt64,
+        draftInput: String?,
+        draftRevision: UInt64?,
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -633,6 +647,7 @@ extension OpenClawChatViewModel {
             },
             thinking: thinking,
             queueMode: queueMode,
+            replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
             status: .queued,
@@ -642,10 +657,14 @@ extension OpenClawChatViewModel {
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
         guard await self.validateAttachmentBudgetForSend(draftAttachments, session: session) else { return false }
-        let draftConsumption = await self.composerDraftConsumption(
-            key: draftComposerKey,
-            revision: draftRevision,
-            attachments: draftAttachments)
+        let draftConsumption: OpenClawChatComposerDraftConsumption? = if draftInput != nil {
+            await self.composerDraftConsumption(
+                key: draftComposerKey,
+                revision: draftRevision,
+                attachments: draftAttachments)
+        } else {
+            nil
+        }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
         } else {
@@ -657,17 +676,17 @@ extension OpenClawChatViewModel {
             }
             return false
         }
+        if let draftConsumption {
+            self.noteComposerDraftConsumed(draftConsumption)
+        }
         // Acceptance is durable even if the user switched sessions during the
         // await. The caller must still retire that session's draft/history.
         // Bubble render and flush scheduling stay with the displayed session
         // (shipped behavior predating this path); the stored command delivers
         // on the next flush trigger, e.g. returning here or a health event.
         guard self.isCurrentSession(session) else { return true }
-        if self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
+        if let draftInput, self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
             self.input = ""
-        }
-        if let draftConsumption {
-            self.noteComposerDraftConsumed(draftConsumption)
         }
         let capturedAttachmentIDs = Set(draftAttachments.map(\.id))
         self.attachments.removeAll { capturedAttachmentIDs.contains($0.id) }
@@ -690,9 +709,10 @@ extension OpenClawChatViewModel {
     /// changes remain queued; ambiguous results fail closed until canonical
     /// history or explicit retry resolves them.
     /// Returns false when the queue refuses (caller keeps the failure path).
-    func preserveFailedLiveSend(
+    func preserveFailedLiveSend( // swiftlint:disable:this function_parameter_count
         runId: String,
         text: String,
+        replyToId: String?,
         thinking: String,
         messageID: UUID,
         session: SessionSnapshot,
@@ -713,6 +733,7 @@ extension OpenClawChatViewModel {
             agentID: agentID,
             text: text,
             thinking: thinking,
+            replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
             status: deliveryIsAmbiguous ? .failed : .queued,
@@ -859,13 +880,7 @@ extension OpenClawChatViewModel {
 
     private func observeCanonicalOutboxMessageKeys(in messages: [OpenClawChatMessage]) {
         let keys = Set(messages.compactMap(\.idempotencyKey))
-        for key in keys.sorted() {
-            self.canonicalOutboxMessageKeys.removeAll(where: { $0 == key })
-            self.canonicalOutboxMessageKeys.append(key)
-        }
-        if self.canonicalOutboxMessageKeys.count > 512 {
-            self.canonicalOutboxMessageKeys.removeFirst(self.canonicalOutboxMessageKeys.count - 512)
-        }
+        self.canonicalOutboxMessageKeys.observe(keys)
         self.transcriptCache?.observeCanonicalMessageIdempotencyKeys(keys)
     }
 
@@ -882,15 +897,24 @@ extension OpenClawChatViewModel {
         for command in commands.sorted(by: { $0.createdAt < $1.createdAt }) {
             if self.cancelingOutboxCommandIDs.contains(command.id) { continue }
             let key = Self.outboxUserIdempotencyKey(command.id)
-            if let existing = next.first(where: { $0.idempotencyKey == key }) {
-                self.mapOutboxCommand(command, to: existing.id)
+            if let index = next.firstIndex(where: { $0.role.lowercased() == "user" && $0.idempotencyKey == key }) {
+                let id = next[index].id
+                if self.isShowingCachedTranscript, !command.attachments.isEmpty,
+                   self.outboxCommandIDsByMessageID[id] == nil
+                {
+                    next[index] = Self.cachedMessage(
+                        next[index],
+                        pending: Self.outboxUserMessage(for: command),
+                        visibleID: id)
+                }
+                self.mapOutboxCommand(command, to: id)
                 continue
             }
             let message = Self.outboxUserMessage(for: command)
             next.append(message)
             self.mapOutboxCommand(command, to: message.id)
         }
-        self.replaceMessages(next)
+        self.replaceMessages(next, restoringCache: self.isShowingCachedTranscript)
     }
 
     private static func outboxUserMessage(for command: OpenClawChatOutboxCommand) -> OpenClawChatMessage {
@@ -1068,7 +1092,9 @@ extension OpenClawChatViewModel {
                     return tracked.contains { $0.status == .failed } ? .failed : .delivered
                 }
             }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { return .pending }
+            try? await Task.sleep(for: .seconds(min(0.1, remaining)))
         }
         return .pending
     }
@@ -1226,14 +1252,67 @@ extension OpenClawChatViewModel {
             return update == .updated ? .continueAndReconcile(Self.deliveryTarget(for: command)) : .stop
         }
         self.setOutboxState(.sending, forCommandID: command.id)
+        let attachments: [OpenClawChatAttachmentPayload]
         do {
+            if isReplayingUnconfirmedSend, command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") }) {
+                // A lost chat.send ACK can outlive the upload reservation. Ask the original
+                // route about this input before reserving or transmitting its bytes again.
+                let history = try await routeLease.requestHistory(
+                    sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
+                let rows = await Self.decodeMessages(history.messages ?? [])
+                let key = Self.outboxUserIdempotencyKey(command.id)
+                if history.cancelledInputRunIDs.contains(command.id) || rows
+                    .contains(where: { $0.idempotencyKey == key })
+                {
+                    await self.confirmOutboxCommandsNow(
+                        in: rows,
+                        cancelledRunIDs: history.cancelledInputRunIDs.intersection([command.id]))
+                    return .continueFlush
+                }
+                if history.hasInputReceipt(for: command.id) {
+                    return await self.finishAcceptedOutboxCommand(command, outbox: outbox)
+                }
+            }
+            attachments = try await routeLease.attachments(for: command)
+        } catch where isReplayingUnconfirmedSend {
+            // Neither a failed history read nor a failed re-upload disproves the first send.
+            return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
+        } catch {
+            // No chat request was made. Keep the complete command for an explicit retry.
+            let update = await self.failOutboxCommand(
+                command,
+                outbox: outbox,
+                retryCount: command.retryCount,
+                reason: error.localizedDescription)
+            return update == .unavailable ? .stop : .continueFlush
+        }
+        return await self.sendPreparedOutboxCommand(
+            command,
+            attachments: attachments,
+            outbox: outbox,
+            routeLease: routeLease,
+            isRecent: isRecent,
+            isReplayingUnconfirmedSend: isReplayingUnconfirmedSend)
+    }
+
+    private func sendPreparedOutboxCommand(
+        _ command: OpenClawChatOutboxCommand,
+        attachments: [OpenClawChatAttachmentPayload],
+        outbox: any OpenClawChatCommandOutbox,
+        routeLease: OpenClawChatTransportRouteLease,
+        isRecent: Bool,
+        isReplayingUnconfirmedSend: Bool) async -> OutboxFlushDisposition
+    {
+        do {
+            var target = OpenClawChatSendTarget(
+                agentID: command.agentID,
+                expectedSessionRoutingContract: command.routingContract,
+                expectedSessionSettings: command.expectedSessionSettings,
+                queueMode: command.queueMode)
+            target.replyToId = command.replyToId
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
-                target: OpenClawChatSendTarget(
-                    agentID: command.agentID,
-                    expectedSessionRoutingContract: command.routingContract,
-                    expectedSessionSettings: command.expectedSessionSettings,
-                    queueMode: command.queueMode),
+                target: target,
                 message: command.text,
                 // Preserve the queued level when supported, but never send an
                 // explicit unsupported level after the gate changes.
@@ -1244,13 +1323,7 @@ extension OpenClawChatViewModel {
                     agentID: command.agentID,
                     sessionRoutingContract: command.routingContract),
                 idempotencyKey: command.id,
-                attachments: command.attachments.map {
-                    OpenClawChatAttachmentPayload(
-                        type: $0.type,
-                        mimeType: $0.mimeType,
-                        fileName: $0.fileName,
-                        content: $0.data.base64EncodedString())
-                })
+                attachments: attachments)
             if response.status == "error" || response.status == "timeout" {
                 if isReplayingUnconfirmedSend {
                     return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)

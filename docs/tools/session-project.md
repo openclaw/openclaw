@@ -24,10 +24,10 @@ project…** operator action or undo a move that already happened.
 
 ## Actions
 
-| Action | Input                            | Result                                                                              |
-| ------ | -------------------------------- | ----------------------------------------------------------------------------------- |
-| `list` | none                             | The registered projects the requesting person may use: `id`, `name`, `originUrl`.   |
-| `move` | `projectId`, optional `checkout` | Ends the turn, opens the project, and resumes the conversation in its new checkout. |
+| Action | Input                            | Result                                                                            |
+| ------ | -------------------------------- | --------------------------------------------------------------------------------- |
+| `list` | none                             | The registered projects the requesting person may use: `id`, `name`, `originUrl`. |
+| `move` | `projectId`, optional `checkout` | Opens the project and continues the original request in its checkout.             |
 
 ## What a move does
 

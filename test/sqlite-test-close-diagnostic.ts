@@ -18,7 +18,6 @@ export function sqliteTestAgentResources() {
 
 export function describeSqliteTestCloses(): string {
   const resources = sqliteTestAgentResources();
-  // Failed closes retain custody with an undefined value, not a pending operation.
   const pending = (operations?: ReadonlyMap<unknown, Promise<unknown> | undefined>) =>
     operations ? [...operations.values()].filter(Boolean).length : 0;
   return `pendingResourceCloses=${pending(resources?.closing)} pendingCloseSelections=${pending(resources?.selections)}`;

@@ -95,6 +95,20 @@ function seedRepository(
   return { cwd, base: commitAll(cwd, "chore: baseline"), changelog };
 }
 
+function importLinearCommits(cwd: string, base: string, subjects: string[]) {
+  const commits = subjects.map((subject, index) =>
+    [
+      "commit refs/heads/main",
+      "committer OpenClaw Test <test@openclaw.invalid> 1700000000 +0000",
+      "data " + Buffer.byteLength(subject),
+      subject,
+      ...(index === 0 ? ["from " + base] : []),
+      "",
+    ].join("\n"),
+  );
+  execFileSync("git", ["fast-import", "--quiet"], { cwd, input: commits.join("\n") + "\ndone\n" });
+}
+
 const verifier = resolve(
   ".agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs",
 );
@@ -696,13 +710,136 @@ console.log(JSON.stringify({ data }));
       });
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(join(cwd, "reference-requests"), "utf8").trim().split("\n")).toEqual(
-        recorded ? ["n20,n21"] : ["n20", "n20,n21"],
+        recorded ? ["n20,n21"] : ["n20", "n21"],
       );
       expect(JSON.parse(readFileSync(manifestPath, "utf8")).pullRequests).toMatchObject([
         { number: 21, thanks: ["writer", "reporter"] },
       ]);
     },
   );
+
+  it("batches merge metadata, skips carrier lookups, and replays a warm snapshot", () => {
+    const { cwd, base } = seedRepository("openclaw-release-notes-batched-", "main");
+    const count = 237;
+    importLinearCommits(
+      cwd,
+      base,
+      Array.from(
+        { length: count },
+        (_, index) => "chore: merged contribution (#" + (1000 + index) + ")",
+      ),
+    );
+    git(cwd, ["branch", "release"]);
+    writeFileSync(join(cwd, "playback.txt"), "fixed\n");
+    const original = commitAll(
+      cwd,
+      "fix: original playback (#2000)\n\nCo-authored-by: Original Helper <helper@example.invalid>",
+    );
+    const merges = Object.fromEntries(
+      git(cwd, ["log", "--format=%H %s", base + ".." + original])
+        .split("\n")
+        .map((line) => [line.match(/\(#(\d+)\)$/)?.[1], line.slice(0, 40)]),
+    );
+    git(cwd, ["checkout", "-q", "release"]);
+    const legacy = commitAll(cwd, "chore: older merge with a contextual issue (#3000)");
+    merges[4000] = legacy;
+    git(cwd, ["cherry-pick", "-x", original]);
+    git(cwd, [
+      "commit",
+      "--amend",
+      "-qm",
+      "fix: carry playback\n\n(cherry picked from commit " +
+        original +
+        ")\nCo-authored-by: Release Helper <carrier@example.invalid>",
+    ]);
+    const target = git(cwd, ["rev-parse", "HEAD"]);
+    splitChangelog({ rootDir: cwd });
+    writeFileSync(
+      join(cwd, "gh"),
+      `#!${process.execPath}
+const fs = require("node:fs");
+const query = process.argv.find((arg) => arg.startsWith("query=")).slice(6);
+const data = {};
+const merges = ${JSON.stringify(merges)};
+const references = [...query.matchAll(/(n\\d+): repository/g)];
+if (references.length) fs.appendFileSync("requests", "metadata " + references.length + "\\n");
+for (const [, alias] of references) {
+  const number = Number(alias.slice(1));
+  const oid = merges[number];
+  data[alias] = { issueOrPullRequest: oid ? {
+    __typename: "PullRequest", number, title: "chore: merged contribution", baseRefName: "main",
+    mergedAt: "2020-01-01T00:00:00Z", author: { __typename: "User", login: "writer" },
+    mergeCommit: { oid, message: number === 2000 ? "Co-authored-by: Original Helper <helper@example.invalid>" : "", authors: {
+      nodes: number === 2000 ? [{ email: "helper@example.invalid", user: { login: "original-helper" } }] : [],
+      pageInfo: { hasNextPage: false },
+    } },
+    closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+  } : { __typename: "Issue", number, title: "Context only" } };
+}
+for (const [, alias, hash] of query.matchAll(/(c\\d+): repository[\\s\\S]*?object\\(expression: "([0-9a-f]+)"\\)/g)) {
+  if (!query.includes("associatedPullRequests")) throw Error("unexpected commit metadata lookup");
+  const next = query.includes('after: "more"');
+  fs.appendFileSync("requests", (next ? "fallback page " : "fallback ") + hash + "\\n");
+  data[alias] = { object: { associatedPullRequests: {
+    nodes: next ? [{ number: 4000, mergedAt: "2020-01-01T00:00:00Z", mergeCommit: { oid: hash } }] : [],
+    pageInfo: { hasNextPage: !next, endCursor: next ? null : "more" },
+  } } };
+}
+console.log(JSON.stringify({ data }));
+`,
+      { mode: 0o755 },
+    );
+    const manifestPath = join(cwd, "manifest.json");
+    const run = () =>
+      runVerifier(cwd, {
+        base,
+        target,
+        mainRef: original,
+        manifest: manifestPath,
+        env: { PATH: cwd + ":" + process.env.PATH },
+      });
+    const cold = run();
+    expect(cold.status, cold.stderr || cold.stdout).toBe(0);
+    const requests = readFileSync(join(cwd, "requests"), "utf8");
+    expect(requests.trim().split("\n")).toEqual([
+      "metadata 100",
+      "metadata 100",
+      "metadata 39",
+      "fallback " + legacy,
+      "fallback page " + legacy,
+      "metadata 1",
+    ]);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(manifest.schemaVersion).toBe(3);
+    expect(manifest.pullRequests).toHaveLength(count + 2);
+    expect(manifest.pullRequests).toEqual(
+      expect.arrayContaining([expect.objectContaining({ number: 4000 })]),
+    );
+    expect(
+      manifest.pullRequests.find(({ number }: { number: number }) => number === 2000)?.thanks,
+    ).toEqual(["writer", "original-helper"]);
+    const warm = run();
+    expect(warm.status, warm.stderr || warm.stdout).toBe(0);
+    expect(JSON.parse(warm.stdout).githubSnapshot.misses).toBe(0);
+    expect(readFileSync(join(cwd, "requests"), "utf8")).toBe(requests);
+  });
+
+  it("fails before querying an unbounded set of ambiguous commits", () => {
+    const { cwd, base } = seedRepository("openclaw-release-notes-bounded-", "main");
+    importLinearCommits(
+      cwd,
+      base,
+      Array.from({ length: 501 }, (_, index) => "chore: standalone change " + index),
+    );
+    splitChangelog({ rootDir: cwd });
+    writeFileSync(join(cwd, "gh"), "#!/bin/sh\necho unexpected-github-request >&2\nexit 1\n", {
+      mode: 0o755,
+    });
+    const result = runVerifier(cwd, { base, env: { PATH: cwd + ":" + process.env.PATH } });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("501 commit fallbacks (limit 500)");
+    expect(result.stderr).not.toContain("unexpected-github-request");
+  });
 
   it("reports deleted contextual references without rendering or crediting them", () => {
     const { cwd, base } = seedRepository("openclaw-release-notes-deleted-ref-", "main");

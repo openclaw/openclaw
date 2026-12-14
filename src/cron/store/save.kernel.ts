@@ -109,7 +109,6 @@ export function prepareCronStoreChanges(
   return { previousById, nextById, changedIds };
 }
 
-/** Both save modes fence only the definitions this mutation intends to change. */
 function assertCronStoreChangesCurrent(
   prepared: PreparedCronStoreChanges,
   currentById: ReadonlyMap<string, CronStoredJob>,
@@ -132,7 +131,6 @@ function assertCronStoreChangesCurrent(
   }
 }
 
-/** Load once inside the write transaction and share with mutation planning. */
 export function loadCronStoreForChanges(db: EngineConnection, storeKey: string) {
   const rows = loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true });
   const store = loadedCronStoreFromRows(rows).store;
@@ -150,7 +148,6 @@ export function loadCronStoreForChanges(db: EngineConnection, storeKey: string) 
   return { rows, store, names };
 }
 
-/** Applies prepared changes inside the caller's synchronous write transaction. */
 export function saveCronStoreChangesInDatabase(
   db: EngineConnection,
   storeKey: string,
@@ -164,12 +161,9 @@ export function saveCronStoreChangesInDatabase(
   const { rows, store, names } = inventory;
   const rowsById = new Map(rows.map((row) => [row.job_id, row] as const));
   const currentById = new Map(store.jobs.map((job) => [job.id, job] as const));
-  // Change-save hooks own receipts, not the loaded job definitions or grants.
   hooks?.hooks.beforeWrite?.(db, hooks.receiptSchema);
   assertCronStoreChangesCurrent(prepared, currentById, resolvedStorePath, opts);
   let nextSortOrder = rows.reduce((max, row) => Math.max(max, row.sort_order), -1) + 1;
-  // Each canonical job is upserted once. Repeated upserts would need the preceding
-  // write's generation copied back into rowsById before the next upsert.
   for (const jobId of changedIds) {
     const before = previousById.get(jobId);
     const after = nextById.get(jobId);
@@ -241,7 +235,6 @@ export function isCronRuntimeOnlySave(opts?: CronStoreSaveOptions): boolean {
   );
 }
 
-/** Persists a validated store inside the caller's synchronous write transaction. */
 export function saveCronStoreInDatabase(
   database: OpenClawStateDatabase,
   storeKey: string,
@@ -264,8 +257,6 @@ export function saveCronStoreInDatabase(
       entries: opts.deleteQuarantineEntries,
     });
   }
-  // Hot-path timer updates mutate runtime columns only; malformed-row
-  // quarantine and full replacement commit together or roll back together.
   if (stateOnly) {
     updateCronRuntimeRows(database.db, storeKey, store);
     hooks?.hooks.afterWrite?.(database.db, hooks.receiptSchema);
@@ -275,7 +266,6 @@ export function saveCronStoreInDatabase(
   hooks?.hooks.afterWrite?.(database.db, hooks.receiptSchema);
 }
 
-/** Reconciles child rows inside the same transaction as their owning cron rows. */
 export function replaceCronRuntimeAuthorityRows(params: {
   db: EngineConnection;
   storeKey: string;
@@ -305,8 +295,6 @@ export function replaceCronRuntimeAuthorityRows(params: {
       )
     : undefined;
   for (const job of params.jobs) {
-    // Doctor must not replay a pre-prompt authority snapshot. Keep the current
-    // child only while its inputs match; missing stays missing unless legacy job_json owns it.
     if (params.preserveExistingForJobIds?.has(job.id)) {
       const existingRow = existingRowsByJobId?.get(job.id);
       if (existingRow) {

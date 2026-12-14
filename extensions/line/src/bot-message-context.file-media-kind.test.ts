@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildLineMessageContext } from "./bot-message-context.js";
 import { downloadLineMedia } from "./download.js";
+import { setLineRuntime } from "./runtime.js";
 import type { ResolvedLineAccount } from "./types.js";
 import { createTestMessageEvent } from "./webhook-spool.test-support.js";
 
@@ -46,6 +48,13 @@ const account: ResolvedLineAccount = {
 };
 
 describe("LINE file message media kind", () => {
+  beforeEach(() => {
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -113,7 +122,6 @@ describe("LINE file message media kind", () => {
           originalFilename: fileName,
         });
         const context = await buildLineMessageContext({
-          buildContext: buildChannelInboundEventContext,
           event: createTestMessageEvent({
             message: { id: "file-1", type: "file", fileName, fileSize: bytes.length },
             source: { type: "user", userId: "user-1" },

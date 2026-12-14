@@ -1,4 +1,3 @@
-/** A removed plugin capability remains diagnosable without preserving its authority. */
 export class PluginCapabilityRemovedError extends Error {
   readonly code = "PLUGIN_CAPABILITY_REMOVED";
 
