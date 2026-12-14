@@ -223,6 +223,55 @@ describe("partial PR publication recovery", () => {
 });
 
 describe("PR publication ownership", () => {
+  it.each([
+    ["added", {}, { name: "Profile Name" }],
+    ["removed", { name: "Profile Name" }, {}],
+    ["changed", { name: "Previous Name" }, { name: "Profile Name" }],
+    ["cleared", { name: "Profile Name" }, { name: null }],
+  ] as const)("publishes with %s owner profile name without rewriting metadata", (_, before, after) => {
+    const owner = { id: "U_fixture", login: "fixture", is_bot: false };
+    const retained = {
+      ...f.observation,
+      headRepositoryOwner: { ...owner, ...before },
+    };
+    const metadata = JSON.stringify(retained);
+    f.write("pr-meta.json", metadata);
+    f.write(
+      "remote-observation.json",
+      JSON.stringify({ ...retained, headRepositoryOwner: { ...owner, ...after } }),
+    );
+    const hosted = publishedPair();
+    expect(f.read("events")).toBe("graphql\n");
+    expect(f.read("pr-meta.json")).toBe(metadata);
+    expect(f.read("prep.env")).toContain(`PREP_HEAD_SHA=${hosted}\n`);
+  });
+
+  it.each([
+    { id: "U_replacement" },
+    { login: "replacement" },
+    { is_bot: true },
+    { extraIdentity: "changed" },
+  ])("refuses owner drift %j even when its profile name changes", (drift) => {
+    const owner = { id: "U_fixture", login: "fixture", is_bot: false };
+    const retained = {
+      ...f.observation,
+      headRepositoryOwner: { ...owner, name: "Previous Name" },
+    };
+    const metadata = JSON.stringify(retained);
+    f.write("pr-meta.json", metadata);
+    f.write(
+      "remote-observation.json",
+      JSON.stringify({
+        ...retained,
+        headRepositoryOwner: { ...owner, ...drift, name: "Profile Name" },
+      }),
+    );
+    const result = runPublisher(f);
+    expectUnpublished(result);
+    expect(result.stdout + result.stderr).toContain("PR identity changed");
+    expect(f.read("pr-meta.json")).toBe(metadata);
+  });
+
   it("rejects deferred GitHub gates for a stale target without changing the receipt", () => {
     const gates = `PR_NUMBER=4242\nGATES_MODE=github_pending\nHOSTED_GATES_TARGET_HEAD_SHA=${f.source}\n`;
     f.write("gates.env", gates);

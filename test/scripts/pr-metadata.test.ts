@@ -252,7 +252,9 @@ const qualifyRepository = (repository) => {
     : "https://" + (repository.split("/").length === 3 ? repository : defaultHost + "/" + repository);
 };
 const operation = args[0] === "browse" ? "browse" : args.find((arg) => arg.startsWith("repos/") || arg === "user");
-if (fixture.coreQuotaAt?.includes(operation) && (operation !== "browse" || args.includes("--no-browser"))) {
+const rereadQuota = fixture.failure === "quota" && fixture.failureTarget === "reread" &&
+  operation === "repos/base-owner/base-repo/pulls/42" && Number(fs.readFileSync(path.join(root,"count"),"utf8")) > 0;
+if (rereadQuota || fixture.coreQuotaAt?.includes(operation) && (operation !== "browse" || args.includes("--no-browser"))) {
   if (operation === "browse") {
     quotaFailure("HTTP 403: Forbidden (https://api.github.com/repos/base-owner/base-repo)");
   }
@@ -946,6 +948,49 @@ it.each([
       "base/head or repository identity changed or became unavailable",
     );
   }
+});
+
+it("keeps REST metadata when GraphQL revalidation adds the owner's profile name", () => {
+  const owner = { node_id: "U_owner", login: "fork-owner", type: "User" };
+  const repository = {
+    id: 2,
+    node_id: "R_head",
+    name: "fork-repo",
+    full_name: "fork-owner/fork-repo",
+    html_url: "https://github.com/fork-owner/fork-repo",
+    owner,
+  };
+  const result = readPrMetadata({
+    failure: "quota",
+    failureTarget: "reread",
+    initialPatch: { head: { sha: head, ref: "topic", repo: repository } },
+    graphqlResponses: [
+      pullResponse(
+        pullFixture({
+          headRepository: {
+            id: repository.node_id,
+            name: repository.name,
+            nameWithOwner: repository.full_name,
+            url: repository.html_url,
+          },
+          headRepositoryOwner: {
+            id: owner.node_id,
+            login: owner.login,
+            __typename: owner.type,
+            name: "Profile Name",
+          },
+          isCrossRepository: true,
+        }),
+      ),
+    ],
+  });
+  expectResult(result, 0);
+  expect(JSON.parse(result.stdout).headRepositoryOwner).toEqual({
+    id: owner.node_id,
+    login: owner.login,
+    is_bot: false,
+  });
+  expect(result.graphqlInputs).toHaveLength(1);
 });
 
 it.each(["REST", "GraphQL"])("rejects moving heads after fresh %s observations", (transport) => {
