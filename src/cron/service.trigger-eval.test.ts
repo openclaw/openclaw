@@ -912,7 +912,8 @@ describe("cron trigger evaluation", () => {
     }
   });
 
-  it.each(["delivery", "provider", "early", "timer", "repeat"])("reset on %s", async (edit) => {
+  const resetEdits = ["delivery", "provider", "early", "overdue", "timer", "repeat"];
+  it.each(resetEdits)("reset on %s", async (edit) => {
     const reset = Date.now() + 3_600_000;
     let nextCheck: number | undefined;
     const h = await createHarness({
@@ -931,6 +932,9 @@ describe("cron trigger evaluation", () => {
               },
         );
         nextCheck = saved.state.nextRunAtMs;
+        if (edit === "overdue") {
+          vi.setSystemTime(nextCheck! + 1);
+        }
         return { status: "error", error: "429 rate limited", rateLimitResetAt: reset };
       },
     });
@@ -944,7 +948,7 @@ describe("cron trigger evaluation", () => {
     if (edit === "timer" || edit === "repeat") {
       vi.setSystemTime(job.state.nextRunAtMs!);
       await onTimer(h.state);
-    } else if (edit === "early") {
+    } else if (edit === "early" || edit === "overdue") {
       await h.cron.run(job.id, "if-enabled");
     } else {
       await runWhenDue(h.cron, job.id);
@@ -966,11 +970,15 @@ describe("cron trigger evaluation", () => {
           state: { lastRunAtMs: nextCheck, lastRunStatus: "ok" },
         });
       } else {
-        expect(nextCheck).toBe(Date.now());
+        expect(nextCheck).toBe(edit === "overdue" ? Date.now() - 1 : Date.now());
         expect(saved.state.nextRunAtMs).toBe(Date.now() + 30_000);
         expect(h.events.find((event) => event.action === "finished")?.nextRunAtMs).toBe(
           saved.state.nextRunAtMs,
         );
+        if (edit === "overdue") {
+          expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: false });
+          expect(await runWhenDue(h.cron, job.id)).toMatchObject({ ran: true });
+        }
       }
     }
   });

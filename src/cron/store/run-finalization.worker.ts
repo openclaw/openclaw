@@ -197,10 +197,11 @@ export function finalizeCronRunsInWorker(
               checkAt !== undefined &&
               checkAt === completed.job.state.nextRunAtMs &&
               cronSchedulingInputsEqual(completed.job, job);
-            const completedSlot = matchedSlot && checkAt <= completed.startedAt;
+            const expiredSlot = matchedSlot && checkAt <= policy.nowMs;
             const checkedCurrentTrigger =
               quietTrigger &&
-              completedSlot &&
+              matchedSlot &&
+              checkAt <= completed.startedAt &&
               !triggerStateRetired &&
               !completed.activeJobMarker?.triggerMutated;
             const shouldDelete = applyOutcomeToAuthoritativeJob(
@@ -223,7 +224,7 @@ export function finalizeCronRunsInWorker(
                 outcome.removedJobs.push(job);
               } else {
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
-                  if (completedSlot) {
+                  if (expiredSlot) {
                     delete job.state.runningScheduleChangeId;
                   } else if (matchedSlot && completed.status === "error" && receipt) {
                     job.state.runningScheduleChangeId ??= receipt.receiptId;
@@ -233,7 +234,7 @@ export function finalizeCronRunsInWorker(
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired: Boolean(completed.request) || completedSlot,
+                      recomputeExpired: Boolean(completed.request) || expiredSlot,
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },
