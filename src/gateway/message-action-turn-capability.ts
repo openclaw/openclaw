@@ -473,7 +473,7 @@ export function ownReplyMessageActionTurnCapability(
   signal?: AbortSignal,
 ) {
   if (!token) {
-    return;
+    return undefined;
   }
   const revoke = () => {
     revokeMessageActionTurnCapability(token);

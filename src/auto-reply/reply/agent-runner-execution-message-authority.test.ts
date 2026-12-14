@@ -100,7 +100,8 @@ it.each([25, 73])(
         getConfig: () => ({}),
       });
       const later = Date.now() + hours * 60 * 60_000;
-      using _clock = vi.spyOn(Date, "now").mockReturnValue(later);
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(later);
       allowed = authority.beginInvocation("send").hasChannelTurnContext;
       authority.assertCurrent();
       return { payloads: [{ text: "done" }], meta: {} };
