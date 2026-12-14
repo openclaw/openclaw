@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import { runManagedCommand } from "../lib/managed-child-process.mts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
+import { readStressProgress } from "./team-shape-stress-progress.ts";
 import {
   summarizeStressRun,
   compareStressRuns,
@@ -232,12 +233,15 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
   const runs: StressRun[] = [];
   const manifest = {
     format: "openclaw-team-stress-v1",
+    complete: false,
     options,
     builds,
     toolingSourceSha256: Object.fromEntries(
       [
         "team-shape-stress.ts",
         "team-shape-stress-fixture.ts",
+        "team-shape-stress-progress.ts",
+        "team-shape-stress-report.ts",
         "transcript-broadcast-measure.ts",
         "2312-oldgen-fixture.ts",
         "2312-oldgen-preload.mjs",
@@ -252,7 +256,17 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
     order: "serial counterbalanced AB/BA; no CPU affinity on macOS",
     runs,
   };
-  writeFileSync(path.join(options.output, "campaign.json"), JSON.stringify(manifest, null, 2));
+  const saveCampaign = (interrupted?: {
+    runName: string;
+    resultDir?: string;
+    progress?: unknown;
+  }) => {
+    writeFileSync(
+      path.join(options.output, "campaign.json"),
+      JSON.stringify({ ...manifest, interrupted }, null, 2),
+    );
+  };
+  saveCampaign();
   const modes = options.mode === "both" ? ["timing", "allocation"] : [options.mode];
   for (const mode of modes) {
     const schedule = Array.from({ length: options.base ? options.pairs : 1 }, (_, pair) => [
@@ -299,7 +313,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           path.join(options.output, `${runName}-fixture.log`),
         );
         console.log(`RUN ${runName}: ${options.durationMs / 60_000} minutes, port ${port}`);
-        await command(
+        const measurement = command(
           [
             "--import",
             "./scripts/tsx.mjs",
@@ -369,25 +383,38 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           ],
           path.join(options.output, `${runName}.log`),
         );
-        const outputs = readdirSync(state).filter((name) => name.startsWith("broadcast-measure-"));
-        if (outputs.length !== 1) {
-          throw new Error(`Expected one measurement output in ${state}`);
-        }
-        const resultDir = path.join(state, outputs[0]!);
-        runs.push(
-          summarizeStressRun({
+        try {
+          await measurement;
+          const outputs = readdirSync(state).filter((name) =>
+            name.startsWith("broadcast-measure-"),
+          );
+          if (outputs.length !== 1) {
+            throw new Error(`Expected one measurement output in ${state}`);
+          }
+          runs.push(
+            summarizeStressRun({
+              resultDir: path.join(state, outputs[0]!),
+              side,
+              pair: pair + 1,
+              mode,
+              control,
+              smoke: options.smoke,
+              requestedDurationMs: options.durationMs,
+            }),
+          );
+        } catch (error) {
+          const directory = readdirSync(state).find((name) =>
+            name.startsWith("broadcast-measure-"),
+          );
+          const resultDir = directory && path.join(state, directory);
+          saveCampaign({
+            runName,
             resultDir,
-            side,
-            pair: pair + 1,
-            mode,
-            control,
-            smoke: options.smoke,
-          }),
-        );
-        writeFileSync(
-          path.join(options.output, "campaign.json"),
-          JSON.stringify(manifest, null, 2),
-        );
+            progress: resultDir && readStressProgress(resultDir),
+          });
+          throw error;
+        }
+        saveCampaign();
         console.table(
           Object.entries(runs.at(-1)!.metrics)
             .filter(([metric]) => headlineMetrics.has(metric))
@@ -412,6 +439,8 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         pairs: row.pairs,
       })),
   );
+  manifest.complete = true;
+  saveCampaign();
   console.log(`RESULT ${path.join(options.output, "campaign.json")}`);
 }
 

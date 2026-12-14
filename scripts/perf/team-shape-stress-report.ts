@@ -26,6 +26,8 @@ type Telemetry = {
   lastSample: { memory: NodeJS.MemoryUsage; heapSpaces?: HeapSpaces };
 };
 type SoakResult = {
+  measurementStartedAt: number;
+  measurementEndedAt: number;
   completedTurns: number;
   worktreeToolChurn?: boolean;
   teamStress: {
@@ -67,14 +69,22 @@ function oldGenerationBytes(spaces: HeapSpaces | undefined) {
     .reduce((sum, space) => sum + space.space_used_size, 0);
 }
 
-export function summarizeStressRun(options: RunOptions): StressRun {
+export function summarizeStressRun(
+  options: RunOptions & { requestedDurationMs: number },
+): StressRun {
   const result: SoakResult = JSON.parse(
     readFileSync(path.join(options.resultDir, "result.json"), "utf8"),
   );
   const telemetry: Telemetry = JSON.parse(
     readFileSync(path.join(options.resultDir, "stress-telemetry.json"), "utf8"),
   );
-  if (!(telemetry.durationMs >= (options.smoke ? 1 : 600_000))) {
+  const minimumMs = Math.max(options.smoke ? 1 : 600_000, options.requestedDurationMs);
+  if (
+    !(
+      telemetry.durationMs >= minimumMs &&
+      result.measurementEndedAt - result.measurementStartedAt >= minimumMs
+    )
+  ) {
     throw new Error("Stress capture is shorter than the required measured duration");
   }
   if (

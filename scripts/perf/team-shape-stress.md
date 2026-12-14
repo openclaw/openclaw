@@ -231,11 +231,28 @@ to its owned workload; the workload tears down its Gateway and mock provider.
 
 ## Results
 
+The team workload keeps history across rounds. Its loopback inference reader allows
+32 MiB per request with resets disabled. A 45-minute run reached 6.5 MB; at the
+observed growth of about 35 KB per round, 720 rounds would need about 26 MB.
+That projection is not a three-hour measurement. Other mock workloads keep their
+4 MiB default. To exercise rejection, prefix only the stress command with
+`OPENCLAW_MOCK_OPENAI_REQUEST_MAX_BYTES=4194304`. Use a fresh output directory.
+
+A campaign starts with `complete: false`. If measurement fails, the command exits
+nonzero and `interrupted` points to the attempt and its last checkpoint. Do not
+include it in comparisons. Turn and tool counts cover only verified rounds;
+committed writes and RPC errors also include the interrupted round.
+
 `campaign.json` records the protocol, build identities, fixture/result paths, and
 completed runs; `comparison.json` and the terminal table show matched base versus
 candidate absolute and relative differences. Raw per-run artifacts remain in
 each state's `broadcast-measure-*` directory:
 
+- `stress-progress.jsonl`: cumulative receipts, sorted ages of in-flight controller
+  RPCs (excluding subscriptions), and peak request bytes by purpose every minute
+  and at stop. Round numbers start at zero; null means setup or warmup. A rejected
+  body is not parsed: its declared length may be unavailable and its purpose is
+  not inferred. Use an isolated higher-limit control to identify that request.
 - `stress-minutes.jsonl`: main-thread CPU, process RSS, main heap/heap spaces,
   GC duration/count/percentiles/max by kind, event-loop p95/p99/max/count,
   timer stalls above 100 ms, and sampled JS allocation rate in diagnostic mode.

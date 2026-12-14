@@ -40,10 +40,7 @@ import {
 import { encodePngRgba } from "../../src/media/png-encode.js";
 import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
-import {
-  readMockUserText,
-  summarizeMockInferenceRequest,
-} from "../e2e/lib/mock-inference-facts.ts";
+import { readMockUserText } from "../e2e/lib/mock-inference-facts.ts";
 import { readBody } from "../e2e/lib/mock-openai-http.mjs";
 import { stopChild } from "../lib/gateway-bench-child.ts";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
@@ -71,6 +68,7 @@ import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
+import { createTeamStressProgress, readBenchmarkInference } from "./team-shape-stress-progress.ts";
 import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
 
@@ -2653,6 +2651,9 @@ const turnStartHistoryReplayCounts: number[] = [];
 const authAvailabilityMock = { requests: 0, rateLimits: 0, successes: 0 };
 const authAvailabilityStartedAt = Date.now();
 const authAvailabilityMinutes = new Map<number, typeof authAvailabilityMock>();
+const stressProgress = values["team-stress"]
+  ? createTeamStressProgress(output, resetEveryRounds)
+  : undefined;
 const mock = createServer((req, res) => {
   if (values["stress-network-tool"] && req.url === "/network-tool") {
     networkToolRequests++;
@@ -2721,15 +2722,12 @@ const mock = createServer((req, res) => {
       }
       return;
     }
-    const body: unknown = JSON.parse(
-      await readBody(
-        req,
-        verifyHistoryReplay
-          ? { requestMaxBytes: historyTurns * historyBytesPerTurn + 64 * 1024 ** 2 }
-          : undefined,
-      ),
+    const { body, facts } = await readBenchmarkInference(
+      req,
+      measuredPhaseRound,
+      stressProgress,
+      verifyHistoryReplay ? historyTurns * historyBytesPerTurn + 64 * 1024 ** 2 : undefined,
     );
-    const facts = summarizeMockInferenceRequest(body);
     if (facts.purpose === "activity-recap") {
       recapRequests++;
     }
@@ -3299,6 +3297,15 @@ const perClientCounters: Map<string, number>[] = [];
 let measuring = false;
 let teamStressStartedAt: number | undefined;
 let teamStressTelemetryActive = false;
+let progressTimer: NodeJS.Timeout | undefined;
+let stressMeasurementStartedAt: number | undefined;
+function checkpointStress(failure?: string) {
+  stressProgress?.checkpoint(
+    stressMeasurementStartedAt === undefined ? 0 : Date.now() - stressMeasurementStartedAt,
+    teamStressWrites,
+    failure,
+  );
+}
 let teamStressPrometheusScrapes = 0;
 let teamStressRpcBucket:
   | {
@@ -3342,6 +3349,9 @@ function flushTeamStressRpcMinute() {
 function recordTeamStressRpc(method: string, elapsedMs: number, ok: boolean) {
   if (!teamStressTelemetryActive || teamStressStartedAt === undefined) {
     return;
+  }
+  if (!ok) {
+    stressProgress?.rpcFailed();
   }
   const minute = Math.floor((Date.now() - teamStressStartedAt) / 60_000);
   if (teamStressRpcBucket && teamStressRpcBucket.minute !== minute) {
@@ -4258,6 +4268,9 @@ async function rpc(
 ) {
   assertGatewayAlive();
   const started = performance.now();
+  const finishRpc = teamStressTelemetryActive
+    ? stressProgress?.beginRpc(method, started)
+    : undefined;
   let response: Awaited<ReturnType<typeof client.request>>;
   try {
     response = await client.request(
@@ -4269,6 +4282,8 @@ async function rpc(
   } catch (error) {
     recordTeamStressRpc(method, performance.now() - started, false);
     throw error;
+  } finally {
+    finishRpc?.();
   }
   const rpcDurationMs = performance.now() - started;
   recordTeamStressRpc(method, rpcDurationMs, response.ok);
@@ -6840,6 +6855,17 @@ try {
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
   const measurementStartedAt = Date.now();
+  if (stressProgress) {
+    stressMeasurementStartedAt = measurementStartedAt;
+    progressTimer = setInterval(() => {
+      try {
+        checkpointStress();
+      } catch (error) {
+        clearInterval(progressTimer);
+        subscriberFailure ??= error instanceof Error ? error : new Error(String(error));
+      }
+    }, 60_000).unref();
+  }
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
   const wholeChatDiagnosticsEnabled =
@@ -7987,6 +8013,7 @@ try {
       sessionEventsPerSecond: (sourceEvents / cpu.wallMs) * 1000,
     };
     samples.push(sample);
+    stressProgress?.completeRound(measuredRunCount, sample);
     const samplePath = path.join(output, `round-${round}.json`);
     writeFileSync(samplePath, JSON.stringify(sample));
     console.log(
@@ -8160,6 +8187,8 @@ try {
     : undefined;
   const measurementEndedAt = Date.now();
   if (values["team-stress"]) {
+    clearInterval(progressTimer);
+    checkpointStress();
     teamStressTelemetryActive = false;
     flushTeamStressRpcMinute();
     await controlTeamStressTelemetry(gateway, "stop");
@@ -8481,6 +8510,9 @@ try {
     if (!consumedMcpCatalogs.length) {
       throw new Error("No rich-context sessions were verified through their prompt reports");
     }
+  }
+  if (stressProgress) {
+    assertGatewayAlive();
   }
   await cleanup();
   if (values.diagnostics) {
@@ -9086,6 +9118,24 @@ try {
   writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2));
   console.log(`RESULT ${path.join(output, "result.json")}`);
 } catch (error) {
+  if (stressProgress) {
+    clearInterval(progressTimer);
+    const message = error instanceof Error ? error.message : "";
+    const code = isRecord(error) ? error.code : undefined;
+    const failure =
+      code === "ENOMEM" || code === "ENOSPC" || code === "EMFILE"
+        ? "resource-exhaustion"
+        : gateway && (gateway.exitCode !== null || gateway.signalCode !== null)
+          ? "gateway-exit"
+          : /timeout waiting for|timed out|requests arrived in/.test(message)
+            ? "timeout"
+            : /fanout|subscriber|foreground|did not drain/.test(message)
+              ? "delivery"
+              : stressMeasurementStartedAt === undefined
+                ? "setup"
+                : "workload";
+    checkpointStress(failure);
+  }
   if (values["github-options-observe"]) {
     writeFileSync(
       path.join(output, "github-options-failure.json"),

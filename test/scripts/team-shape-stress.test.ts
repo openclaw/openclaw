@@ -1,9 +1,15 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  createTeamStressProgress,
+  readBenchmarkInference,
+  readStressProgress,
+} from "../../scripts/perf/team-shape-stress-progress.ts";
 import { createTeamStressFanoutReceipts } from "../../scripts/perf/team-shape-stress-receipts.ts";
 import {
   compareStressRuns,
@@ -16,6 +22,64 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const executeFile = promisify(execFile);
+
+it("retains only verified work and request sizes when the mock refuses a growing turn", async () => {
+  const output = temporary.make("team-stress-request-");
+  const request = (size: number) => {
+    const body = JSON.stringify({
+      input: [{ role: "user", content: "benchmark stream 1. private-fixture" }],
+    });
+    return Object.assign(Readable.from([body.padEnd(size)]), {
+      headers: { "content-length": String(size) },
+    });
+  };
+  const cap = 4 * 1024 ** 2;
+  vi.stubEnv("OPENCLAW_MOCK_OPENAI_REQUEST_MAX_BYTES", String(cap));
+  try {
+    const progress = createTeamStressProgress(output, 0);
+    await readBenchmarkInference(request(cap), 0, progress, undefined);
+    progress.completeRound(2, { toolCalls: 2, toolResults: 2 });
+    const started = performance.now();
+    const first = progress.beginRpc("sessions.list", started);
+    const second = progress.beginRpc("agent.wait", started);
+    progress.beginRpc("sessions.messages.subscribe", started);
+    first?.();
+    progress.checkpoint(60_000, 1);
+    expect(readStressProgress(output)).toMatchObject({ activeRpcAgesMs: [expect.any(Number)] });
+    second?.();
+    await expect(
+      readBenchmarkInference(request(cap + 1), 1, progress, undefined),
+    ).rejects.toMatchObject({ code: "ETOOBIG" });
+    progress.rpcFailed();
+    progress.checkpoint(61_000, 2, "workload");
+    expect(readStressProgress(output)).toMatchObject({
+      completedRounds: 1,
+      completedTurns: 2,
+      toolCalls: 2,
+      toolResults: 2,
+      committedWrites: 2,
+      activeRpcAgesMs: [],
+      rpcErrors: 1,
+      failure: "mock-request-too-large",
+      rejection: { declaredBytes: cap + 1, round: 1 },
+      largestRequests: { "benchmark-turn": { bytes: cap, round: 0 } },
+    });
+    expect(JSON.stringify(readStressProgress(output))).not.toContain("private-fixture");
+    vi.stubEnv("OPENCLAW_MOCK_OPENAI_REQUEST_MAX_BYTES", undefined);
+    const fresh = createTeamStressProgress(temporary.make("team-stress-control-"), 0);
+    await expect(
+      readBenchmarkInference(request(cap + 1), 1, undefined, undefined),
+    ).rejects.toMatchObject({ code: "ETOOBIG" });
+    await expect(
+      readBenchmarkInference(request(cap + 1), 1, createTeamStressProgress(output, 1), undefined),
+    ).rejects.toMatchObject({ code: "ETOOBIG" });
+    await expect(
+      readBenchmarkInference(request(cap + 1), 1, fresh, undefined),
+    ).resolves.toMatchObject({ facts: { purpose: "benchmark-turn" } });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("drains workload receipts despite background metadata, retaining late child and injection delivery", () => {
   let now = 0;
@@ -725,6 +789,8 @@ it.each([false, true])("keeps partial worker evidence (%s)", (worktreeToolChurn)
       path.join(resultDir, "result.json"),
       JSON.stringify({
         completedTurns: 1,
+        measurementStartedAt: 1_000,
+        measurementEndedAt: 601_000,
         worktreeToolChurn,
         teamStress: { committedWrites: 1, prometheusScrapes: 1, rpcMinutes: [] },
         memorySamples: [{ collectedGarbage: false, resources: { workers } }],
@@ -759,9 +825,19 @@ it.each([false, true])("keeps partial worker evidence (%s)", (worktreeToolChurn)
         lastSample: { memory: { rss: 1024 ** 2, heapUsed: 1024 ** 2 } },
       }),
     );
-    return summarizeStressRun({ resultDir, side, pair: 1, mode: "timing", smoke: false });
+    return summarizeStressRun({
+      resultDir,
+      side,
+      pair: 1,
+      mode: "timing",
+      smoke: false,
+      requestedDurationMs: 600_000,
+    });
   };
   const base = capture("base");
+  expect(() => summarizeStressRun({ ...base, requestedDurationMs: 10_800_000 })).toThrow(
+    "shorter than the required measured duration",
+  );
   expect(base.metrics.workerHeapMiB).toBe(10);
   for (const reason of ["pending", "stale", "unavailable"]) {
     const candidate = capture("candidate", reason);
