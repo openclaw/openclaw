@@ -1,12 +1,15 @@
 // @vitest-environment node
+import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
+import { resetHistoryVisibility } from "./chat-history-held-gap.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { beginHistoryRequest, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { prepareChatHistoryPacket } from "./chat-history-window.ts";
 import {
+  activeHistory,
   createState,
   historyMessage as message,
   publishLive,
@@ -60,6 +63,9 @@ describe("full tail after a long live turn", () => {
       captureState,
       beforeRefresh,
       supersedeFallback = false,
+      liveBeforeFallback = [],
+      liveDuringFallback,
+      duringFallback,
     }: {
       cursorReset?: boolean;
       initialEnd?: number;
@@ -67,6 +73,9 @@ describe("full tail after a long live turn", () => {
       captureState?: (state: TestState) => void;
       beforeRefresh?: (state: TestState) => void;
       supersedeFallback?: boolean;
+      liveBeforeFallback?: ReturnType<typeof message>[];
+      liveDuringFallback?: ReturnType<typeof message>;
+      duringFallback?: (state: TestState) => void | Promise<void>;
     } = {},
   ) {
     const state = createState(tail);
@@ -85,7 +94,7 @@ describe("full tail after a long live turn", () => {
     ];
     const fallbackStarted = createDeferred();
     const fallbackResponse = createDeferred<ChatHistoryResult>();
-    let deferFallback = supersedeFallback;
+    let deferFallback = supersedeFallback || liveDuringFallback !== undefined || !!duringFallback;
     const request = vi
       .spyOn(state.client!, "request")
       .mockImplementation(async (_method, params) => {
@@ -115,8 +124,21 @@ describe("full tail after a long live turn", () => {
     for (const row of [call(2), call(4), call(6)]) {
       publishLive(state, row, scope);
     }
+    for (const row of liveBeforeFallback) {
+      publishLive(state, row, scope);
+    }
     beforeRefresh?.(state);
     const loading = loadChatHistory(state);
+    if (liveDuringFallback || duringFallback) {
+      await fallbackStarted.promise;
+      if (liveDuringFallback) {
+        publishLive(state, liveDuringFallback, scope);
+      }
+      await duringFallback?.(state);
+      if (!supersedeFallback) {
+        fallbackResponse.resolve(tail);
+      }
+    }
     if (supersedeFallback) {
       await fallbackStarted.promise;
       const refreshed = loadChatHistory(state, { supersedeInFlight: true });
@@ -126,6 +148,231 @@ describe("full tail after a long live turn", () => {
     await loading;
     return { state, request };
   }
+
+  const stale = message("assistant", "stale live row", { id: "stale", seq: 8 });
+  const complete = {
+    messages: transcript,
+    hasMore: false,
+    sessionInfo: { ...sessionInfo, hasActiveRun: false, activeLeafEntryId: "call-7" },
+  };
+
+  it("removes a live reply after a rewind to the same leaf without losing earlier rows", async () => {
+    const { state } = await loadAfterLiveTurn(complete, async () => complete, {
+      initialEnd: transcript.length,
+      previousLeaf: "call-7",
+      liveBeforeFallback: [stale],
+    });
+    expect(state.chatMessages).toEqual(transcript);
+  });
+
+  it("keeps live replies when the fresh page cannot cover earlier history", async () => {
+    const tail = tailFrom(2, 2000);
+    const live = message("assistant", "not covered by this page", { id: "uncovered", seq: 8 });
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [live],
+    });
+    expect(state.chatMessages).toContainEqual(live);
+    expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:tail" });
+  });
+
+  const activeTail = () => ({
+    ...complete,
+    inFlightRun: { ...activeHistory("active").inFlightRun!, text: "intentionally ignored on web" },
+    sessionInfo: { ...sessionInfo, hasActiveRun: true },
+  });
+  const activeRow = (id: string, seq: number, text: string) =>
+    message("assistant", text, { id, seq, runId: "active" });
+
+  it("keeps active replies across replacement, including a same-row update", async () => {
+    const tail = activeTail();
+    const stable = activeRow("stable", 9, "already visible");
+    const updated = activeRow("updated", 10, "updated during recovery");
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [stable, activeRow("updated", 10, "initial version")],
+      liveDuringFallback: updated,
+    });
+    expect(state.chatMessages).toEqual([...transcript, stable, updated]);
+  });
+
+  it("drops a stale live row republished during the replacement read", async () => {
+    const tail = activeTail();
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [stale],
+      liveDuringFallback: message("assistant", "republished stale live row", {
+        id: "stale",
+        seq: 8,
+      }),
+    });
+    expect(state.chatMessages).toEqual(transcript);
+  });
+
+  it("adopts late persistence without duplicating the retained active reply", async () => {
+    const tail = activeTail();
+    const live = activeRow("late", 9, "live version");
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      liveBeforeFallback: [live],
+    });
+    expect(state.chatMessages).toEqual([...transcript, live]);
+    const persisted = activeRow("late", 9, "persisted version");
+    const projection = reduceSessionProjection(getChatSessionProjection(state), {
+      type: "snapshotLoaded",
+      messages: [...transcript, persisted],
+      scope: getChatSessionProjection(state).scope,
+    });
+    expect(projection.messages).toEqual([...transcript, persisted]);
+  });
+
+  it.each([
+    { keyed: true, coverage: "complete" },
+    { keyed: false, coverage: "complete" },
+    { keyed: true, coverage: "older partial" },
+    { keyed: false, coverage: "older partial" },
+    { keyed: true, coverage: "newer partial" },
+    { keyed: false, coverage: "newer partial" },
+  ])(
+    "keeps a retired primary's visible reply through $coverage reset (keyed: $keyed)",
+    async ({ keyed, coverage }) => {
+      const metadata = {
+        runId: "terminal",
+        runTerminal: true,
+        ...(keyed ? { id: "terminal", seq: 9 } : {}),
+      };
+      const candidate = message("assistant", "completed during the reset", metadata);
+      const original = message("assistant", "completed during the reset", metadata);
+      const tail: ChatHistoryResult = {
+        ...complete,
+        ...(coverage === "older partial"
+          ? { hasMore: true, olderCursor: "older:tail", totalMessages: 2000 }
+          : coverage === "newer partial"
+            ? { newerCursor: "newer:tail" }
+            : {}),
+      };
+      const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+        initialEnd: transcript.length,
+        previousLeaf: "call-7",
+        liveBeforeFallback: [stale, candidate],
+        beforeRefresh: (current) => {
+          reduceChatSessionProjection(current, {
+            type: "runDelta",
+            runId: "terminal",
+            message: candidate,
+          });
+        },
+        duringFallback: async (current) => {
+          expect(original).not.toBe(candidate);
+          reduceChatSessionProjection(current, {
+            type: "runTerminal",
+            runId: "terminal",
+            status: "completed",
+            message: original,
+          });
+          reduceChatSessionProjection(current, {
+            type: "residencyChanged",
+            messages: current.chatMessages,
+          });
+          const projection = getChatSessionProjection(current);
+          expect(projection.runs.terminal?.message).toBeUndefined();
+          expect(projection.runs.terminal?.primary?.contentIdentity).toBeTruthy();
+          expect(projection.entries.find((entry) => entry.message === candidate)?.live).toBe(true);
+        },
+      });
+      expect(state.chatMessages.filter((row) => row === candidate)).toHaveLength(1);
+      expect(state.chatMessages).not.toContain(original);
+      expect(state.chatMessages.includes(stale)).toBe(coverage !== "complete");
+    },
+  );
+
+  it.each([
+    { name: "missing recorded run", original: { id: "terminal" }, keep: true },
+    { name: "foreign recorded run", original: { id: "terminal", runId: "foreign" }, keep: false },
+    {
+      name: "imported primary",
+      original: { id: "terminal", importedFrom: "fixture" },
+      keep: false,
+    },
+    { name: "identified empty primary", original: { id: "terminal" }, empty: true, keep: true },
+    { name: "unkeyed empty primary", original: {}, empty: true, keep: false },
+    { name: "null primary identity", original: {}, nullIdentity: true, keep: false },
+    {
+      name: "duplicate durable identity",
+      original: { id: "terminal" },
+      duplicate: true,
+      keep: false,
+    },
+    { name: "duplicate terminal content", original: {}, duplicate: true, keep: false },
+    { name: "commentary before terminal", original: {}, commentary: true, keep: true },
+    {
+      name: "primary beyond recent final ring",
+      original: { id: "terminal" },
+      rollRing: true,
+      keep: true,
+    },
+    { name: "secondary final only", original: { id: "different" }, secondary: true, keep: false },
+  ])("uses only an unambiguous primary receipt during reset: $name", (scenario) => {
+    const state = createState(complete);
+    const candidate = message("assistant", "terminal reply", {
+      id: "terminal",
+      runId: "terminal",
+      runTerminal: true,
+    });
+    const original = scenario.nullIdentity
+      ? {}
+      : message("assistant", scenario.empty ? "" : "terminal reply", scenario.original);
+    publishLive(state, candidate);
+    let projection = getChatSessionProjection(state);
+    const terminalEntry = projection.entries.find((entry) => entry.message === candidate)!;
+    if (scenario.duplicate || scenario.commentary) {
+      const another = {
+        ...candidate,
+        __openclaw: {
+          ...candidate.__openclaw,
+          ...(scenario.commentary || !scenario.original.id ? { id: "other" } : {}),
+          ...(scenario.commentary ? { runTerminal: false } : {}),
+        },
+      };
+      const entry = {
+        ...terminalEntry,
+        message: another,
+        identity: { ...terminalEntry.identity!, id: another.__openclaw.id },
+      };
+      projection = {
+        ...projection,
+        entries: [entry, ...projection.entries],
+        messages: [another, ...projection.messages],
+      };
+      publishChatSessionProjection(state, projection);
+    }
+    reduceChatSessionProjection(state, { type: "runDelta", runId: "terminal", message: candidate });
+    const before = getChatSessionProjection(state);
+    reduceChatSessionProjection(state, {
+      type: "runTerminal",
+      runId: "terminal",
+      status: "completed",
+      message: original,
+    });
+    if (scenario.rollRing || scenario.secondary) {
+      for (let index = 0; index < (scenario.rollRing ? 33 : 1); index++) {
+        reduceChatSessionProjection(state, {
+          type: "runTerminal",
+          runId: "terminal",
+          status: "completed",
+          message: scenario.secondary
+            ? candidate
+            : message("assistant", `later final ${index}`, { id: `later-${index}` }),
+        });
+      }
+    }
+    const visible = resetHistoryVisibility(state, before, complete, []);
+    expect(visible(candidate)).toBe(scenario.keep);
+    if (scenario.commentary) {
+      expect(visible(getChatSessionProjection(state).messages[0])).toBe(false);
+    }
+    if (scenario.rollRing) {
+      const run = getChatSessionProjection(state).runs.terminal;
+      expect(run?.acceptedFinalMessageIdentities).toHaveLength(32);
+      expect(run?.acceptedFinalMessageIdentities).not.toContain(run?.primary?.finalIdentity);
+    }
+  });
 
   it.each([
     ["after a row the pane never held", 2],

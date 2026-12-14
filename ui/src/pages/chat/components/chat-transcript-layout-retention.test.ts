@@ -22,8 +22,9 @@ import {
 } from "./chat-transcript-layout.test-support.ts";
 import { chainFor, indexFor } from "./chat-transcript-message-index.test-support.ts";
 import { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
-import { TranscriptReaderAnchor } from "./chat-transcript-reader-anchor.ts";
+import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
 import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
+import { TranscriptSearchReturn } from "./chat-transcript-search-return.ts";
 import { CHAT_TRANSCRIPT_SCROLL_RESTORE_STABLE_FRAMES } from "./chat-transcript-session.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
@@ -71,8 +72,14 @@ describe("transcript layout lifetime", () => {
       const mounted = mountedVirtualizer(layout);
       const virtualizer = mounted.instance;
       const viewport = virtualizer.scrollElement!;
+      Object.defineProperty(viewport, "clientHeight", { value: 600 });
       viewport.scrollTop = 500;
       virtualizer.scrollOffset = 500;
+      const row = virtualizer.elementsCache.get("row")!;
+      row.className = "chat-virtual-row";
+      row.dataset.virtualRowKey = "row";
+      let top = 0;
+      row.getBoundingClientRect = () => new DOMRect(0, top, 768, 100);
       const offsetState = new TranscriptOffsetState();
       offsetState.nativeInputActive = true;
       offsetState.inputAwaitingScroll = false;
@@ -81,17 +88,21 @@ describe("transcript layout lifetime", () => {
         layout,
         offsetState,
         renderer: { columnElement: document.createElement("div"), queueAfterCommit: () => false },
-        initialRange: { pending: false },
-        prependAnchor: { messageKey: null, retainReader: () => false },
+        initialRange: { pending: false, rowIndexes: new Map([["row", 0]]) },
+        messageElements: { elements: new Map<string, HTMLElement>() },
+        searchReturn: { firstMessageKey: undefined },
+        followsEnd: false,
         headerHeight: 0,
         scrollElement: viewport,
         contentElement: null,
       };
-      const anchor = new TranscriptReaderAnchor(host, () => {});
-      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = anchor.landSize;
-      virtualizer.setOptions({ ...virtualizer.options, onChange: () => anchor.flush() });
+      const anchor = new TranscriptReadingPosition(host);
+      anchor.capture();
       expect(scheduled.frames.size).toBe(0);
-      virtualizer.resizeItem(0, 120);
+      top = 40;
+      anchor.reconcile();
+      anchor.settle();
+      expect(host.renderer.columnElement.style.marginTop).toBe("-40px");
       expect(scheduled.frames.size).toBe(1);
       anchor.reset();
       expect(scheduled.frames.size).toBe(0);
@@ -105,6 +116,58 @@ describe("transcript layout lifetime", () => {
     expect(hasLiveTarget(control)).toBe(false);
     expect(obsolete.map(hasLiveTarget)).toEqual([false, false, false]);
     expect(scheduled.frames.size + scheduled.idleCallbacks.size).toBe(0);
+  });
+
+  it("releases projected message bodies while keeping search and prepend facts", async () => {
+    const owner = new TranscriptSearchReturn(new Map(), () => {});
+    const project = () => {
+      const message = { content: [{ text: "retired projected body" }] };
+      const messages = [message];
+      const source = { messages, search: { query: "body", empty: false } };
+      const keys = new Map([["message", "row"]]);
+      owner.project(keys, source, null, false);
+      owner.commit(keys);
+      return [message, message.content, messages, source].map((value) => new WeakRef(value));
+    };
+    const obsolete = project();
+    const control = new WeakRef({ unowned: true });
+    await collectGarbageForTest();
+    expect(hasLiveTarget(control)).toBe(false);
+    expect(obsolete.map(hasLiveTarget)).toEqual(obsolete.map(() => false));
+    expect(owner.firstMessageKey).toBe("message");
+    expect(owner.hasPrepend).toBe(false);
+    owner.reset();
+  });
+
+  it("captures scalar bookmarks and detects a prepend outside the rendered keys", () => {
+    const viewport = document.body.appendChild(document.createElement("div"));
+    const row = viewport.appendChild(document.createElement("div"));
+    row.className = "chat-virtual-row";
+    const bubble = row.appendChild(document.createElement("div"));
+    bubble.dataset.messageId = "old";
+    const owner = new TranscriptSearchReturn(new Map([["old", bubble]]), () => {});
+    const original = { content: "original" };
+    const keys = new Map([["old", "old-row"]]);
+    owner.project(keys, { messages: [original], search: null }, viewport, false);
+    owner.commit(keys);
+    expect(owner.captureBookmark(viewport)).toEqual({
+      messageKey: "old",
+      rowKey: "old-row",
+      offset: 0,
+    });
+    const next = new Map([["new", "new-row"]]);
+    owner.project(
+      next,
+      { messages: [{ content: "earlier" }, original], search: null },
+      viewport,
+      false,
+    );
+    expect(owner.hasPrepend).toBe(true);
+    owner.commit(next);
+    expect(owner.hasPrepend).toBe(false);
+    owner.reset();
+    expect(owner.captureBookmark(viewport)).toBeNull();
+    expect(owner.hasPrepend).toBe(false);
   });
 
   it("retains only geometry identities when a rendered host disconnects", async () => {
@@ -138,7 +201,6 @@ describe("transcript layout lifetime", () => {
       content.textContent = "obsolete content row";
       host.syncMessageRows(index.messageRowKeysById, index.transcriptMessageKeys, {
         messages,
-        showToolCalls: props.showToolCalls,
         search: null,
       });
       host.render([...rows, { kind: "content", key: "content", content }], () => null, null, false);

@@ -215,36 +215,63 @@ it("reveals the opening on a fill timeout and leaves the earlier page retryable"
     expect(pane.history.olderError?.message).toBeTruthy();
     request.mockResolvedValueOnce(page(1, 3, false));
     expect(await pane.loadOlderMessages(false)).toBe(true);
-    expect(request.mock.calls.map(([, p]) => p.limit)).toEqual([16, 80]);
+    expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
+      { limit: 16, maxBytes: 256 * 1024, toolResultMaxChars: 512 },
+      { limit: 80, maxBytes: 256 * 1024, toolResultMaxChars: 2_000 },
+    ]);
+    for (const [, params] of request.mock.calls) {
+      expect(params).not.toHaveProperty("timeoutMs");
+    }
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("reopens a trimmed cache boundary before its single automatic fill", async () => {
-  const { pane, state, request, evaluate } = setup();
-  state.currentSessionId = "current";
-  state.chatMessages[0] = { ...nativeHistoryMessage(3), __openclaw: { id: "source-3", seq: 3 } };
-  state.chatHistoryPagination = { hasMore: true, needsBoundary: true, totalMessages: 4 };
-  request
-    .mockResolvedValueOnce({
-      messages: [state.chatMessages[0]],
-      sessionId: "current",
-      historyOrigin: "current",
-      hasMore: true,
-      olderCursor: "older-2",
-    })
-    .mockResolvedValueOnce({ ...page(1, 3), sessionId: "current" });
-  await evaluate();
-  await evaluate();
-  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 3, 4]);
-  expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
-    { messageId: "source-3", sessionId: "current", limit: 1 },
-    { cursor: "older-2", limit: 80, maxBytes: 256 * 1024 },
-  ]);
-  expect(request).toHaveBeenCalledTimes(2);
-  expect(pane.stagedHistory).toMatchObject({ page: null, load: null });
-});
+it.each([false, true])(
+  "reopens a trimmed cache boundary before its single automatic fill (compact: %s)",
+  async (compact) => {
+    const { pane, state, request, evaluate } = setup();
+    state.currentSessionId = "current";
+    state.chatMessages[0] = { ...nativeHistoryMessage(3), __openclaw: { id: "source-3", seq: 3 } };
+    state.chatHistoryPagination = { hasMore: true, needsBoundary: true, totalMessages: 4 };
+    if (compact) {
+      chatHistoryRequests(state).compactOpeningSessionKey = state.sessionKey;
+      vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+    }
+    request
+      .mockResolvedValueOnce({
+        messages: [state.chatMessages[0]],
+        sessionId: "current",
+        historyOrigin: "current",
+        hasMore: true,
+        olderCursor: "older-2",
+      })
+      .mockResolvedValueOnce({ ...page(1, 3), sessionId: "current" });
+    await evaluate();
+    await evaluate();
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 3, 4]);
+    expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
+      {
+        messageId: "source-3",
+        sessionId: "current",
+        limit: 1,
+        maxBytes: 256 * 1024,
+        toolResultMaxChars: compact ? 512 : 2_000,
+      },
+      {
+        cursor: "older-2",
+        limit: compact ? 16 : 80,
+        maxBytes: 256 * 1024,
+        toolResultMaxChars: compact ? 512 : 2_000,
+      },
+    ]);
+    for (const [, params] of request.mock.calls) {
+      expect(params).not.toHaveProperty("timeoutMs");
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(pane.stagedHistory).toMatchObject({ page: null, load: null });
+  },
+);
 
 it.each([
   { cold: false, height: 501 },

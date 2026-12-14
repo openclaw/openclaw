@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { describe, expect, it } from "vitest";
 import {
+  findUniqueSnapshotTerminalMatch,
   readFinalContentIdentity,
   readSessionProjectionFinalMessageIdentity,
+  readSessionProjectionPrimary,
 } from "./session-projection-final-identity.js";
+import { createSessionProjectionEntry } from "./session-projection-message-identity.js";
 
 const reply = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
 const digest = (value: unknown) =>
@@ -113,5 +116,68 @@ describe("terminal content fingerprints", () => {
         __openclaw: metadata,
       }),
     ).toBe(expected);
+  });
+});
+
+describe("terminal matching after body retirement", () => {
+  const message = { ...reply("complete reply"), __openclaw: { runId: "run" } };
+  const current = createSessionProjectionEntry(message, { live: true });
+  const saved = createSessionProjectionEntry({
+    ...message,
+    stopReason: "stop",
+    __openclaw: { runId: "run", id: "saved", seq: 2, runTerminal: true },
+  });
+  const primary = readSessionProjectionPrimary(message);
+  const run = { status: "completed", message, primary };
+
+  it("keeps the existing omitted and explicit undefined receipt behavior", () => {
+    const expected = { entry: saved, inferred: false };
+    expect(findUniqueSnapshotTerminalMatch(current, [saved], run, [saved])).toEqual(expected);
+    expect(findUniqueSnapshotTerminalMatch(current, [saved], run, [saved], undefined)).toEqual(
+      expected,
+    );
+  });
+
+  it("matches a retained primary without either original body", () => {
+    expect(
+      findUniqueSnapshotTerminalMatch(
+        { ...current, message: undefined },
+        [saved],
+        { status: "completed", primary },
+        [saved],
+        primary,
+      ),
+    ).toEqual({ entry: saved, inferred: false });
+  });
+
+  it("treats an explicit null digest as authoritative even while the body exists", () => {
+    expect(
+      findUniqueSnapshotTerminalMatch(current, [saved], run, [saved], {
+        ...primary,
+        contentIdentity: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("requires one canonical terminal candidate", () => {
+    const commentary = createSessionProjectionEntry({
+      ...message,
+      __openclaw: { runId: "run", id: "commentary", seq: 1 },
+    });
+    expect(
+      findUniqueSnapshotTerminalMatch(
+        { ...current, message: undefined },
+        [commentary, saved],
+        run,
+        [commentary, saved],
+        primary,
+      ),
+    ).toEqual({ entry: saved, inferred: false });
+    expect(
+      findUniqueSnapshotTerminalMatch(current, [saved, { ...saved }], run, [saved], primary),
+    ).toBeNull();
+    expect(
+      findUniqueSnapshotTerminalMatch(current, [commentary], run, [commentary, saved], primary),
+    ).toBeNull();
   });
 });

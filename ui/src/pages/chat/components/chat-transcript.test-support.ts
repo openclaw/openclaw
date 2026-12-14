@@ -13,7 +13,6 @@ import {
   scrollTranscriptOffset,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 
 export const observedElements = new Set<Element>();
@@ -178,7 +177,10 @@ const offsetOwnerDefaults = (state: TranscriptOffsetState, element: HTMLDivEleme
   state,
   getScrollElement: () => element,
   endAnchor: new TranscriptEndAnchor(() => {}),
-  prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
+  hasPrepend: () => false,
+  readerMoved: vi.fn(),
+  releaseAnchor: vi.fn(),
+  motionSettled: vi.fn(),
   canFollowEnd: () => false,
   isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
   isMaintenanceScroll: () => isTranscriptMaintenanceScroll(state, element),

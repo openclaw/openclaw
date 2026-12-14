@@ -191,12 +191,15 @@ export class TranscriptReadingPosition {
       this.host.offsetState.syncNativeOffset?.(true);
     }
     for (const entry of entries) {
-      const box = entry.borderBoxSize?.[0];
+      const row = entry.target;
       if (
-        entry.target instanceof HTMLElement &&
-        (box ? box.inlineSize : entry.target.offsetWidth)
+        row instanceof HTMLElement &&
+        row.isConnected &&
+        (row.dataset.preparedRow !== "true" || row.dataset.preparingRow === "true") &&
+        element.contains(row) &&
+        row.getBoundingClientRect().width
       ) {
-        this.host.layout.rowHeights.set(entry.target, box?.blockSize ?? entry.target.offsetHeight);
+        this.host.layout.rowHeights.set(row, transcriptRowLayoutHeight(row));
       }
     }
     this.reconcile();

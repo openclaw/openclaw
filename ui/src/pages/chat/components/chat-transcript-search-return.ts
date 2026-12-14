@@ -12,8 +12,10 @@ export class TranscriptSearchReturn {
   #searchPlacement: "reader" | "end" | null = null;
   tablePans?: SearchTablePans;
   firstMessageKey: string | undefined;
-  #source?: TranscriptProjectionSource;
-  private firstSourceMessage: unknown;
+  #search: TranscriptProjectionSource["search"] | undefined;
+  #firstSourceMessage: WeakRef<object> | undefined;
+  #nextFirstSourceMessage: WeakRef<object> | undefined;
+  #sourcePrepended = false;
 
   constructor(
     private readonly messageElements: ReadonlyMap<string, HTMLElement>,
@@ -43,9 +45,14 @@ export class TranscriptSearchReturn {
     following: boolean,
   ): void {
     this.messageKeys = messageKeys;
-    const previous = this.#source?.search;
-    this.#source = source;
+    const previous = this.#search;
+    const first = this.#firstSourceMessage?.deref();
+    this.#sourcePrepended = first !== undefined && (source?.messages.indexOf(first) ?? -1) > 0;
+    const nextFirst = source?.messages[0];
+    this.#nextFirstSourceMessage =
+      typeof nextFirst === "object" && nextFirst !== null ? new WeakRef(nextFirst) : undefined;
     const projection = source?.search;
+    this.#search = projection ? { query: projection.query, empty: projection.empty } : projection;
     if (previous?.query === projection?.query && previous?.empty === projection?.empty) {
       return;
     }
@@ -84,27 +91,25 @@ export class TranscriptSearchReturn {
     return Boolean(
       this.firstMessageKey &&
       this.firstMessageKey !== this.messageKeys.keys().next().value &&
-      (this.messageKeys.has(this.firstMessageKey) ||
-        (this.firstSourceMessage !== undefined &&
-          (this.#source?.messages.indexOf(this.firstSourceMessage) ?? -1) > 0)),
+      (this.messageKeys.has(this.firstMessageKey) || this.#sourcePrepended),
     );
   }
 
   commit(rows: ReadonlyMap<string, string>): void {
     this.#committedMessageRows = rows;
     this.firstMessageKey = this.messageKeys.keys().next().value;
-    this.firstSourceMessage = this.#source?.messages[0];
+    this.#firstSourceMessage = this.#nextFirstSourceMessage;
   }
 
   setSearchReturn(entryId?: string): void {
-    if (this.#source?.search) {
+    if (this.#search) {
       this.tablePans?.clear();
       this.#searchReturn = entryId ?? searchEnd;
     }
   }
 
   readerMoved(): void {
-    if (this.#source?.search?.empty === false) {
+    if (this.#search?.empty === false) {
       this.tablePans?.clear();
       this.#searchReturn = null;
     }
@@ -114,13 +119,26 @@ export class TranscriptSearchReturn {
     this.#searchPlacement = null;
   }
 
+  captureBookmark(scrollElement: HTMLDivElement | null) {
+    const place = this.#capture(scrollElement, this.#committedMessageRows);
+    return place
+      ? {
+          messageKey: place.messageKey,
+          rowKey: this.#committedMessageRows.get(place.messageKey) ?? null,
+          offset: place.top,
+        }
+      : null;
+  }
+
   reset(): void {
     this.clear();
     this.tablePans = undefined;
     this.#searchReturn = null;
     this.firstMessageKey = undefined;
-    this.firstSourceMessage = undefined;
-    this.#source = undefined;
+    this.#firstSourceMessage = undefined;
+    this.#nextFirstSourceMessage = undefined;
+    this.#sourcePrepended = false;
+    this.#search = undefined;
     this.messageKeys = new Map();
     this.#committedMessageRows = new Map();
   }

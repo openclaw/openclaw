@@ -1,7 +1,12 @@
+import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
+import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import type { SessionsRewindResult } from "../../api/types.ts";
 import { retireInitialChatSubmission } from "../../app/chat-submissions.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
+import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import { RESTORED_ATTACHMENT_BASE64 } from "./attachment-restoration.ts";
 import type {
   ClearChatHistoryOperation,
   ClearChatHistoryResult,
@@ -143,6 +148,38 @@ export async function clearChatHistory(
   return "completed";
 }
 
+const RESTORED_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
+
+export function restoreChatEditorDraft(
+  result: SessionsRewindResult,
+  current?: readonly ChatAttachment[],
+) {
+  releaseChatAttachmentPayloads(current);
+  const attachments: ChatAttachment[] = [];
+  let incomplete = result.editorAttachmentsIncomplete;
+  for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
+    const limit =
+      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
+    if (
+      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
+      data.length % 4 !== 0 ||
+      estimateBase64DecodedBytes(data) > limit ||
+      !RESTORED_ATTACHMENT_BASE64.test(data)
+    ) {
+      incomplete = true;
+      continue;
+    }
+    attachments.push({
+      id: generateAttachmentId(),
+      mimeType,
+      ...(fileName ? { fileName } : {}),
+      dataUrl: `data:${mimeType};base64,${data}`,
+    });
+  }
+  return { draft: result.editorText ?? "", attachments, editorAttachmentsIncomplete: incomplete };
+}
+
 export async function rewindChatHistory(operation: RewindChatHistoryOperation) {
   const {
     state,
@@ -154,6 +191,7 @@ export async function rewindChatHistory(operation: RewindChatHistoryOperation) {
     composerSignature,
     attachmentReadSignal,
     ownsComposer,
+    onIncompleteRestore,
   } = operation;
   const { sessionKey, agentParams, connectionIsCurrent, viewMatches, viewIsCurrent } = view;
   if (!view.canIssue()) {
@@ -199,14 +237,15 @@ export async function rewindChatHistory(operation: RewindChatHistoryOperation) {
     }
     state.chatGoalDraftMode = null;
     state.chatReplyTarget = null;
-    state.chatAttachments = replaceChatAttachmentsFromEditor(
-      state.chatAttachments,
-      result.editorAttachments,
-    );
-    state.handleChatDraftChange(editorText, []);
+    const restored = restoreChatEditorDraft(result, state.chatAttachments);
+    state.chatAttachments = restored.attachments;
+    state.handleChatDraftChange(restored.draft, []);
     // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
+    }
+    if (restored.editorAttachmentsIncomplete) {
+      onIncompleteRestore?.();
     }
     await reload();
     return result;

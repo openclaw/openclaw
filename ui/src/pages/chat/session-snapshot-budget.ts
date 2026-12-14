@@ -18,22 +18,29 @@ export const MAX_CACHED_CHAT_SNAPSHOT_WEIGHT = 12 * 1024 * 1024;
 export const MAX_CACHED_CHAT_WEIGHT = 24 * 1024 * 1024;
 export type CachedChatSessionSnapshot = {
   snapshot: ChatSessionSnapshot;
+  messageItemsWeight: number;
   weight: number;
 };
 
 export function boundChatSessionSnapshot(
   incoming: ChatSessionSnapshot,
+  existing?: CachedChatSessionSnapshot,
 ): CachedChatSessionSnapshot | null {
   let snapshot = incoming;
-  let messageWeights: number[] = [];
-  for (const message of snapshot.messages) {
-    const weight = serializedArrayItemWeight(message);
-    if (weight === null) {
-      return null;
+  const retained = existing?.snapshot.messages === snapshot.messages ? existing : undefined;
+  let retainedMessageWeight = retained?.messageItemsWeight ?? 0;
+  let messageWeights: number[] | undefined;
+  if (!retained) {
+    messageWeights = [];
+    for (const message of snapshot.messages) {
+      const weight = serializedArrayItemWeight(message);
+      if (weight === null) {
+        return null;
+      }
+      messageWeights.push(weight);
+      retainedMessageWeight += weight;
     }
-    messageWeights.push(weight);
   }
-  let retainedMessageWeight = messageWeights.reduce((sum, weight) => sum + weight, 0);
   let start = 0;
   // Before the display window, only loss of the intrinsic source changes the
   // trimmed envelope. Prepare both canonical variants instead of rescanning each cut.
@@ -71,7 +78,9 @@ export function boundChatSessionSnapshot(
     const weight =
       envelope.weight === null
         ? null
-        : envelope.weight + retainedMessageWeight + Math.max(0, messageWeights.length - start - 1);
+        : envelope.weight +
+          retainedMessageWeight +
+          Math.max(0, snapshot.messages.length - start - 1);
     if (weight !== null && weight <= MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return {
         snapshot:
@@ -84,6 +93,7 @@ export function boundChatSessionSnapshot(
                   ? { messages: snapshot.messages.slice(start), pagination: { ...pagination } }
                   : {}),
               },
+        messageItemsWeight: retainedMessageWeight,
         weight,
       };
     }
@@ -97,13 +107,21 @@ export function boundChatSessionSnapshot(
           ...incoming,
           messages: Array.from(order, (index) => incoming.messages[index]),
         };
-        messageWeights = Array.from(order, (index) => messageWeights[index]!);
+        const weights = messageWeights;
+        if (weights) {
+          messageWeights = Array.from(order, (index) => weights[index]!);
+        }
         trim = prepareChatSnapshotTrim(snapshot);
       }
     }
     const boundarySeq = readSessionMessageSequence(snapshot.messages[start]);
     do {
-      retainedMessageWeight -= messageWeights[start] ?? 0;
+      const droppedWeight =
+        messageWeights?.[start] ?? serializedArrayItemWeight(snapshot.messages[start]);
+      if (droppedWeight === null) {
+        return null;
+      }
+      retainedMessageWeight -= droppedWeight;
       start += 1;
       if (boundarySeq === null) {
         break;

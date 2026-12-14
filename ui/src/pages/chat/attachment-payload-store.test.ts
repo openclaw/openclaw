@@ -18,7 +18,7 @@ import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { restoreChatEditorDraft } from "./chat-history-actions.ts";
+import { restoreChatEditorDraft } from "./chat-history-actions.runtime.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";

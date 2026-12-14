@@ -9,8 +9,7 @@ import { readConnectedTranscriptRows } from "./chat-transcript-geometry.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { createOffsetVirtualizer } from "./chat-transcript-offset-observer.test-support.ts";
 import { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
-import { TranscriptReaderAnchor } from "./chat-transcript-reader-anchor.ts";
+import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
 import type { TranscriptNativeScroll } from "./chat-transcript-scroll-events.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
@@ -184,9 +183,11 @@ it.each([
   { kind: "mixed", lateChange: -9, deliveredChange: -9 },
   { kind: "footprint", lateChange: 40, deliveredChange: 40 },
   { kind: "hidden", lateChange: -9, deliveredChange: -9 },
+  { kind: "detached", lateChange: 9, deliveredChange: 9 },
+  { kind: "foreign", lateChange: 9, deliveredChange: 9 },
   { kind: "touch", lateChange: 9, deliveredChange: 9 },
 ])(
-  "keeps native geometry through prepend handoff ($kind)",
+  "keeps native geometry through bookmark handoff ($kind)",
   ({ kind, lateChange, deliveredChange }) => {
     const frame = stubAnimationFrames();
     const scroller = document.body.appendChild(document.createElement("div"));
@@ -204,6 +205,7 @@ it.each([
     let visible = true;
     const rows = Array.from({ length: 3 }, (_, index) => {
       const row = column.appendChild(document.createElement("div"));
+      row.className = "chat-virtual-row";
       row.style.height = "100px";
       row.dataset.index = String(index);
       row.dataset.virtualRowKey = `row:${index}`;
@@ -223,15 +225,14 @@ it.each([
     const bubble = rows[2]!;
     bubble.dataset.messageId = "reader";
     const afterCommit = new Set<() => void>();
+    const layout = new TranscriptLayoutOwner(() => {});
     const separateRow = kind === "mixed" || kind === "footprint";
     const measure = () =>
       readConnectedTranscriptRows(
         scroller,
         virtualizer,
         separateRow ? rows.slice(0, 1) : rows,
-        reader.recordOwnedMeasurement,
       )?.() ?? false;
-    const prepend = new TranscriptPrependAnchor(new Map([["reader", bubble]]), () => {}, measure);
     const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
       count: rows.length,
       initialOffset: 250,
@@ -247,29 +248,28 @@ it.each([
       scrollToFn: (offset, { adjustments = 0 }) => {
         scroller.scrollTop = offset + adjustments;
       },
-      onChange: () => reader.flush(),
+      onChange: () => reader.queueReconcile(),
     });
-    const reconcile = (): void => {
-      prepend.update(virtualizer, reader.rowsMeasured);
-    };
-    const reader = new TranscriptReaderAnchor(
-      {
-        virtualizer,
-        layout: new TranscriptLayoutOwner(() => {}),
-        offsetState,
-        renderer: {
-          columnElement: column,
-          queueAfterCommit: (effect) => void afterCommit.add(effect),
-        },
-        initialRange: { pending: false },
-        prependAnchor: prepend,
-        headerHeight: 0,
-        scrollElement: scroller,
-        contentElement: null,
+    const reader = new TranscriptReadingPosition({
+      virtualizer,
+      layout,
+      offsetState,
+      renderer: {
+        columnElement: column,
+        queueAfterCommit: (effect) => void afterCommit.add(effect),
       },
-      reconcile,
-    );
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = reader.landSize;
+      initialRange: {
+        pending: false,
+        rowIndexes: new Map(rows.map((row, index) => [row.dataset.virtualRowKey!, index])),
+      },
+      messageElements: { elements: new Map([["reader", bubble]]) },
+      searchReturn: { firstMessageKey: "reader" },
+      followsEnd: false,
+      headerHeight: 0,
+      scrollElement: scroller,
+      contentElement: null,
+    });
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
     const { _didMount: mount, _willUpdate: update } = virtualizer;
     const dispose = mount();
     update();
@@ -283,12 +283,7 @@ it.each([
       }
       frame();
       const before = bubble.getBoundingClientRect().top;
-      prepend.messageKeys = new Set(["reader"]);
-      prepend.capture(scroller, false);
-      prepend.restoreBookmark({ messageKey: "reader", rowKey: "row:2", offset: before - 100 });
-      // The saved target becomes a real prefix handoff, not a warm replacement.
-      prepend.messageKeys = new Set(["older", "reader"]);
-      prepend.capture(scroller, false);
+      reader.pinMessage("reader", "row:2", before - 100);
       rows[0]!.style.height = "120px";
       // Persisted widget minima can reach the virtual cache before the DOM applies them.
       if (kind === "footprint") {
@@ -297,7 +292,7 @@ it.each([
       // An unchanged native receipt schedules the stable after-commit pass without
       // acknowledging row 0 before foreground measurement owns its current height.
       emitTranscriptResize(bubble, 800, 100);
-      reconcile();
+      measure();
       if (kind === "footprint") {
         expect(reader.rowsMeasured()).toBe(false);
       }
@@ -307,7 +302,6 @@ it.each([
         afterCommit.delete(effect);
         effect();
       }
-      expect(prepend.messageKey).toBeNull();
       expect(bubble.getBoundingClientRect().top).toBe(before);
 
       const nativeOffset = scroller.scrollTop;
@@ -318,16 +312,31 @@ it.each([
 
       const changedRow = rows[separateRow ? 1 : 0]!;
       const baseHeight = separateRow ? 100 : 120;
+      if (kind === "detached" || kind === "foreign") {
+        const abandoned = changedRow.cloneNode() as HTMLElement;
+        document.body.append(abandoned);
+        reader.observe(abandoned);
+        if (kind === "detached") {
+          abandoned.remove();
+        }
+        emitTranscriptResize(abandoned, 800, baseHeight);
+        expect(layout.rowHeights.has(abandoned)).toBe(false);
+        reader.unobserve(abandoned);
+        abandoned.remove();
+      }
       if (kind === "hidden") {
+        const priorHeight = layout.rowHeights.get(changedRow);
         visible = false;
         changedRow.style.height = "0px";
         // A stale visible entry must not replace a currently hidden row's last height.
         emitTranscriptResize(changedRow, 800, baseHeight);
+        expect(layout.rowHeights.get(changedRow)).toBe(priorHeight);
         visible = true;
       }
       changedRow.style.height = `${baseHeight + lateChange}px`;
       // A queued observer snapshot can predate the foreground native measurement.
       emitTranscriptResize(changedRow, kind === "hidden" ? 0 : 800, baseHeight + deliveredChange);
+      expect(layout.rowHeights.get(changedRow)).toBe(baseHeight + lateChange);
       const delivered = bubble.getBoundingClientRect().top;
       frame();
       emitTranscriptResize(changedRow, 800, baseHeight + lateChange);
@@ -346,6 +355,7 @@ it.each([
         expect(bubble.getBoundingClientRect().top).toBe(before);
       }
     } finally {
+      reader.reset();
       for (const row of rows) {
         reader.unobserve(row);
       }

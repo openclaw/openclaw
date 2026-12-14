@@ -32,6 +32,7 @@ export abstract class ChatPaneHistoryPackets extends ChatPaneSnapshotHydration {
     readerIntent: boolean,
     signal: AbortSignal,
     ownsIntent: () => boolean,
+    compactFill = false,
   ): Promise<boolean> {
     const owner = this.stagedHistory;
     const take = () => {
@@ -72,6 +73,7 @@ export abstract class ChatPaneHistoryPackets extends ChatPaneSnapshotHydration {
       paneId: this.paneId,
       direction,
       readerIntent,
+      compactFill,
       signal,
       owner,
       read,

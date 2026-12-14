@@ -22,6 +22,7 @@ import {
 } from "./chat-history-pagination.ts";
 import { readChatHistoryRequestBudget } from "./chat-history-request-budget.ts";
 import {
+  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
   CHAT_HISTORY_REQUEST_LIMIT,
   CHAT_HISTORY_REQUEST_MAX_BYTES,
   CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
@@ -70,6 +71,18 @@ export function requiresChatHistoryReload(
     (sessionId && historySessionId(result) !== sessionId) ||
     (boundary && nativeHistoryMessageSourceIdentity(result.messages?.[0]) !== boundary),
   );
+}
+
+export async function catalogPageVisibility(
+  state: ChatPageHost,
+  paneId: string,
+  messages: unknown[],
+  isCurrent: () => boolean,
+): Promise<boolean | undefined> {
+  const projector = messages.some(hasAutomationActivity)
+    ? await loadAutomationProjection()
+    : undefined;
+  return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
 }
 
 function assertCurrentChatHistoryAnchor(
@@ -269,10 +282,10 @@ export async function requestOlderChatHistoryPage(
   let budget = requestBudget;
   let smallOnly = false;
   for (;;) {
+    const bounds = "cursor" in selector && !selector.limit ? budget : undefined;
     const issued = {
-      limit: CHAT_HISTORY_REQUEST_LIMIT,
-      maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
-      ...("cursor" in selector && !selector.limit ? budget : {}),
+      limit: bounds?.limit ?? CHAT_HISTORY_REQUEST_LIMIT,
+      maxBytes: bounds?.maxBytes ?? CHAT_HISTORY_REQUEST_MAX_BYTES,
       ...("limit" in selector ? { limit: selector.limit } : {}),
     };
     // Classify synchronously so rejected raw bodies never enter suspended loop
@@ -281,13 +294,14 @@ export async function requestOlderChatHistoryPage(
       method: "chat.history",
       controller: new AbortController(),
       signal,
+      timeoutMs: budget?.timeoutMs,
       isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(
           "chat.history",
           {
             sessionKey,
-            toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+            toolResultMaxChars: budget?.toolResultMaxChars ?? CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
             ...issued,
             ...selector,
@@ -353,6 +367,7 @@ export type ChatHistoryPacketOperation = {
   paneId: string;
   direction: "older" | "newer";
   readerIntent: boolean;
+  compactFill: boolean;
   signal: AbortSignal;
   owner: ChatHistoryPacketOwner;
   read: NonNullable<ReturnType<typeof createChatHistoryPageRead>>;
@@ -396,6 +411,15 @@ export async function loadPreparedChatHistoryPackets(
   let smallOnly = false;
   let adaptiveStop = false;
   let admissionDirection: "older" | "newer" | "around" = direction;
+  const compactBudget: ChatHistoryRequestBudget | undefined =
+    !readerIntent && operation.compactFill
+      ? {
+          limit: 16,
+          maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+          toolResultMaxChars: CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+          timeoutMs: 2_000,
+        }
+      : undefined;
   const large = (page: StagedOlderHistoryPage) =>
     !page.result.packet?.boundedPacket &&
     ((page.result.requestBudget?.limit ?? 0) > CHAT_HISTORY_REQUEST_LIMIT ||
@@ -412,7 +436,7 @@ export async function loadPreparedChatHistoryPackets(
     let budget =
       readerIntent && !staged && "cursor" in selector
         ? readChatHistoryRequestBudget(state, prepareChatHistoryPages(state, [], direction))
-        : undefined;
+        : compactBudget;
     for (let packet = 0; packet < packetLimit; packet++) {
       const recoveryMessageId =
         "messageId" in selector &&
@@ -486,7 +510,7 @@ export async function loadPreparedChatHistoryPackets(
         budget =
           readerIntent && !smallOnly && "cursor" in selector
             ? readChatHistoryRequestBudget(state, prepareChatHistoryPages(state, [], direction))
-            : undefined;
+            : compactBudget;
         continue;
       }
       const cursor = direction === "older" ? next.hasMore && next.olderCursor : next.newerCursor;
@@ -592,7 +616,7 @@ export async function loadPreparedChatHistoryPackets(
       // Reuse this fit's facts synchronously; only numeric bounds cross the
       // next await. Changed live/reader custody is checked again on arrival.
       budget =
-        readerIntent && !smallOnly ? readChatHistoryRequestBudget(state, prepared) : undefined;
+        readerIntent && !smallOnly ? readChatHistoryRequestBudget(state, prepared) : compactBudget;
       prepared = undefined;
       if (visible && adaptiveResponse && !smallOnly && !budget) {
         // No further adaptive envelope is available for this visible action.

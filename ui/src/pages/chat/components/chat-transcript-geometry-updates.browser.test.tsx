@@ -13,16 +13,19 @@ import { createPaneTestHost } from "../chat-pane.test-support.ts";
 import { makeMessage } from "../chat-thread.test-support.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
+import { createMessageGroup } from "./chat-message.test-support.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import type { ChatTranscript } from "./chat-transcript-controller.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
+import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createOffsetVirtualizer } from "./chat-transcript-offset-observer.test-support.ts";
 import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
+import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import { offsetOwner, requireElement, threadProps } from "./chat-transcript.test-support.ts";
@@ -973,6 +976,166 @@ it("holds deferred reader compensation without interrupting native scrolling", a
   } finally {
     cancelAnimationFrame(frame);
   }
+});
+
+it("keeps the visible reader through reverse forecasts, row growth, and tail streaming", async () => {
+  const slot = document.body.appendChild(document.createElement("div"));
+  slot.style.cssText = "height:600px;width:800px";
+  const viewport = slot.appendChild(document.createElement("div"));
+  viewport.className = "reverse-forecast-fixture";
+  viewport.style.cssText = "height:600px;width:800px;overflow:auto;overflow-anchor:none";
+  const style = viewport.appendChild(document.createElement("style"));
+  style.textContent = `
+    .reverse-forecast-fixture .chat-virtual-row { height: 100px; }
+    .reverse-forecast-fixture .chat-virtual-row[data-growing] { height: 500px; }
+  `;
+  const group = (index: number, text = `Reader row ${index}`) =>
+    createMessageGroup({ role: "assistant", content: text, timestamp: index }, "assistant");
+  let rows: TranscriptRow<ReturnType<typeof group>>[] = Array.from({ length: 256 }, (_, index) => ({
+    kind: "item",
+    key: `reader:${index}`,
+    item: group(index),
+    estimatedSize: 100,
+    retainDom: true,
+    prewarm: true,
+    streaming: index === 255,
+  }));
+  let disposed = false;
+  let queued = false;
+  const renderRow = (row: (typeof rows)[number]) =>
+    row.kind === "item"
+      ? new GuardedTranscriptItem([row.item], {
+          kind: "group",
+          group: row.item,
+          options: { showReasoning: false },
+        })
+      : row.content;
+  const draw = () => {
+    if (disposed) {
+      return;
+    }
+    const root = host.render(rows, renderRow, null, false);
+    if (root.parentElement !== viewport) {
+      viewport.append(root);
+    }
+    host.update();
+    flush();
+  };
+  const host = new ChatSessionVirtualizerHost(
+    () => {
+      if (!queued) {
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          draw();
+        });
+      }
+    },
+    24_000,
+    undefined,
+    { canFollowEnd: () => false },
+  );
+  let frame: number | undefined;
+  onTestFinished(() => {
+    disposed = true;
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+    }
+    host.dispose();
+    slot.remove();
+  });
+  host.layout.configureRows(threadProps("reverse-forecast"), "gutter", false);
+  host.connect();
+  draw();
+  await expect.poll(() => host.initialRange.pending).toBe(false);
+  for (const offset of [24_000, 18_000, 12_050]) {
+    scrollReader(viewport, offset);
+    await nextFrame();
+  }
+  const first = requireElement(viewport, ".chat-virtual-row:not([data-prepared-row])");
+  const firstIndex = Number(first.dataset.index);
+  const readingLine = viewport.getBoundingClientRect().top + viewport.clientHeight / 3;
+  const anchor = expectDefined(
+    [...viewport.querySelectorAll<HTMLElement>(".chat-bubble")].find((bubble) => {
+      const row = bubble.closest<HTMLElement>(".chat-virtual-row");
+      const rect = bubble.getBoundingClientRect();
+      return (
+        row &&
+        Number(row.dataset.index) > firstIndex &&
+        rect.bottom > readingLine &&
+        rect.top < viewport.getBoundingClientRect().bottom
+      );
+    }),
+    "visible reader below the growing row",
+  );
+  const anchorRow = expectDefined(anchor.closest<HTMLElement>(".chat-virtual-row"), "anchor row");
+  const key = anchorRow.dataset.virtualRowKey;
+  const top = anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+  const samples: Array<{
+    key: string | undefined;
+    connected: boolean;
+    top: number;
+    offset: number;
+    column: string;
+  }> = [];
+  const forecasts = new Set<number>();
+  const sample = () => {
+    samples.push({
+      key: anchorRow.dataset.virtualRowKey,
+      connected: anchor.isConnected,
+      top: anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      offset: viewport.scrollTop,
+      column: host.renderer.columnElement?.style.marginTop ?? "",
+    });
+    if (Math.abs(Number(first.dataset.rowSize) - 500) < 1) {
+      for (const row of viewport.querySelectorAll<HTMLElement>(
+        "[data-preparing-row][data-prepared-row]",
+      )) {
+        forecasts.add(Number(row.dataset.index));
+      }
+    }
+    frame = requestAnimationFrame(sample);
+  };
+  sample();
+  first.dataset.growing = "true";
+  for (const text of ["First tail update", "Second tail update"]) {
+    rows = rows.map((row, index) =>
+      row.kind === "item" && index === 255 ? { ...row, item: group(index, text) } : row,
+    );
+    draw();
+    await nextFrame();
+  }
+  await expect.poll(() => Number(first.dataset.rowSize)).toBeCloseTo(500, 0);
+  await expect.poll(() => forecasts.size).toBeGreaterThan(0);
+  await nextFrame();
+  await nextFrame();
+  cancelAnimationFrame(frame!);
+  frame = undefined;
+  expect(samples.length).toBeGreaterThan(2);
+  expect(
+    samples.every((entry) => entry.connected && entry.key === key),
+    JSON.stringify(samples),
+  ).toBe(true);
+  expect(
+    Math.max(...samples.map((entry) => Math.abs(entry.top - top))),
+    JSON.stringify(samples),
+  ).toBeLessThanOrEqual(2);
+  expect(Math.max(...forecasts)).toBeLessThan(firstIndex);
+  expect(host.scrollToEnd({ source: "manual", behavior: "instant" })).toBe(true);
+  await expect
+    .poll(() => {
+      const tail = viewport.querySelector<HTMLElement>('[data-index="255"]');
+      if (!tail) {
+        return false;
+      }
+      const bounds = tail.getBoundingClientRect();
+      const visible = viewport.getBoundingClientRect();
+      return bounds.height > 0 && bounds.bottom > visible.top && bounds.top < visible.bottom;
+    })
+    .toBe(true);
+  await expect
+    .poll(() => viewport.querySelector('[data-index="255"]')?.textContent)
+    .toContain("Second tail update");
 });
 
 it.each(["pending", "committed"] as const)(
