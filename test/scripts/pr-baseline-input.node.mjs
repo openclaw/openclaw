@@ -135,7 +135,7 @@ test(
       Buffer.from(valid.toString().replace(id, "2".repeat(40))),
       Buffer.from(valid.toString().replace("blob 3", "tree 3")),
       Buffer.from(valid.toString().replace("blob 3", "blob 2")),
-      valid.subarray(0, valid.length - 1),
+      valid.subarray(0, -1),
       Buffer.concat([valid, Buffer.from("extra")]),
       Buffer.from(`${id} missing\n`),
     ];
