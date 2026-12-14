@@ -17,7 +17,9 @@ The trusted ClawHub and Vercel release toolchains are separate exceptions: `.git
 
 These projects do not inherit root pnpm overrides. The Vercel project uses approved, version-scoped npm overrides for vulnerable upstream pins; remove each override when its owning dependency accepts a fixed version. Lock audits cover resolved package identities, not code already bundled into upstream CLI artifacts.
 
-Both release-tool locks still pin tar 7.5.22, and `pnpm deps:vuln:gate` keeps recording the December 2026 tar advisories (CVE-2026-140252 and the related symlink, PAX, and NUL advisories) against them. Forcing tar 8.0.5 breaks the pinned Vercel CLI: `@mapbox/node-pre-gyp`, `@vercel/fun`, and `@vercel/container` use the version 7 streaming parser and the removed `sync: true` extract option. Neither lock ships in an OpenClaw package, but downstream scans of the release-tool locks still fail with those advisories until the pinned Vercel CLI and ClawHub CLI move to versions built on tar 8.
+The ClawHub release-tool lock resolves tar 8.1.8.
+
+The Vercel release-tool lock resolves tar 7.5.22, which is affected by [CVE-2026-140252](https://github.com/advisories/GHSA-25mm-r35j-6hgm). The pinned Vercel CLI still uses the tar 7 streaming parser and its `sync: true` extract option through `@mapbox/node-pre-gyp`, `@vercel/fun`, and `@vercel/container`. `pnpm deps:vuln:gate` reports tar advisories for release-tool locks that resolve affected versions.
 
 ## Check dependency advisories
 
