@@ -1,5 +1,3 @@
-// Seeded random journeys on the opt-out surface (tools.toolSearch: false), where each turn lists
-// the tools it builds. Its designed exceptions are in docs/reference/prompt-caching.md.
 import { it } from "vitest";
 import { usePrefixRandomizedJourney } from "./prompt-cache-prefix-randomized.test-support.js";
 

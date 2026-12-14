@@ -565,7 +565,7 @@ export function sessionListsNeedingEventRefresh(
   matches: ReturnType<typeof sessionListEventMatcher>,
   observedRow: SessionListRowLookup,
   connectionEpoch: number | null,
-  viewerProfileId?: string,
+  gateway: SessionGateway["snapshot"],
 ): Set<ManagedSessionList> {
   const invalidated = new Set<ManagedSessionList>();
   for (const entry of lists) {
@@ -576,10 +576,10 @@ export function sessionListsNeedingEventRefresh(
         !canApplySessionListSnapshot(
           entry.snapshot.result,
           payload,
-          entry.scope,
+          negotiatedSessionList(entry.scope, gateway),
           "updatedAt",
           observedRow,
-          viewerProfileId,
+          gateway.selfUser?.id,
         ))
     ) {
       invalidated.add(entry);
@@ -626,6 +626,18 @@ export function sessionListReadNeedsEventRefresh(
 
 export function supportsWorkerKeyFilter(snapshot: SessionGateway["snapshot"]): boolean {
   return isGatewayCapabilityAdvertised(snapshot, SESSION_LIST_EXCLUDE_SUBAGENT_KEYS) === true;
+}
+
+export function negotiatedSessionList<T extends { excludeSubagentKeys?: boolean }>(
+  options: T,
+  gateway: SessionGateway["snapshot"],
+) {
+  if (options.excludeSubagentKeys === undefined || supportsWorkerKeyFilter(gateway)) {
+    return options;
+  }
+  const copy = { ...options };
+  delete copy.excludeSubagentKeys;
+  return copy;
 }
 
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {

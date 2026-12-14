@@ -1,5 +1,6 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
+import { negotiatedSessionList } from "./session-list-query.ts";
 import type { SessionListRefreshHost } from "./session-refresh-types.ts";
 import { requestSessionList } from "./session-requests.ts";
 import type { createSessionRosterObservations } from "./session-roster-observations.ts";
@@ -26,8 +27,10 @@ export function createSessionRosterListReader(
     }
     try {
       const issuedRevision = nextRevision();
-      const response = await requestSessionList(scope.client, options, () =>
-        host.connection.isCurrent(scope),
+      const response = await requestSessionList(
+        scope.client,
+        negotiatedSessionList(options, host.snapshot()),
+        () => host.connection.isCurrent(scope),
       );
       if (!host.connection.isCurrent(scope)) {
         return null;

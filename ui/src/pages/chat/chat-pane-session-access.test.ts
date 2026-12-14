@@ -402,3 +402,27 @@ it.each(["FORBIDDEN", "UNAVAILABLE"])(
     expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
   },
 );
+
+it.each([
+  [undefined, "label already in use: A new title"],
+  [
+    { code: "ARCHIVED_SESSION_LABEL_IN_USE" },
+    "An archived session uses this name. Look in Sessions → Archived.",
+  ],
+])("shows the label conflict in the chat header (%j)", async (details, message) => {
+  const { pane, state, patch } = createPatchPane();
+  pane.context.gateway.snapshot.hello = hello();
+  patch.mockRejectedValue(
+    new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "label already in use: A new title",
+      details,
+    }),
+  );
+  const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
+  state.sessionsResult = sessionsResult([row], 0);
+  pane.beginHeaderRename(row);
+  pane.headerPresentation.renameValue = "A new title";
+  pane.commitHeaderRename();
+  await vi.waitFor(() => expect(state.chatError).toBe(message));
+});
