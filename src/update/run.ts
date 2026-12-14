@@ -682,9 +682,6 @@ export async function prepareUpdate(params: {
         env,
         warn: (message) => warnings.push(message),
       });
-      if (target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix);
-      }
       if (warnings.length > 0) {
         await recordStep({
           step: "service-definition",
@@ -743,11 +740,15 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
+        const receipt = await readTrial(prefix);
+        if (receipt?.runId !== params.runId || receipt.target !== trialTarget) {
           throw error;
         }
       }
       undoPinChannel = false;
+      if (target.kind === "git" && target.checkout !== runningRoot) {
+        await markForwarding(target.checkout, launcher, prefix).catch(console.warn);
+      }
       if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(
           superseded,

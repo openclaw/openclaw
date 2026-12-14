@@ -321,13 +321,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prefix = resolvePrefix();
+  const nested =
+    opts.restart && opts.sha && !(await readTrial()) && (await readNestedGitSlot(resolvePrefix()));
+  const pin =
+    opts.gitTag ??
+    localGitCommit(nested && !switchingToPackage ? { sha: opts.sha, restart: false } : opts);
   const prepareLocally = Boolean(
-    opts.gitTag ||
-    opts.tag ||
-    opts.firstDevSwitch ||
-    switchingToPackage ||
-    (opts.sha && opts.restart && (await readNestedGitSlot(prefix)) && !(await readTrial(prefix))),
+    pin || opts.tag || opts.firstDevSwitch || switchingToPackage || nested,
   );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
@@ -344,7 +344,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
-  if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
+  if (!opts.yes && !opts.firstDevSwitch && !pin) {
     const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
@@ -381,7 +381,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const needsUpstream = opts.sha && !pin;
   const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
   if (needsUpstream && !upstreamRef) {
     throw new Error(
@@ -400,7 +400,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch && !opts.gitTag) {
+  if (!opts.firstDevSwitch && !pin) {
     await saveChannel();
   }
   let request =
@@ -412,7 +412,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
+      : await updateWithoutGateway(opts, deadline, installStatus, pin, async () => {
           if (opts.restart) {
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
           }
@@ -420,7 +420,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         });
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(opts.gitTag && channel);
+      channelWritten ||= Boolean(pin && channel);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -714,6 +714,7 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
+  pin: string | undefined,
   beforeFirstSwitch: () => Promise<void>,
 ) {
   requireUpdateBudget(deadline);
@@ -721,7 +722,6 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
-  const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
     before: pin ? {} : { version: VERSION },

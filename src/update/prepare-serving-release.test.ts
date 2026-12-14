@@ -424,38 +424,54 @@ describe("preparing the selected Git release", () => {
     expect((await getUpdateRunAsync(runId))?.before.version).toBe(servingVersion);
   });
 
-  it("requires consent before preparing an older SHA on an untracked branch", async () => {
-    const fixture = await selectedRelease();
-    const newer = path.join(fixture.prefix, "releases", "newer", "openclaw");
-    await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
-    await switchLink(path.relative(fixture.prefix, newer));
-    await fixture.git("-C", fixture.updater, "switch", "-c", "operator");
-    const previousExit = process.exitCode;
-    try {
-      const options = {
-        runningRoot: fixture.updater,
-        restart: false,
-        json: true,
-        storedChannel: "dev",
-      } as const;
-      await fixture.git("tag", "-a", "older", "-m", "release", fixture.servingSha);
-      const tag = (await fixture.git("rev-parse", "refs/tags/older")).stdout.trim();
-      for (const sha of ["a".repeat(40), tag]) {
-        await runReleaseUpdateCli({ ...options, sha });
-        const [rejected] = await listUpdateRunsAsync();
-        expect(rejected?.reason).toBe("no-target");
-        expect(rejected?.before.version).toBeUndefined();
+  it.each([false, true])(
+    "requires consent before preparing an older SHA (nested: %s)",
+    async (nested) => {
+      const fixture = await selectedRelease(nested);
+      const layout = nested ? ["lib", "node_modules", "openclaw"] : ["openclaw"];
+      const newer = path.join(fixture.prefix, "releases", "newer", ...layout);
+      await fs.mkdir(path.dirname(newer), { recursive: true });
+      await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
+      if (nested) {
+        const slot = path.join(fixture.prefix, ...layout);
+        await fs.unlink(slot);
+        await fs.symlink(newer, slot, "junction");
+      } else {
+        await switchLink(path.relative(fixture.prefix, newer));
       }
-      await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
-      expect((await listUpdateRunsAsync())[0]).toMatchObject({
-        reason: "downgrade-confirmation-required",
-        before: { version: targetVersion },
-      });
-      expect(await readTrial()).toBeNull();
-    } finally {
-      process.exitCode = previousExit;
-    }
-  });
+      await fixture.git("-C", fixture.updater, "switch", "-c", "operator");
+      const previousExit = process.exitCode;
+      try {
+        const options = {
+          runningRoot: fixture.updater,
+          restart: nested,
+          ...(nested ? { channel: "dev" } : {}),
+          json: true,
+          storedChannel: "dev",
+        } as const;
+        if (!nested) {
+          await fixture.git("tag", "-a", "older", "-m", "release", fixture.servingSha);
+          const tag = (await fixture.git("rev-parse", "refs/tags/older")).stdout.trim();
+          for (const sha of ["a".repeat(40), tag]) {
+            await runReleaseUpdateCli({ ...options, sha });
+            const [rejected] = await listUpdateRunsAsync();
+            expect(rejected?.reason).toBe("no-target");
+            expect(rejected?.before.version).toBeUndefined();
+          }
+        }
+        const channelWrite = vi.spyOn(configMutation, "mutateConfigFileWithRetry");
+        await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
+        expect((await listUpdateRunsAsync())[0]).toMatchObject({
+          reason: "downgrade-confirmation-required",
+          before: { version: targetVersion },
+        });
+        expect(await readTrial()).toBeNull();
+        expect(channelWrite).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = previousExit;
+      }
+    },
+  );
 
   it.each(["committed", "rolled-back"] as const)(
     "settles a %s trial before replacing its only receipt",
@@ -763,15 +779,22 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["serving", "updater", "checkout", "nested retry", "nested no-restart"] as const)(
+  it.each([
+    "serving",
+    "updater",
+    "checkout",
+    "nested retry",
+    "nested receipt",
+    "nested no-restart",
+  ] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {
       const localPin = invoker === "nested no-restart";
-      const nested = localPin || invoker === "nested retry";
+      const nested = invoker.startsWith("nested");
       const fixture = await selectedRelease(nested);
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
-      if (invoker === "checkout" || invoker === "nested retry") {
+      if (invoker === "checkout" || (nested && !localPin)) {
         await fs.mkdir(path.dirname(entry));
         await fs.copyFile(
           new URL("../../release-launcher-forward.mjs", import.meta.url),
@@ -790,7 +813,12 @@ describe("preparing the selected Git release", () => {
       const ownerContents = await fs.readFile(fixture.packagePath);
       const ownerStatus = (await fixture.git("status", "--porcelain")).stdout;
       const update = {
-        runningRoot: nested ? fixture.updater : fixture[invoker],
+        runningRoot:
+          invoker === "serving"
+            ? fixture.serving
+            : invoker === "checkout"
+              ? fixture.checkout
+              : fixture.updater,
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
@@ -804,32 +832,50 @@ describe("preparing the selected Git release", () => {
         return prepareUpdate({ ...update, runId });
       };
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
+      const canonicalSlot = path.join(fixture.prefix, "openclaw");
       if (invoker === "nested retry") {
         const rename = fs.rename;
-        const failure = vi
-          .spyOn(fs, "rename")
-          .mockImplementation((source, destination) =>
-            destination === legacySlot &&
-            path.basename(source).startsWith(".openclaw.release-link-")
-              ? Promise.reject(new Error("The legacy release link could not be replaced"))
-              : rename(source, destination),
+        for (const slot of [canonicalSlot, legacySlot]) {
+          const failure = vi
+            .spyOn(fs, "rename")
+            .mockImplementation((source, destination) =>
+              destination === slot && path.basename(source).startsWith(".openclaw.release-link-")
+                ? Promise.reject(new Error("The release link could not be replaced"))
+                : rename(source, destination),
+            );
+          try {
+            expect((await prepare()).status).toBe("failed");
+          } finally {
+            failure.mockRestore();
+          }
+          expect(await readTrial()).toBeNull();
+          expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
+          expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+          expect(await fs.readdir(fixture.prefix)).not.toEqual(
+            expect.arrayContaining([expect.stringMatching(/^.openclaw.release-link-/u)]),
           );
-        try {
-          expect((await prepare()).status).toBe("failed");
-        } finally {
-          failure.mockRestore();
         }
-        expect(await readTrial()).toBeNull();
-        expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
-        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
       }
-      if (localPin) {
+      if (invoker === "nested receipt") {
+        const writeReceipt = vi
+          .spyOn(updateStore, "createTrialPending")
+          .mockRejectedValueOnce(new Error("No receipt"));
+        expect((await prepare()).status).toBe("failed");
+        expect(await readTrial()).toBeNull();
+        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+        const publish = updateStore.createTrialPending;
+        writeReceipt.mockImplementationOnce(async (...args) => {
+          await publish(...args);
+          throw new Error("Receipt was accepted before sync failed");
+        });
+      }
+      if (nested) {
         const exitCode = process.exitCode;
         const execPath = process.execPath;
         try {
           process.execPath = node;
           await runReleaseUpdateCli({
-            runningRoot: fixture.updater,
+            runningRoot: localPin ? fixture.updater : fixture.checkout,
             sha: fixture.targetSha,
             restart: false,
             json: true,
@@ -849,7 +895,7 @@ describe("preparing the selected Git release", () => {
       expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
       assert(trial);
       const previous = path.resolve(fixture.prefix, trial.previous);
-      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(previous);
+      expect(await fs.realpath(canonicalSlot)).toBe(previous);
       if (nested) {
         expect(path.relative(fixture.prefix, previous).split(path.sep)).toEqual([
           "releases",
@@ -857,7 +903,7 @@ describe("preparing the selected Git release", () => {
           "openclaw",
         ]);
         expect(await fs.realpath(legacySlot)).toBe(previous);
-        if (invoker === "nested retry") {
+        if (!localPin) {
           expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(fixture.servingSha);
         }
         for (const [release, sha] of [
@@ -874,7 +920,7 @@ describe("preparing the selected Git release", () => {
       expect((await getUpdateRunAsync(trial.runId))?.before).toMatchObject({
         version: servingVersion,
         sha: fixture.servingSha,
-        buildId: "serving-build",
+        buildId: invoker === "nested receipt" ? fixture.servingSha : "serving-build",
       });
       expect(await fs.readFile(fixture.packagePath)).toEqual(ownerContents);
       expect((await fixture.git("status", "--porcelain")).stdout).toBe(ownerStatus);
