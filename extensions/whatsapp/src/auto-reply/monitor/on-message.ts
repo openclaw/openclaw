@@ -266,10 +266,14 @@ export function createWebOnMessageHandler(params: {
       if (!edit) {
         return;
       }
+    }
+    if (editId) {
       cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
         participant: msg.platform.senderJid,
       });
+    }
+    if (edit) {
       if (msg.wasMentioned === false) {
         if ((await edit.refreshed)?.every(Boolean)) {
           await ingressLifecycle?.onAdopted();

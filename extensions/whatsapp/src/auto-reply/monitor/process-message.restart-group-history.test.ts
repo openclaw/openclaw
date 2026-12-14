@@ -390,6 +390,11 @@ describe("WhatsApp queued followup group context across restart", () => {
       } finally {
         await first.listener.close();
       }
+      {
+        using now = vi.spyOn(Date, "now");
+        now.mockReturnValue(Date.now() + 60 * 60 * 1000);
+        expect(lookupInboundMessageMeta("default", GROUP_JID, draft)).toBeUndefined();
+      }
       const { pending, recovered } = await restartAndRecover(cfg, queue, 1, {
         duringReplay: (monitor) =>
           sendGroupEdit(
@@ -400,6 +405,11 @@ describe("WhatsApp queued followup group context across restart", () => {
             1_700_000_004,
           ),
       });
+      expect(lookupInboundMessageMeta("default", GROUP_JID, draft)).toMatchObject({
+        body: question.extendedTextMessage.text,
+        participant: SENDER_JID,
+      });
+      expect(lookupInboundMessageMeta("default", GROUP_JID, "missing")).toBeUndefined();
       expect(pending).toHaveLength(1);
       expect(pending[0]?.metadata?.admittedGroupHistory?.map((row) => row.body)).toEqual(
         note ? [note] : [],
