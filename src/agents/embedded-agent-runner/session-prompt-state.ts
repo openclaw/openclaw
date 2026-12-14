@@ -421,15 +421,15 @@ export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): voi
   state.historyBoundary = undefined;
 }
 
-export function prepareSessionSystemPrompt(params: {
+type SessionPromptSeriesInput = {
   state: EmbeddedSessionPromptState;
   routeKey: string;
-  systemPrompt: string;
   entries: SessionEntry[];
   historyBoundaryCount?: number;
   requesterMcpListingKey?: string;
-}) {
-  const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
+};
+
+export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInput) {
   const historyId = resolvePromptHistoryId(params);
   const markerIndex = params.entries.findLastIndex(
     (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
@@ -474,10 +474,6 @@ export function prepareSessionSystemPrompt(params: {
       params.state.systemPrompt = series;
     }
   }
-  const renderedPrefix =
-    series?.renderedPrefix === systemPrompt
-      ? series.renderedPrefix
-      : shareSystemPromptPrefix(systemPrompt);
   const previousSurface =
     params.requesterMcpListingKey !== undefined && !params.state.pendingSystemPrompt
       ? (params.state.toolSurface ?? readToolSurfaceCheckpoint(params.entries))
@@ -503,6 +499,18 @@ export function prepareSessionSystemPrompt(params: {
           : requesterMcpListingChanged
             ? "restarted:requester-mcp-listing"
             : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
+  return { series, historyId, restart, seriesStatus };
+}
+
+export function prepareSessionSystemPrompt(
+  params: SessionPromptSeriesInput & { systemPrompt: string },
+) {
+  const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
+  const { series, historyId, restart, seriesStatus } = resolveSessionSystemPromptSeries(params);
+  const renderedPrefix =
+    series?.renderedPrefix === systemPrompt
+      ? series.renderedPrefix
+      : shareSystemPromptPrefix(systemPrompt);
   const sections =
     !restart && series && series.renderedPrefix !== renderedPrefix
       ? promptDelta(

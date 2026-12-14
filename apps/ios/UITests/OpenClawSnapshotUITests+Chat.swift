@@ -1892,7 +1892,12 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "document-\(stage)")
         XCTAssertTrue(available, "MANAGED_DOCUMENT_DOWNLOAD_MISSING")
         XCTAssertTrue(download.isEnabled)
+        XCTAssertTrue(download.label.contains("CSV · 18 bytes"), download.label)
         download.tap()
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 10), "The system preview must offer sharing")
+        self.attachScreenshot(named: "document-system-preview")
+        share.tap()
         let saveToFiles = app.descendants(matching: .any)["Save to Files"].firstMatch
         XCTAssertTrue(saveToFiles.waitForExistence(timeout: 10), "Downloaded file must reach the system exporter")
         self.attachScreenshot(named: "document-system-share")
@@ -1913,16 +1918,31 @@ extension OpenClawSnapshotUITests {
         let reloaded = self.relaunchConnectedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")
         let reloadedDownload = reloaded.buttons["chat-file-download"]
         XCTAssertTrue(reloadedDownload.waitForExistence(timeout: 15))
+        let retryURL = fixtureBaseURL.appendingPathComponent("attachment-fail-once")
+        _ = try await URLSession.shared.data(from: retryURL)
+        reloadedDownload.tap()
+        let retry = reloaded.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Couldn’t download · Try again"))
+            .firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(reloaded.alerts.firstMatch.exists)
+        reloadedDownload.tap()
+        XCTAssertTrue(reloaded.buttons["Share"].firstMatch.waitForExistence(timeout: 10))
+        let done = reloaded.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
         let deniedURL = try XCTUnwrap(URL(string: fixtureURL + "/attachment-denied"))
         _ = try await URLSession.shared.data(from: deniedURL)
         reloadedDownload.tap()
-        XCTAssertTrue(reloaded.alerts["Unable to Download File"].waitForExistence(timeout: 10))
+        let unavailable = reloaded.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Unavailable")).firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10))
+        XCTAssertFalse(unavailable.isEnabled)
+        XCTAssertFalse(reloaded.alerts.firstMatch.exists)
         self.attachScreenshot(named: "document-expired")
         let (reloadedStatusData, _) = try await URLSession.shared.data(from: statusURL)
         let reloadedStatus = try XCTUnwrap(JSONSerialization.jsonObject(with: reloadedStatusData) as? [String: Any])
         let reloadedRequests = try XCTUnwrap(reloadedStatus["requests"] as? [[String: Any]])
         let refreshedArtifacts = reloadedRequests.filter { $0["method"] as? String == "artifacts.download" }
-        XCTAssertEqual(refreshedArtifacts.count, 2, "Relaunch must obtain fresh artifact access, not reuse a ticket")
+        XCTAssertEqual(refreshedArtifacts.count, 4, "Each user-initiated download obtains fresh artifact access")
         XCTAssertEqual(refreshedArtifacts.last?["artifactId"] as? String, artifacts.first?["artifactId"] as? String)
         XCTAssertEqual(refreshedArtifacts.last?["sessionKey"] as? String, artifacts.first?["sessionKey"] as? String)
     }
