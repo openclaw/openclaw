@@ -539,6 +539,7 @@
     "native.android.4580522d689b458a": "네이티브 Talk: 이 구성에서는 Gateway 릴레이를 사용할 수 없어 기기 음성 인식과 설정된 Talk 음성을 사용합니다.",
     "native.android.45bec804a626b06c": "연결됨",
     "native.android.45c6f55256b33df9": "이 Gateway에 연결된 메시징 채널.",
+    "native.android.45d5127f5d98a9ad": "Talk를 시작하려면 에이전트 대화를 선택하세요.",
     "native.android.45f04c306ee1c618": "events",
     "native.android.4608f3640e7fca6f": "제공업체 카탈로그",
     "native.android.4687112738251d73": "설정 가이드를 열지 못했습니다.",

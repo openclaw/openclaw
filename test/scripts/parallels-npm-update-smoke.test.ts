@@ -425,16 +425,18 @@ it("stops the host artifact server when the wrapper fails mid-run", async () => 
 });
 
 it.runIf(process.platform !== "win32").each([
-  ["macos", macosUpdateScript],
-  ["linux", linuxUpdateScript],
+  ["macos", macosUpdateScript, "lsof"],
+  ["linux", linuxUpdateScript, "lsof"],
+  ["linux", linuxUpdateScript, "ss"],
 ] as const)(
-  "keeps the %s candidate registry available through gateway shutdown and the local turn",
-  (platform, buildScript) => {
+  "keeps the %s candidate registry available through gateway shutdown and the local turn (%s)",
+  (platform, buildScript, listenerTool) => {
     const root = tempDirs.make("openclaw-parallels-update-registry-");
     const logPath = path.join(root, "registry.log");
     const lifecycleLog = path.join(root, "lifecycle.log");
     const gatewayOwner = path.join(root, "gateway-owner");
-    const gatewayTitle = platform === "macos" ? "openclaw-gateway        " : "openclaw-gateway";
+    const gatewayCommandLine =
+      "node /usr/local/lib/node_modules/openclaw/openclaw.mjs gateway run --bind loopback --port 18789 --force";
     const registry = "http://192.0.2.2:48123";
     const script = buildScript({
       auth: TEST_AUTH,
@@ -462,14 +464,26 @@ release_gateway_owner() {
   fi
 }
 pkill() {
-  if [ "$1" = '-f' ] && printf '%s\\n' '${gatewayTitle}' | grep -Eq "$2"; then
+  if [ "$1" = '-f' ] && printf '%s\\n' '${gatewayCommandLine}' | grep -Eq "$2"; then
     release_gateway_owner
   else
     return 1
   fi
 }
 pgrep() { return 1; }
-lsof() { :; }
+lsof() {
+  if [ -f '${gatewayOwner}' ] && [[ " $* " == *" -tiTCP:18789 "* ]]; then echo 4242; fi
+}
+ss() {
+  if [ -f '${gatewayOwner}' ]; then echo 'LISTEN 0 511 127.0.0.1:18789 0.0.0.0:* users:(("node",pid=4242,fd=20))'; fi
+}
+if [ '${listenerTool}' = ss ]; then
+  command() { if [ "$1" = -v ] && [ "$2" = lsof ]; then return 1; fi; builtin command "$@"; }
+fi
+kill() {
+  if [[ " $* " == *" 4242 "* ]]; then release_gateway_owner; fi
+}
+ps() { [ "$1" = '-p' ] && [ "$2" = 4242 ] && [ -f '${gatewayOwner}' ]; }
 sleep() { :; }
 setsid() { :; }
 openclaw() {
