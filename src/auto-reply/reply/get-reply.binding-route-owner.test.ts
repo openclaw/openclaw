@@ -16,6 +16,7 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
+import * as mediaReference from "../../media/media-reference.js";
 import { cleanOldMedia } from "../../media/store.js";
 import {
   buildChannelInboundEventContext,
@@ -34,6 +35,10 @@ import {
   type ReplyPayload,
 } from "../../plugin-sdk/reply-runtime.js";
 import { registerSessionBindingAdapter } from "../../plugin-sdk/session-binding-runtime.js";
+import {
+  abortSessionControllerInput,
+  getExistingSessionControllerMailbox,
+} from "../../sessions/session-controller.mailbox.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -478,4 +483,34 @@ it("retains an upload while a derived session waits behind a busy turn", async (
   expect(readDuringTurn).toBe("queued bytes");
   await sweep();
   await expect(fs.stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("stops staging when a derived session input is cancelled", async () => {
+  const file = state.statePath("media", "inbound", "cancelled.txt");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "cancelled");
+  const ctx = finalizeInboundContext({
+    AgentId: "work",
+    From: "synthetic-user",
+    Body: "read this file",
+    Provider: "webchat",
+    ChatType: "direct",
+    CommandAuthorized: true,
+    media: [{ path: file, contentType: "text/plain" }],
+  });
+  const reason = new Error("cancelled while staging");
+  const resolve = mediaReference.resolveInboundMediaReference;
+  let cancelled = false;
+  vi.spyOn(mediaReference, "resolveInboundMediaReference").mockImplementation(async (candidate) => {
+    const input = getExistingSessionControllerMailbox("global")?.entries[0];
+    if (candidate === file && input && !cancelled) {
+      cancelled = abortSessionControllerInput(input, reason);
+    }
+    return resolve(candidate);
+  });
+  const outcome = await invoke("getReply", ctx).catch((error: unknown) => error);
+  expect(cancelled).toBe(true);
+  expect(ctx.media?.[0]?.path).toBe(file);
+  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  expect(outcome).toBe(reason);
 });

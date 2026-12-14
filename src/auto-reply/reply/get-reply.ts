@@ -923,7 +923,7 @@ async function resolveReplyFromConfig(
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
-          run: resolvedOpts,
+          run: preparedReplyOpts,
           sourceInput: source.input,
           ctx,
           sessionCtx,
@@ -934,8 +934,8 @@ async function resolveReplyFromConfig(
           sessionEntry: stagingSessionEntry,
           skillFilter: preparedReplyOpts?.skillFilter,
           skillOverrides: preparedReplyOpts?.skillOverrides,
-          abortSignal: optsWithSkillFilter?.abortSignal,
-          awaitSessionDiffBaseline: resolvedOpts?.awaitSessionDiffBaseline,
+          abortSignal: preparedReplyOpts?.abortSignal,
+          awaitSessionDiffBaseline: preparedReplyOpts?.awaitSessionDiffBaseline,
         }),
       );
       stagedAttachmentPaths = stageResult.staged;
