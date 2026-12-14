@@ -3100,24 +3100,25 @@ protect_git_gateway_rollback() {
         [[ "$prefix" != "$previous_prefix" ]] || continue
         previous_prefix="$prefix"
         git_gateway_release_seen=true
-        slot="$prefix/openclaw"
-        [[ -e "$slot" ]] || slot="$prefix/lib/node_modules/openclaw"
-        fallback=""
         trial="$prefix/releases/.trial"
-        if [[ -f "$trial" && ! "$slot" -ef "$checkout" ]]; then
+        fallback=""
+        phase=""
+        if [[ -f "$trial" ]]; then
             phase="$(/usr/bin/plutil -extract phase raw -o - "$trial" 2>/dev/null || true)"
             case "$phase" in
-                pending|trial|restoring|"")
-                    fallback="$(/usr/bin/plutil -extract previous raw -o - "$trial" 2>/dev/null || true)"
-                    if [[ -n "$fallback" && "$fallback" != /* ]]; then
-                        if [[ -n "$phase" ]]; then fallback="$prefix/$fallback"; else fallback="${slot%/*}/$fallback"; fi
-                    fi ;;
+                pending|trial|restoring|"") fallback="$(/usr/bin/plutil -extract previous raw -o - "$trial" 2>/dev/null || true)" ;;
             esac
         fi
-        if [[ "$slot" -ef "$checkout" || ( -n "$fallback" && "$fallback" -ef "$checkout" ) ]]; then
-            ui_error "The Gateway needs this checkout for rollback. Prepare the requested revision using the saved Gateway profile and state directory. Start the Gateway and retry once it is healthy."
-            return 1
-        fi
+        for slot in "$prefix/openclaw" "$prefix/lib/node_modules/openclaw"; do
+            local previous="$fallback"
+            if [[ -n "$previous" && "$previous" != /* ]]; then
+                if [[ -n "$phase" ]]; then previous="$prefix/$previous"; else previous="${slot%/*}/$previous"; fi
+            fi
+            if [[ "$slot" -ef "$checkout" || ( -n "$previous" && "$previous" -ef "$checkout" ) ]]; then
+                ui_error "The Gateway needs this checkout for rollback. Prepare the requested revision using the saved Gateway profile and state directory. Start the Gateway and retry once it is healthy."
+                return 1
+            fi
+        done
     done < <(
         if [[ -s "${gateway_status_before:-}" ]]; then
             launcher="$(/usr/bin/plutil -extract service.layout.entrypoint raw -o - "$gateway_status_before" 2>/dev/null || true)"
@@ -4115,6 +4116,10 @@ prepare_stopped_git_gateway() {
                     const source = path.join(root, file);
                     if (!fs.existsSync(source)) continue;
                     const module = await import(pathToFileURL(source));
+                    if (module.isManagedReleaseLauncher) {
+                        if (await module.isManagedReleaseLauncher(fs.realpathSync(entry), env)) return root;
+                        continue;
+                    }
                     if (!module[writer]) continue;
                     const dir = fs.mkdtempSync(path.join(tmpdir(), "openclaw-launcher-"));
                     try {
@@ -4125,14 +4130,27 @@ prepare_stopped_git_gateway() {
                 }
                 return false;
             }
+            async function launcherSlot(trial) {
+                const deferred = !trial?.phase && trial?.pending;
+                if (!deferred && await matchingWriterRoot("src/update/launcher.ts", "writeLauncher")) return slot;
+                const root = trial?.phase !== "pending" && await matchingWriterRoot("src/infra/git-release-launcher.ts", "writeGitReleaseLauncher");
+                if (!root) throw new Error(deferred
+                    ? "The saved Gateway launcher cannot activate this older pending update."
+                    : "Could not verify the saved Gateway launcher.");
+                const { gitReleaseSlot } = await import(pathToFileURL(path.join(root, "src/infra/git-release-paths.ts")));
+                const link = gitReleaseSlot(prefix);
+                if (fs.realpathSync(link) !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
+                return link;
+            }
             async function matches() {
                 const trial = read(path.join(prefix, "releases/.trial"));
                 if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected() === revision;
                 if (!trial.target || (!trial.buildId && (trial.phase || !trial.pending))) return false;
                 let base = prefix;
                 if (!trial.phase && trial.previous) {
-                    if (!fs.existsSync(path.join(prefix, "openclaw"))) base = path.join(prefix, "lib/node_modules");
-                    const link = fs.readlinkSync(path.join(base, "openclaw"));
+                    const active = await launcherSlot(trial);
+                    base = path.dirname(active);
+                    const link = fs.readlinkSync(active);
                     const expected = trial.pending ? trial.previous : trial.target;
                     if (trial.restoring || trial.attempts >= 2 || path.resolve(base, link) !== path.resolve(base, expected)) return false;
                 } else if (trial.phase !== "pending") return false;
@@ -4243,24 +4261,9 @@ prepare_stopped_git_gateway() {
             const trial = read(path.join(prefix, "releases/.trial"));
             const pending = trial?.phase === "pending" || (!trial?.phase && trial?.pending);
             checkSelection();
-            let launchSlot = slot;
-            const deferred = !trial?.phase && trial?.pending;
-            const source = path.join(owner, "src/update/launcher.ts");
-            async function managedLauncher() {
-                const verify = fs.existsSync(source) && (await import(pathToFileURL(source))).isManagedReleaseLauncher;
-                return verify ? verify(fs.realpathSync(entry), env) : matchingWriterRoot("src/update/launcher.ts", "writeLauncher");
-            }
-            if (deferred || !await managedLauncher()) {
-                const root = trial?.phase !== "pending" && await matchingWriterRoot("src/infra/git-release-launcher.ts", "writeGitReleaseLauncher");
-                if (!root) throw new Error(deferred
-                    ? "The saved Gateway launcher cannot activate this older pending update."
-                    : "Could not verify the saved Gateway launcher.");
-                const { gitReleaseSlot } = await import(pathToFileURL(path.join(root, "src/infra/git-release-paths.ts")));
-                launchSlot = gitReleaseSlot(prefix);
-                if (fs.realpathSync(launchSlot) !== owner) throw new Error("The saved Gateway release changed. Check the service and retry.");
-            }
+            const launchSlot = await launcherSlot(trial);
             const base = path.dirname(launchSlot);
-            if (deferred) {
+            if (!trial?.phase && trial?.pending) {
                 const link = fs.readlinkSync(launchSlot);
                 if (launchSlot === slot ? path.resolve(base, link) !== path.resolve(base, trial.previous) : link !== trial.previous) {
                     throw new Error("The saved Gateway release changed. Check the service and retry.");
