@@ -691,6 +691,31 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         `lists PRs absent from shipped baseline ${baseline}: #${rejected}`,
       );
     }
+
+    git("revert", "--no-edit", baseline);
+    git("tag", "v2026.6.12");
+    expect(loadChangelogShippedBaseline("v2026.6.12", root, target).pullRequests).toEqual(
+      new Set([101, 105, 106]),
+    );
+
+    git("revert", "--no-commit", carriers[4]!, carriers[0]!);
+    git(
+      "commit",
+      "-m",
+      "fix: revert stable carriers",
+      "-m",
+      `Reverts ${carriers[0]} and ${carriers[4]}.`,
+    );
+    git("tag", "v2026.6.13");
+    expect(loadChangelogShippedBaseline("v2026.6.13", root, target).pullRequests).toEqual(
+      new Set([106]),
+    );
+
+    git("revert", "--no-edit", "HEAD");
+    git("tag", "v2026.6.14");
+    expect(loadChangelogShippedBaseline("v2026.6.14", root, target).pullRequests).toEqual(
+      new Set([101, 105, 106]),
+    );
   });
 
   type QualificationCase = {

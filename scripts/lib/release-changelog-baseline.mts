@@ -5,6 +5,7 @@ import {
   releaseNotesVersionForTag,
 } from "../render-github-release-notes.mts";
 import { loadChangelogCollection } from "./release-changelog.mjs";
+import { analyzeReleaseReverts, RELEASE_REVERT_LOG_FILTERS } from "./release-revert-history.mts";
 import { compareReleaseVersions, parseReleaseVersion } from "./release-version.mjs";
 
 function git(rootDir: string, args: string[]) {
@@ -121,24 +122,25 @@ function verifiedStableCarrierPullRequests(
   const records = git(rootDir, [
     "log",
     "--first-parent",
-    "--format=%H%x1f%P%x1f%B%x00",
+    "--reverse",
+    "--format=%H%x1f%P%x1f%s%x1f%B%x00",
+    "--regexp-ignore-case",
     "--grep=^Source PR: https://github[.]com/openclaw/openclaw/pull/",
-    "--grep=^This reverts commit ",
+    ...RELEASE_REVERT_LOG_FILTERS,
     shippedCommit,
     "--",
   ])
     .split("\x00")
+    .filter((record) => record.trim())
     .map((record) => {
-      const [hash, parents, body] = record.trimStart().split("\x1f");
-      return { hash, parents, body };
+      const [hash = "", parents = "", subject = "", ...bodyParts] = record
+        .trimStart()
+        .split("\x1f");
+      return { hash, parents, subject, body: bodyParts.join("\x1f") };
     });
-  const reverted = new Set(
-    records.flatMap(
-      ({ body }) => body?.match(/^This reverts commit ([0-9a-f]{40})\b/mu)?.[1] ?? [],
-    ),
-  );
-  for (const { hash, parents, body } of records) {
-    if (!hash || !parents || parents.includes(" ") || !body || reverted.has(hash)) {
+  const { commits, isActive } = analyzeReleaseReverts(records, rootDir);
+  for (const { hash, parents, body, isRevert } of commits.values()) {
+    if (!parents || parents.includes(" ") || isRevert || !isActive(hash)) {
       continue;
     }
     const trailerBlock = body.trimEnd().split(/\n\n+/u).at(-1);
