@@ -1,14 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  jsonExtractText,
-  jsonPathValue,
-  jsonType,
-} from "../../infra/database-engine/json-values.js";
+import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
@@ -36,40 +32,34 @@ export function readTranscriptReportNavigation(
     database.db,
     sessionId,
     (page) =>
-      page
-        .select((eb) => [
-          "event_json",
-          jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
-        ])
-        .$if(customSelection !== undefined, (query) =>
-          query.select((eb) =>
-            eb
-              .case()
-              .when(
-                eb.and([
-                  eb("event_json", "is", null),
-                  eb(
-                    jsonPathValue(
-                      database.db,
-                      eb.ref("navigation_json"),
-                      eb.val("$.report.entry.type"),
-                    ),
-                    "=",
-                    "custom",
-                  ),
-                  eb(
-                    jsonType(database.db, eb.ref("navigation_json"), ["navigation"]),
-                    "=",
-                    "object",
-                  ),
-                ]),
-              )
-              .then(jsonExtractText(database.db, eb.ref("navigation_json"), "navigation"))
-              .else(null)
-              .end()
-              .as("custom_navigation"),
-          ),
-        ),
+      page.select("event_json").select((eb) => {
+        const metadata = eb.ref("navigation_json");
+        const report = jsonExtractText(database.db, metadata, "report");
+        if (!customSelection || isPostgresSqlConnection(database.db)) {
+          return report.as("report_json");
+        }
+        const hintPath = eb
+          .case()
+          .when(
+            eb.fn<string>("json_extract", [metadata, eb.val("$.report.entry.type")]),
+            "=",
+            "custom",
+          )
+          .then("$.navigation")
+          // SQLite's append position never selects a value. Ordinary reports need no hint.
+          .else("$[#]")
+          .end();
+        /* kysely-allow-raw: SQLite's multi-path JSON projection keeps the hint object and its duplicate members intact. */
+        return eb
+          .case()
+          .when("navigation_json", "is", null)
+          .then(null)
+          .when("event_json", "is not", null)
+          .then(report)
+          .else(eb.fn<string>("json_extract", [metadata, eb.val("$.report"), hintPath]))
+          .end()
+          .as("report_and_navigation_json");
+      }),
     { throughSeq: beforeEventSeq === undefined ? undefined : beforeEventSeq - 1 },
   );
   return buildTranscriptReportNavigation(rows, customSelection);
@@ -79,14 +69,13 @@ export function buildTranscriptReportNavigation(
   rows: Iterable<{
     seq: number;
     event_json: string | null;
-    report_json: string | null;
-    custom_navigation?: string | null;
+    report_json?: string | null;
+    report_and_navigation_json?: string | null;
   }>,
   customSelection?: CustomTranscriptSelection,
 ) {
-  function compressedFacts(reportJson: string | null): SessionTranscriptReportFacts {
-    const facts =
-      reportJson === null ? undefined : decodeSessionTranscriptReportFacts(JSON.parse(reportJson));
+  function compressedFacts(report: unknown): SessionTranscriptReportFacts {
+    const facts = decodeSessionTranscriptReportFacts(report);
     if (!facts) {
       throw new Error("Invalid compressed transcript report facts");
     }
@@ -105,17 +94,21 @@ export function buildTranscriptReportNavigation(
             assertCurrentSessionTranscriptHeader(header);
           }
         }
-        const facts =
-          row.event_json === null
-            ? compressedFacts(row.report_json)
-            : projectSessionTranscriptReportFacts(event);
+        let facts: SessionTranscriptReportFacts;
+        let identity = event;
+        if (row.event_json !== null) {
+          facts = projectSessionTranscriptReportFacts(event);
+        } else if (row.report_and_navigation_json != null) {
+          const [report, hint]: [unknown, unknown?] = JSON.parse(row.report_and_navigation_json);
+          // A legacy string-valued report was returned as unquoted text by json_extract.
+          facts = compressedFacts(typeof report === "string" ? JSON.parse(report) : report);
+          identity = hint;
+        } else {
+          facts = compressedFacts(
+            row.report_json == null ? undefined : JSON.parse(row.report_json),
+          );
+        }
         if (customSelection && facts.kind === "canonical" && facts.entry.type === "custom") {
-          // The payload writer keeps Unicode escapes inline. Parse the whole stored hint
-          // so duplicate customType keys resolve as they do in the original event.
-          const identity: unknown =
-            row.event_json === null && row.custom_navigation
-              ? JSON.parse(row.custom_navigation)
-              : event;
           const type = asOptionalRecord(identity)?.customType;
           if (typeof type !== "string" || type === customSelection.type) {
             customSelection.candidates.add(row.seq);
