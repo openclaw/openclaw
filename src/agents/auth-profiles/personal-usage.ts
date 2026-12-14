@@ -7,7 +7,6 @@ import { personalSignInChanges } from "./personal-store.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type { AuthProfileStore } from "./types.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
-import { hasPermanentSignInFailure } from "./usage-state.js";
 
 export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profileId: string) {
   assertPersonalAuthProfileRuntime();
@@ -27,13 +26,12 @@ export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profile
             input: { profileId, reduction },
           });
           if (result && isDeepStrictEqual(store.profiles[profileId], reduction.expectedProfile)) {
-            const wasRejected = hasPermanentSignInFailure(store.usageStats?.[profileId]);
-            store.usageStats = { ...store.usageStats, [profileId]: result };
-            if (wasRejected !== hasPermanentSignInFailure(result)) {
-              personalSignInChanges.publish();
-            }
+            store.usageStats = { ...store.usageStats, [profileId]: result.stats };
           }
-          return result;
+          if (result?.signInChanged) {
+            personalSignInChanges.publish();
+          }
+          return result?.stats;
         },
         {
           assertCurrent,

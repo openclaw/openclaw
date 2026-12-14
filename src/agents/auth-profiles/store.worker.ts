@@ -42,7 +42,7 @@ import type { AuthProfileRowRead, ProfileUsageStats, UserModelAuthProfile } from
 import { recordAuthProfileUsageInDatabase } from "./usage-kernel.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
 import { reduceAuthProfileFailure } from "./usage-reduction.js";
-import { resetAuthProfileFailureState } from "./usage-state.js";
+import { hasPermanentSignInFailure, resetAuthProfileFailureState } from "./usage-state.js";
 
 function readAuthProfileSource(
   source: AuthProfileReadSource,
@@ -183,8 +183,8 @@ export const authProfileOperations = {
   "authProfiles.personalUsage": (
     input: { profileId: string; reduction: PersonalAuthProfileUsageReduction },
     { stateOptions },
-  ): ProfileUsageStats | undefined => {
-    let result: ProfileUsageStats | undefined;
+  ) => {
+    let result: { stats: ProfileUsageStats; signInChanged: boolean } | undefined;
     updateUserModelAuthProfile(
       input.profileId,
       (profile) => {
@@ -208,7 +208,10 @@ export const authProfileOperations = {
           return false;
         }
         profile.usageStats = next;
-        result = next;
+        result = {
+          stats: next,
+          signInChanged: hasPermanentSignInFailure(previous) !== hasPermanentSignInFailure(next),
+        };
         return true;
       },
       stateOptions(),

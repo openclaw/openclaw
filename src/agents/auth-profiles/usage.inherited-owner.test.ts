@@ -20,6 +20,7 @@ import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
+import { personalSignInChanges } from "./personal-store.js";
 import { markAuthProfileSuccess, removeAuthProfilesAcrossOwnerStores } from "./profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -332,9 +333,32 @@ describe("inherited auth-profile usage persistence", () => {
     expect(turnStore.profiles[aliceId]?.provider).toBe("anthropic");
     expect(turnStore.profiles[bobId]).toBeUndefined();
 
-    await fail(turnStore, aliceId, "timeout");
-    expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
-    await succeed(turnStore, aliceId, "anthropic");
+    const concurrent = ensureAuthProfileStore(childAgentDir, { profileId: aliceId });
+    const changes = vi.fn();
+    const stop = personalSignInChanges.subscribe(changes);
+    try {
+      const reject = () =>
+        markAuthProfileFailure({
+          store: turnStore,
+          profileId: aliceId,
+          reason: "auth_permanent",
+          agentDir: childAgentDir,
+        });
+      await reject();
+      expect(changes).toHaveBeenCalledOnce();
+      await succeed(concurrent, aliceId, "anthropic");
+      expect(changes).toHaveBeenCalledTimes(2);
+      await reject();
+      expect(changes).toHaveBeenCalledTimes(3);
+      await succeed(turnStore, aliceId, "anthropic");
+      changes.mockClear();
+      await fail(turnStore, aliceId, "timeout");
+      expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
+      await succeed(turnStore, aliceId, "anthropic");
+      expect(changes).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
     expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
       errorCount: 0,
       lastUsed: expect.any(Number),

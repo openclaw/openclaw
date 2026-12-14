@@ -33,6 +33,7 @@ import {
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
+import { resolveLegacyInheritedAuthDir } from "../../agents/legacy-inherited-auth-dir.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
@@ -515,6 +516,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         awaitRefresh: Boolean(params.refreshUsage),
       });
 
+      const sharedStore = agentDir === resolveLegacyInheritedAuthDir(cfg);
+      const localProfileIds = new Set(
+        store.runtimeLocalProfileIds ??
+          Object.keys(store.profiles).filter((profileId) => !externalProfileIds.has(profileId)),
+      );
       const providers: ModelAuthStatusProvider[] = [];
       for (const prov of authHealth.providers) {
         const providerKey = normalizeProviderId(prov.provider);
@@ -531,10 +537,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         const localOrderStored =
           storedOrderKey !== undefined &&
           store.runtimeLocalOrderProviderIds?.includes(storedOrderKey);
-        const localProfileIds = new Set(
-          store.runtimeLocalProfileIds ??
-            Object.keys(store.profiles).filter((profileId) => !externalProfileIds.has(profileId)),
-        );
         const providerOrderLocked = configBoundAuthProviders.has(authProviderKey);
         const configuredOrderLocked = profileOrder.order !== undefined && !profileOrder.fromStore;
         const usageProfile =
@@ -651,6 +653,12 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ...(recoveryHint ? { recoveryHint } : {}),
             };
             if (includeProfileIdentity) {
+              if (
+                !externalProfileIds.has(prof.profileId) &&
+                (sharedStore || !localProfileIds.has(prof.profileId))
+              ) {
+                profile.shared = true;
+              }
               if (hasPermanentSignInFailure(usageStats)) {
                 profile.reconnectRequired = true;
               }

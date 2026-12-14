@@ -24,6 +24,7 @@ export type ModelAuthStatusProfile = Pick<
   email?: string;
   lastUsedAt?: number;
   reconnectRequired?: true;
+  shared?: true;
   cooldownUntil?: number;
   cooldownReason?: string;
   cooldownClassification?: string;
