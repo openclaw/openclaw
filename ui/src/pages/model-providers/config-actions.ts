@@ -75,7 +75,7 @@ export function createModelProviderConfigActions(deps: {
     agentId: string;
     provider: string;
     configKey: string;
-    action: "edit" | "add";
+    adding: boolean;
     profileId: string;
     activate: boolean;
     ownsProbe: () => boolean;
@@ -132,12 +132,9 @@ export function createModelProviderConfigActions(deps: {
     if (result.status === "ok") {
       return {
         kind: "success",
-        text: t(
-          params.action === "add"
-            ? "modelProviders.add.verified"
-            : "modelProviders.apiKey.verified",
-          { provider: params.provider },
-        ),
+        text: t(params.adding ? "modelProviders.add.verified" : "modelProviders.apiKey.verified", {
+          provider: params.provider,
+        }),
       };
     }
     const reason = formatUiExternalText(
@@ -161,12 +158,13 @@ export function createModelProviderConfigActions(deps: {
     provider: string,
     configKey: string,
     apiKey: string,
-    action: "edit" | "add" = "edit",
-    activate = false,
+    target: ModelProvidersState["addProvider"] = null,
+    modelRequired = false,
   ) {
     const client = gateway.client;
-    const target = action === "add" ? state.addProvider : null;
-    const key = action === "add" ? "add" : `key:${provider}`;
+    const adding = target !== null && !target.profile;
+    const activate = adding && modelRequired;
+    const key = target ? "add" : `key:${provider}`;
     if (!client || !canMutate() || state.busy[key] || apiKey === "") {
       return;
     }
@@ -220,7 +218,7 @@ export function createModelProviderConfigActions(deps: {
                   agentId,
                   provider,
                   configKey,
-                  action,
+                  adding,
                   profileId: receipt.profileId,
                   activate,
                   ownsProbe: () => isCurrent() && isLatestProbe(),
@@ -246,7 +244,7 @@ export function createModelProviderConfigActions(deps: {
             setBusy: (busy) => setBusy(key, busy),
             setMessage: (message) => {
               setMessage(provider, message);
-              if (action === "add") {
+              if (target) {
                 setMessage("add", message);
               }
             },
@@ -257,14 +255,13 @@ export function createModelProviderConfigActions(deps: {
             provider: configKey,
             profileId: target?.profile?.profileId,
             apiKey,
-            success: t(
-              action === "add" ? "modelProviders.add.saved" : "modelProviders.apiKey.saved",
-              { provider },
-            ),
+            success: t(adding ? "modelProviders.add.saved" : "modelProviders.apiKey.saved", {
+              provider,
+            }),
           },
         ),
       (error) =>
-        setMessage(action === "add" ? "add" : provider, {
+        setMessage(target ? "add" : provider, {
           kind: "error",
           text: modelProviderErrorMessage(error),
         }),
@@ -275,7 +272,7 @@ export function createModelProviderConfigActions(deps: {
     if (result.rejected) {
       return;
     }
-    if (action === "add") {
+    if (target) {
       if (state.addStartChat) {
         state.addProviderKey = "";
         return;
@@ -327,10 +324,16 @@ export function createModelProviderConfigActions(deps: {
       setMessage("add", null);
     },
     onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
-    onAddProvider: (activate: boolean) => {
-      const provider = state.addProvider?.provider;
-      if (provider) {
-        void mutateApiKey(provider, provider, state.addProviderKey.trim(), "add", activate);
+    onAddProvider: (modelRequired: boolean) => {
+      const target = state.addProvider;
+      if (target) {
+        void mutateApiKey(
+          target.provider,
+          target.provider,
+          state.addProviderKey.trim(),
+          target,
+          modelRequired,
+        );
       }
     },
     onAddStartChat: async () => {

@@ -284,6 +284,7 @@ describe("sidebar attention source publication", () => {
   it("dismisses only the broken account until it recovers", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
     let broken = ["work", "studio"];
+    let lastUsedAt = 1;
     const auth = (): ModelAuthStatusResult => ({
       ts: Date.now(),
       providers: [
@@ -298,6 +299,8 @@ describe("sidebar attention source publication", () => {
             status: name === "work" ? "expired" : "static",
             reasonCode: name === "work" ? "refresh_failed" : undefined,
             reconnectRequired: name === "studio" ? true : undefined,
+            logoutSupported: true,
+            lastUsedAt,
           })),
         },
       ],
@@ -330,6 +333,10 @@ describe("sidebar attention source publication", () => {
         },
       },
     ]);
+    lastUsedAt += 1;
+    refresh();
+    await waitLabels("OpenAI", "OpenAI");
+    store.dismiss(store.entries[0]!.dismissal!);
     broken = ["studio"];
     refresh();
     await waitForFast(() => expect(dismissalState(harness).modelAuthExpired).toBeUndefined());

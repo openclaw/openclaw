@@ -194,6 +194,20 @@ describe("model auth attention", () => {
       expect(items.map((item) => [item.inlineAction?.label, item.meta?.context])).toEqual(expected);
     },
   );
+  it("opens provider settings for a rejected key managed outside OpenClaw", () => {
+    const snapshot = authStatus(1, "ok");
+    snapshot.providers[0]!.profiles.push({
+      profileId: "openai:managed",
+      type: "api_key",
+      status: "static",
+      reconnectRequired: true,
+    });
+    expect(authItems("main", snapshot)[0]?.action).toEqual({
+      kind: "navigate",
+      routeId: "model-providers",
+      search: "?provider=openai",
+    });
+  });
   it("keeps identical provider warnings distinct across agents", () => {
     expect(authItems("main")[0]?.signature).toBe("agent:main\nopenai");
     expect(authItems("writer")[0]?.signature).toBe("agent:writer\nopenai");

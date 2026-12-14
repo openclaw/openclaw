@@ -85,7 +85,7 @@ export type ModelAuthStatusResult = {
     provider: string;
     displayName: string;
     account?: string;
-    linkedAt: number;
+    lastConnectedAt: number;
     type: ModelAuthStatusProfile["type"];
   }[];
   personalExpiryAt?: number;

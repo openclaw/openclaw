@@ -157,8 +157,12 @@ export function connectAction(
         continue;
       }
       const profile = provider.profiles.find((entry) => entry.profileId === intent.keyProfile);
-      if (profile?.type === "api_key" && needsAccountReconnect(profile)) {
-        return () => openApiKey(provider.authProvider || provider.provider, profile);
+      if (
+        profile?.type === "api_key" &&
+        profile.logoutSupported &&
+        needsAccountReconnect(profile)
+      ) {
+        return () => openApiKey(provider.provider, profile);
       }
     }
   } else if (pluginId) {

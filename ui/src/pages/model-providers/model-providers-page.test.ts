@@ -832,11 +832,16 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     const data = createApiKeyProviderData();
     const keyProfile = "openai:studio";
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) =>
+      method === "models.authSetApiKey" ? { profileId: keyProfile } : original(method),
+    );
     data.authStatus!.providers[0]!.profiles.push({
       profileId: keyProfile,
       type: "api_key",
       status: "static",
       displayName: "Studio",
+      logoutSupported: true,
       reconnectRequired: true,
     });
     page.routeData = {
@@ -852,13 +857,15 @@ describe("ModelProvidersPage agent scope", () => {
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>(`${editor} button.primary`)!.click();
     await waitForSolid(() =>
-      expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
-        provider: "openai",
-        agentId: "main",
-        profileId: keyProfile,
-        apiKey: "synthetic-replacement",
-      }),
+      expect(page.view.props.messages.add?.text).toBe("API key saved and verified."),
     );
+    expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
+      provider: "openai",
+      agentId: "main",
+      profileId: keyProfile,
+      apiKey: "synthetic-replacement",
+    });
+    expect(requestCount(request, "openclaw.setup.activate")).toBe(0);
   });
 
   it("keeps a replacement agent's matching add-provider draft after a saved key response", async () => {

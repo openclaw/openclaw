@@ -39,9 +39,10 @@ export function buildSidebarAttentionEntries(params: {
     account: string | undefined,
     signature: string,
     type: ModelAuthStatusProfile["type"],
-    sharedProfileId?: string,
+    shared?: ModelAuthStatusProfile,
   ) => {
-    const personal = !sharedProfileId;
+    const key = shared?.type === "api_key" ? shared : undefined;
+    const canConnect = !key || key.logoutSupported;
     const { status, label: actionLabel } = accountRecovery(type);
     entries.push({
       type: "attention",
@@ -58,18 +59,18 @@ export function buildSidebarAttentionEntries(params: {
       arrivedAtMs: params.modelAuthStatus?.ts,
       action: {
         kind: "navigate",
-        routeId: personal ? "profile" : "model-providers",
-        search: personal
-          ? routeSearch({ reconnect: provider })
-          : routeSearch({
+        routeId: shared ? "model-providers" : "profile",
+        search: shared
+          ? routeSearch({
               provider,
-              connect: "1",
-              keyProfile: type === "api_key" ? sharedProfileId : undefined,
-            }),
+              connect: canConnect ? "1" : undefined,
+              keyProfile: canConnect ? key?.profileId : undefined,
+            })
+          : routeSearch({ reconnect: provider }),
       },
-      ...(!personal && {
+      ...(shared && {
         inlineAction: {
-          label: actionLabel,
+          label: canConnect ? actionLabel : t("attention.reconnect"),
           routeId: "model-providers" as const,
           agentId: params.modelAuthAgentId ?? null,
         },
@@ -81,7 +82,7 @@ export function buildSidebarAttentionEntries(params: {
       personal.provider,
       personal.displayName,
       personal.account,
-      JSON.stringify([personal.provider, personal.linkedAt]),
+      JSON.stringify([personal.provider, personal.lastConnectedAt]),
       personal.type,
     );
   }
@@ -104,9 +105,9 @@ export function buildSidebarAttentionEntries(params: {
           provider.provider,
           provider.displayName,
           modelAccountLabel(profile),
-          `${signature}\n${profile.profileId}`,
+          `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
           profile.type,
-          profile.profileId,
+          profile,
         );
         reconnectShown = true;
       } else {

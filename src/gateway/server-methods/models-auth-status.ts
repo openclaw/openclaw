@@ -788,7 +788,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               provider: provider.id,
               displayName: provider.label,
               account: credential.email || credential.displayName,
-              linkedAt: link.updatedAt,
+              lastConnectedAt: Math.max(link.updatedAt, profile.usageStats?.lastUsed ?? 0),
               type: credential.type,
             });
           } else if (expiresAt !== undefined && expiresAt > now) {
