@@ -4036,7 +4036,7 @@ try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? 
 
 git_gateway_status_error() {
     ui_error "$1"
-    printf 'Run: OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q gateway status --deep\n' "$2" "$3/dist/entry.js" >&2
+    printf 'Run: OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 %q %q %s\n' "$2" "$3/dist/entry.js" "$4" >&2
 }
 
 prepare_stopped_git_gateway() {
@@ -4050,7 +4050,7 @@ prepare_stopped_git_gateway() {
     fi
     mktempfile current
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 bounded_probe_output "rebuilt openclaw daemon status" "$node" "$checkout/dist/entry.js" daemon status --no-probe --json > "$current"; then
-        git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout"
+        git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"
         return 1
     fi
     selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
@@ -4065,8 +4065,8 @@ prepare_stopped_git_gateway() {
     local owner source_root="$checkout" entry="src/update/git-reinstall.ts"
     case "$selection" in
         "stopped "*) owner="${selection#stopped }" ;;
-        unverified) git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout"; return 1 ;;
-        missing-root) git_gateway_status_error "Could not find the release directory for the saved Gateway. Check the saved command before retrying." "$node" "$checkout"; return 1 ;;
+        unverified) git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"; return 1 ;;
+        missing-root) git_gateway_status_error "Could not find the release directory for the saved Gateway. Check the saved command before retrying." "$node" "$checkout" "gateway status --deep"; return 1 ;;
         *) return 0 ;;
     esac
     if [[ ! -f "$checkout/$entry" && -f "$owner/$entry" ]]; then source_root="$owner"; fi
@@ -4196,7 +4196,7 @@ prepare_stopped_git_gateway() {
                 process.exitCode = 1;
             }
         ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir" "$checkout" "${gateway_status_before:-}" "$entry")"; then
-            ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
+            git_gateway_status_error "The installed updater could not confirm this Git revision." "$node" "$checkout" "update status"
             return 1
         fi
     fi
