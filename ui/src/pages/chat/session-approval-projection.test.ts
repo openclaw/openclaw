@@ -251,6 +251,39 @@ describe("session approval projection", () => {
     ).toEqual([]);
   });
 
+  it("keeps global overrides only for the agent named by the approval stream", () => {
+    const stream = "agent:main:global";
+    const { state } = createSessionEventState({ sessionKey: "global" });
+    const approval = {
+      ...pendingPluginApproval,
+      id: "exec-1",
+      urlPath: "/approve/exec-1",
+      presentation: { kind: "exec", commandText: "pwd", allowedDecisions: ["allow-once", "deny"] },
+    };
+    state.chatSessionApprovalQueue = project(
+      { ...replay(stream), approvals: [{ ...approval, sourceSessionKey: stream }] },
+      "global",
+      "main",
+    );
+    const select = (agentId: string) =>
+      currentInlineSessionApproval(
+        state,
+        "main",
+        [
+          {
+            kind: "exec",
+            id: approval.id,
+            createdAtMs: approval.createdAtMs,
+            expiresAtMs: approval.expiresAtMs,
+            request: { command: "pwd", sessionKey: "global", agentId, envKeys: ["TZ"] },
+          },
+        ],
+        (request) => request.agentId === "main",
+      )?.request.envKeys;
+    expect(select("other")).toBeUndefined();
+    expect(select("main")).toEqual(["TZ"]);
+  });
+
   it("projects only the selected agent's qualified global approval stream", () => {
     const stream = "agent:research:global";
     expect(project(replay(stream), "global", "research")).toMatchObject([projected("global")]);

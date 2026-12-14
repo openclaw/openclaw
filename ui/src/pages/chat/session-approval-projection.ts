@@ -176,7 +176,11 @@ export function currentInlineSessionApproval(
         entry.id === session.id &&
         entry.createdAtMs === session.createdAtMs &&
         (session.sourceSessionKey
-          ? entry.request.sessionKey === session.sourceSessionKey
+          ? approvalStreamMatchesSession(
+              session.sourceSessionKey,
+              entry.request.sessionKey ?? "",
+              entry.request.agentId ?? undefined,
+            )
           : matchesConversation(entry.request)),
     )?.request.envKeys;
     return envKeys?.length ? { ...session, request: { ...session.request, envKeys } } : session;
