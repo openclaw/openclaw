@@ -1,7 +1,6 @@
-// Keep external GitHub I/O synthetic while exercising registered admission and current profile state.
 // oxfmt-ignore
 import { commandResult, githubPublicationTestMocks, installGitHubPublicationTestHarness, overrideCommands, SESSION_ID, SESSION_KEY } from "./github-publication.test-support.js";
-// Install the existing tool transport before loading the publication tool.
+
 // oxfmt-ignore
 import { withPublicationToolTransport } from "./github-publication-actions.test-support.js";
 import { randomUUID } from "node:crypto";
@@ -50,7 +49,6 @@ async function fixture(
         authenticationAlias: { kind: "email", email: "publication-guest@example.test" },
       });
     } else {
-      // The Enterprise identity write binds its proof to the profile that currently holds the alias.
       await linkCanonicalUserProfileEmail(`github:${host}:101`, f.guestProfile);
       await verifyEnterprise(host);
     }
@@ -130,7 +128,6 @@ async function fixture(
       return result as T;
     };
     const input = { action: "inspect_pr", pullRequestUrl: pr.html_url, ...args };
-    // The guest's own turn: its admitted authority is the tool caller's grant.
     const operator = await prepareGatewayOperatorRunAuthority({
       client: f.guestSource.client,
       context: f.guestSource.context,
@@ -254,7 +251,6 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     async ({ enabled, timing }) => {
       const f = await fixture();
       const before = getUserProfileListItem(f.guestProfile);
-      // Start at the opposite value so every case changes consent, including opt-in.
       await expect(
         setCanonicalUserPreferences(f.guestProfile, {
           [GIT_COAUTHOR_PREFERENCE_KEY]: !enabled,
@@ -283,7 +279,6 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
           "Authenticated profile verification is unavailable",
         );
       }
-      // Consent invalidates a prepared request, not the verified identity or a fresh ownership check.
       expect(await f.invoke()).toMatchObject({ author: { accountId: 101, login: "contributor" } });
       expect(changed).toBe(true);
       expect(getUserProfileListItem(f.guestProfile)).toEqual(before);
@@ -300,7 +295,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       f.pr.user = { id: 42, login: "publisher" };
       const before = session();
       await expect(f.invoke({}, raw)).rejects.toThrow(
-        "This PR is not authored by a GitHub account linked to you, and no linked account was verified as a contributor to this publisher's PR. Continue in the original publication conversation or ask a full-write maintainer to assist.",
+        "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
       );
       expect(session()).toEqual(before);
       expect(f.externalWrites).toEqual([]);
@@ -422,7 +417,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
 
   it("rejects an unlinked requester before reading PR data", async () => {
     const f = await fixture({ linked: false });
-    await expect(f.invoke()).rejects.toThrow("Link your GitHub account once");
+    await expect(f.invoke()).rejects.toThrow("Your Gateway profile has no linked GitHub account");
     expect(f.requests).toEqual([]);
   });
 
@@ -550,26 +545,22 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     });
     await expect(
       f.invoke({ pullRequestUrl: "https://other.example.test/example/repository/pull/7" }),
-    ).rejects.toThrow("Link your GitHub account once");
+    ).rejects.toThrow("Your Gateway profile has no linked GitHub account");
   });
 
   it("refuses Enterprise aliases without a current proof-validated identity", async () => {
     const host = "git.example.test";
     const f = await fixture({ host, linked: false });
-    // Generic admission can bind a principal-shaped alias without Enterprise verification.
     await linkCanonicalUserProfileEmail(`github:${host}:101`, f.guestProfile);
-    await expect(f.invoke()).rejects.toThrow("Link your GitHub account once");
-    // Verification recorded on another profile does not travel with a transferred alias.
+    await expect(f.invoke()).rejects.toThrow("Your Gateway profile has no linked GitHub account");
     await verifyEnterprise(host, 202, "other", "Other");
     await linkCanonicalUserProfileEmail(`github:${host}:202`, f.guestProfile);
     f.pr.user = { id: 202, login: "other" };
-    await expect(f.invoke()).rejects.toThrow("Link your GitHub account once");
+    await expect(f.invoke()).rejects.toThrow("Your Gateway profile has no linked GitHub account");
     expect(f.requests).toEqual([]);
-    // Current verification of the guest's own binding admits exactly that account.
     await verifyEnterprise(host);
     f.pr.user = { id: 101, login: "contributor" };
     expect(await f.invoke()).toMatchObject({ host, author: { accountId: 101 } });
-    // A verified identity on another Enterprise host neither admits nor disables this host's account.
     await linkCanonicalUserProfileEmail("github:other.example.test:303", f.guestProfile);
     await verifyEnterprise("other.example.test", 303, "contributor-other");
     expect(await f.invoke()).toMatchObject({ host, author: { accountId: 101 } });

@@ -16,6 +16,8 @@ import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
+import { resolveAgentConfig } from "../agent-scope.js";
+import { canDelegateToolAllowlist } from "../delegated-tool-policy.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -26,6 +28,7 @@ import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js"
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
 import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
+import { resolveParticipationSpawnError } from "../subagents/spawn/subagent-spawn-participation.js";
 import { normalizeSubagentTaskName } from "../subagents/spawn/subagent-task-name.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -84,11 +87,15 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "reply_to",
 ] as const;
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
-// Tool discovery needs schemas, not the runtimes that create child sessions.
 const loadSubagentSpawnModule = createLazyPromise(
   () => import("../subagents/spawn/subagent-spawn.js"),
 );
 const loadVisibleSpawnModule = createLazyPromise(() => import("./sessions-spawn-visible.js"));
+
+function assertSpawnSource(signal: AbortSignal | undefined, assertSource: () => void): void {
+  signal?.throwIfAborted();
+  assertSource();
+}
 
 function recordAcceptedSessionSpawn(
   result: Record<string, unknown>,
@@ -175,6 +182,12 @@ export function createSessionsSpawnTool(
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
+          independent: opts?.independent,
+          delegateToolAllowlist: canDelegateToolAllowlist(
+            requesterAgentId
+              ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents
+              : undefined,
+          ),
           acpAvailable,
           threadAvailable,
           subagentThreadAvailable: threadAvailability.subagent,
@@ -193,11 +206,8 @@ export function createSessionsSpawnTool(
             : (signal ?? opts?.signal);
         const senderIsOwner = opts?.senderIsOwner;
         const assertSourceActive = composeSessionSourceAssertion(
-          [operatorSelection.assertCurrent],
-          (assertSource) => {
-            executionSignal?.throwIfAborted();
-            assertSource();
-          },
+          [operatorSelection.assertCurrent, opts?.assertActive],
+          assertSpawnSource.bind(undefined, executionSignal),
         );
         const params = args as Record<PropertyKey, unknown>;
         if (opts?.swarmCollector && params.collect !== true) {
@@ -219,6 +229,10 @@ export function createSessionsSpawnTool(
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
           : assertSourceActive;
         assertActive();
+        const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
+        if (participationError) {
+          return jsonResult({ status: "forbidden", error: participationError });
+        }
         if (params.outputSchema !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "outputSchema" requires collect=true.');
         }
@@ -318,7 +332,6 @@ export function createSessionsSpawnTool(
         }
         const spawnVisible = async () => {
           const { maybeSpawnVisibleSession } = await loadVisibleSpawnModule();
-          // Imports are shared; the original invocation must still own this call.
           assertActive();
           return maybeSpawnVisibleSession({
             raw: params,

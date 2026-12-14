@@ -52,9 +52,7 @@ function decodeTranscriptCursor(value: string): TranscriptCursor {
     ) {
       return { revision: parsed.revision, end: parsed.end };
     }
-  } catch {
-    // Reject malformed cursors below.
-  }
+  } catch {}
   throw new BeamTranscriptCursorError("invalid");
 }
 
@@ -79,8 +77,6 @@ function readBeamSession(
     hostId: BEAM_HOST_ID,
     label: session.title,
     threadId: session.beamId,
-    // Project only the selected page; keep chronological source indices in IDs
-    // while exposing newest-first items on the catalog wire.
     items: session.items
       .slice(start, end)
       .map((item, index) => ({
@@ -136,7 +132,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
     },
     supportsProcessHomeIsolation: true,
     async list(params) {
-      // Normalize comparison text only; uploaded titles and stored identities stay original.
       const search = params.search?.trim().toLowerCase().normalize("NFC");
       const shareId =
         search && isControlUiCatalogShareId(BEAM_SESSION_SHARE_ROUTE, search) ? search : undefined;
@@ -167,6 +162,9 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
           sessions: page.map((session) => ({
             threadId: session.beamId,
             exportPolicy: { origin: "imported", automatic: false },
+            ...(session.presentationDigest
+              ? { previewImageDigest: session.presentationDigest }
+              : {}),
             name: session.title,
             status: session.completed ? "completed" : "live",
             createdAt: session.createdAt,
@@ -194,7 +192,24 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
       ];
     },
     async read(params) {
-      return readBeamSession(await requireSession(params.hostId, params.threadId), params);
+      const session = await requireSession(params.hostId, params.threadId);
+      const page = readBeamSession(session, params);
+      if (!params.includePreviewImage || params.cursor || !session.presentationDigest) {
+        return page;
+      }
+      const image = await store.getScreenshot?.(session.beamId, session.presentationDigest);
+      if (!image) {
+        throw new Error("The snapshot image changed or expired. Reload the snapshot.");
+      }
+      return {
+        ...page,
+        previewImage: {
+          name: image.name,
+          digest: image.digest,
+          mimeType: "image/png",
+          data: image.png,
+        },
+      };
     },
     async resolveGatewayConversation(params) {
       const session = await requireSession(params.hostId, params.threadId);
@@ -204,7 +219,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
       if (!params.assertCurrent) {
         throw new Error("Beam resolution requires current request authority");
       }
-      // An existing binding acquires a keyed read guard without reserving or writing state.
       const guarded = await store.reserveContinuation(
         session,
         session.continuation.agentId,

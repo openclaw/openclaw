@@ -21,7 +21,6 @@ export async function withTimeout<T>(
   });
 }
 
-/** Bounds an operation by both its owner lifecycle and one total wall-clock budget. */
 export async function withAbortableTimeout<T>(params: {
   promise: Promise<T>;
   timeoutMs: number;

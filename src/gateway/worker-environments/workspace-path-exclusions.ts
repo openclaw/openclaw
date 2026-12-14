@@ -6,7 +6,6 @@ import {
 } from "../../shared/sandbox-workspace-paths.js";
 
 const AGP_BUILD_OUTPUT_SEGMENTS = [
-  // AGP output subtrees match at any module depth; authored build/ paths remain eligible.
   "build/intermediates",
   "build/outputs/apk",
   "build/outputs/bundle",
@@ -18,7 +17,6 @@ const DOTNET_BUILD_OUTPUT_SEGMENTS = [
   "obj/Release",
 ] as const;
 export type LegacyDerivedEligibilitySubset = readonly ("agp" | "pnpm" | "dotnet")[];
-// Three independent families bound this repair-only search to 8 eligibility candidates.
 export const LEGACY_DERIVED_ELIGIBILITY_SUBSETS = (["pnpm", "agp", "dotnet"] as const)
   .reduce<LegacyDerivedEligibilitySubset[]>(
     (subsets, family) => subsets.concat(subsets.map((subset) => [...subset, family])),
@@ -35,13 +33,11 @@ const DERIVED_WORKSPACE_DIRECTORY_NAMES = [
   ...DOTNET_BUILD_OUTPUT_SEGMENTS,
 ] as const;
 
-// These producers own exact checkout-relative roots, not every .cache or .artifacts path.
 const BUILD_CACHE_ROOT_PATHS = [
   ".artifacts/build-all-cache",
   ".artifacts/build-cache-inputs",
 ] as const;
 const PNPM_FALLBACK_STORE_ROOT_PATH = ".openclaw/.pnpm-store";
-// Exact tool-owned roots also cover workspaces populated before cache relocation.
 const TOOL_CACHE_ROOTS = [
   [".npm/_cacache", "npm cache", "npm_config_cache"],
   [".npm/_logs", "npm logs", "npm_config_cache"],
@@ -73,9 +69,7 @@ const DERIVED_WORKSPACE_ROOT_PATHS = [
   ".cache/convex/binaries",
   ".local/share/pnpm/store",
   "artifacts/task-environment/local/share/pnpm/store",
-  // pnpm falls back here for projects beneath the protected .openclaw self-bind.
   PNPM_FALLBACK_STORE_ROOT_PATH,
-  // Managed binary installers keep re-downloadable tools beneath the state directory.
   ".openclaw/tools",
   ".artifacts/vitest-workers",
   ".artifacts/vitest-worker-cache",
@@ -87,8 +81,6 @@ const DERIVED_WORKSPACE_FILE_NAMES = [".DS_Store"] as const;
 const DERIVED_WORKSPACE_FILE_SUFFIXES = [".pyc", ".pyo"] as const;
 export const WORKER_ATTACHMENT_DIRECTORY_PREFIX = "openclaw-inbound-";
 const UUID_HEX = "[0-9a-f]";
-// randomUUID creates lowercase UUIDv4 names. This exact character-class pattern
-// has the same meaning in a regular expression and an rsync exclusion glob.
 export const WORKER_ATTACHMENT_DIRECTORY_PATTERN =
   WORKER_ATTACHMENT_DIRECTORY_PREFIX +
   [
@@ -99,8 +91,6 @@ export const WORKER_ATTACHMENT_DIRECTORY_PATTERN =
     UUID_HEX.repeat(12),
   ].join("-");
 
-// Match a whole segment without splitting each inventory path. The negative
-// class ends at a slash or the actual end, unlike "$" before a final newline.
 function derivedWorkspaceSegmentPattern(includeLegacyAgp: boolean, includeLegacyDotnet: boolean) {
   return `(?:^|/)(?:${[
     ...DERIVED_WORKSPACE_DIRECTORY_NAMES.filter(
@@ -114,10 +104,10 @@ function derivedWorkspaceSegmentPattern(includeLegacyAgp: boolean, includeLegacy
   ].join("|")})(?![^/])`;
 }
 
-// Git ignores make only known build roots disposable, never arbitrary authored
-// reports. The Bun staging owner downloads its runtime under .cache/openclaw-bun.
+export const IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS = ["dist", ".cache/openclaw-bun"] as const;
+
 export function isIgnoredWorkspaceBuildOutput(relative: string, ignored: ReadonlySet<string>) {
-  const buildOutput = ["dist", ".cache/openclaw-bun"].some(
+  const buildOutput = IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some(
     (root) => relative === root || relative.startsWith(root + "/"),
   );
   if (!buildOutput) {
@@ -133,8 +123,6 @@ export function isIgnoredWorkspaceBuildOutput(relative: string, ignored: Readonl
   return false;
 }
 
-// Derived caches and runtime attachment copies are not workspace edits. Keep
-// sync, manifest, divergence, apply, and recovery on this single predicate.
 export const WORKSPACE_PATH_EXCLUSIONS_JS = `
 ${STAGED_INPUT_PATHS_JS}
 ${MANAGED_SANDBOX_SKILLS_PATH_JS}
@@ -237,8 +225,6 @@ export const DERIVED_WORKSPACE_RSYNC_EXCLUDES = [
   WORKER_ATTACHMENT_DIRECTORY_PATTERN,
 ] as const;
 
-// Standalone node capture/reset scripts cannot import fs-safe. Read only the
-// bounded regular marker, rejecting parent aliases and binding bytes to its inode.
 export const WORKSPACE_STAGED_INPUT_OWNERSHIP_JS = String.raw`
 const stagedInputOwnership = new Map();
 function isStagedInput(relativePath) {

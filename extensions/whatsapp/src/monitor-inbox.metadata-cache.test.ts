@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { GroupMetadata } from "baileys";
-import { describe, expect, it, vi } from "vitest";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES,
   nextMessageId,
@@ -15,10 +18,12 @@ import {
   getSock,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxMonitorOptions,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { getWhatsAppRuntime } from "./runtime.js";
 
 describe("web monitor inbox metadata cache", () => {
   installStreamsInboundMessageHooks();
@@ -56,22 +61,34 @@ describe("web monitor inbox metadata cache", () => {
     const { listener } = await startInboxMonitor(onMessage as InboxOnMessage);
     sock.groupMetadata.mockRejectedValueOnce(new Error("group metadata unavailable"));
 
-    emitText(sock, nextMessageId("group-no-facts"));
+    try {
+      emitText(sock, nextMessageId("group-no-facts"));
+      await waitForInboundWorkDrained();
 
-    await waitForMessageCalls(onMessage, 1);
-    const inbound = inboundMessage(onMessage);
-    expect(inbound.admission?.conversation.kind).toBe("group");
-    expect(inbound.group).toBeUndefined();
-
-    await listener.close();
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      const inbound = inboundMessage(onMessage);
+      expect(inbound.admission?.conversation.kind).toBe("group");
+      expect(inbound.group).toBeUndefined();
+    } finally {
+      await listener.close();
+    }
   });
 
-  it("group metadata cache serves reconnect metadata after live fetch failures", async () => {
+  it("bounds hydrated group metadata and serves reconnects after live fetch failures", async () => {
     const groupMetadataCache: NonNullable<InboxMonitorOptions["groupMetadataCache"]> = new Map();
     const onMessage = vi.fn(async (_msg: Parameters<InboxOnMessage>[0]) => {});
 
     const firstSock = getSock();
     firstSock.groupFetchAllParticipating.mockResolvedValueOnce({
+      ...Object.fromEntries(
+        Array.from(
+          { length: EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES + 1 },
+          (_, index) => {
+            const id = `${1000 + index}@g.us`;
+            return [id, { id, subject: "Hydrated group", owner: undefined, participants: [] }];
+          },
+        ),
+      ),
       "123@g.us": groupMetadata({
         subject: "Recovered Group",
         participants: ["444@s.whatsapp.net"],
@@ -81,6 +98,8 @@ describe("web monitor inbox metadata cache", () => {
     await vi.waitFor(() =>
       expect(groupMetadataCache.get("123@g.us")?.subject).toBe("Recovered Group"),
     );
+    expect(groupMetadataCache.size).toBe(EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES);
+    expect(groupMetadataCache.has("1000@g.us")).toBe(false);
     expect(
       (groupMetadataCache.get("123@g.us") as Record<string, unknown>)?.participants,
     ).toBeUndefined();
@@ -212,7 +231,6 @@ describe("web monitor inbox metadata cache", () => {
         sock.ev.emit("group-participants.update", { id: "123@g.us" });
         resume.resolve();
         await sending;
-        // Baileys must miss the invalidated cache and fetch current recipients itself.
         await expectCacheMiss(baileysCache);
       } finally {
         resume.resolve();
@@ -320,7 +338,6 @@ describe("web monitor inbox metadata cache", () => {
         participants: [{ id: "555@s.whatsapp.net" }],
       });
 
-      // A backward wall-clock step must not keep expired entries alive.
       wallClock.mockReturnValue(1_700_000_000_000 - 600_000);
       elapsedClock.mockReturnValue(5 * 60 * 1000 + 1);
       await expectCacheMiss(baileysCache);
@@ -349,37 +366,6 @@ describe("web monitor inbox metadata cache", () => {
     expect(events.map((event) => sock.ev.listenerCount(event))).toEqual([0, 0, 0]);
   });
 
-  it("group metadata cache bounds reconnect entries", async () => {
-    const groupMetadataCache: NonNullable<InboxMonitorOptions["groupMetadataCache"]> = new Map();
-    const groups = Object.fromEntries(
-      Array.from({ length: EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES + 2 }, (_, index) => [
-        `${index}@g.us`,
-        {
-          id: `${index}@g.us`,
-          subject: `Group ${index}`,
-          owner: undefined,
-          participants: [],
-        },
-      ]),
-    );
-    const sock = getSock();
-    sock.groupFetchAllParticipating.mockResolvedValueOnce(groups);
-
-    const { listener } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
-      groupMetadataCache,
-    });
-
-    await vi.waitFor(() => {
-      expect(groupMetadataCache.size).toBe(EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES);
-    });
-    expect(groupMetadataCache.has("0@g.us")).toBe(false);
-    expect(
-      groupMetadataCache.has(`${EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES + 1}@g.us`),
-    ).toBe(true);
-
-    await listener.close();
-  });
-
   it("group metadata cache does not block inbound listeners during hydration", async () => {
     const sock = getSock();
     const hydration = Promise.withResolvers<Record<string, never>>();
@@ -392,5 +378,113 @@ describe("web monitor inbox metadata cache", () => {
 
     hydration.resolve({});
     await listener.close();
+  });
+});
+
+describe("web monitor inbox state lifecycle", () => {
+  installStreamsInboundMessageHooks();
+
+  const observations: {
+    root: string;
+    databasePath: string;
+    closedDatabasePaths: string[];
+    databaseCreated: boolean;
+    listenerClosed: boolean;
+    deliberateFailure: boolean;
+    removals: { databaseClosed: boolean; rootAbsent: boolean }[];
+  }[] = [];
+  const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
+  const remove = fs.rmSync;
+  let restoreObservers: () => void;
+
+  beforeAll(() => {
+    // Record this path's fulfilled close; seeing only the call would miss a
+    // teardown that removes the root without awaiting its database resources.
+    const closeObserver = vi
+      .spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync")
+      .mockImplementation(async (...args) => {
+        const result = await closeDatabase(...args);
+        const [databasePath] = args;
+        observations
+          .find((observation) => observation.databasePath === databasePath)
+          ?.closedDatabasePaths.push(databasePath);
+        return result;
+      });
+    const removalObserver = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      const observation = observations.find(({ root }) => root === target);
+      const databaseClosed = observation
+        ? observation.closedDatabasePaths.includes(observation.databasePath)
+        : false;
+      remove(target, options);
+      observation?.removals.push({ databaseClosed, rootAbsent: !fs.existsSync(observation.root) });
+    });
+    restoreObservers = () => {
+      closeObserver.mockRestore();
+      removalObserver.mockRestore();
+    };
+  });
+
+  async function receiveMessage(fail: boolean) {
+    const root = getWhatsAppRuntime().state.resolveStateDir();
+    const observation = {
+      root,
+      databasePath: path.join(root, "state", "openclaw.sqlite"),
+      closedDatabasePaths: [] as string[],
+      databaseCreated: false,
+      listenerClosed: false,
+      deliberateFailure: false,
+      removals: [] as { databaseClosed: boolean; rootAbsent: boolean }[],
+    };
+    observations.push(observation);
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: nextMessageId("state-lifecycle"),
+          remoteJid: "999@s.whatsapp.net",
+          text: "ping",
+          timestamp: 1_700_000_000,
+        }),
+      );
+      await waitForMessageCalls(onMessage, 1);
+      observation.databaseCreated = fs.existsSync(observation.databasePath);
+    } finally {
+      await listener.close();
+      observation.listenerClosed = true;
+    }
+    if (fail) {
+      observation.deliberateFailure = true;
+      throw new Error("deliberate inbox test body failure");
+    }
+  }
+
+  it("receives a message before successful test teardown", () => receiveMessage(false));
+  it.fails("receives a message before failed test teardown", () => receiveMessage(true));
+
+  afterAll(async () => {
+    try {
+      // Vitest applies it.fails after teardown. Assert here so a cleanup error
+      // cannot satisfy the expected body failure or hide a missed interception.
+      await settleInboundWork();
+      expect(observations).toHaveLength(2);
+      expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
+      expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
+      for (const observation of observations) {
+        expect(observation.databaseCreated).toBe(true);
+        expect(observation.listenerClosed).toBe(true);
+        expect(observation.removals).toEqual([{ databaseClosed: true, rootAbsent: true }]);
+        expect(observation.closedDatabasePaths).toEqual([observation.databasePath]);
+        expect(fs.existsSync(observation.root)).toBe(false);
+      }
+    } finally {
+      restoreObservers();
+      // Keep negative-control runs bounded without changing the teardown verdict.
+      for (const { root, databasePath } of observations) {
+        await closeDatabase(databasePath);
+        remove(root, { recursive: true, force: true });
+      }
+    }
   });
 });

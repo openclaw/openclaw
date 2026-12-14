@@ -21,4 +21,4 @@ export function migrateAgentMemberAccessInTransaction(database: DatabaseSync): v
   ensureColumn(database, "session_members", memberAccessColumn);
 }
 
-export const AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL = `ALTER TABLE session_members ADD COLUMN access TEXT COLLATE "C" CHECK (access IS NULL OR access IN ('read', 'suggest', 'send'));`;
+export const AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL = `ALTER TABLE session_members ADD COLUMN ${memberAccessColumn.replace("TEXT", 'TEXT COLLATE "C"')};`;

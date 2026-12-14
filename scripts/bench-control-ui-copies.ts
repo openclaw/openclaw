@@ -8,7 +8,6 @@ import { parseArgs } from "node:util";
 import type { SidebarLayout } from "../ui/src/pages/chat/sidebar-layout-types.ts";
 import type { ChatSplitLayout } from "../ui/src/pages/chat/split-layout-types.ts";
 
-// Owner-level CPU/work-count proof, separate from browser responsiveness measurements.
 const { values } = parseArgs({
   options: {
     baseline: { type: "string" },

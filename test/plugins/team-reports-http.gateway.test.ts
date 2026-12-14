@@ -94,7 +94,6 @@ async function withReports(
               sessionId: name,
               label: "REPORT-PROOF-" + name,
               updatedAt: Date.now(),
-              // Metadata upserts clamp updatedAt to now; activity paging uses its own durable clock.
               lastActivityAt: name === "shared" ? 1 : name === "own-draft" ? 100 : 50,
               visibility: "shared",
               createdActor: { type: "human", source: "profile", id: profileId },
@@ -132,7 +131,6 @@ async function withReports(
         const issuedAt = Date.now();
         const blockViewer = () => {
           setUserProfileRole(reader.id, "blocked");
-          // Match users.setRole: publish the committed assignment to the auth cache.
           invalidateOperatorRolePolicy(reader.id);
         };
         const handler = createGatewayPluginRequestHandler({
@@ -170,7 +168,6 @@ async function withReports(
             handlePluginRequest: handler,
             shouldEnforcePluginGatewayAuth: () => true,
             handleHooksRequest: async (req, res) => {
-              // The fixture issues synthetic identity cookies through the real signer.
               if (req.url !== "/fixture-cookie") {
                 return false;
               }

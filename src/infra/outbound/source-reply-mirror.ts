@@ -1,5 +1,3 @@
-// Source reply mirroring records successful same-conversation message-tool
-// sends back into the owning session transcript.
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -48,12 +46,10 @@ type SourceReplyTranscriptMirrorParams = {
   sourceReplyFinal?: boolean;
   toolCallId?: string;
   deliveredPayload?: unknown;
-  /** Actual local delivery content; absent for legacy Gateway request projections. */
   deliveredPayloads?: readonly ReplyPayload[];
   mediaAccess?: OutboundMediaAccess;
   abortSignal?: AbortSignal;
   replyToIsExplicit?: boolean;
-  /** The agent run whose message tool made this delivery. */
   runId?: string;
 };
 
@@ -169,9 +165,6 @@ function matchesCurrentSourceTarget(
     if (!deliveryTarget) {
       return false;
     }
-    // An address-threaded reply can leave its inbound message in the parent.
-    // Keep that native resource context out of delivery equality, including the
-    // plugin matcher. Direct chats still need native channel/recipient aliases.
     toolContext = {
       ...toolContext,
       currentChannelId: deliveryTarget,
@@ -241,9 +234,6 @@ function matchesDeliveredSourceTargets(
   params: SourceReplyTranscriptMirrorParams,
   delivery: ReturnType<typeof projectPluginMessageDeliveryFact>,
 ): boolean {
-  // Requested routes cannot override contradictory transport facts. Match each
-  // reported recipient independently, without inheriting requested thread aliases.
-  // Aggregate metadata cannot hide a physical message delivered to another topic.
   const receipt = resolveDeliveryReceipt(params);
   const deliveredThreadId = normalizeOptionalString(receipt?.threadId);
   const currentThreadId = normalizeOptionalString(params.toolContext?.currentThreadTs);
@@ -274,8 +264,6 @@ function isCurrentSourceConversation(
   params: SourceReplyTranscriptMirrorParams,
   requireExactThread = false,
 ): params is MirrorableSourceReplyTranscriptParams {
-  // Polls share the send target contract. Transcript mirroring stays send-only
-  // because poll params carry no message text to mirror.
   if ((params.action !== "send" && params.action !== "poll") || !hasCurrentSourceContext(params)) {
     return false;
   }
@@ -378,7 +366,6 @@ function resolveDeliveredCurrentSourceReply(
     case "thread-reply":
       return resolveDeliveredThreadPlacementSourceReply(params, allowAsync);
     default:
-      // Send variants share destination proof; transcript mirroring stays send-only.
       return (
         (isMessageToolSendActionName(params.action) || params.action === "poll") &&
         isCurrentSourceConversation({ ...params, action: "send" }, true)
@@ -386,12 +373,10 @@ function resolveDeliveredCurrentSourceReply(
   }
 }
 
-/** Synchronous classification for send-only consumers and legacy owner callbacks. */
 export function isDeliveredCurrentSourceReply(params: SourceReplyTranscriptMirrorParams): boolean {
   return resolveDeliveredCurrentSourceReply(params, false) === true;
 }
 
-/** Confirms delivered source replies, awaiting bundled thread-alias proof when needed. */
 export async function isDeliveredCurrentSourceReplyAsync(
   params: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
@@ -406,21 +391,11 @@ function normalizeMessageIdValue(value: unknown): string | undefined {
   return normalizeOptionalString(value);
 }
 
-/**
- * Confirms a reply or explicitly terminal reaction addressed the message that triggered
- * the current run. Reply actions resolve their conversation from the replied-to message,
- * so target matching cannot apply; replying to the run's own inbound message is the
- * one implicit route that provably lands in the current source conversation.
- */
 function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirrorParams): boolean {
   const toolContext = params.toolContext;
   if (!toolContext || !hasCurrentSourceContext(params)) {
     return false;
   }
-  // Target params on reply actions are either agent-explicit or runner-resolved
-  // from the tool context; both must still address the current conversation.
-  // Delegate equivalence to the channel plugin first so provider-normalized
-  // forms (for example `C123` vs `channel:C123`) are recognized like sends.
   const requestedTarget = resolveSourceReplyTarget(params.actionParams);
   if (requestedTarget && !matchesCurrentSourceTarget(params, "match", "reply")) {
     return false;
@@ -434,7 +409,6 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
   return Boolean(repliedToMessageId && currentMessageId && repliedToMessageId === currentMessageId);
 }
 
-/** Mirrors successful outbound source replies into the owning session transcript. */
 export async function mirrorDeliveredSourceReplyToTranscript(
   params: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
@@ -467,6 +441,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
         location: normalizeOutboundLocation(params.actionParams.location),
       },
     ],
+    { cfg: params.cfg, surface: params.channel },
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
   if (!mirror.text && mirror.mediaUrls.length === 0) {
@@ -474,8 +449,6 @@ export async function mirrorDeliveredSourceReplyToTranscript(
   }
   const sourceTurnId = normalizeOptionalString(params.toolContext?.currentSourceTurnId);
   const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
-  // Only the local send owner supplies its original reader. Gateway projections
-  // must not infer broader file authority from a successful delivery receipt.
   const mediaRuntime =
     params.mediaAccess && mirror.mediaUrls.length ? await loadManagedMedia() : undefined;
   const contentRuntime = mediaRuntime
@@ -497,8 +470,6 @@ export async function mirrorDeliveredSourceReplyToTranscript(
           ...(writerFence ? { expectedWriterRunId: writerFence.expectedWriterRunId } : {}),
           text: mirror.text,
           mediaUrls: mirror.mediaUrls.length ? mirror.mediaUrls : undefined,
-          // Progress and terminal mirrors may share provider idempotency. Keep their transcript
-          // receipts distinct so a progress row cannot mask the terminal marker.
           idempotencyKey:
             params.sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
               ? `${params.idempotencyKey}:terminal-receipt:${sourceTurnId}`
@@ -528,6 +499,18 @@ export async function mirrorDeliveredSourceReplyToTranscript(
                     includeSensitiveMedia: false,
                   });
                   preparedBlocks = assistantContent ?? [];
+                  if (
+                    deliveryFact?.primaryPlatformMessageId &&
+                    assistantContent?.some((block) => block.type === "attachment_error")
+                  ) {
+                    return [
+                      ...assistantContent.filter((block) => block.type !== "attachment_error"),
+                      {
+                        type: "text",
+                        text: "Attachment sent to the channel. Preview unavailable in chat history.",
+                      },
+                    ];
+                  }
                   return assistantContent;
                 },
                 onMessageCommitted: (message, acceptCompletion) => {

@@ -8,12 +8,6 @@ function resolveExecDefaultTimeoutSec(timeoutSec?: number): number {
   return timeoutSec && timeoutSec > 0 ? timeoutSec : 1800;
 }
 
-/**
- * Default lifetimes for ordinary commands and for deliberate services. A service
- * has no built-in lifetime; only a configured or explicit timeout applies. In a
- * one-shot run (subagent or cron) that can await the command with sessions_yield,
- * the default still bounds that wait.
- */
 export function resolveExecTimeoutDefaults(
   defaults?: Pick<
     ExecToolDefaults,
@@ -39,13 +33,30 @@ export function resolveExecTimeoutDefaults(
   ];
 }
 
+export function resolveExecLifetime<D extends number | null>(
+  timeoutSec: number | null | undefined,
+  defaultTimeoutSec: D,
+  canReturnHandle: boolean,
+): { killAfterSec: number | D; returnAfterMs?: number } {
+  if (typeof timeoutSec !== "number" || !Number.isFinite(timeoutSec)) {
+    return { killAfterSec: defaultTimeoutSec };
+  }
+  if (
+    canReturnHandle &&
+    defaultTimeoutSec !== null &&
+    timeoutSec > 0 &&
+    timeoutSec < defaultTimeoutSec
+  ) {
+    return { killAfterSec: defaultTimeoutSec, returnAfterMs: timeoutSec * 1000 };
+  }
+  return { killAfterSec: timeoutSec };
+}
+
 export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
 ): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
-  const runTimeoutSec =
-    typeof timeoutSec === "number" && Number.isFinite(timeoutSec) ? timeoutSec : defaultTimeoutSec;
-  // Zero disables only the program timer; node invocation still has a bounded wait.
+  const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
   const invokeDeadlineMs =
@@ -58,7 +69,6 @@ export function resolveNodeExecTimeouts(
         ? addSafeTimeoutDelayGraceMs(runTimeoutSec * 1000, 0, { minMs: 0 })
         : 0,
     invokeDeadlineMs,
-    // Both deadlines saturate together at the safe timer ceiling.
     invokeWaitMs: addSafeTimeoutDelayGraceMs(invokeDeadlineMs, 5_000),
   };
 }

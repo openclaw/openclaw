@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { captureAmbientGatewayOperatorAuthority } from "../gateway/operator-invocation-authority.js";
+import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import type { OperatorRunRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
   restoreGatewayOperatorSource,
@@ -20,10 +21,7 @@ import {
 import { SessionMutationAuthorizationChangedError } from "../gateway/session-mutation-authorization-error.js";
 import { requireSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import {
-  GatewayDispatchUnavailableError,
-  GatewayOperatorRecoveryAuthorizationError,
-} from "../infra/restart-recovery-errors.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { createCorePluginStateKeyedStoreV2 } from "../plugin-state/plugin-state-store.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import type { PluginRuntimeCapabilityLease } from "./capability-lease.js";
@@ -44,7 +42,6 @@ class SessionWorkAuthorizationError extends Error {}
 
 const retentionMs = 7 * 24 * 60 * 60_000;
 
-/** Host custody and current policy, separate from feature-owned jobs, wakes and results. */
 export function createPluginServiceSessionWork(params: {
   pluginId: string;
   serviceId: string;
@@ -132,8 +129,6 @@ export function createPluginServiceSessionWork(params: {
       };
       assertCurrent();
       const resolved = resolveInProcessGatewayDispatch("tools.invoke", input, {
-        // Preserve a real operator request; an admitted agent still resolves to
-        // its synthetic client with the original executable-tool ceiling.
         pluginRuntimeOwnerId: params.pluginId,
         resolveGatewayContext: params.resolveGatewayContext,
       });
@@ -142,14 +137,10 @@ export function createPluginServiceSessionWork(params: {
         throw new Error("Session work tool request exceeds its bound");
       }
       let target: AcceptedWork["target"] | undefined;
-      // Capture only requested effects that the *original live source* allows.
-      // Reauthorization intersects this restriction with current policy on every wake.
       for (const name of tools) {
         if (caller?.operationalRunInstance && !caller.assertToolAllowed) {
           throw new Error("Session work requires the original executable tool policy");
         }
-        // A standalone operator tool has routing context, not an admitted agent
-        // run. Its authenticated request still passes the session gate below.
         caller?.assertToolAllowed?.(name);
         const prepared = await prepareGatewaySessionAccessAuthority({
           policy: { mode: "write", requiredTool: name },
@@ -282,8 +273,6 @@ export function createPluginServiceSessionWork(params: {
         }
         const { snapshot } = accepted;
         const restore = { context: owner, agentId: accepted.target.agentId };
-        // Work accepted inside a chat turn needs write now. Work a cron run accepted carries the
-        // automation's source without write, so it needs the automation grant now.
         restored = operatorScopeSatisfied("operator.sessions.write", snapshot.scopes)
           ? await restoreGatewayOperatorSource({ ...restore, snapshot, assertCurrent: assertOwner })
           : await restoreScheduledAutomationOperator({
@@ -302,8 +291,6 @@ export function createPluginServiceSessionWork(params: {
             signal.throwIfAborted();
             assertBorrow();
           } catch (error) {
-            // A transient preparation failure closes this borrow. Catch handlers
-            // cannot regain write authority when facts become ready a moment later.
             if (error instanceof SessionAccessPreparationPendingError) {
               active.abort(error);
             }
@@ -360,8 +347,6 @@ export function createPluginServiceSessionWork(params: {
         };
         try {
           assertCurrent();
-          // Only this borrowed host scope carries the reauthorized source to normal
-          // Gateway/model dispatch. No agent run or tool caller is reconstructed.
           started = true;
           const value = await runWithPluginSessionWorkAuthority(execution, () =>
             runWithOperatorToolGatewayAuthority(source, () => work(current)),
@@ -372,7 +357,6 @@ export function createPluginServiceSessionWork(params: {
           retained.release();
         }
       } catch (error) {
-        // Once entered, work may have produced effects. Never advertise whole-callback replay.
         if (started) {
           throw error;
         }
@@ -391,7 +375,7 @@ export function createPluginServiceSessionWork(params: {
         }
         if (
           !(error instanceof SessionMutationAuthorizationChangedError) &&
-          !(error instanceof GatewayOperatorRecoveryAuthorizationError) &&
+          !(error instanceof OperatorRefusalError) &&
           !(error instanceof SessionWorkAuthorizationError)
         ) {
           throw error;

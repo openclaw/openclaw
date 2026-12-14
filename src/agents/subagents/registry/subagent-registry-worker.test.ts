@@ -36,6 +36,7 @@ import {
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
+import { collectForRetentionCheck } from "../../../test-utils/retention.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
@@ -403,7 +404,6 @@ it("releases unrelated registration rows while following new owners and deletion
   vi.stubEnv("OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE", "1");
   const child = "agent:main:subagent:retained-registration";
   async function capture() {
-    // A completed row is compacted away from the worker reply's object lifetime.
     seed(
       entry("selected", { childSessionKey: child }),
       entry("unrelated", { execution: { status: "terminal", endedAt: 2 }, cleanupCompletedAt: 3 }),
@@ -417,7 +417,6 @@ it("releases unrelated registration rows while following new owners and deletion
     clearSubagentRunsReadCacheForTest();
     return { preparedRows, retired };
   }
-  // Finish the frame that read the full snapshot before testing the reader's retention.
   const { preparedRows, retired } = await capture();
   await expectCollected(weakControl(), retired);
   expect([...preparedRows().keys()]).toEqual(["selected"]);
@@ -445,7 +444,6 @@ it("selects registration rows in owner order without traversing unrelated live r
   expect([...reader().keys()]).toEqual(["first", "explicit"]);
   expect(traversal).not.toHaveBeenCalled();
   traversal.mockRestore();
-  // A live replacement leaves the durable bucket; a new live row joins it.
   subagentRuns.set("first", entry("first", { childSessionKey: "agent:main:elsewhere" }));
   subagentRuns.set("last", entry("last", { childSessionKey: child }));
   expect([...reader().keys()]).toEqual(["explicit", "last"]);
@@ -777,7 +775,6 @@ it.each(["before ACK", "inside failing callback"] as const)(
         publication: transition === "before ACK" ? "superseded" : "published",
       });
       vi.unstubAllEnvs();
-      // Callback retirement cannot undo old-source rows that were already installed.
       expect(subagentRuns.get("source")?.label).toBe(
         transition === "before ACK" ? undefined : "old database commit",
       );
@@ -840,7 +837,8 @@ it("releases serialized payloads while their immutable registry rows remain resi
   const resident = subagentRuns.get("binding-retention")!;
   const expected = codec.bindSubagentRunRecord(resident);
   const binding = weak(bindImmutableSubagentRun(resident));
-  await expectCollected(weakControl(), binding);
+  await collectForRetentionCheck("registry-serialized-binding");
+  expect(binding.deref()).toBeUndefined();
   expect(subagentRuns.get(resident.runId)).toBe(resident);
   expect(bindImmutableSubagentRun(resident)).toEqual(expected);
   using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
@@ -884,7 +882,7 @@ it("matches the previous commit algorithm's writes and exact bytes through rando
             cleanupHandled: false,
           });
       switch (operation) {
-        case 0: // Same complete row, including runtime-only state.
+        case 0:
           break;
         case 1:
           draft.label = `label-${step}`;
@@ -896,7 +894,7 @@ it("matches the previous commit algorithm's writes and exact bytes through rando
             terminalReply: { disposition: "visible", text: `nested-${step}` },
           };
           break;
-        case 3: // Normalization removes this runtime reservation from durable state.
+        case 3:
           draft.cleanupHandled = !draft.cleanupHandled;
           break;
         case 4:
@@ -907,7 +905,7 @@ it("matches the previous commit algorithm's writes and exact bytes through rando
         case 5:
           draft.completion = structuredClone(draft.completion);
           break;
-        case 6: // Equal fields with different insertion order must retain JSON byte differences.
+        case 6:
           draft.completion = {
             terminalReply: draft.completion?.terminalReply,
             resultText: draft.completion?.resultText,
@@ -918,7 +916,6 @@ it("matches the previous commit algorithm's writes and exact bytes through rando
           draft = null;
           break;
       }
-      // Frozen pre-change algorithm: bind both sides, then compare the complete SQL row.
       const value = draft && codec.bindSubagentRunRecord(draft);
       const values =
         value &&
@@ -942,7 +939,6 @@ it("matches the previous commit algorithm's writes and exact bytes through rando
       expect(isSameSubagentRunOwner(published, draft)).toBe(true);
       expect(Object.isFrozen(published)).toBe(true);
     }
-    // Restart-shaped replacement drops all process-local binding facts.
     if (step === 53 || step === 107) {
       await restore();
     }

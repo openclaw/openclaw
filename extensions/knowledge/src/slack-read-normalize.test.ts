@@ -16,7 +16,6 @@ const run = (script: string, args: string[]) =>
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-// A history page, a later page that reads the root again after an edit, and the thread's replies.
 const history = {
   ok: true,
   channelId: "C1",
@@ -111,7 +110,6 @@ it("normalizes saved Slack read results into chat JSONL the transcript and manif
     attachments: "F1",
   });
 
-  // The same reads in another order give the same bytes.
   await writeFile(file("history.json"), JSON.stringify([replies, history]));
   await writeFile(file("pages.jsonl"), JSON.stringify(edited));
   normalize(file("again.jsonl"));
@@ -155,10 +153,154 @@ it("normalizes saved Slack read results into chat JSONL the transcript and manif
   expect(JSON.parse(await readFile(summary, "utf8"))).toMatchObject({ item_count: 3 });
 });
 
+it("names mentioned users from the read without changing the message or its hash", async () => {
+  const dir = tempDirs.make("slack-read-mentions-");
+  const file = (name: string) => path.join(dir, name);
+  const message = { ts: "1790000100.000200", user: "U2", text: "<@U7> and <@U8|old> please look" };
+  const root = {
+    ts: "1790000300.000300",
+    user: "U2",
+    text: "<@U7> costs",
+    thread_ts: "1790000300.000300",
+  };
+  const reply = { ts: "1790172800.000400", user: "U2", text: "done", thread_ts: root.ts };
+  const normalize = async (name: string, read: object) => {
+    await writeFile(file(`${name}.json`), JSON.stringify(read));
+    run("slack-read-normalize.mjs", [
+      "--team",
+      "T1",
+      "--channel",
+      "C1",
+      "--input",
+      file(`${name}.json`),
+      "--output",
+      file(`${name}.jsonl`),
+    ]);
+    const [first] = (await readFile(file(`${name}.jsonl`), "utf8")).split("\n");
+    return JSON.parse(first ?? "");
+  };
+  const named = await normalize("named", {
+    channelId: "C1",
+    messages: [message, root, reply],
+    userProfiles: { U7: { display_name: "Cy", name: "cy" } },
+  });
+  const bare = await normalize("bare", { channelId: "C1", messages: [message] });
+  expect(named.payload.content).toBe(message.text);
+  expect(named.payload.mention_names).toStrictEqual({ U7: "Cy" });
+  expect(bare.payload.mention_names).toBeUndefined();
+  expect(named.sha256).toBe(bare.sha256);
+  run("chat-transcript.mjs", [
+    "--input",
+    file("named.jsonl"),
+    "--output-dir",
+    file("transcript"),
+    "--channel",
+    "#launch",
+    "--source-key",
+    "slack:T1/C1",
+  ]);
+  const day = await readFile(path.join(file("transcript"), "2026-09-21.txt"), "utf8");
+  expect(day).toContain("14:15 U2: @Cy and <@U8|old> please look");
+  const later = await readFile(path.join(file("transcript"), "2026-09-23.txt"), "utf8");
+  expect(later).toContain("## Thread: @Cy costs");
+  expect(later).toContain('↩ U2 2026-09-21 14:18 "@Cy costs": done');
+});
+
+it("keeps same-named authors and mentioned users apart in the transcript", async () => {
+  const dir = tempDirs.make("slack-read-mention-names-");
+  const file = (name: string) => path.join(dir, name);
+  await writeFile(
+    file("read.json"),
+    JSON.stringify({
+      channelId: "C1",
+      messages: [{ ts: "1790000100.000200", user: "U1", text: "ask <@U2> and <@U3>" }],
+      userProfiles: { U2: { display_name: "Sam" }, U3: { display_name: "Sam" } },
+    }),
+  );
+  run("slack-read-normalize.mjs", [
+    "--team",
+    "T1",
+    "--channel",
+    "C1",
+    "--input",
+    file("read.json"),
+    "--output",
+    file("m.jsonl"),
+  ]);
+  const rows = (await readFile(file("m.jsonl"), "utf8")).replace(
+    '"author_name":"U1"',
+    '"author_name":"Sam"',
+  );
+  await writeFile(file("m.jsonl"), rows);
+  run("chat-transcript.mjs", [
+    "--input",
+    file("m.jsonl"),
+    "--output-dir",
+    file("tx"),
+    "--channel",
+    "#c",
+    "--source-key",
+    "slack:T1/C1",
+  ]);
+  const day = await readFile(path.join(file("tx"), "2026-09-21.txt"), "utf8");
+  expect(day).toContain("14:15 Sam#U1: ask @Sam#U2 and @Sam#U3");
+});
+
+it("names an author whose own lookup failed from a later read's mention", async () => {
+  const dir = tempDirs.make("slack-read-author-fallback-");
+  const file = (name: string) => path.join(dir, name);
+  await writeFile(
+    file("first.json"),
+    JSON.stringify({
+      channelId: "C1",
+      messages: [{ ts: "1790000100.000200", user: "U1", text: "hello" }],
+    }),
+  );
+  await writeFile(
+    file("second.json"),
+    JSON.stringify({
+      channelId: "C1",
+      messages: [
+        {
+          ts: "1790000200.000300",
+          user: "U2",
+          user_profile: { display_name: "Bo" },
+          text: "thanks <@U1>",
+        },
+      ],
+      userProfiles: { U1: { display_name: "Sam" } },
+    }),
+  );
+  run("slack-read-normalize.mjs", [
+    "--team",
+    "T1",
+    "--channel",
+    "C1",
+    "--input",
+    file("first.json"),
+    "--input",
+    file("second.json"),
+    "--output",
+    file("m.jsonl"),
+  ]);
+  run("chat-transcript.mjs", [
+    "--input",
+    file("m.jsonl"),
+    "--output-dir",
+    file("tx"),
+    "--channel",
+    "#c",
+    "--source-key",
+    "slack:T1/C1",
+  ]);
+  const day = await readFile(path.join(file("tx"), "2026-09-21.txt"), "utf8");
+  expect(day).toContain("14:15 Sam: hello");
+  expect(day).toContain("14:16 Bo: thanks @Sam");
+});
+
 it("keeps an unchanged reply's hash whether or not its root was read, and changes it on an edit", async () => {
   const dir = tempDirs.make("slack-read-normalize-");
   const file = (name: string) => path.join(dir, name);
-  // Normalize the reads, snapshot them, and return the manifest path.
   const snapshot = async (name: string, reads: unknown[]) => {
     await writeFile(file(`${name}.json`), JSON.stringify(reads));
     const args = ["--team", "T1", "--channel", "C1", "--input", file(`${name}.json`)];
@@ -181,8 +323,6 @@ it("keeps an unchanged reply's hash whether or not its root was read, and change
     return file(`${name}.manifest.jsonl.gz`);
   };
   const first = await snapshot("first", [history, replies]);
-  // A later run re-reads only the thread (its root is outside the history read), and the root
-  // gained a reply count; the root text itself is edited.
   const later = await snapshot("later", [
     { ...replies, messages: [{ ...replies.messages[0], username: "Deploy Bot" }] },
     { ...edited, messages: [{ ...edited.messages[0], reply_count: 2 }] },

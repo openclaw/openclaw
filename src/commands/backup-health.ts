@@ -12,7 +12,6 @@ import {
   type BackupRunFreshness,
 } from "../state/backup-run-records.js";
 
-// Backups older than two weeks no longer provide a useful routine recovery point.
 const BACKUP_STALE_AFTER_MS = 14 * 24 * 60 * 60 * 1_000;
 
 export function buildBackupStatusValue(params: {
@@ -50,7 +49,6 @@ function buildBackupDoctorHint(freshness: BackupRunFreshness): string | null {
   ].join("\n");
 }
 
-/** Emit non-repairing freshness hints; configuration and ledger reads never probe destinations. */
 export async function noteBackupDoctorHint(
   env: NodeJS.ProcessEnv,
   cfg?: OpenClawConfig,
@@ -66,7 +64,6 @@ export async function noteBackupDoctorHint(
     const schedules = summarizeBackupSchedules(loaded.store.jobs);
     const targets = summarizeBackupTargets(runs);
     const now = Date.now();
-    // Report each scheduled destination independently of other successful backups.
     hints.push(
       ...schedules.flatMap((schedule) => {
         if (schedule.mode !== "offsite" || !schedule.enabled) {

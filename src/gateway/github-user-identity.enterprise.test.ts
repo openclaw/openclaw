@@ -33,6 +33,14 @@ import { identifiedClient } from "./server-methods/sessions-sharing.test-support
 import type { RespondFn } from "./server-methods/types.js";
 import { usersHandlers } from "./server-methods/users.js";
 
+function expectContributorCreditChanged(assertAction: () => void) {
+  expect(assertAction).toThrow(
+    expect.objectContaining({
+      failure: expect.objectContaining({ code: "identity_changed" }),
+    }),
+  );
+}
+
 function enterpriseSync(email?: string, host = "ghe.example.test") {
   return expectDefined(
     createAuthenticatedGitHubIdentitySync({
@@ -73,12 +81,13 @@ function publicationFor(scope: Awaited<ReturnType<typeof creditSession>>, host: 
       session_key: scope.sessionKey,
       branch: "work",
       title: "Prepared change",
+      body: null,
     },
     storePath: resolveSessionStorePathForScope(scope, {}),
     accountId: 999,
     assertCurrent: () => {},
     readCurrentEntry: () => loadSessionEntryReadOnly(scope),
-    description: "Synthetic publication",
+    defaultDescription: "Synthetic publication",
   });
 }
 
@@ -154,7 +163,6 @@ it.each(["ghe.example.test", "code.example.test"])(
       expect(respond).toHaveBeenCalledWith(true, {
         profile: expect.objectContaining({
           id: profile.id,
-          // Authentication principals are retained as aliases, not presented as email addresses.
           emails: [],
           githubIdentity: {
             host,
@@ -194,7 +202,7 @@ it.each(["ghe.example.test", "code.example.test"])(
       expect(publicContent.trailers).toEqual(publicCredit.trailers);
       setUserPreferences(profile.id, optedOut);
       expect(prepared.isCurrent()).toBe(false);
-      expect(() => content.assertAction()).toThrow("contributor credit changed");
+      expectContributorCreditChanged(() => content.assertAction());
       expect(await resolveGitCoauthorAttribution(params)).toBeUndefined();
       await enterpriseSync("ada@enterprise.example", host)();
       expect(getUserPreferences(profile.id, [CREDIT_KEY])).toEqual(optedOut);
@@ -256,7 +264,6 @@ it.each([1, 2])(
       const finalTarget = ensureProfileForEmail("final-survivor@example.test");
       await mergeCanonicalUserProfiles(target.id, finalTarget.id);
       expect(getUserPreferences(finalTarget.id, [CREDIT_KEY])).toEqual(optedOut);
-      // Merging preserves consent, but never makes the transferred credit proof current.
       expect(await enterpriseAttribution(scope)).toBeUndefined();
       expect((await enterpriseSync("ada@enterprise.example")()).profileId).toBe(finalTarget.id);
       expect(await enterpriseAttribution(scope)).toBeUndefined();
@@ -315,8 +322,8 @@ it("keeps global consent writable without a display primary after merging two en
       { status: "ok", entries: optedOut },
       undefined,
     );
-    expect(() => firstContent.assertAction()).toThrow("contributor credit changed");
-    expect(() => secondContent.assertAction()).toThrow("contributor credit changed");
+    expectContributorCreditChanged(() => firstContent.assertAction());
+    expectContributorCreditChanged(() => secondContent.assertAction());
     for (const host of ["ghe.example.test", "code.example.test"]) {
       expect((await publicationFor(scope, host)).trailers).toEqual([]);
     }

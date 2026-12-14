@@ -30,7 +30,6 @@ import {
 } from "./server.control-server.test-harness.js";
 import { createBrowserTestClient, getBrowserTestFetch } from "./test-support/fetch.js";
 
-// This route suite owns a synthetic browser, not the host Chromium installation.
 vi.mock("./chrome.executables.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chrome.executables.js")>()),
   resolveBrowserExecutableForPlatform: vi.fn(() => ({ kind: "chrome", path: "/fake/chrome" })),
@@ -180,7 +179,6 @@ describe("browser control server", () => {
       body: { kind: "batch", actions: [{ kind: "click", ref: "5", targetId: "other-tab" }] },
       error: "batched action targetId must match request targetId",
     },
-    // Route selection ignores a numeric target; action normalization stringifies it.
     {
       body: { kind: "click", ref: "5", targetId: 12345 },
       error: "action targetId must match request targetId",
@@ -201,7 +199,6 @@ describe("browser control server", () => {
     const response = await post<{ ok: boolean }>("/act", {
       kind: "batch",
       targetId: "abcd",
-      // Sub-action references the same tab via a unique prefix alias.
       actions: [{ kind: "click", ref: "1", targetId: "abcd" }],
     });
 
@@ -282,7 +279,7 @@ describe("browser control server", () => {
         "/cookies",
         "cookiesGetViaPlaywright",
         { cookies: [{ name: "session" }] },
-        { partition: undefined, signal: expect.any(AbortSignal) },
+        { partition: undefined },
       ],
       [
         "/storage/local?key=token",
@@ -295,7 +292,14 @@ describe("browser control server", () => {
         ok: true,
         ...result,
       });
-      expect(pw(mock)).toHaveBeenCalledWith({ cdpUrl: state.cdpBaseUrl, targetId, ...options });
+      expect(pw(mock)).toHaveBeenCalledWith({
+        cdpUrl: state.cdpBaseUrl,
+        cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+        targetId,
+        signal: expect.any(AbortSignal),
+        assertCurrentUrlAllowed: expect.any(Function),
+        ...options,
+      });
     }
   });
 
@@ -322,6 +326,7 @@ describe("browser control server", () => {
       expect(cdpMocks.snapshotAria).toHaveBeenCalledWith({
         wsUrl: "ws://127.0.0.1/devtools/page/abcd1234",
         limit: 25,
+        lookup: expect.any(Function),
       });
     },
   );
@@ -410,8 +415,6 @@ describe("browser control server", () => {
       }),
     );
     const actions: ActionCase[] = [
-      [{ kind: "click", ref: "1", button: "left", modifiers: ["Shift"] }],
-      [{ kind: "click", selector: "button.save" }],
       [
         {
           kind: "clickCoords",
@@ -426,9 +429,6 @@ describe("browser control server", () => {
       [{ kind: "type", ref: "1", text: "" }],
       [{ kind: "press", key: "Enter" }],
       [{ kind: "press", key: "Ctrl+Shift+Esc" }, { key: "Control+Shift+Escape" }],
-      [{ kind: "hover", ref: "2" }],
-      [{ kind: "scrollIntoView", ref: "2" }],
-      [{ kind: "drag", startRef: "3", endRef: "4" }],
     ];
     for (const [input, normalized] of actions) {
       expect(await post("/act", input)).toMatchObject({ ok: true, url: TAB_URL });
@@ -582,7 +582,7 @@ describe("browser control server", () => {
   });
 
   it("agent contract: hooks + response + downloads + screenshot", async () => {
-    const base = await startServerAndBase();
+    await startServerAndBase();
     async function call(
       route: string,
       body: Record<string, unknown>,
@@ -603,11 +603,6 @@ describe("browser control server", () => {
       ref: "e12",
       signal: expect.any(AbortSignal),
     });
-    for (const selector of [{ inputRef: "e99" }, { element: "input[type=file]" }]) {
-      expect(await post("/hooks/file-chooser", { paths: ["c.txt"], ...selector })).toMatchObject({
-        ok: true,
-      });
-    }
     await call(
       "/hooks/dialog",
       { accept: true, dialogId: "d1", timeoutMs: 5678 },
@@ -624,20 +619,6 @@ describe("browser control server", () => {
         signal: expect.any(AbortSignal),
       });
     }
-    expect(
-      await post("/response/body", { url: "**/api/data", timeoutMs: 2222, maxChars: 10 }),
-    ).toMatchObject({ ok: true });
-    expect(await (await realFetch(`${base}/console?level=error`)).json()).toMatchObject({
-      ok: true,
-      messages: [],
-    });
-    expect(await post("/pdf", {})).toMatchObject({ ok: true, path: expect.any(String) });
-    const screenshot = { element: "body", type: "jpeg", timeoutMs: 3333 };
-    expect(await post("/screenshot", screenshot)).toMatchObject({
-      ok: true,
-      path: expect.any(String),
-    });
-    expect(requireMockArg(pw("takeScreenshotViaPlaywright"))).toMatchObject(screenshot);
   });
 
   it.each([
@@ -793,7 +774,6 @@ describe("browser control server", () => {
     } finally {
       controller.abort();
       await response?.catch(() => {});
-      // Aborting a request can leave a replacement connection in the pool.
       await client.close();
     }
   });

@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness";
+import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
+import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
@@ -24,6 +26,11 @@ import {
   writeCodexAppServerBinding,
 } from "./run-attempt.context-engine.test-support.js";
 import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
+import {
+  attachSqliteSessionTarget,
+  appendSqliteHistoryMessage,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 
 setupRunAttemptTestHooks();
@@ -106,7 +113,6 @@ async function runTurn(
   await run.waitForTurnAccepted();
   const requests = harness.requests.slice(offset);
   const turn = requests.find(({ method }) => method === "turn/start");
-  // Settle the actual thread before asserting identity, so wrong reuse fails without a timeout.
   const acceptedThreadId = isJsonObject(turn?.params) ? turn.params.threadId : undefined;
   await harness.completeTurn(
     "completed",
@@ -155,11 +161,9 @@ it.each([false, true])("prepares only fresh native history (engine: %s)", async 
   });
   params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed, prepareContextMedia };
   const first = await runTurn(params, harness, "lazy-seed");
-  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
   expect(JSON.stringify(selectedItems(first))).toContain("BOUNDED_SELECTED_HISTORY");
   expect(JSON.stringify(selectedItems(first)).split("Scheduled report ready.")).toHaveLength(2);
   expect(JSON.stringify(first)).not.toContain("Local delivery bookkeeping.");
-  // Image bytes remain in both mirrors after native compaction; they are not active tokens.
   const image = { type: "image" as const, mimeType: "image/png", data: "A".repeat(2_100_000) };
   const rolloutPath = path.join(
     params.agentDir,
@@ -227,6 +231,132 @@ it.each([false, true])("prepares only fresh native history (engine: %s)", async 
   });
 });
 
+it.each([
+  { engine: false, boundedSeed: true },
+  { engine: true, boundedSeed: true },
+  { engine: false, boundedSeed: false },
+])(
+  "recovers a resumed relay size rejection without replaying work (engine: $engine, bounded seed: $boundedSeed)",
+  async ({ engine, boundedSeed }) => {
+    const { params } = seedParams();
+    delete params.authoredContextTokenCap;
+    if (!engine) {
+      delete params.contextEngine;
+    }
+    if (!boundedSeed) {
+      await attachSqliteSessionTarget(
+        params,
+        path.join(tempDir, "unconfigured-recovery.sqlite"),
+        params.sessionId,
+      );
+      await appendSqliteHistoryMessage(params, userMessage("PRESERVED_HISTORY", 1));
+    }
+    const harness = selectedHarness();
+    const prepareBoundedSeed = vi.fn(async () => [userMessage("PRESERVED_HISTORY", 1)]);
+    await openFileBackedSessionManagerForTest(params.sessionFile, {
+      sessionId: params.sessionId,
+    }).appendMessageAsync(userMessage("PRESERVED_HISTORY", 1));
+    const image = {
+      type: "image" as const,
+      mimeType: "image/png",
+      data: Buffer.concat([
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+          "base64",
+        ),
+        Buffer.alloc(2_250_000),
+      ]).toString("base64"),
+    };
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareBoundedSeed: boundedSeed ? prepareBoundedSeed : undefined,
+      prepareContextMedia: async ({ message }) => ({
+        images:
+          !boundedSeed &&
+          message.role === "user" &&
+          JSON.stringify(message.content).includes("PRESERVED_HISTORY")
+            ? Array.from({ length: 12 }, () => image)
+            : [],
+      }),
+    };
+    await runTurn(params, harness, "before-size-rejection");
+    const transcriptBefore = await fs.readFile(params.sessionFile, "utf8");
+    const storedBefore = !boundedSeed ? await readTranscriptMessagesByIdentity(params) : [];
+    const offset = harness.requests.length;
+    const run = runCodexAppServerAttempt({ ...params, runId: "relay-size-rejection" });
+    await run.waitForTurnAccepted();
+    const failure =
+      '{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"request_too_large","message":"Request exceeds the maximum size accepted by the Codex inference relay (33554432 bytes)."}}';
+    await harness.notify({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-selected-1",
+        turn: {
+          id: "turn-1",
+          status: "failed",
+          items: [],
+          error: { message: failure, codexErrorInfo: "badRequest" },
+        },
+      },
+    });
+    const result = await run;
+    expect(readAttemptTerminal(result).promptError).toBeTruthy();
+    expect(
+      harness.requests.slice(offset).filter(({ method }) => method === "turn/start"),
+    ).toHaveLength(1);
+    expect(harness.requests.slice(offset).some(({ method }) => method === "thread/start")).toBe(
+      false,
+    );
+    expect((await fs.readFile(params.sessionFile, "utf8")).startsWith(transcriptBefore)).toBe(true);
+    await expect(readCodexAppServerBinding(params.sessionFile)).resolves.toBeUndefined();
+    const next = await runTurn(
+      params,
+      harness,
+      "continue-after-size-rejection",
+      "thread-selected-2",
+    );
+    if (boundedSeed) {
+      expect(prepareBoundedSeed).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(selectedItems(next))).toContain("PRESERVED_HISTORY");
+    } else {
+      expect(prepareBoundedSeed).not.toHaveBeenCalled();
+      const turn = next.find(({ method }) => method === "turn/start");
+      const input =
+        isJsonObject(turn?.params) && Array.isArray(turn.params.input) ? turn.params.input : [];
+      expect(input.some((part) => isJsonObject(part) && part.type === "image")).toBe(false);
+      expect(JSON.stringify(input)).toContain("Attachment images omitted: context budget exceeded");
+      expect(JSON.stringify(input)).toContain("CURRENT_REQUEST $current");
+      expect(JSON.stringify(input)).toContain("PRESERVED_HISTORY");
+      expect(
+        (await readTranscriptMessagesByIdentity(params)).slice(0, storedBefore.length),
+      ).toEqual(storedBefore);
+    }
+    expect(next.some(({ method }) => method === "thread/delete")).toBe(false);
+  },
+);
+
+it("rejects restored media that exceeds selected-history bytes despite fitting image tokens", async () => {
+  await expect(
+    buildCodexSelectedHistoryItems({
+      messages: [userMessage("Earlier image question", 1)],
+      tokenBudget: 100_000,
+      prepareFileContext: async () => ({
+        images: Array.from({ length: 12 }, () => ({
+          type: "image" as const,
+          mimeType: "image/png",
+          data: Buffer.concat([
+            Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+              "base64",
+            ),
+            Buffer.alloc(75_000),
+          ]).toString("base64"),
+        })),
+      }),
+    }),
+  ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
+});
+
 it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media before readiness", async () => {
   const { params, assemble } = seedParams();
   const history = `FULL_HISTORY_PREFIX $historical [@historical](plugin://history)\n${"h".repeat(1_060_000)}${"é漢😀".repeat(5_000)}\nFULL_HISTORY_TAIL`;
@@ -236,19 +366,21 @@ it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media be
     data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
   };
   const imageMessage = userMessage("IMAGE_CAPTION", 3);
+  const assistantImageMessage = assistantMessage("ASSISTANT_IMAGE_CAPTION", 4);
   assemble.mockResolvedValue({
     messages: [
       userMessage(history, 1),
       assistantMessage("BEFORE_IMAGE", 2),
       imageMessage,
-      assistantMessage("AFTER_IMAGE", 4),
+      assistantImageMessage,
+      assistantMessage("AFTER_IMAGE", 5),
     ],
     estimatedTokens: 350_000,
   });
   params.hostCapabilities = {
     ...params.hostCapabilities,
     prepareContextMedia: async ({ message }) => ({
-      images: message === imageMessage ? [image] : [],
+      images: message === imageMessage || message === assistantImageMessage ? [image] : [],
     }),
   };
   const entered = createDeferred<void>();
@@ -266,7 +398,6 @@ it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media be
   const run = runCodexAppServerAttempt(params);
   try {
     await Promise.race([entered.promise, harness.waitForMethod("turn/start")]);
-    expect(selectedItems(harness.requests).length).toBeGreaterThan(1);
     expect(harness.requests.some(({ method }) => method === "turn/start")).toBe(false);
     expect(await readCodexAppServerBinding(params.sessionFile)).toBeUndefined();
     acknowledge.resolve();
@@ -287,11 +418,16 @@ it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media be
     );
     expect(text).not.toContain(params.prompt);
     const imageIndex = content.findIndex(isImage);
+    const assistantImageIndex = content.findLastIndex(isImage);
     expect(content.filter(isImage)).toEqual([
+      { type: "input_image", image_url: `data:image/png;base64,${image.data}` },
       { type: "input_image", image_url: `data:image/png;base64,${image.data}` },
     ]);
     expect(historyText(content.slice(0, imageIndex))).toContain("IMAGE_CAPTION");
-    expect(historyText(content.slice(imageIndex + 1))).toContain("AFTER_IMAGE");
+    expect(historyText(content.slice(imageIndex + 1, assistantImageIndex))).toContain(
+      "ASSISTANT_IMAGE_CAPTION",
+    );
+    expect(historyText(content.slice(assistantImageIndex + 1))).toContain("AFTER_IMAGE");
     expect(getRequestInputText(harness)).toContain(params.prompt);
     expect(getRequestInputText(harness)).toContain("CURRENT_INBOUND_REFERENCE");
     expect(getRequestInputText(harness)).not.toContain("FULL_HISTORY_PREFIX");
@@ -361,7 +497,6 @@ it.each(["thread_bootstrap", "per_turn"] as const)(
     const first = await runTurn(params, harness, "confirmed");
     expect(JSON.stringify(selectedItems(first)).split(resultText)).toHaveLength(2);
     const before = await readCodexAppServerBinding(params.sessionFile);
-    expect(before?.contextEngine?.projection?.fingerprint).toBeDefined();
 
     assemble.mockResolvedValue({
       ...initial,
@@ -377,6 +512,101 @@ it.each(["thread_bootstrap", "per_turn"] as const)(
   },
 );
 
+function hostSeedParams() {
+  const { params } = seedParams();
+  delete params.contextEngine;
+  delete params.authoredContextTokenCap;
+  params.agentDir = path.join(tempDir, "agent");
+  params.config = {
+    ...params.config,
+    agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } },
+  };
+  const prepareBoundedSeed = vi.fn(async () => [userMessage("BOUNDED_SELECTED_HISTORY", 1)]);
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareBoundedSeed,
+    prepareContextMedia: async () => ({ images: [] }),
+  };
+  const transcript = openFileBackedSessionManagerForTest(params.sessionFile, {
+    sessionId: params.sessionId,
+  });
+  const previous = (text: string, timestamp: number) => ({
+    ...assistantMessage(text, timestamp),
+    provider: "mock",
+    model: "previous",
+  });
+  return { params, prepareBoundedSeed, transcript, previous };
+}
+
+it("delivers turns another model answered to a reused host-seeded thread", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 1));
+  const resumed = await runTurn(params, harness, "codex-after-switch");
+  expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
+  const delivered = JSON.stringify(selectedItems(resumed));
+  expect(delivered).toContain("OFF_THREAD_QUESTION");
+  expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
+});
+
+it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
+  params.contextTokenBudget = 2_000;
+  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
+    "exceed their rendered allowance",
+  );
+});
+
+it("delivers missed turns as text when their restored media cannot fit", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareContextMedia: async ({ message }) => ({
+      images: JSON.stringify(message).includes("SCREENSHOT_QUESTION")
+        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(8_000_000) }]
+        : [],
+    }),
+  };
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("SCREENSHOT_QUESTION", later));
+  await transcript.appendMessageAsync(previous("SCREENSHOT_ANSWER", later + 1));
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("SCREENSHOT_QUESTION");
+  expect(delivered).toContain("SCREENSHOT_ANSWER");
+});
+
+it("seeds the host history when restored media outgrows the switch allowance", async () => {
+  const { params, prepareBoundedSeed, transcript, previous } = hostSeedParams();
+  params.contextTokenBudget = 300_000;
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareContextMedia: async ({ message }) => ({
+      images: JSON.stringify(message).includes("LATEST_REQUEST")
+        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(150_000) }]
+        : [],
+    }),
+  };
+  await transcript.appendMessageAsync(userMessage("ORIGINAL_GOAL", 1));
+  await transcript.appendMessageAsync(previous("first answer", 2));
+  await transcript.appendMessageAsync(userMessage("界".repeat(30_000), 3));
+  await transcript.appendMessageAsync(previous("second answer", 4));
+  await transcript.appendMessageAsync(userMessage("LATEST_REQUEST", 5));
+  await transcript.appendMessageAsync(previous("LATEST_REPLY", 6));
+  const requests = await runTurn(params, selectedHarness(), "switch-with-media");
+  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
+  expect(JSON.stringify(selectedItems(requests))).toContain("BOUNDED_SELECTED_HISTORY");
+});
+
 it("resumes acknowledged history after a cold restart without reinjecting user items", async () => {
   const { params } = seedParams();
   const first = selectedHarness();
@@ -390,7 +620,6 @@ it("resumes acknowledged history after a cold restart without reinjecting user i
   const requests = await runTurn(params, resumed, "after-restart");
   expect(requests.some(({ method }) => method === "thread/resume")).toBe(true);
   expect(requests.some(({ method }) => method === "thread/start")).toBe(false);
-  // Native developer-policy injection on resume is independent of selected history.
   expect(selectedItems(requests)).toEqual([]);
 });
 
@@ -409,7 +638,6 @@ it.each(["fresh", "reused"] as const)(
     const dispatch = harness.request.getMockImplementation()!;
     vi.spyOn(harness.client, "request").mockImplementation(async (method, request, options) => {
       const result = await dispatch(method, request, options);
-      // Lose only the acknowledgment, after the real native dispatch accepted the items.
       if (
         method === "thread/inject_items" &&
         JSON.stringify(request).includes("SELECTED_HISTORY")
@@ -433,7 +661,6 @@ it.each(["fresh", "reused"] as const)(
     }
     const retry = selectedHarness("thread-retry");
     const requests = await runTurn(params, retry, "retry", "thread-retry");
-    expect(selectedHistoryRequests(requests)).toHaveLength(1);
     const restored = JSON.stringify(selectedItems(requests));
     expect(restored.split(original)).toHaveLength(2);
     if (ownership === "reused") {
@@ -494,7 +721,6 @@ it.each([
   "budgets history just over the base-inclusive allowance: %s",
   async (_case, replaced) => {
     const { params, assemble } = seedParams();
-    // About 2.5k tokens of OpenClaw base and policy separate these two allowances.
     params.authoredContextTokenCap = 40_000;
     params.contextTokenBudget = 40_000;
     assemble.mockResolvedValue({

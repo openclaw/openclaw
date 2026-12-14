@@ -7,6 +7,7 @@ import type {
   ControlUiSettingsView,
   MemorySearchResponse,
 } from "openclaw/plugin-sdk/control-ui";
+import { asNullableRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createMemo,
   createSignal,
@@ -42,7 +43,6 @@ function isExpandableWorkspaceResult(result: SearchResult): boolean {
     normalizedPath.split("/").every((segment) => segment && segment !== "." && segment !== "..");
   const workspaceMemoryPath =
     normalizedPath === "MEMORY.md" || normalizedPath.startsWith("memory/");
-  // workspace.get is workspace-contained; sessions/* are logical manager paths.
   return result.source === "memory" && safeRelativePath && workspaceMemoryPath;
 }
 
@@ -59,7 +59,6 @@ function Empty(props: { children: string; status?: boolean }) {
 function FileContent(props: { content: string; result: SearchResult }) {
   let file!: HTMLPreElement;
   let match!: HTMLElement;
-  // Open on the match itself; the file can be much longer than its window.
   onSettled(() => {
     file.scrollTop = Math.max(0, match.offsetTop - file.offsetTop - 24);
   });
@@ -92,7 +91,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   const searchResult = createMemo(() => searchRead()?.result);
   const [openResultKey, setOpenResultKey] = createSignal<string | null>(null);
   let searchRequest: object | null = null;
-  const detailRequests = new Map<string, string | Promise<string | undefined>>();
+  const detailRequests = new Map<string, string | Promise<string | null | undefined>>();
 
   onSettled(() => () => {
     searchRequest = null;
@@ -141,7 +140,6 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const key = resultKey(result, index);
     const opening = openResultKey() !== key;
     setOpenResultKey(opening ? key : null);
-    // Reopening retries a failed read, such as one interrupted by a reconnect.
     if (opening && !detailRequests.has(result.path)) {
       loadDetail(result.path);
     }
@@ -164,7 +162,8 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           return undefined;
         }
         if (response.file.encoding !== "utf8") {
-          throw new Error(t("memoryPage.memories.fileUnsupported"));
+          detailRequests.delete(path);
+          return null;
         }
         detailRequests.set(path, response.file.content);
         return response.file.content;
@@ -173,12 +172,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         if (detailRequests.get(path) !== request || props.context.signal.aborted) {
           return undefined;
         }
-        // Failed reads are retried on reopen; pending and successful reads stay shared.
         detailRequests.delete(path);
         throw error;
       });
     detailRequests.set(path, request);
-    // The row can close before the request settles, leaving no mounted async reader.
     void request.catch(() => undefined);
   }
 
@@ -189,16 +186,32 @@ function MemoryMemories(props: MemoryMemoriesProps) {
       <div id={detailProps.panelId} class="memory-memories__detail">
         <Loading fallback={loading()}>
           <Errored
-            fallback={(error) => (
-              <p class="memory-memories__detail-error" role="alert">
-                {t("memoryPage.memories.fileError", {
-                  message: props.context.formatError(error()),
-                })}
-              </p>
-            )}
+            fallback={(error) => {
+              const details = asNullableRecord(asNullableRecord(error())?.details);
+              const reason = readStringField(details, "type");
+              const key =
+                reason === "workspace_file_not_found"
+                  ? "memoryPage.memories.fileNotFound"
+                  : reason === "workspace_file_too_large"
+                    ? "memoryPage.memories.fileTooLarge"
+                    : reason === "workspace_file_unsupported"
+                      ? "memoryPage.memories.fileUnsupported"
+                      : "memoryPage.memories.fileOpenFailed";
+              return (
+                <p class="memory-memories__detail-error" role="alert">
+                  {t(key)}
+                </p>
+              );
+            }}
           >
             <Show when={detail() !== undefined} fallback={loading()}>
-              <FileContent content={detail() ?? ""} result={detailProps.result} />
+              {detail() === null ? (
+                <p class="memory-memories__detail-error" role="alert">
+                  {t("memoryPage.memories.fileUnsupported")}
+                </p>
+              ) : (
+                <FileContent content={detail() ?? ""} result={detailProps.result} />
+              )}
             </Show>
           </Errored>
         </Loading>
@@ -210,7 +223,6 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const key = () => resultKey(rowProps.result, rowProps.index);
     const expandable = () => isExpandableWorkspaceResult(rowProps.result);
     const panelId = () => `memory-detail-${rowProps.index}`;
-    // Each label stays with its number when the line wraps.
     const details = () =>
       [
         t("memoryPage.memories.lineRange", {
@@ -232,7 +244,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           <span class="settings-row__text">
             <span class="memory-memories__snippet">{rowProps.result.snippet}</span>
             <span class="settings-row__desc memory-memories__meta">
-              <code>{rowProps.result.path}</code> · {details()}
+              <code title={rowProps.result.path}>
+                <bdi>{rowProps.result.path}</bdi>
+              </code>
+              <span>{details()}</span>
             </span>
           </span>
           {expandable() ? (
@@ -261,6 +276,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           <button
             type="button"
             class="settings-row settings-row--nav"
+            data-settings-info
             aria-expanded={openResultKey() === key() ? "true" : "false"}
             aria-controls={panelId()}
             onClick={() => toggleResult(rowProps.result, rowProps.index)}
@@ -268,7 +284,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             <Summary />
           </button>
         ) : (
-          <div class="settings-row">
+          <div class="settings-row" data-settings-info>
             <Summary />
           </div>
         )}
@@ -324,14 +340,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         fallback={<Empty status>{t("memoryPage.memories.searching")}</Empty>}
       >
         <Errored
-          fallback={(error, reset) => (
+          fallback={(_error, reset) => (
             <div class="settings-group">
-              <div class="settings-row memory-memories__error" role="alert">
-                <p>
-                  {t("memoryPage.memories.error", {
-                    message: props.context.formatError(error()),
-                  })}
-                </p>
+              <div class="settings-row memory-memories__error" role="alert" data-settings-info>
+                <p>{t("memoryPage.memories.searchFailed")}</p>
                 <button
                   class="btn btn--sm"
                   disabled={!props.snapshot.connected || !props.snapshot.agentId}
@@ -411,7 +423,6 @@ export const memoriesView: ControlUiSettingsView = {
   placement: { section: "memory", panel: "memories" },
   mount(container, context) {
     void loadMessages(context.props.locale);
-    // Only the host's imperative lifetime writes this presentation projection.
     const [snapshot, setSnapshot] = createSignal(context.props, { ownedWrite: true });
     const dispose = render(
       () => <MemoryMemories context={context} snapshot={snapshot()} />,

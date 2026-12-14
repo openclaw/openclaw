@@ -10,9 +10,6 @@ describe("provider readiness wait clock domain", () => {
   });
 
   it("fails the readiness wait at its monotonic deadline when the wall clock rewinds", async () => {
-    // Everything runs on real time: the spawned child process, its real HTTP
-    // health endpoint, the probes, and the readiness sleeps. Only the wall
-    // clock reading is rewound mid-wait, like an NTP correction or VM resume.
     const startedAt = Date.now();
     const wallClock = vi.spyOn(Date, "now");
     const port = await fixture.claimPort();
@@ -21,14 +18,14 @@ describe("provider readiness wait clock domain", () => {
       models: {
         providers: {
           "local-never-ready": {
+            name: "Workshop GPU Server",
             baseUrl,
             models: [],
             localService: {
-              // A real local service whose /models health endpoint never turns healthy.
               command: process.execPath,
               args: [
                 "-e",
-                `const http=require("http");http.createServer((req,res)=>{res.writeHead(503);res.end("booting")}).listen(${port},"127.0.0.1");`,
+                `console.error("loading weights");const http=require("http");http.createServer((req,res)=>{res.writeHead(503);res.end("booting")}).listen(${port},"127.0.0.1");`,
               ],
               readyTimeoutMs: 3_000,
               idleStopMs: 1,
@@ -41,8 +38,6 @@ describe("provider readiness wait clock domain", () => {
     const target = {
       providerId: "local-never-ready",
       baseUrl,
-      // The wait hook fires once the readiness wait starts after the first
-      // real probe: rewind the wall clock from inside the real wait.
       onReadinessWait: (waiting: boolean) => {
         if (waiting && !rewound) {
           rewound = true;
@@ -52,7 +47,7 @@ describe("provider readiness wait clock domain", () => {
       reconcile: async () => {},
     };
     await expect(acquire(target)).rejects.toThrow(
-      "local-never-ready local service did not become ready",
+      "The Workshop GPU Server did not become ready in time.\nServer output: loading weights",
     );
     expect(rewound).toBe(true);
     wallClock.mockRestore();

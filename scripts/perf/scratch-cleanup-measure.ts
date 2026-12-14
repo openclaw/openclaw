@@ -1,17 +1,3 @@
-/**
- * Real scratch filesystem owner, synthetic files only. Fixture creation and verification are
- * outside measurement. Baseline has no scratch owner and reclaims nothing; it is not a speed
- * comparator. A1/A2 are same-code candidate controls on freshly recreated eligible entries.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/scratch-cleanup-measure.ts \
- *   --root /absolute/new/evidence-directory --samples 5 --mode timing
- * --agent-temp compares inherited system temp with workspace TMPDIR using a real child;
- * both variants run the same TTL owner. Routing/fork time is recorded outside owner time.
- * Baseline leaves validation scratch unowned; this is reclamation cost, not a speedup.
- * Repeat with a new root and --mode allocation; --mode profile writes one CPU profile.
- * Acceptance: reclaim every expired entry, preserve fresh/live/outside files, bounded paced
- * deletion. Report added CPU/allocation cost and A/A spread; do not claim a Gateway speedup.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -84,7 +70,6 @@ const reclaimedBytes =
 
 async function populate(directory: string, count: number, mtime: Date) {
   await fs.mkdir(directory, { recursive: true });
-  // Bounded setup concurrency is outside all owner measurements.
   for (let offset = 0; offset < count; offset += 16) {
     await Promise.all(
       Array.from({ length: Math.min(16, count - offset) }, async (_, index) => {

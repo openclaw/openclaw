@@ -77,12 +77,11 @@ suite.define(() => {
       const effort = controls.locator('[data-chat-thinking-select="true"]');
       const label = (trigger: typeof model) =>
         trigger.locator(".chat-controls__inline-select-label").textContent();
-      await expect.poll(() => label(model)).toBe("GPT-5.5 Mini");
+      await expect.poll(() => label(model)).toBe("5.5 Mini");
       await expect.poll(() => label(effort)).toBe("Low");
       await page.locator(".cron-editor-placement .agent-select__trigger").click();
       await page.getByRole("option", { name: "Writer", exact: true }).click();
 
-      // Default follows the automation agent even though the sidebar agent is unchanged.
       await expect.poll(() => label(model)).toBe("GPT-5.5");
       await expect.poll(() => label(effort)).toBe("Medium");
 
@@ -98,10 +97,9 @@ suite.define(() => {
       await setLevel("End");
       await expect.poll(() => label(effort)).toBe("Extra high");
 
-      // Claude Opus does not offer Extra high, so reasoning returns to its Default.
       await model.click();
       await (await revealChatModelOption(page, "anthropic/claude-opus-4.5")).click();
-      await expect.poll(() => label(model)).toBe("Claude Opus 4.5");
+      await expect.poll(() => label(model)).toBe("Opus 4.5");
       await expect.poll(() => label(effort)).toBe("High");
       await setLevel("Home");
       await expect.poll(() => label(effort)).toBe("Off");

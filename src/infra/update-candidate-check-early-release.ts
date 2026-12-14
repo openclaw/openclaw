@@ -18,44 +18,60 @@ import {
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { collectRegisteredPaths } from "./update-candidate-state.shared.js";
 
-/** The one-time rebuild, run from the checkout. It names no path, because the early updater
- * redacts the state and home directories out of this check's output before printing it. */
-const EARLY_GIT_RELEASE_REBUILD =
-  "git pull --ff-only && openclaw gateway stop --force && pnpm install --frozen-lockfile && pnpm build && openclaw gateway install --force || { openclaw gateway start; false; }";
+const EARLY_RELEASE_LINK = ["git-install", "lib", "node_modules", "openclaw"];
+const STATE_DIR_WORD = "${OPENCLAW_STATE_DIR}";
 
-export type EarlyGitReleaseSchemaChange = {
-  root: string;
-  stateDir: string;
-  /** `<stateDir>/git-install`, resolved. */
-  prefix: string;
-  /** What this release would migrate (`agent`: the oldest agent store, if any); null once an
-   * automatic recovery started by an earlier update migrated it. */
-  pending: { state: number; agent: number | null } | null;
-};
-
-/** Every SQLite store's schema version, by path; null when unreadable or PostgreSQL-backed. */
-export type SchemaVersions = { state: number; agents: Record<string, number> };
-
-/** On-disk schema versions when this build would migrate them; null when current or unreadable. */
-function readPendingSchemaChange(
-  env: NodeJS.ProcessEnv = process.env,
-): { state: number; agent: number | null } | null {
-  const versions = readSchemaVersions(env);
-  if (!versions) {
-    return null;
+export function shellStatePath(
+  stateDir: string,
+  env: NodeJS.ProcessEnv,
+  tail: string,
+): { path: string; guard?: string } {
+  const home = env.HOME?.trim();
+  const relative = home ? path.relative(home, stateDir) : "";
+  if (home && relative && !relative.startsWith("..") && !path.isAbsolute(relative)) {
+    const spelled = relative
+      .split(path.sep)
+      .join("/")
+      .replace(/["$`\\]/gu, "\\$&");
+    return { path: `"$HOME/${spelled}/${tail}"` };
   }
-  const agents = Object.values(versions.agents);
-  const agent = agents.length > 0 ? Math.min(...agents) : null;
-  if (
-    versions.state >= OPENCLAW_STATE_SCHEMA_VERSION &&
-    !(agent !== null && agent < OPENCLAW_AGENT_SCHEMA_VERSION)
-  ) {
-    return null;
-  }
-  return { state: versions.state, agent };
+  return {
+    path: `"${STATE_DIR_WORD}/${tail}"`,
+    guard: ': "${OPENCLAW_STATE_DIR:?set it to the OpenClaw state directory}"',
+  };
 }
 
-/** The header's read and write format versions are 2 for a WAL database. */
+function formatRebuild(platform: NodeJS.Platform, stateDir: string, env: NodeJS.ProcessEnv) {
+  const build = [
+    "git pull --ff-only",
+    "openclaw gateway stop --force",
+    "pnpm install --frozen-lockfile",
+    "pnpm build",
+  ];
+  const install = "openclaw gateway install --force";
+  if (platform === "win32") {
+    return [
+      `Rebuild the checkout once from its directory, running these in order and stopping at the first failure (if one fails, run \`openclaw gateway start\`), then remove the link ${EARLY_RELEASE_LINK.join("\\")} in the OpenClaw state directory and run \`${install}\`; later updates then run normally:`,
+      ...build,
+    ];
+  }
+  const { path: link, guard } = shellStatePath(stateDir, env, EARLY_RELEASE_LINK.join("/"));
+  const saved = "oc_link";
+  const steps = [
+    ...(guard ? [guard] : []),
+    `${saved}=`,
+    ...build,
+    `${saved}=$(readlink ${link} || true)`,
+    `rm -f ${link}`,
+    install,
+  ];
+  const restore = `[ -z "$${saved}" ] || [ -L ${link} ] || ln -s "$${saved}" ${link}`;
+  return [
+    "Rebuild the checkout once from its directory. It also removes this updater's release link, so the reinstalled Gateway runs the rebuilt checkout; later updates then run normally:",
+    `${steps.join(" && ")} || { ${restore}; openclaw gateway start; false; }`,
+  ];
+}
+
 function isClosedWalStore(file: string): boolean {
   const header = Buffer.alloc(20);
   const fd = fs.openSync(file, "r");
@@ -66,10 +82,10 @@ function isClosedWalStore(file: string): boolean {
   }
 }
 
+export type SchemaVersions = { state: number; agents: Record<string, number> };
+
 export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): SchemaVersions | null {
   const stateDir = resolveStateDir(env);
-  let state: number;
-  const agents: Record<string, number> = {};
   try {
     const shared = resolveOpenClawStateSqlitePath(env);
     const agentPaths = new Set<string>(
@@ -81,10 +97,6 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
     for (const id of fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir) : []) {
       agentPaths.add(path.join(agentsDir, id, "agent", "openclaw-agent.sqlite"));
     }
-    // readonly_shm reads committed WAL content without touching the serving Gateway's sidecars;
-    // it cannot open a WAL store a stopped Gateway closed (no -wal), whose file is then whole.
-    // A rollback-journal store (network filesystems) has no -wal while live: it is read with
-    // locks, which wait out a writer's commit and see a hot -journal.
     const open = (file: string) => {
       if (fs.existsSync(`${file}-wal`)) {
         return openNodeSqliteDatabase(resolveReadOnlyShmSqliteFileUri(file), { readOnly: true });
@@ -97,10 +109,9 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
         timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
       });
     };
+    let state: number;
     const db = open(shared);
     try {
-      // A PostgreSQL store keeps a version-0 SQLite anchor; its schema lives on the server and
-      // migrates through Doctor with writers stopped, which this rebuild does not cover.
       if (readSqliteUserVersion(db) === 0) {
         return null;
       }
@@ -111,111 +122,119 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
     } finally {
       db.close();
     }
+    const agents: Record<string, number> = {};
     for (const file of [...agentPaths].filter((candidate) => fs.existsSync(candidate))) {
-      const agent = open(file);
+      const store = open(file);
       try {
-        const version = readSqliteUserVersion(agent);
+        const version = readSqliteUserVersion(store);
         if (version === 0) {
           return null;
         }
         agents[file] = version;
       } finally {
-        agent.close();
+        store.close();
       }
     }
+    return { state, agents };
   } catch {
     return null;
   }
-  return { state, agents };
 }
 
-/**
- * Updaters built from `main` between #199706 (6747b1ec5ae, 2026-11-17) and #201917
- * (2ef6f7bade7, 2026-11-19) build each Git release in `<stateDir>/git-install/releases/<id>/build`
- * behind the link `git-install/lib/node_modules/openclaw`, and run this release's `--check`
- * there. No other updater builds a release at that path.
- *
- * They cannot finish an update that changes a database schema. They never rebuild the checkout,
- * so after the Gateway on this release migrates state at boot, the updater's own process and the
- * checkout's `openclaw` on PATH refuse the newer schema. Builds before #201463 (2183caf789c) stop
- * even earlier: they require the new schema before restarting, and leave the install
- * half-switched (#203608).
- *
- * So when this release would migrate state, the check refuses before the release is switched
- * (`update-early-release-recovery.ts` then finishes the update where it can). It also refuses
- * while that recovery's release exists, because state it already migrated would let a concurrent
- * early updater through. Other same-schema updates pass through. Returns null for every other
- * caller and when state is current or unreadable.
- *
- * Remove once no install can still run an updater from that window.
- */
+function isEarlyGitReleaseLayout(root: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    const prefix = fs.realpathSync(path.join(resolveStateDir(env), "git-install"));
+    const real = fs.realpathSync(root);
+    const releases = path.dirname(path.dirname(real));
+    return (
+      path.basename(real) === "build" &&
+      path.basename(releases) === "releases" &&
+      path.dirname(releases) === prefix &&
+      fs.lstatSync(path.join(prefix, "lib", "node_modules", "openclaw")).isSymbolicLink()
+    );
+  } catch {
+    return false;
+  }
+}
+
+export type EarlyGitReleaseSchemaChange = {
+  root: string;
+  stateDir: string;
+  prefix: string;
+  pending: { state: number; agent: number | null } | null;
+};
+
 export function inspectEarlyGitReleaseSchemaChange(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): EarlyGitReleaseSchemaChange | null {
-  const stateDir = resolveStateDir(env);
-  let prefix: string;
-  try {
-    prefix = fs.realpathSync(path.join(stateDir, "git-install"));
-    const real = fs.realpathSync(root);
-    const releases = path.dirname(path.dirname(real));
-    if (
-      path.basename(real) !== "build" ||
-      path.basename(releases) !== "releases" ||
-      path.dirname(releases) !== prefix ||
-      !fs.lstatSync(path.join(prefix, "lib", "node_modules", "openclaw")).isSymbolicLink()
-    ) {
-      return null;
-    }
-  } catch {
+  if (!isEarlyGitReleaseLayout(root, env)) {
     return null;
   }
-  const pending = readPendingSchemaChange(env);
+  const stateDir = resolveStateDir(env);
+  const prefix = fs.realpathSync(path.join(stateDir, "git-install"));
+  const versions = readSchemaVersions(env);
+  const agents = versions ? Object.values(versions.agents) : [];
+  const agent = agents.length > 0 ? Math.min(...agents) : null;
+  const pending =
+    versions &&
+    (versions.state < OPENCLAW_STATE_SCHEMA_VERSION ||
+      (agent !== null && agent < OPENCLAW_AGENT_SCHEMA_VERSION))
+      ? { state: versions.state, agent }
+      : null;
   return pending || fs.existsSync(path.join(prefix, "recovery"))
     ? { root, stateDir, prefix, pending }
     : null;
 }
 
-export type EarlyGitReleaseRecoveryStart =
-  | { started: true; unit: string; target: string }
-  | { started: false; running?: string; reason?: string };
+type EarlyGitReleaseRecoveryJob = { status: string; log: string };
 
-/** The check's stderr, which the early updater prints with state and home paths redacted. */
+export type EarlyGitReleaseRecoveryStart =
+  | { started: true; job: EarlyGitReleaseRecoveryJob; target: string }
+  | { started: false; running?: EarlyGitReleaseRecoveryJob; reason?: string };
+
 export function formatEarlyGitReleaseRefusal(
   change: EarlyGitReleaseSchemaChange,
   recovery: EarlyGitReleaseRecoveryStart,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): string {
   const { pending } = change;
+  const changes = pending
+    ? [
+        ...(pending.state < OPENCLAW_STATE_SCHEMA_VERSION
+          ? [`state schema ${pending.state} to ${OPENCLAW_STATE_SCHEMA_VERSION}`]
+          : []),
+        ...(pending.agent !== null && pending.agent < OPENCLAW_AGENT_SCHEMA_VERSION
+          ? [`agent schema ${pending.agent} to ${OPENCLAW_AGENT_SCHEMA_VERSION}`]
+          : []),
+      ]
+    : [];
   const lines = pending
     ? [
-        `OpenClaw ${VERSION} migrates your databases (state schema ${pending.state} to ${OPENCLAW_STATE_SCHEMA_VERSION}${
-          pending.agent === null
-            ? ""
-            : `, agent schema ${pending.agent} to ${OPENCLAW_AGENT_SCHEMA_VERSION}`
-        }).`,
+        `OpenClaw ${VERSION} migrates your databases (${changes.join(", ")}).`,
         "The updater in this checkout (a main build from 2026-11-17 to 2026-11-19) cannot finish that: after the migration, neither it nor the checkout's `openclaw` command can open the migrated data.",
       ]
     : [
         "An automatic recovery that an earlier update started has migrated your databases; the updater in this checkout cannot run another update.",
       ];
-  const unit = recovery.started ? recovery.unit : recovery.running;
-  if (unit) {
+  const job = recovery.started ? recovery.job : recovery.running;
+  if (job) {
     return [
       ...lines,
       recovery.started
-        ? `So it stops here and reports this update as failed, and the new release finishes the update in the background. In about 5 to 10 minutes it moves the checkout to ${recovery.target.slice(0, 11)}, restarts the Gateway on the new release (which migrates your databases at startup), rebuilds the checkout, and restarts the Gateway on the rebuilt checkout. The first restart lasts as long as the migration; the second takes a few seconds. If the new release does not start before migrating, it puts the previous build back. If it cannot finish, its log (journalctl --user -u ${unit}) says why and prints the next step; \`openclaw update status\` shows the outcome once the checkout is rebuilt.`
+        ? `So it stops here and reports this update as failed, and the new release finishes the update in the background. In about 5 to 10 minutes it moves the checkout to ${recovery.target.slice(0, 11)}, restarts the Gateway on the new release (which migrates your databases at startup), rebuilds the checkout while that release serves, and restarts the Gateway on the rebuilt checkout. The first restart lasts as long as the migration; the second takes a few seconds. If the new release does not start before migrating, the previous build is put back. If the recovery cannot finish, the Gateway keeps serving and its log says why and names the one command that finishes the update; \`openclaw update status\` shows the outcome.`
         : "So it stops here. That recovery is still running and finishes the update; nothing else was changed.",
       "Until the rebuild finishes, the checkout's `openclaw` command may fail or refuse the migrated data; that is expected.",
-      `Follow progress: systemctl --user status ${unit} (log: journalctl --user -u ${unit})`,
+      `Follow progress: ${job.status} (log: ${job.log})`,
     ].join("\n");
   }
   return [
     ...lines,
-    "The update stopped before switching releases; the Gateway was not touched.",
+    "The update stopped before switching releases; the Gateway was not touched. Running `openclaw update` again stops here the same way.",
     ...(!recovery.started && recovery.reason
       ? [`Automatic recovery did not start: ${recovery.reason}.`]
       : []),
-    "Rebuild the checkout once from its directory; later updates then run normally:",
-    EARLY_GIT_RELEASE_REBUILD,
+    ...formatRebuild(platform, change.stateDir, env),
   ].join("\n");
 }

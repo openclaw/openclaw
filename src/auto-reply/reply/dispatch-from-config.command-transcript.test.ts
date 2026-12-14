@@ -131,7 +131,6 @@ it.each([false, true])(
       operation.attachBackend({
         kind: "embedded",
         isStreaming: () => true,
-        // Input accepted after Stop's selection waits for the stopped run to clear.
         cancel: () => {
           startNextTurn();
           queueMicrotask(() => operation.complete());
@@ -175,7 +174,6 @@ it.each([false, true])(
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    // A turn admitted while the ack is still in flight writes ahead of the Stop's exchange.
     if (started) {
       await persisted.promise;
     }
@@ -185,7 +183,6 @@ it.each([false, true])(
     expect(
       entries.map(({ message }) => String(Reflect.get(message, "idempotencyKey")).split(":")[0]),
     ).toEqual(["command-input", "command-reply", "next-turn"]);
-    // The next turn starts only after the exchange is recorded, not merely delivered.
     expect(rowsAtStart).toBe(2);
   },
 );

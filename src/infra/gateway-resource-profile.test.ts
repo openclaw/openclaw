@@ -75,7 +75,6 @@ it.each([
 ])("auto resolves memory=%i CPUs=%i to %s", (memory, cpus, profile, reason) => {
   files.set("/sys/fs/cgroup/service/memory.max", String(memory));
   files.set("/sys/fs/cgroup/service/gateway/memory.max", "max");
-  // memory.high is a reclaim trigger, not the hard profile limit.
   files.set("/sys/fs/cgroup/service/memory.high", "1");
   vi.mocked(os.availableParallelism).mockReturnValue(cpus);
   expect(initializeGatewayResourceProfile(undefined)).toEqual({
@@ -98,6 +97,24 @@ it.each(["max", "invalid", undefined])(
       profile: "standard",
       memoryLimitBytes: 16 * GiB,
       memoryLimitSource: "host",
+    });
+  },
+);
+
+it.each([
+  [0.75, 12, "lean"],
+  [12, 0.75, "standard"],
+] as const)(
+  "uses the delegated service's %i GiB limit despite a %i GiB sibling",
+  (limit, sibling, profile) => {
+    files.set("/proc/self/cgroup", "0::/pod/service/gateway\n");
+    files.set("/proc/self/mountinfo", "31 1 0:27 /pod /sys/fs/cgroup rw - cgroup2 cgroup rw\n");
+    files.set("/sys/fs/cgroup/service/memory.max", String(limit * GiB));
+    files.set("/sys/fs/cgroup/pod/service/memory.max", String(sibling * GiB));
+    expect(initializeGatewayResourceProfile(undefined)).toMatchObject({
+      profile,
+      memoryLimitBytes: limit * GiB,
+      memoryLimitSource: "cgroup-v2",
     });
   },
 );

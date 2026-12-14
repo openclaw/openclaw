@@ -10,12 +10,12 @@ const lockOptions: FileLockOptions = {
   staleRecovery: "remove-if-definitely-stale",
 };
 
+export function resolveLocalTablePath(dbPath: string): string | null {
+  return /^file:/i.test(dbPath) ? fileURLToPath(dbPath) : dbPath.includes("://") ? null : dbPath;
+}
+
 async function custodyDirectory(dbPath: string): Promise<string | null> {
-  const localPath = /^file:/i.test(dbPath)
-    ? fileURLToPath(dbPath)
-    : dbPath.includes("://")
-      ? null
-      : dbPath;
+  const localPath = resolveLocalTablePath(dbPath);
   if (localPath === null) {
     return null;
   }
@@ -25,21 +25,12 @@ async function custodyDirectory(dbPath: string): Promise<string | null> {
   return directory;
 }
 
-// Shared usage leases preserve concurrent readers/writers. The admission gate
-// prevents a new handle from opening between maintenance's census and compaction.
-export async function acquireMemoryTableUsage(
-  dbPath: string,
-  fileLock?: Pick<
-    typeof import("openclaw/plugin-sdk/file-lock"),
-    "acquireFileLock" | "withFileLock"
-  >,
-): Promise<FileLockHandle | null> {
+export async function acquireMemoryTableUsage(dbPath: string): Promise<FileLockHandle | null> {
   const directory = await custodyDirectory(dbPath);
   if (directory === null) {
     return null;
   }
-  const { acquireFileLock, withFileLock } =
-    fileLock ?? (await import("openclaw/plugin-sdk/file-lock"));
+  const { acquireFileLock, withFileLock } = await import("openclaw/plugin-sdk/file-lock");
   return await withFileLock(
     path.join(directory, "admission"),
     {
@@ -79,8 +70,6 @@ export async function withExclusiveMemoryTable<T>(
       }
       let abandoned: FileLockHandle;
       try {
-        // Only definitely dead owners are reclaimed by the SDK. Live or
-        // ambiguous leases refuse maintenance, regardless of their age.
         abandoned = await acquireFileLock(path.join(directory, name.slice(0, -5)), lockOptions);
       } catch (error) {
         throw new Error(

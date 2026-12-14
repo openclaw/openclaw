@@ -85,7 +85,6 @@ export function normalizeDiscordSlug(value: string) {
 }
 
 export function normalizeDiscordDisplaySlug(value: string) {
-  // Emoji presentation selectors and the keycap mark are marks, but not part of the name.
   return normalizeLowercaseStringOrEmpty(value)
     .normalize("NFC")
     .replace(/[\uFE0E\uFE0F\u20E3]/g, "")
@@ -174,7 +173,6 @@ export function resolveDiscordMemberAllowed(params: {
         allowList: params.userAllowList,
       })
     : false;
-  // Role allowlists accept role IDs only. Names are ignored.
   const roles = hasRoleRestriction
     ? normalizeDiscordAllowList(params.roleAllowList, ["role:"])
     : null;
@@ -388,11 +386,9 @@ type DiscordMentionPolicyParams = {
   threadOwnerId?: string | null;
   channelConfig?: DiscordChannelConfigResolved | null;
   guildInfo?: DiscordGuildEntryResolved | null;
-  /** Shipped runtime callers may supply the precomputed auto-thread result. */
   isAutoThreadOwnedByBot?: boolean;
 };
 
-/** Boolean runtime API retained for plugins built against OpenClaw 2026.9.6. */
 export function resolveDiscordShouldRequireMention(params: DiscordMentionPolicyParams): boolean {
   return resolveDiscordMentionPolicy(params).requireMention;
 }

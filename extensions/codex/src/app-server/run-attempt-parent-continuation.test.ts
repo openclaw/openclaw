@@ -1,6 +1,9 @@
 import path from "node:path";
 import { invokeNativeHookRelay } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createAgentHarnessHostCapabilitiesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createAgentHarnessCompletionScopeForTest,
+  createAgentHarnessHostCapabilitiesForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { expect, it, vi } from "vitest";
@@ -164,10 +167,10 @@ it.each([false, true])(
     const params = parentParams("parent");
     const { sessionFile, workspaceDir } = params;
     params.abortSignal = abort.signal;
-    params.agentHarnessCompletionScope = {
+    params.agentHarnessCompletionScope = createAgentHarnessCompletionScopeForTest({
       requesterSessionKey: params.sessionKey!,
       requesterAgentId: "main",
-    };
+    });
     const parent = createParentHarness();
     const { runtime, harness } = parent;
     const completionAttempts = observeCompletionAttempts();
@@ -214,7 +217,6 @@ it.each([false, true])(
       expect.objectContaining({
         result: "child completed",
         scope: params.agentHarnessCompletionScope,
-        expectedRequester: expect.objectContaining({ sessionId: params.sessionId }),
       }),
     );
   },
@@ -262,7 +264,6 @@ it.each(["binding", "lineage"] as const)(
 
 it("settles a yielded parent under retained source authority", async () => {
   const params = parentParams("yielded-parent");
-  // Full host tool construction can exceed the lightweight fixture's 5s budget.
   params.timeoutMs = 30_000;
   params.agentId = "main";
   params.runtimePlan = createCodexRuntimePlanFixture();
@@ -290,8 +291,6 @@ it("settles a yielded parent under retained source authority", async () => {
   const relayId = extractRelayIdFromThreadRequest(
     harness.requests.find(({ method }) => method === "thread/start")?.params,
   );
-  // The native child inherits this actual relay. Its first hook waits for
-  // the parent's spawn evidence to admit the direct child before yielding.
   const childAdmission = invokeNativeHookRelay({
     provider: "codex",
     relayId,

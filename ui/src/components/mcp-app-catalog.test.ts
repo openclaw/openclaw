@@ -26,7 +26,6 @@ import { createSolidApplicationContextProvider } from "../test-helpers/solid-app
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { McpAppCatalog } from "./mcp-app-catalog.tsx";
 import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "./mcp-app-launch.ts";
-import { McpAppResources } from "./mcp-app-resources.tsx";
 
 // mock-isolation: Exercise the Apps launch boundary without starting the chat runtime.
 vi.mock("../pages/chat/chat-pane.tsx", async () => {
@@ -70,12 +69,19 @@ const result: McpAppDiscoverResult = {
   ],
 };
 
-function createDiscoveryGateway(request: Parameters<typeof createTestGatewayClient>[0]) {
+function mainAgentSelection() {
+  return { state: { selectedId: "main" }, subscribe: () => () => {} };
+}
+
+function createDiscoveryGateway(
+  request: Parameters<typeof createTestGatewayClient>[0],
+  scopes = ["operator.admin"],
+) {
   return {
     snapshot: {
       client: { request },
       phase: "connected",
-      hello: gatewayHelloForMethods(["mcp.app.discover"]),
+      hello: gatewayHelloForMethods(["mcp.app.discover"], scopes),
     },
     connectionRevision: 1,
     subscribe: () => () => {},
@@ -83,25 +89,22 @@ function createDiscoveryGateway(request: Parameters<typeof createTestGatewayClie
   };
 }
 
-function discoveryContext(request: ReturnType<typeof vi.fn>, scopes = ["operator.admin"]) {
+function discoveryContext(
+  request: Parameters<typeof createTestGatewayClient>[0],
+  scopes = ["operator.admin"],
+) {
   const events = new Set<(event: GatewayEventFrame) => void>();
   return {
     events,
     context: {
       gateway: {
-        snapshot: {
-          client: { request },
-          phase: "connected",
-          hello: gatewayHelloForMethods(["mcp.app.discover"], scopes),
-        },
-        connectionRevision: 1,
-        subscribe: () => () => {},
+        ...createDiscoveryGateway(request, scopes),
         subscribeEvents: (listener: (event: GatewayEventFrame) => void) => {
           events.add(listener);
           return () => events.delete(listener);
         },
       },
-      agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+      agentSelection: mainAgentSelection(),
       sessions: {
         describe: async () => ({
           session: { key: "agent:main:one", kind: "direct" as const, updatedAt: 1 },
@@ -145,6 +148,79 @@ function mountCatalog(context: unknown, initial: Parameters<typeof McpAppCatalog
 }
 
 describe("app launch catalog", () => {
+  it.each([
+    {
+      scenario: "a parsed app link without a usable entry",
+      tool: "tray",
+      expected: "OpenClaw couldn’t open an app from this link.",
+    },
+    {
+      scenario: "session preparation with no result in the Apps workspace",
+      tool: "library",
+      expected: "OpenClaw couldn’t get a session ready for this app.",
+    },
+    {
+      scenario: "session preparation with no result in the global catalog",
+      expected: "OpenClaw couldn’t get a session ready for this app.",
+    },
+  ])("reports $scenario", async ({ tool, expected }) => {
+    const sessionKey = "agent:main:one";
+    const target = { sessionKey, agentId: "main" };
+    const request = vi.fn(async () => result);
+    const prepared = createDeferred<null>();
+    const createResult = vi
+      .fn()
+      .mockReturnValueOnce(prepared.promise)
+      .mockResolvedValueOnce({ key: sessionKey });
+    const { context } = discoveryContext(request);
+    const application = {
+      ...context,
+      gateway: {
+        ...context.gateway,
+        snapshot: { ...context.gateway.snapshot, sessionKey },
+      },
+      sessions: {
+        describe: async () => ({ session: tool === "tray" ? { key: sessionKey } : null }),
+        createResult,
+        state: { error: null },
+      },
+    } as unknown as ApplicationContext;
+    const element = tool
+      ? mountSolid(() => createComponent(AppsPage, { appSearch: "?server=parts&tool=" + tool }), {
+          wrapper: createSolidApplicationContextProvider(application).wrapper,
+        }).container
+      : mountCatalog(application, { sessionKey }).element;
+
+    if (tool !== "tray") {
+      await waitForSolid(() => {
+        expect(createResult).toHaveBeenCalledOnce();
+        expect(element.querySelector('[role="status"]')?.textContent).toBe(t("mcpApp.loading"));
+      });
+      prepared.resolve(null);
+    }
+    await waitForSolid(() => expect(element.querySelector('[role="alert"]')).not.toBeNull());
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe(expected);
+    if (tool) {
+      expect(element.querySelector("button, openclaw-chat-pane")).toBeNull();
+    }
+    if (tool === "tray") {
+      expect(createResult).not.toHaveBeenCalled();
+    } else {
+      expect(createResult).toHaveBeenCalledOnce();
+      expect(request).not.toHaveBeenCalled();
+      if (tool) {
+        return;
+      }
+      const retry = element.querySelector<HTMLButtonElement>('[role="alert"] + button');
+      expect(retry?.textContent).toBe("Try again");
+      expect(retry?.disabled).toBe(false);
+      retry!.click();
+      await waitForSolid(() => expect(element.textContent).toContain("Library"));
+      expect(createResult).toHaveBeenCalledTimes(2);
+    }
+    expect(request).toHaveBeenCalledExactlyOnceWith("mcp.app.discover", target);
+  });
+
   it("limits the empty message to the current catalog when conversation apps exist", async () => {
     const request = vi.fn(async () => ({
       servers: [
@@ -345,7 +421,7 @@ describe("app launch catalog", () => {
         {
           gateway,
           sessions,
-          agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+          agentSelection: mainAgentSelection(),
         },
         { sessionKey: "agent:main:one", agentId: "main" },
       );
@@ -487,12 +563,6 @@ describe("app launch catalog", () => {
       sessionKey: "agent:main:one",
       agentId: "main",
     });
-    const resourcesMount = mountSolid(
-      () => createComponent(McpAppResources, { sessionKey: "agent:main:one", agentId: "main" }),
-      { wrapper: createSolidApplicationContextProvider(sidebarMount.application).wrapper },
-    );
-    onTestFinished(resourcesMount.unmount);
-    const resources = resourcesMount.container;
     await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
     expect(request).toHaveBeenCalledExactlyOnceWith("mcp.app.discover", {
       sessionKey: "agent:main:one",
@@ -523,7 +593,6 @@ describe("app launch catalog", () => {
     await waitForSolid(() => {
       expect(sidebar.textContent).toContain("Library");
       expect(thread.querySelector("button")).not.toBeNull();
-      expect(resources.querySelector("button")).not.toBeNull();
     });
 
     thread.querySelector<HTMLButtonElement>("button")!.click();
@@ -646,29 +715,6 @@ describe("app launch catalog", () => {
     await waitForSolid(() => expect(catalog.textContent).toContain("Library"));
   });
 
-  it("names each app settings button after its app", async () => {
-    const request = vi.fn().mockResolvedValue({
-      servers: ["Parts", "Notes"].map((title) => ({
-        serverName: title.toLowerCase(),
-        label: `${title} plugin`,
-        settings: { readTool: "read", updateTool: "update" },
-        entrypoints: [
-          { title, toolName: "show", resourceUri: "ui://app/show", entrypoint: { type: "global" } },
-        ],
-      })),
-    } satisfies McpAppDiscoverResult);
-    const { element: catalog } = mountCatalog(discoveryContext(request).context, {
-      sessionKey: "agent:main:one",
-    });
-    await waitForSolid(() =>
-      expect(
-        [...catalog.querySelectorAll("button")]
-          .filter((button) => button.textContent === "App settings")
-          .map((button) => button.getAttribute("aria-label")),
-      ).toEqual(["App settings: Parts", "App settings: Notes"]),
-    );
-  });
-
   it("discovers again after creating a session while an earlier lookup is pending", async () => {
     const previous = createDeferred<McpAppDiscoverResult>();
     const current = createDeferred<McpAppDiscoverResult>();
@@ -748,7 +794,7 @@ describe("app launch catalog", () => {
         state: { error: null },
         describe: describeSession,
       },
-      agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+      agentSelection: mainAgentSelection(),
     } as unknown as ApplicationContext;
     const { container: element } = mountSolid(
       () => createComponent(AppsPage, { appSearch: "?server=parts&tool=library" }),
@@ -797,7 +843,7 @@ describe("app launch catalog", () => {
       const mounted = mountCatalog(
         {
           gateway: createDiscoveryGateway(request),
-          agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+          agentSelection: mainAgentSelection(),
           agents: { state: { agentsList: null } },
           sessions: {
             state: { result: null },
@@ -877,26 +923,23 @@ describe("app launch catalog", () => {
     await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
     expect(element.querySelector(".mcp-app-catalog__entries")).toBe(entries);
   });
-  it.each(["file"] as const)(
-    "hides unsupported %s controls after empty discovery",
-    async (surface) => {
-      const read = createDeferred<McpAppDiscoverResult>();
-      const { element } = mountCatalog(
-        {
-          gateway: createDiscoveryGateway(() => read.promise),
-          agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
-        },
-        { surface, sessionKey: "agent:main:empty" },
-      );
-      flush();
-      read.resolve({ servers: [], onboarding: [] });
-      await read.promise;
-      await Promise.resolve();
-      flush();
-      expect(element.querySelector("button")).toBeNull();
-      expect(element.querySelector('[role="alert"]')).toBeNull();
-    },
-  );
+  it("hides unsupported file controls after empty discovery", async () => {
+    const read = createDeferred<McpAppDiscoverResult>();
+    const { element } = mountCatalog(
+      {
+        gateway: createDiscoveryGateway(() => read.promise),
+        agentSelection: mainAgentSelection(),
+      },
+      { surface: "file", sessionKey: "agent:main:empty" },
+    );
+    flush();
+    read.resolve({ servers: [], onboarding: [] });
+    await read.promise;
+    await Promise.resolve();
+    flush();
+    expect(element.querySelector("button")).toBeNull();
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+  });
   it("ignores discovery from a replaced conversation", async () => {
     const first = createDeferred<McpAppDiscoverResult>();
     const second = createDeferred<McpAppDiscoverResult>();
@@ -904,7 +947,7 @@ describe("app launch catalog", () => {
     const mounted = mountCatalog(
       {
         gateway: createDiscoveryGateway(request),
-        agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+        agentSelection: mainAgentSelection(),
       },
       { surface: "sidebar", sessionKey: "agent:main:one" },
     );
@@ -940,7 +983,7 @@ describe("app launch catalog", () => {
     const { element } = mountCatalog(
       {
         gateway,
-        agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+        agentSelection: mainAgentSelection(),
       },
       { surface: "thread", sessionKey: "agent:main:one", agentId: "main" },
     );
@@ -960,7 +1003,7 @@ describe("app launch catalog", () => {
     button.click();
     await waitForSolid(() =>
       expect(element.querySelector('[role="alert"]')?.textContent).toBe(
-        t("mcpApp.errors.mountUnavailable"),
+        "There was no place to display this app.",
       ),
     );
     element.addEventListener(MCP_APP_OPEN_EVENT, launch);

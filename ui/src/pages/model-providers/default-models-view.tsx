@@ -42,11 +42,9 @@ export type DefaultModelsViewProps = {
   selection: DefaultModelSelection;
   authStatus?: ModelAuthStatusResult | null;
   automaticUtilityModel?: string | null;
-  /** Agents with their own utility model settings; the rest use this default. */
   utilityOverrides?: AgentUtilityOverride[];
   onOpenAgent: (agentId: string) => void;
   basePath: string;
-  /** Route the utility model in effect (automatic or explicit) runs on. */
   utilityRuntime?: CompletionRoute;
   thinkingLevel: string | undefined;
   thinkingOverridden: boolean;
@@ -55,14 +53,12 @@ export type DefaultModelsViewProps = {
   loading?: boolean;
   catalogDiscovering?: boolean;
   catalogReceipt?: ModelProviderCatalogReceipt | null;
-  /** Retryable discovery error from the current catalog publication or explicit Retry. */
   catalogDiscoveryError?: string | null;
   canMutate: boolean;
   mutationBlockedReason: string | null;
   busy: Record<string, boolean>;
   defaultsSaving?: boolean;
   defaultsSavingField?: ModelDefaultsSaveField | null;
-  /** The last defaults write was acknowledged; later discovery runs in the background. */
   defaultsSaved?: boolean;
   message?: ModelProviderRowMessage;
   onPrimaryChange: (model: string, runtime?: ModelRuntimePick) => void;
@@ -76,7 +72,6 @@ export type DefaultModelsViewProps = {
   onFastModeChange: (mode: FastMode) => void;
   onFastModeReset: () => void;
   onCatalogRetry: () => void;
-  /** The selected agent's own model when it differs from the default, as a sentence. */
   agentModel?: string;
 };
 
@@ -206,7 +201,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
             : undefined;
         choices.set(model, {
           ...row,
-          ...(label ? { label: `${row.label} · ${label}` } : {}),
+          ...(label ? { label: `${row.label} · ${label}`, labelSuffix: ` · ${label}` } : {}),
           model,
           disabled: baseDisabled,
         });
@@ -221,6 +216,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           value,
           model,
           label: `${row.label} · ${label}`,
+          labelSuffix: ` · ${label}`,
           disabled,
           runtime: { id, base },
         });
@@ -274,7 +270,6 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           authProviders(),
         )
       : undefined;
-    // The effective model's route belongs beside its account detail.
     const selected = utilityValue();
     const route = utilityRoute();
     const choices: ModelPickerOption[] = [
@@ -316,7 +311,6 @@ export function DefaultModels(props: DefaultModelsViewProps) {
     disabled: !canMutate() || (saving() && props.defaultsSavingField !== field),
     saving: saving() && props.defaultsSavingField === field,
   });
-  // The heading probes its action slot; keep one owner for the discovery receipt.
   const catalogProgress = <CatalogProgress {...props} />;
   return (
     <SettingsSection
@@ -387,6 +381,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           props.utilityOverrides?.length ? (
             <UtilityOverrides
               overrides={props.utilityOverrides}
+              models={distinctModels()}
               basePath={props.basePath}
               onOpen={props.onOpenAgent}
             />

@@ -11,7 +11,6 @@ import type {
   HealthRepairEffect,
 } from "./health-checks.js";
 
-// Repair runner for structured doctor health checks; carries config between checks.
 interface DoctorRepairRunOptions {
   readonly checks?: readonly DoctorHealthCheck[];
   readonly dryRun?: boolean;
@@ -80,7 +79,6 @@ export async function runDoctorHealthRepairs(
     }
 
     let remainingFindings = checkFindings;
-    // Split checks expose detect/repair separately, so repair output must be validated by detect().
     try {
       const repair = check.repair.bind(check);
       const result = await phase("repair", () =>
@@ -107,7 +105,6 @@ export async function runDoctorHealthRepairs(
         continue;
       }
       try {
-        // Re-run only failing paths/ocPaths to avoid unrelated expensive checks.
         const validationFindings = await phase("validation", () =>
           check.detect(
             { ...checkContext, cfg: outcome.config },
@@ -128,7 +125,6 @@ export async function runDoctorHealthRepairs(
     } catch (err) {
       outcome.warnings.push(`${check.id} repair failed: ${scrubDoctorErrorMessage(err)}`);
     } finally {
-      // Only completed validation replaces the original findings for this check.
       outcome.remainingFindings.push(...remainingFindings);
     }
   }

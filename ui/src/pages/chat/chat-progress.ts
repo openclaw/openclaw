@@ -47,8 +47,6 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-// Retain presentation timing only within the transcript cache's session window.
-// Evicted sessions reconstruct timing from available activity and observe idle anew.
 const workingProgressBySession = new Map<string, WorkingProgress>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
@@ -174,7 +172,6 @@ export function buildResetDividerItem(
 }
 
 function queuedSendStarted(item: ChatQueueItem): boolean {
-  // Submitting offline records timing without attempting delivery.
   return (
     (item.sendAttempts ?? 0) > 0 ||
     (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number")
@@ -193,7 +190,6 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 }
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
-  // Page-local submit timing is not persisted; durable attempts keep restored prompts visible.
   return (
     queuedSendStarted(item) &&
     (item.sendState === "waiting-model" ||
@@ -210,6 +206,7 @@ export function resolveWorkingProgress(
   queue: ChatQueueItem[],
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
+  placementTurnId: string | null = null,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
@@ -236,8 +233,6 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  // A submitted send owns the acknowledgment gap; delayed activity from an
-  // earlier run must not claim it. Future queued sends remain a fallback.
   const submittedRunId =
     queuedProgress?.sendState === "submitting" || queuedProgress?.sendState === "sending"
       ? queuedRunId
@@ -249,14 +244,16 @@ export function resolveWorkingProgress(
   const candidates = [
     compatibleCached?.startedAt,
     streamStartedAt,
-    // Recovery rows cannot identify work, but matching durable timing survives reconnects.
     ...visibleSends
+      .filter(
+        (item) =>
+          item.id !== placementTurnId || streamStartedAt === null || isQueuedSendInlineState(item),
+      )
       .filter((item) =>
         explicitRunId
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
           : item === queuedProgress,
       )
-      // Send performance fields use performance.now(); the elapsed timer renders against Date.now().
       .map((item) => item.createdAt),
     ...currentSegments
       .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
@@ -291,7 +288,6 @@ export function resetWorkingProgress(): void {
   anonymousWorkingProgressId = 0;
 }
 
-/** Output tokens across the runs of one answer; null unless every run has reported. */
 export function sumRunOutputTokens(
   usageByRun: ReadonlyMap<string, RunOutputUsage> | undefined,
   runIds: readonly string[],

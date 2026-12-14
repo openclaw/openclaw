@@ -36,11 +36,8 @@ type TelegramEditReplyMarkupOpts = TelegramApiCallOpts &
 
 type TelegramEditOpts = TelegramEditReplyMarkupOpts &
   Pick<TelegramSendOpts, "textMode"> & {
-    /** Native blocks prepared by the existing progress preview renderer. */
     richMessage?: TelegramInputRichMessage;
-    /** Controls whether link previews are shown in the edited message. */
     linkPreview?: boolean;
-    /** Use Telegram's media-caption edit endpoint, or fall back to it when text edits target media. */
     editMode?: "text" | "caption" | "auto";
   };
 
@@ -90,7 +87,6 @@ export async function editMessageTelegram(
 
       const textMode = opts.textMode ?? "markdown";
       const linkPreviewEnabled = opts.linkPreview ?? account.config.linkPreview ?? true;
-      // Caller-authored HTML edits keep legacy parse_mode HTML semantics too.
       const richMessagesParams = {
         cfg,
         accountId: account.accountId,
@@ -101,10 +97,6 @@ export async function editMessageTelegram(
       const tableMode = resolveTelegramTableMode(richMessagesParams);
       const htmlText = renderTelegramHtmlText(text, { textMode, tableMode });
 
-      // Reply markup semantics:
-      // - buttons === undefined → don't send reply_markup (keep existing)
-      // - buttons is [] (or filters to empty) → send { inline_keyboard: [] } (remove)
-      // - otherwise → send built inline keyboard
       const replyMarkup =
         opts.buttons === undefined
           ? undefined
@@ -127,8 +119,6 @@ export async function editMessageTelegram(
                 skipEntityDetection: !linkPreviewEnabled,
               })
           : undefined;
-        // An edit replaces one message. Keep the complete rich document so a
-        // structural-limit rejection recovers all its text, not just the first send page.
         const page = richPlan?.richMessage.blocks.length
           ? { ...richPlan, sourceText: richPlan.plainText, sourceTextMode: "markdown" as const }
           : planTelegramTextDeliveryPages({

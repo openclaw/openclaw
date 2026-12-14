@@ -47,11 +47,12 @@ export function candidatePublicationFixture(
     qualificationBaselines?: { upgradeBaseline: string; upgradeSurvivorBaselines: string[] };
     publicationArtifactSource?: { runId: string; runAttempt: number };
     reuseEvidence?: boolean;
+    preflightFirst?: boolean;
     rerunGroup?: "all" | "build-only";
     releaseProfile?: "beta" | "stable" | "full" | "extended-stable";
     transportRef?: string;
     runId?: string;
-    purpose?: "publish" | "main-qualification" | "diagnostic";
+    purpose?: "publish" | "main-qualification";
     protectedTag?: boolean;
     publicationRoute?: PublicationSelection["route"];
   } = {},
@@ -94,6 +95,7 @@ export function candidatePublicationFixture(
   const publishing = purpose === "publish";
   const tooling = { fullRef: "refs/heads/" + branch, ref: branch, sha: q };
   const laneInputs = {
+    ...(options.preflightFirst ? { preflight_first: "true" } : {}),
     ...(options.publicationArtifactSource
       ? { publication_artifact_source_json: JSON.stringify(options.publicationArtifactSource) }
       : {}),
@@ -156,8 +158,6 @@ export function candidatePublicationFixture(
         .replaceAll('"main"', JSON.stringify(branch))
         .replaceAll("refs/heads/main", tooling.fullRef),
     );
-  // Match source admission for a regular core release with a matching Android
-  // pin: beta omits the final-only Linux/Android outputs, final includes them.
   const platforms = [
     ...(!beta && !extended
       ? [{ id: "android", source: ".github/workflows/android-release.yml" }]
@@ -290,6 +290,13 @@ export function candidatePublicationFixture(
     candidate: candidateBinding,
     candidateRequest: candidate.request,
   });
+  if (options.preflightFirst) {
+    plan.gates = plan.gates.map((gate) =>
+      gate.name === "Prepare release npm artifacts"
+        ? { ...gate, name: "Prepare initial release npm artifacts" }
+        : gate,
+    );
+  }
   if (plan.coveragePolicy === undefined) {
     delete plan.coveragePolicy;
   }
@@ -363,7 +370,6 @@ export function candidatePublicationFixture(
   const manifest = Object.assign(mapped(fixture.manifest), {
     releaseProfile: profile,
     rerunGroup: inputs.rerun_group,
-    // Fresh qualification uses its own sealed candidate, not reused evidence.
     candidateBinding,
     evidenceReuse: undefined,
     ...admissionFields,

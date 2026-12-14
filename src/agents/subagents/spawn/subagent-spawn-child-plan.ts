@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveRunProjectRequester } from "../../../gateway/project-access.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { resolveUserPath } from "../../../utils.js";
+import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { resolveAgentDir } from "../../agent-scope-config.js";
 import { resolveRunEntryCliRuntime } from "../../embedded-agent-runner/run-entry-runtime.js";
 import { resolveSpawnSandboxError, mintSpawnSessionKey } from "../../spawn-plan.js";
@@ -43,6 +44,7 @@ import {
 export async function resolveSubagentChildPlan(params: {
   request: SpawnSubagentParams;
   ctx: SpawnSubagentContext;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   cfg: OpenClawConfig;
   requesterInternalKey: string;
   requesterAgentId: string;
@@ -50,15 +52,14 @@ export async function resolveSubagentChildPlan(params: {
   targetAgentId: string;
   sandboxMode: "require" | "inherit";
   swarmEnabled: boolean;
-  /** Active requester sandbox classification from the spawn tool, preferred over key-derived
-   * status so durable-lineage key substitution does not weaken sandbox admission. */
   requesterSandboxed?: boolean;
-  /** Captured by the trusted caller before any spawn preparation awaits. */
   spawnedBy?: Parameters<typeof resolveRunProjectRequester>[1];
 }) {
   const requestedCwd = normalizeOptionalString(params.request.cwd);
   const senderRestricted = params.ctx.inheritedToolPolicySource === "sender";
-  const requesterRoot = params.ctx.sessionPermissionPolicy?.root ?? params.ctx.workspaceDir;
+  const participationRoot = params.operatorAuthority?.participationCeiling?.source?.root;
+  const requesterRoot =
+    participationRoot ?? params.ctx.sessionPermissionPolicy?.root ?? params.ctx.workspaceDir;
   if (
     senderRestricted &&
     (params.request.worktree ||
@@ -77,7 +78,7 @@ export async function resolveSubagentChildPlan(params: {
   const spawnedWorkspaceDir = resolveSpawnedWorkspaceInheritance({
     config: params.cfg,
     targetAgentId: params.targetAgentId,
-    explicitWorkspaceDir: inheritedWorkspaceDir,
+    explicitWorkspaceDir: participationRoot ?? inheritedWorkspaceDir,
   });
   const requesterConversation = resolveSpawnRequesterConversationTarget(params.ctx);
   const requesterOrigin = normalizeDeliveryContext({
@@ -122,7 +123,6 @@ export async function resolveSubagentChildPlan(params: {
     params.spawnedBy?.profileId,
     params.requesterAgentId,
   );
-  // A fresh child has no stored row yet; admission must include its inherited isolation.
   const childRuntimeSandboxed =
     creationPolicy.sandbox === "required" ||
     resolveSandboxRuntimeStatus({
@@ -131,13 +131,11 @@ export async function resolveSubagentChildPlan(params: {
       preparedSessionEntry: null,
     }).sandboxed;
   const childCwd =
-    requestedCwd ?? (senderRestricted && !childRuntimeSandboxed ? requesterRoot : undefined);
+    requestedCwd ??
+    ((senderRestricted || participationRoot) && !childRuntimeSandboxed ? requesterRoot : undefined);
   const spawnedCwd = childCwd ? resolveUserPath(childCwd) : undefined;
   const sandboxError = resolveSpawnSandboxError({
     backend: "subagent",
-    // Prefer the explicit active classification from the spawn tool; fall back to key-derived
-    // status. Mirrors the visible/ACP paths so durable parent-lineage keys do not reclassify
-    // an actively sandboxed requester as unsandboxed.
     requesterSandboxed: params.requesterSandboxed === true || requesterRuntime.sandboxed,
     childSandboxed: childRuntimeSandboxed,
     sandbox: params.sandboxMode,
@@ -167,8 +165,6 @@ export async function resolveSubagentChildPlan(params: {
       ? resolveRequesterPreferences(params)
       : undefined;
   params.ctx.assertActive?.();
-  // The active turn owns inherited effort; saved preferences may already describe
-  // a later turn and cannot represent one-shot overrides.
   const callerThinkingRaw =
     params.ctx.requesterThinkingLevel ?? requesterPreferences?.thinkingLevel;
   const callerThinkingExplicit =
@@ -205,13 +201,7 @@ export async function resolveSubagentChildPlan(params: {
     };
   }
   const { resolvedModel } = modelPlan;
-  // A sandbox-classified child must not dispatch to a host-executed CLI backend:
-  // the CLI runs as the Gateway OS user outside the configured container while
-  // the session would still be reported sandboxed. The spawn sandbox gate above
-  // decides before model resolution, so re-check admission once the runtime is
-  // knowable, mirroring the cron seam guard. The run seam enforces the same
-  // invariant for fallback candidates and post-spawn runtime overrides.
-  if (childRuntimeSandboxed) {
+  if (childRuntimeSandboxed || params.operatorAuthority?.participationCeiling) {
     const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
       config: params.cfg,
       provider: modelPlan.modelRef.provider,
@@ -222,7 +212,9 @@ export async function resolveSubagentChildPlan(params: {
     if (useCliExecution) {
       return rejectSubagentSpawnRequest(
         "forbidden",
-        `This spawn targets a sandboxed child, but model "${resolvedModel}" runs on host-executed CLI backend "${cliExecutionProvider}" and cannot honor the sandbox. Choose a sandbox-compatible (embedded/API) model for the child, or change the agent's sandbox policy explicitly.`,
+        params.operatorAuthority?.participationCeiling
+          ? "Participating helpers require the OpenClaw runtime; host-executed CLI models are unavailable."
+          : `This spawn targets a sandboxed child, but model "${resolvedModel}" runs on host-executed CLI backend "${cliExecutionProvider}" and cannot honor the sandbox. Choose a sandbox-compatible (embedded/API) model for the child, or change the agent's sandbox policy explicitly.`,
       );
     }
   }
@@ -255,6 +247,15 @@ export async function resolveSubagentChildPlan(params: {
     authProfileId: modelPlan.initialSessionPatch.authProfileOverride,
   });
   params.ctx.assertActive?.();
+  if (
+    params.operatorAuthority?.participationCeiling &&
+    billingRoute.resolvedRuntime !== "openclaw"
+  ) {
+    return rejectSubagentSpawnRequest(
+      "forbidden",
+      "Participating helpers require the OpenClaw runtime. Select an OpenClaw model for the child.",
+    );
+  }
   const launchAuthorization: SubagentLaunchAuthorization | undefined = params.request.model?.trim()
     ? { modelOverride: modelPlan.modelRef }
     : undefined;
@@ -266,7 +267,6 @@ export async function resolveSubagentChildPlan(params: {
       spawnedWorkspaceDir,
       requesterOrigin,
       childSessionOrigin,
-      // Forks, delayed collectors, and thread setup retain ordinary admission.
       firstAdmission:
         params.request.context === "isolated" &&
         !incognito &&
@@ -280,12 +280,10 @@ export async function resolveSubagentChildPlan(params: {
       childRuntimeSandboxed,
       creationPolicy,
       targetAgentDir,
-      // projectId and inherited checkouts are bounded by the creator's live role.
       projectRequester: resolveRunProjectRequester(params.cfg, params.spawnedBy ?? {}),
       modelPlan,
       launchAuthorization,
       resolvedModelMetadata,
-      // Model facts echoed on the accepted spawn result.
       acceptedModelFields: {
         ...resolvedModelMetadata,
         ...billingRoute,

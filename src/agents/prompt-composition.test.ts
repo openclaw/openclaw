@@ -1,11 +1,9 @@
-// Verifies bootstrap notices and Discord prompt composition boundaries.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPromptCompositionScenarios } from "../../test/helpers/agents/prompt-composition-scenarios.js";
 
 type ScenarioFixture = Awaited<ReturnType<typeof createPromptCompositionScenarios>>;
 
 function countOccurrences(text: string, needle: string): number {
-  // Avoid regex escaping when checking exact prompt-body duplication.
   if (!needle) {
     return 0;
   }

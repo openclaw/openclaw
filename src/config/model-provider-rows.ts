@@ -13,7 +13,6 @@ export function mergeNormalizedProviderModel(
   return { ...incoming, ...existing, ...(cost ? { cost } : {}) };
 }
 
-/** Selects authored model rows before defaults erase field omissions. */
 export function materializeConfiguredProviderModelRows<
   T extends Pick<ModelProviderConfig, "models">,
 >(provider: T, normalizeModelId: (id: string) => string): T {
@@ -33,7 +32,6 @@ export function materializeConfiguredProviderModelRows<
   for (const [id, model] of exactRows) {
     const normalized = normalizeModelId(id) || id;
     normalizedIds.set(id, normalized);
-    // Exact destinations retain their omissions; other aliases do not donate fields.
     if (!selectedRows.has(normalized)) {
       selectedRows.set(normalized, exactRows.get(normalized) ?? model);
     }

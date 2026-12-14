@@ -1,4 +1,3 @@
-/** Shared fakes for terminal session-manager test files. */
 import type { spawnTerminalPty } from "../../process/terminal-pty.js";
 import type { TerminalSessionManager } from "./session-manager.js";
 
@@ -36,7 +35,6 @@ export function expectTerminalOpen(
   return outcome;
 }
 
-/** A controllable fake PTY that records writes and lets tests drive data/exit. */
 export function makeFakePty(): FakeTerminalPty {
   let dataListener: ((chunk: string) => void) | undefined;
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;

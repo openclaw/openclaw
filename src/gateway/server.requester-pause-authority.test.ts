@@ -41,7 +41,6 @@ afterEach(() => vi.restoreAllMocks());
 
 it.for([
   "allowed",
-  "operator only",
   "foreign requester",
   "requester reset",
   "same-human follow-up",
@@ -77,9 +76,7 @@ it.for([
       profileName: `pause-${id}`,
       scopes: ["operator.admin"],
     });
-    if (outcome !== "operator only") {
-      client.internal = { controlUiAdmin: true };
-    }
+    client.internal = { controlUiAdmin: true };
     const other = createOperatorClient({
       profileName: `foreign-${id}`,
       scopes: ["operator.write"],
@@ -191,7 +188,7 @@ it.for([
           expect(caller.operatorAuthority?.source).toBe(originalSource?.authority.source);
         }
         expect(opts.cronCreatorAuthorityCapability?.managementEntitlement?.source).toBe(
-          outcome === "operator only" || continued ? undefined : "control-ui-admin",
+          continued ? undefined : "operator",
         );
         await withGatewayToolCallerIdentity(caller, async () => {
           const recorder = expectDefined(opts.userTurnTranscriptRecorder, "Gateway input recorder");
@@ -214,7 +211,7 @@ it.for([
             received.push(opts.message);
             if (retiresAfterAcceptance) {
               expect(opts.cronCreatorAuthorityCapability?.managementEntitlement?.source).toBe(
-                "control-ui-admin",
+                "operator",
               );
               expect(opts.cronCreatorAuthorityCapability?.isCurrent?.()).toBe(true);
             }
@@ -226,9 +223,7 @@ it.for([
                 [currentChild()],
                 currentChild().requesterSettleWake?.rearmGeneration,
               );
-              expect(opts.cronCreatorAuthorityCapability?.isCurrent?.()).toBe(
-                outcome === "operator only" ? undefined : true,
-              );
+              expect(opts.cronCreatorAuthorityCapability?.isCurrent?.()).toBe(true);
             }
           }
         });
@@ -319,8 +314,6 @@ it.for([
         const entered = createDeferred();
         const release = createDeferred();
         const accepted = createDeferred();
-        // Real controller ownership delays execution after the Gateway transfers
-        // input custody. No currentness callback or grant is replaced by this test.
         const predecessor = withSessionTurn(
           { sessionKey: parent, sessionId: parentId, agentId: "main" },
           async () => {
@@ -354,8 +347,6 @@ it.for([
             signal,
           );
           expect(received).toEqual([]);
-          // Match committed outbox cleanup ordering: acceptance, persisted
-          // retirement, cohort release, then execution of the admitted input.
           await writeChild(() => null);
           revokeRequesterCronAuthorityBatch([source], source.requesterSettleWake?.rearmGeneration);
           expect(runs.has(child.runId)).toBe(false);

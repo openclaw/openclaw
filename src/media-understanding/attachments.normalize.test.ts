@@ -1,5 +1,3 @@
-// Attachment path normalization tests cover file URL host checks and Windows
-// network path rejection.
 import { describe, expect, it } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
