@@ -220,6 +220,33 @@ describe("Gateway invites (spec section 6.3)", () => {
     }
   });
 
+  it("does not offer a new link that expired while the issuer accepted it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "bob@example.com", expiresIn: 2 });
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      if (typeof init?.body === "string" && init.body.includes(invite.inviteId)) {
+        vi.setSystemTime(invite.cap.body.expires_at * 1000);
+      }
+      return new Response(null, { status: 204 });
+    });
+    const { service } = serviceFor(claw.authority, {
+      enabled: true,
+      issuerUrl: "https://issuer.example.test/api/auth",
+    });
+    try {
+      expect(
+        await service.registerInvite("local_operator", {
+          cap: invite.cap,
+          proofKey: invite.proofKey,
+        }),
+      ).toMatchObject({ ok: false, code: "expired" });
+    } finally {
+      await service.stop();
+      send.mockRestore();
+    }
+  });
+
   it("does not report a saved link ready after its claw is unlinked during publication", async () => {
     const claw = await linkedClaw();
     const invite = await ownerInvite(claw, { email: "bob@example.com" });

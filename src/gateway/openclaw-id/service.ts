@@ -565,31 +565,33 @@ export function createOpenClawIdService(params: {
     channel: Channel,
     input: InviteRegistration,
   ): Promise<InviteRegistrationResult> => {
-    const result = await (await getAuthority()).registerInvite(input, channel);
+    const owner = await getAuthority();
+    const result = await owner.registerInvite(input, channel);
     if (!result.ok) {
       return result;
     }
+    const { target, ...registration } = result;
+    const checkTarget = inviteTargetCheck(owner, target);
     await applyEvents(result.events);
-    return (await inviteRecipients.sync())
-      ? result
+    const ready = await inviteRecipients.sync();
+    const current = checkTarget();
+    if (!current.ok) {
+      return current;
+    }
+    if (current.status === "missing") {
+      return refusal("invite_unknown", "the saved invitation is no longer available");
+    }
+    return ready
+      ? registration
       : refusal(
           "invite_publication_pending",
           "The invitation was saved, but the sign-in service has not accepted it yet. Retry to make the same link ready. If it stays pending, ask the Gateway operator to check or upgrade the configured OpenClaw ID issuer.",
         );
   };
 
-  const retryInvitePublication = async (
-    target: InvitePublicationTarget,
-    isOwner: () => boolean,
-  ): Promise<InvitePublicationResult> => {
-    const owner = await getAuthority();
-    if (!isOwner()) {
-      return refusal("not_owner", "only an owner device can retry an invitation");
-    }
+  const inviteTargetCheck = (owner: OpenClawIdAuthority, target: InvitePublicationTarget) => {
     const record = owner.current();
-    const checkTarget = ():
-      | AuthorityRefusal
-      | { ok: true; status?: "missing"; profileId?: string } => {
+    return (): AuthorityRefusal | { ok: true; status?: "missing"; profileId?: string } => {
       const current = owner.current();
       if (
         !record?.binding ||
@@ -617,6 +619,17 @@ export function createOpenClawIdService(params: {
       const profile = current.invite_reports?.[target.inviteId]?.existingProfile;
       return { ok: true, ...(profile?.placeholder ? { profileId: profile.id } : {}) };
     };
+  };
+
+  const retryInvitePublication = async (
+    target: InvitePublicationTarget,
+    isOwner: () => boolean,
+  ): Promise<InvitePublicationResult> => {
+    const owner = await getAuthority();
+    if (!isOwner()) {
+      return refusal("not_owner", "only an owner device can retry an invitation");
+    }
+    const checkTarget = inviteTargetCheck(owner, target);
     const selected = checkTarget();
     if (!selected.ok || selected.status === "missing") {
       return selected.ok ? { ok: true, status: "missing" } : selected;

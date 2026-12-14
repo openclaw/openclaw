@@ -47,8 +47,8 @@ import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,
   selectInviteProfile,
+  type InvitePublicationTarget,
   type InviteRegistration,
-  type InviteRegistrationResult,
 } from "./invite-profile.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
@@ -496,8 +496,11 @@ export function createOpenClawIdAuthority(
       }).catch(refuseMemberRole);
     },
 
-    registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
-      return serialize<InviteRegistrationResult>(async () => {
+    registerInvite(input: InviteRegistration, channel: Channel) {
+      type SavedInvite =
+        | AuthorityRefusal
+        | (AuthorityAccepted & { profileId?: string; target: InvitePublicationTarget });
+      return serialize<SavedInvite>(async () => {
         const stored = await load();
         if (!stored?.authority) {
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
@@ -521,12 +524,8 @@ export function createOpenClawIdAuthority(
         const inviteId = Object.keys(result.state.invites).find(
           (id) => !Object.hasOwn(current.authority.invites, id),
         )!;
-        const existingProfile = await selectInviteProfile(
-          input,
-          current,
-          result.state.invites[inviteId]!,
-          profiles,
-        );
+        const invite = result.state.invites[inviteId]!;
+        const existingProfile = await selectInviteProfile(input, current, invite, profiles);
         if (existingProfile && "ok" in existingProfile) {
           return existingProfile;
         }
@@ -542,6 +541,7 @@ export function createOpenClawIdAuthority(
           ok: true,
           status: result.status,
           events: [...events, ...result.events],
+          target: { clawId: invite.cap.claw_id, inviteId, secretHash: invite.cap.secret_hash },
           ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
         };
       }).catch(refuseMemberRole);
