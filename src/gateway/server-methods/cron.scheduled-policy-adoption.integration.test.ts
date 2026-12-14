@@ -65,7 +65,7 @@ import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.j
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { callCron, createHistoryJob, createReadService } from "./cron-read.test-support.js";
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
-import type { GatewayClient, GatewayRequestContext } from "./types.js";
+import type { GatewayClient } from "./types.js";
 
 const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
