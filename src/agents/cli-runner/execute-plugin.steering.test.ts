@@ -609,15 +609,17 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
             }),
           },
         });
-      const refused = { status: "rejected", reason: "tool_authority_mismatch" };
-      expect([await participant(true), await participant(false)]).toMatchObject([refused, refused]);
+      expect([await participant(false), await participant(true)]).toMatchObject([
+        { status: "rejected", reason: "collaborative_steering_disabled" },
+        { status: "accepted" },
+      ]);
       await expect(
         steer("other policy", requesterOrigin, {
           ...config,
           tools: { ...config.tools, deny: ["read"] },
         }),
       ).resolves.toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
-      expect(await readInputs()).toEqual(["initial", "guidance"]);
+      expect(await readInputs()).toEqual(["initial", "guidance", "participant"]);
     } finally {
       operation.abortByUser();
       await settled;
