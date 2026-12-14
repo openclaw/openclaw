@@ -484,6 +484,7 @@ export async function runAcpHarnessAttempt(params: {
     const targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
     const built = await resolveAgentHarnessBeforePromptBuildResult({
+      currentUserMessage: recorder ? ((await recorder.resolveMessage()) ?? input.prompt) : "",
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,
       messages,

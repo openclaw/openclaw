@@ -179,7 +179,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       ? terminalReview
       : undefined;
   const visibleActivityAt =
-    phase === "start" || isIncognitoSessionKey(sessionEntry.canonicalKey)
+    phase === "start" ||
+    params.event.preserveSessionActivity ||
+    isIncognitoSessionKey(sessionEntry.canonicalKey)
       ? undefined
       : await measureDiagnosticsTimelineSpan(
           "gateway.session_lifecycle.activity_backfill",
