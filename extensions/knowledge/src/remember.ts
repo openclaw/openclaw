@@ -278,7 +278,7 @@ function sameImportPassage(
   if (original.sha256 === source.hash) {
     return true;
   }
-  if (!date || !original.size || original.size > REMEMBER_EXCERPT_MAX_BYTES) {
+  if (!original.size || original.size > REMEMBER_EXCERPT_MAX_BYTES) {
     return false;
   }
   const passage = inspectEvidence(source.root, original, REMEMBER_EXCERPT_MAX_BYTES);
@@ -286,24 +286,27 @@ function sameImportPassage(
     return false;
   }
   const claim = text.trim();
-  const dated = date + " — " + claim;
-  const prefix = claim.replace(/[.!?]$/u, "") + " ";
-  const citedLine = (lines: Iterable<string>) => {
-    let match: string | undefined;
-    for (const line of lines) {
+  const previous = passage.excerpt.split(/\r?\n/u);
+  const linesForClaim = (lines: readonly string[]) =>
+    lines.filter((line) => {
       const entry = line.replace(/^- /u, "");
-      if (entry !== claim && entry !== dated && !entry.startsWith(prefix)) {
-        continue;
-      }
-      if (match !== undefined) {
-        return undefined;
-      }
-      match = line;
-    }
-    return match;
-  };
-  const retained = citedLine(passage.excerpt.split(/\r?\n/u));
-  return retained !== undefined && retained === citedLine(source.lines);
+      return entry === claim || (date && entry === date + " — " + claim);
+    });
+  const cited = linesForClaim(previous);
+  const current = linesForClaim(source.lines);
+  if (cited.length || current.length) {
+    return cited.length === 1 && current.length === 1 && cited[0] === current[0];
+  }
+  const first = previous[0];
+  return Boolean(
+    date &&
+    first &&
+    first === source.lines[0] &&
+    first.replace(/[.!?]$/u, "").endsWith(" " + date) &&
+    first.includes(claim.replace(/[.!?]$/u, "")) &&
+    previous.lastIndexOf(first) === 0 &&
+    source.lines.lastIndexOf(first) === 0,
+  );
 }
 
 export function planRemember(
@@ -354,31 +357,34 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
-      if (
-        input.importSource &&
-        !item.occurred_at &&
-        recorded !== assertion &&
-        r.metadata.attribution === input.attribution &&
-        r.body.trim() === item.text.trim()
-      ) {
+      if (submitted && !item.occurred_at && (item.kind === "event" || recorded !== assertion)) {
+        if (r.metadata.attribution !== input.attribution || r.body.trim() !== item.text.trim()) {
+          continue;
+        }
         const sameAssertion =
-          proposedAssertion !== undefined
+          recorded === assertion ||
+          (proposedAssertion !== undefined
             ? recorded === proposedAssertion
             : assertionKey({
                 assertion_origin: r.metadata.assertion_origin,
                 owner: r.metadata.owner,
                 valid_until: r.metadata.valid_until,
-              }) === assertion;
+              }) === assertion);
         if (
-          sameAssertion &&
-          sameImportPassage(
+          !sameAssertion ||
+          !input.importSource ||
+          !sameImportPassage(
             input.importSource,
             occurrenceEvidence(r.metadata, stored?.citation),
             item.text,
             occurrence ?? r.metadata.due_at ?? r.metadata.valid_from ?? r.metadata.expires_at,
           )
         ) {
+          continue;
+        }
+        if (recorded !== assertion) {
           retained = retained === undefined ? r : null;
+          continue;
         }
       }
       if (recorded === assertion) {

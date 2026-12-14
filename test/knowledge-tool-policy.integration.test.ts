@@ -233,7 +233,10 @@ it.each(["same", "edited", "different", "clipped", "undated", "second opening", 
     const line = "The gallery opened on 2025-04-01.";
     const second = "The gallery opened again in May; its first opening was 2025-04-01.";
     const entry = scenario === "undated" ? text : line;
-    const source = entry + "\r\n" + (scenario === "second opening" ? second : "Notes: A.");
+    const source =
+      scenario === "second opening"
+        ? "In April, the gallery opened.\n" + second
+        : entry + "\r\nNotes: A.";
     const { f, file, workspace } = await openImport(source);
     const item = { kind: "event", text, occurred_at: "2025-04-01" };
     const bindings = f.context.toolBindings;
@@ -274,6 +277,28 @@ it.each(["same", "edited", "different", "clipped", "undated", "second opening", 
     expect((await f.detail(original.items[0].id)).occurredAt).toBe("2025-04-01");
   },
 );
+
+it("keeps identical undated events from separate daily notes", async () => {
+  const text = "The water meter was inspected.";
+  const { f, workspace } = await openImport(text);
+  f.context.toolBindings.knowledge_scribe = { kind: "memory", sources: ["daily-notes"] };
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  for (const day of ["01", "02"]) {
+    const note = "memory/2025-04-" + day + ".md";
+    await writeFile(path.join(workspace, note), text);
+    const saved = await f.tool(progress, {
+      operation: "save",
+      file: { path: note },
+      result: { excerpt: text, items: [{ kind: "event", text }] },
+    });
+    expect(saved.saved).toBe(1);
+  }
+  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(hits).toHaveLength(2);
+  for (const hit of hits) {
+    expect((await f.detail(hit.id)).occurredAt).toBeUndefined();
+  }
+});
 
 it("keeps dates from crossing between two verified entries", async () => {
   const text = "The museum opened.";
