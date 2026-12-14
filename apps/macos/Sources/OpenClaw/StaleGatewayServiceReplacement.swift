@@ -19,6 +19,11 @@ struct StaleGatewayServiceReplacement {
 
     struct Trial: Decodable {
         let phase: String
+        var target: String?
+
+        nonisolated static func read(in releases: URL) -> Self? {
+            try? JSONDecoder().decode(Self.self, from: Data(contentsOf: releases.appendingPathComponent(".trial")))
+        }
     }
 
     let publish: () async throws -> Trial
@@ -74,7 +79,7 @@ struct StaleGatewayServiceReplacement {
     {
         let app = AppStateStore.shared
         let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary
-        let runtimes = profile.stateDirectoryURL().appendingPathComponent("runtime", isDirectory: true)
+        let state = profile.stateDirectoryURL()
         guard let buildID = bundle.infoDictionary?["OpenClawRuntimeBuildID"] as? String,
               let previous
         else { return nil }
@@ -90,19 +95,30 @@ struct StaleGatewayServiceReplacement {
             GatewayLaunchAgentManager.bundledRuntimeReplacementError(
                 appManaged: appManaged,
                 installedRuntimePath: previous.prefix.first,
-                stateDirectory: profile.stateDirectoryURL()) == nil
+                stateDirectory: state) == nil,
+            await self.needsHandoff(previous, buildID: buildID, state: state),
+            let runtime = try? await BundledRuntime.seed(bundle: bundle, profile: profile)
         else { return nil }
-        if previous.matchesBundledRuntime(BundledRuntime(root: runtimes.appendingPathComponent(buildID))) {
-            guard previous.selectsRelease, let authority = previous.serviceAuthority else { return nil }
-            let target = "gui/\(getuid())/\(profile.gatewayLaunchAgentLabel)"
-            let job = await ShellExecutor.runDetailed(
-                command: ["/bin/launchctl", "print", target], cwd: nil, env: nil, timeout: 2)
-            guard job.success, GatewayLaunchAgentManager.runsDirectGateway(
-                job.stdout, authority: authority, stateDirectory: profile.stateDirectoryURL())
-            else { return nil }
-        }
-        guard let runtime = try? await BundledRuntime.seed(bundle: bundle, profile: profile) else { return nil }
         return Self.replacing(previous, with: runtime, profile: profile)
+    }
+
+    static func needsHandoff(
+        _ previous: GatewayLaunchAgentManager.InstalledServiceCLI,
+        buildID: String,
+        state: URL) async -> Bool
+    {
+        let runtime = BundledRuntime(root: state.appendingPathComponent("runtime/\(buildID)"))
+        guard previous.matchesBundledRuntime(runtime) else { return true }
+        if !previous.selectsRelease {
+            guard let trial = Trial.read(in: state.appendingPathComponent("git-install/releases")) else { return false }
+            return trial.target == "releases/\(buildID)/openclaw" && trial.phase != "rolled-back"
+        }
+        guard let authority = previous.serviceAuthority else { return false }
+        let target = "gui/\(getuid())/\(authority.plist.deletingPathExtension().lastPathComponent)"
+        let job = await ShellExecutor.runDetailed(
+            command: ["/bin/launchctl", "print", target], cwd: nil, env: nil, timeout: 2)
+        return job.success && GatewayLaunchAgentManager.runsDirectGateway(
+            job.stdout, authority: authority, stateDirectory: state)
     }
 
     static func replacing(
@@ -174,8 +190,7 @@ struct StaleGatewayServiceReplacement {
         let started = Date()
         while Date() < deadline {
             try Task.checkCancellation()
-            let trial = try? JSONDecoder().decode(
-                Trial.self, from: Data(contentsOf: releases.appendingPathComponent(".trial")))
+            let trial = Trial.read(in: releases)
             switch trial?.phase {
             case "committed": return
             case "rolled-back":

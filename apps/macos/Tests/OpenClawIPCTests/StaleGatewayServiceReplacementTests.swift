@@ -40,6 +40,24 @@ struct StaleGatewayServiceReplacementTests {
         #expect(recorder.steps == ["publish", "restart"])
     }
 
+    @Test func `a matching direct service still needs its pending handoff`() async throws {
+        let state = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: state) }
+        let runtime = BundledRuntime(root: state.appendingPathComponent("runtime/current-build"))
+        let service = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: runtime.cliCommand, sqliteLibrary: runtime.sqliteLibrary.path)
+        func needsHandoff() async -> Bool {
+            await StaleGatewayServiceReplacement.needsHandoff(service, buildID: "current-build", state: state)
+        }
+        #expect(service.matchesBundledRuntime(runtime))
+        #expect(await needsHandoff() == false)
+        let releases = state.appendingPathComponent("git-install/releases")
+        try FileManager.default.createDirectory(at: releases, withIntermediateDirectories: true)
+        let pending = #"{"phase":"pending","target":"releases/current-build/openclaw"}"#
+        try Data(pending.utf8).write(to: releases.appendingPathComponent(".trial"))
+        #expect(await needsHandoff())
+    }
+
     @Test func `a staged launcher needs a retry only for a running direct app service`() throws {
         let root = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: root) }
