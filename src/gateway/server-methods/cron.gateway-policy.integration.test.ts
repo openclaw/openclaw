@@ -17,6 +17,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
@@ -529,12 +530,16 @@ it("refuses enabled host command creation for a sandbox-required role without sa
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
       const cfg = rolePolicyConfig();
-      expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+      const commandScopes: GatewayOperatorRoleDefinition["scopes"] = [
+        "operator.read",
+        "operator.write",
+        "operator.admin",
+      ];
       for (const role of ["write", "view"] as const) {
-        expectDefined(cfg.gateway?.roles?.definitions?.[role], "creator role").scopes = [
-          "operator.admin",
-        ];
+        expectDefined(cfg.gateway?.roles?.definitions?.[role], "command role").scopes =
+          commandScopes;
       }
+      expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
       setRuntimeConfigSnapshot(cfg);
       const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
       const { cron, context, readJobs } = fixture;
@@ -548,7 +553,7 @@ it("refuses enabled host command creation for a sandbox-required role without sa
             config: cfg,
             context,
             tokenlessDevice: true,
-            scopes: ["operator.admin"],
+            scopes: commandScopes,
           });
           client.internal = { ...client.internal, operatorAccessAuthority: null };
           using device = {
@@ -580,7 +585,9 @@ it("refuses enabled host command creation for a sandbox-required role without sa
               });
               expect(await readJobs()).toEqual(before);
             } else {
-              await expect(creation).resolves.toMatchObject({ enabled: enabled !== false });
+              await expect(creation).resolves.toMatchObject(
+                enabled === false ? { created: true, job: { enabled: false } } : { enabled: true },
+              );
               if (enabled === false) {
                 delete input.enabled;
                 await expect(
@@ -589,7 +596,7 @@ it("refuses enabled host command creation for a sandbox-required role without sa
                     context,
                     hasCurrentClientAuthority: device.isCurrent,
                   }),
-                ).resolves.toMatchObject({ enabled: false, created: false });
+                ).resolves.toMatchObject({ created: false, job: { enabled: false } });
               }
               expect((await readJobs()).jobs).toHaveLength(before.jobs.length + 1);
             }

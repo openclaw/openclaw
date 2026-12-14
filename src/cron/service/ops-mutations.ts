@@ -158,11 +158,11 @@ export async function add(
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
     const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
-      .then((plan) => {
-        if (plan.job) {
-          opts?.validateJob?.(plan.job);
+      .then((prepared) => {
+        if (prepared.job) {
+          opts?.validateJob?.(prepared.job);
         }
-        return plan;
+        return prepared;
       })
       .catch((error: unknown) => {
         opts?.onPlanRejected?.();
