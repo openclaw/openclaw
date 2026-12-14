@@ -440,7 +440,8 @@ it.runIf(process.platform !== "win32").each([
     const logPath = path.join(root, "registry.log");
     const lifecycleLog = path.join(root, "lifecycle.log");
     const gatewayOwner = path.join(root, "gateway-owner");
-    const gatewayTitle = platform === "macos" ? "openclaw-gateway        " : "openclaw-gateway";
+    const gatewayCommandLine =
+      "node /usr/local/lib/node_modules/openclaw/openclaw.mjs gateway run --bind loopback --port 18789 --force";
     const registry = "http://192.0.2.2:48123";
     const script = buildScript({
       auth: TEST_AUTH,
@@ -468,14 +469,20 @@ release_gateway_owner() {
   fi
 }
 pkill() {
-  if [ "$1" = '-f' ] && printf '%s\\n' '${gatewayTitle}' | grep -Eq "$2"; then
+  if [ "$1" = '-f' ] && printf '%s\\n' '${gatewayCommandLine}' | grep -Eq "$2"; then
     release_gateway_owner
   else
     return 1
   fi
 }
 pgrep() { return 1; }
-lsof() { :; }
+lsof() {
+  if [ -f '${gatewayOwner}' ] && [[ " $* " == *" -tiTCP:18789 "* ]]; then echo 4242; fi
+}
+kill() {
+  if [[ " $* " == *" 4242 "* ]]; then release_gateway_owner; fi
+}
+ps() { [ "$1" = '-p' ] && [ "$2" = 4242 ] && [ -f '${gatewayOwner}' ]; }
 sleep() { :; }
 setsid() { :; }
 openclaw() {

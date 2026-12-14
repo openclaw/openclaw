@@ -329,10 +329,20 @@ if ${managedCommand} gateway stop --help | grep -Eq '^[[:space:]]+--force([[:spa
   gateway_stop_args+=(--force)
 fi
 ${managedCommand} "\${gateway_stop_args[@]}"`
-    : "pkill -f '^openclaw-gateway([[:space:]]|$)' || [ \"$?\" -eq 1 ]";
-  return `${stop}
+    : `[ -z "$gateway_stop_pids" ] || kill $gateway_stop_pids 2>/dev/null || true`;
+  return `gateway_stop_pids="$({ pgrep -f '^openclaw-gateway([[:space:]]|$)' || true; lsof -tiTCP:18789 -sTCP:LISTEN 2>/dev/null || true; } | sort -u | xargs)"
+gateway_stop_running() {
+  local pid
+  for pid in $gateway_stop_pids; do
+    if ps -p "$pid" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+${stop}
 gateway_stop_deadline=$((SECONDS + 30))
-while pgrep -f '^openclaw-gateway([[:space:]]|$)' >/dev/null; do
+while gateway_stop_running; do
   if [ "$SECONDS" -ge "$gateway_stop_deadline" ]; then
     echo "gateway did not release state ownership before the local agent turn" >&2
     exit 1
