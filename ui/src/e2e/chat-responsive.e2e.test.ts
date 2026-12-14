@@ -443,7 +443,11 @@ suite.define(() => {
           .count(),
       ).toBe(5);
       expect(
-        await bubble.getByText("Not sent · OpenClaw couldn’t deliver this file.").count(),
+        await bubble
+          .getByText(
+            "Not sent · OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
+          )
+          .count(),
       ).toBe(1);
       expect(await bubble.getByText("Media failed").count()).toBe(0);
 

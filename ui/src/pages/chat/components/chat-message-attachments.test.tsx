@@ -610,7 +610,8 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "invalid-reference",
       label: "Media not attached",
-      reason: "OpenClaw couldn’t attach the file from that location.",
+      reason:
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
     },
   ])("renders $code failures with separable status and reason text", ({ code, label, reason }) => {
     draw(

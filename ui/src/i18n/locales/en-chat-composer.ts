@@ -359,12 +359,13 @@ const catalog = {
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
-      failureDeliveryFailed: "OpenClaw couldn’t deliver this file.",
+      failureDeliveryFailed: "OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",
-      failureInvalidReference: "OpenClaw couldn’t attach the file from that location.",
+      failureInvalidReference:
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
       failureFileNotFound: "File not found. Check the path and try again.",
       failureUnsupportedFormat:
         "This file type can’t be attached here. Ask the agent for a different format.",
