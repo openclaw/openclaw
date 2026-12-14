@@ -1,10 +1,11 @@
 import path from "node:path";
 import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import { listWorkspaceStateAliases } from "../agents/workspace-state-store.js";
+import { formatConfigIssueSummary } from "../config/issue-format.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { inspectSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ConfigValidationIssue, OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import {
   resolveClientCredentialStorePath,
@@ -37,6 +38,7 @@ export type RetainedWorkspaceState = {
   stateDir: string;
   configPath: string;
   includedPaths?: readonly string[];
+  configIssues?: readonly ConfigValidationIssue[];
   oauthDir: string;
   cfg: OpenClawConfig;
 };
@@ -172,20 +174,21 @@ async function retainedPaths(
     env,
     includeIncompatibleSchemaVersions: true,
   });
-  const uncertainSessionDirectories = new Set<string>();
   const sessionDatabases = listConfiguredSessionStoreAgentIds(cfg).flatMap((agentId) => {
-    const result = inspectSqliteTargetCandidatePathsForSessionStorePath(
-      resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
-      agentId,
-    );
-    if (result.scanFailure) {
-      const { directory, error } = result.scanFailure;
+    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+    try {
+      return listSqliteTargetCandidatePathsForSessionStorePath(storePath, agentId);
+    } catch (error) {
       if (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM")) {
         throw error;
       }
-      uncertainSessionDirectories.add(directory);
+      // Unlisted database aliases can retain files outside their directory.
+      // Without complete discovery even apparently disjoint removal is unsafe.
+      throw new Error(
+        `Cannot verify retained session store ${shortenHomeInString(storePath)} before workspace removal. Restore read access to its directory, then retry.`,
+        { cause: error },
+      );
     }
-    return result.paths;
   });
   const databases = [
     resolveOpenClawStateSqlitePath(env),
@@ -214,15 +217,7 @@ async function retainedPaths(
     ({ sourcePath, claimPath, nativeClaimPath }) => [sourcePath, claimPath, nativeClaimPath],
   );
   return {
-    warnings: pluginResources.diagnostics
-      .map((diagnostic) => diagnostic.message)
-      .concat(
-        Array.from(
-          uncertainSessionDirectories,
-          (directory) =>
-            `Could not list session database family ${shortenHomeInString(directory)}; preserving the entire directory during workspace removal.`,
-        ),
-      ),
+    warnings: pluginResources.diagnostics.map((diagnostic) => diagnostic.message),
     paths: [
       { target: state.stateDir, subtree: false },
       { target: state.configPath, subtree: false },
@@ -243,9 +238,6 @@ async function retainedPaths(
         ...agentDirs,
         resolveSkillLibraryRoot(env),
         ...pluginPaths,
-        // A failed listing cannot prove which children belong to the family.
-        // Protect its whole scope without blocking a disjoint workspace.
-        ...uncertainSessionDirectories,
       ].map((target) => ({
         target,
         subtree: true,
@@ -263,6 +255,15 @@ export async function prepareWorkspaceRemoval(
   retainedState: RetainedWorkspaceState,
   activeLockPaths: readonly string[] = [],
 ) {
+  const providerIssues = (retainedState.configIssues ?? []).filter((issue) => {
+    const segments = issue.pathSegments ?? issue.path.split(".");
+    return segments[0] === "secrets" && (segments.length === 1 || segments[1] === "providers");
+  });
+  if (providerIssues.length) {
+    throw new Error(
+      `Cannot verify retained secret providers: ${formatConfigIssueSummary(providerIssues)}. Fix these configuration fields and retry workspace removal.`,
+    );
+  }
   const protectedEntries = new Set<string>();
   const protectedSubtrees = new Set<string>();
   const retainedIdentities = new Map<string, CleanupPathEntry>();

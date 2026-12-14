@@ -1,69 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
-import {
-  inspectSqliteTargetCandidatePathsForSessionStorePath,
-  listSqliteTargetCandidatePathsForSessionStorePath,
-} from "./session-sqlite-target-paths.js";
 import {
   prepareSqliteTargetFromSessionStorePath,
   resolveSqliteTargetFromSessionStorePath,
 } from "./session-sqlite-target.js";
-
-describe("session target candidate inspection", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  afterEach(() => vi.restoreAllMocks());
-
-  it("discovers family databases from orphan sidecars without changing agent filtering", () => {
-    const directory = tempDirs.make("session-target-family-");
-    for (const name of [
-      "history.main.sqlite-wal",
-      "history.main.2.sqlite-shm",
-      "history.other.sqlite-journal",
-    ]) {
-      fs.writeFileSync(path.join(directory, name), "orphan sidecar");
-    }
-    const result = inspectSqliteTargetCandidatePathsForSessionStorePath(
-      path.join(directory, "history.json"),
-      "main",
-    );
-    expect(result.scanFailure).toBeUndefined();
-    expect(result.paths.toSorted()).toEqual(
-      ["history.sqlite", "history.main.2.sqlite", "history.main.sqlite"]
-        .map((name) => path.join(directory, name))
-        .toSorted(),
-    );
-  });
-
-  it.each(["ENOENT", "EACCES", "EPERM", "EIO"])(
-    "preserves strict listing behavior for %s",
-    (code) => {
-      const directory = tempDirs.make("session-target-scan-");
-      const store = path.join(directory, "history.json");
-      const error = Object.assign(new Error("synthetic directory scan failure"), { code });
-      vi.spyOn(fs, "readdirSync").mockImplementation(() => {
-        throw error;
-      });
-      const inspected = inspectSqliteTargetCandidatePathsForSessionStorePath(store);
-      expect(inspected.paths).toEqual([path.join(directory, "history.sqlite")]);
-      if (code === "ENOENT") {
-        expect(inspected.scanFailure).toBeUndefined();
-        expect(listSqliteTargetCandidatePathsForSessionStorePath(store)).toEqual(inspected.paths);
-      } else {
-        expect(inspected.scanFailure).toEqual({ directory, error });
-        let thrown: unknown;
-        try {
-          listSqliteTargetCandidatePathsForSessionStorePath(store);
-        } catch (cause) {
-          thrown = cause;
-        }
-        expect(thrown).toBe(error);
-      }
-    },
-  );
-});
 
 describe("resolveSqliteTargetFromSessionStorePath", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
