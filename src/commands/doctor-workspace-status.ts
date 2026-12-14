@@ -153,7 +153,6 @@ function pluginDiagnosticToHealthFinding(
   };
 }
 
-/** Runtime failures belong to this Doctor run, independently of metadata-only inventory. */
 export function collectPluginLoadHealthFindings(
   diagnostics: readonly WorkspacePluginDiagnostic[],
 ): HealthFinding[] {
@@ -209,7 +208,6 @@ export function collectWorkspaceStatusHealthFindings(
       for (const notice of notices) {
         const sdk = notice.code === "deprecated-sdk-api";
         if (sdk) {
-          // SDK usage is recorded per plugin, not per agent workspace.
           if (reportedSdkNotices.has(notice.pluginId)) {
             continue;
           }

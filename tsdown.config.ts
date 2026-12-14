@@ -553,7 +553,6 @@ function shouldAlwaysBundleDependency(id: string): boolean {
   return (
     // Ship the lazy QR renderer without installing its command-line tool and argument parser.
     id === "qrcode" ||
-    // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
     // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
@@ -642,6 +641,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "agents/models-config.runtime": "src/agents/models-config.runtime.ts",
     "agents/tool-images.runtime": "src/agents/tool-images.runtime.ts",
     "infra/device-identity": "src/infra/device-identity.ts",
+    "process/supervisor/service-child-windows-task-launcher":
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
     ...createRootRuntimeProcessBuildEntries(pluginIds),
@@ -680,6 +681,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/runtime/index": "src/plugins/runtime/index.ts",
     "mcp/plugin-tools-serve": "src/mcp/plugin-tools-serve.ts",
     "mcp/openclaw-tools-serve": "src/mcp/openclaw-tools-serve.ts",
+    "mcp/loopback-stdio-bridge": "src/mcp/loopback-stdio-bridge.ts",
   };
 }
 

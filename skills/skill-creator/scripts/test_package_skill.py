@@ -37,7 +37,7 @@ class TestPackageSkillSecurity(TestCase):
 
     def package_names(self, skill_dir, out_dir):
         result = package_skill(str(skill_dir), str(out_dir))
-        self.assertEqual(result, out_dir / f"{skill_dir.name}.skill")
+        self.assertEqual(result, out_dir.resolve() / f"{skill_dir.name}.skill")
         with zipfile.ZipFile(result) as archive:
             return archive.namelist()
 

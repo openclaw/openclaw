@@ -1,6 +1,3 @@
-// Invite creation (spec section 6.3): a fresh link secret, its proof key, and an
-// InviteCap signed by this owner device. The selected local profile travels only
-// to the Gateway; the secret stays in the link fragment the owner shares.
 import {
   buildInviteLink,
   bytesToBase64url,
@@ -19,10 +16,8 @@ import type { Invite, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
-/** A created invite link, shown once with its expiry, and the placeholder it binds when asked. */
 export type CreatedInvite = { email: string; url: string; expiresAt: number; profileId?: string };
 
-/** Registers an invite for `email` and returns the link to share. */
 export async function createInvite(
   request: Request,
   link: Link,
@@ -62,7 +57,6 @@ export async function createInvite(
   };
 }
 
-/** Approves (adds the member) or denies a pending redemption with a signed MembershipChange. */
 export async function decideInvite(
   request: Request,
   link: Link,
@@ -89,10 +83,6 @@ export async function decideInvite(
   await request("openclawId.authority", { action: "submit", statement });
 }
 
-/**
- * Removes a member: the Gateway cuts their tunnel access, sessions, tokens and
- * runs, and reports what it cut (null when the Gateway reports nothing).
- */
 export async function removeMember(
   request: Request,
   link: Link,

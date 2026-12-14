@@ -398,8 +398,6 @@ it.each(["normal", "uncertain"] as const)(
             }
           : { status: "ready", writeCustody: [] },
       );
-      // Only the original owner can release after independent proof of settlement.
-      // This fixture has no live native process; resolving the scope did not prove that.
       custody.release();
       expect(getGatewaySuspendStatus("scheduled-backup-cleanup")).toMatchObject({
         status: "ready",
@@ -585,7 +583,6 @@ it.each([
       expect(readLifecycleWriteCustody()).toEqual([{ phase: "backup", count: 1 }]);
     }
   } finally {
-    // No native work in this fixture: only its original owner releases custody.
     custody?.release();
     custody?.restore();
     runCommand.mockRestore();

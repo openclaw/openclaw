@@ -9,7 +9,6 @@ import { resolveCommandContextText } from "./context-text.js";
 
 type FastApproveResult = { handled: false } | { handled: true; reply?: ReplyPayload };
 
-/** Resolve /approve before session admission so it can release the active run it reviews. */
 export async function tryFastApproveFromMessage(params: {
   ctx: FinalizedRuntimeMsgContext;
   cfg: OpenClawConfig;
@@ -27,8 +26,6 @@ export async function tryFastApproveFromMessage(params: {
     sessionKey: params.sessionKey,
     isGroup: params.ctx.ChatType === "group" || params.ctx.ChatType === "channel",
     triggerBodyNormalized,
-    // Inbound finalization canonicalizes missing authorization to false before
-    // constructing FinalizedRuntimeMsgContext, so this remains fail-closed.
     commandAuthorized: params.ctx.CommandAuthorized,
   };
   const command = buildCommandContext(

@@ -7,7 +7,6 @@ import {
   setAccountAllowFromForChannel,
 } from "openclaw/plugin-sdk/setup-runtime";
 
-// Keep this consumer unchanged across the released and candidate declaration checks.
 moveSingleAccountChannelSectionToDefaultAccount({
   cfg: {},
   channelKey: "signal",

@@ -43,7 +43,6 @@ export default defineSingleProviderPluginEntry({
         });
         if (result.provider) {
           result.provider.id = PROVIDER_ID;
-          // Baidu's per-model batch limits: https://ai.baidu.com/ai-doc/WENXINWORKSHOP/Ultiovtgu
           if (
             ["embedding-v1", "bge-large-zh", "bge-large-en"].includes(
               result.provider.model.toLowerCase(),

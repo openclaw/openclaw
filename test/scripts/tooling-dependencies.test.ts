@@ -150,7 +150,6 @@ export { value, privateValue, local };
 console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
 `,
   );
-  // Isolated pnpm links point out of package-local node_modules into the root store.
   const installed = fixture.writePackage(
     "fixture-pkg",
     'export default "workspace"; export { default as privateValue } from "private-pkg";',

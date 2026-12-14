@@ -303,7 +303,6 @@ it("offers only receipt observation after native configuration is authoritativel
     { agents: { entries: { main: {}, publisher: { tools: { github: identity(OLD_PROFILE) } } } } },
   ];
   for (const config of configuredCases) {
-    // Missing/unhealthy profile files do not turn configured identities into absence.
     const configured = buildListing(config);
     expect(configured.find((tool) => tool.name === "github_publish")?.parameters).toMatchObject({
       properties: { action: { enum: expect.arrayContaining(["publish"]) } },

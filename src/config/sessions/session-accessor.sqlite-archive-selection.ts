@@ -1,4 +1,3 @@
-// Disposable navigation scratch belongs to the archive worker, never canonical session state.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,8 +43,6 @@ export async function withTranscriptSelectionScratch<T>(
   try {
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
     database = openPrivateNodeSqliteDatabase(filename);
-    // This private, disposable spool has no durability contract. Bound the page cache
-    // and spill sort work to disk instead of moving unbounded JS objects to native heap.
     // sqlite-allow-raw: fixed scratch schema and connection pragmas; ordinary queries use Kysely.
     database.exec(`
       PRAGMA cache_size = -2048;
@@ -60,7 +57,6 @@ export async function withTranscriptSelectionScratch<T>(
   }
 }
 
-/** Scratch writes have no durable commit, writer admission, or publication effects. */
 export function runTranscriptSelectionScratchTransaction<T>(
   database: DatabaseSync,
   run: () => T,
@@ -244,7 +240,6 @@ class TranscriptArchiveSelection {
           return;
         }
         this.pendingMemberships.set(key, { kind, id });
-        // One retained lookup per handle; every addition invalidates all handles.
         this.membershipRevision += 1;
         this.pendingMembershipBytes += Buffer.byteLength(key);
         if (this.pendingMemberships.size >= 1024 || this.pendingMembershipBytes >= 1024 * 1024) {

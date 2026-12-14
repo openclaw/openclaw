@@ -77,15 +77,12 @@ async function respondEphemeral(
     return;
   }
   try {
-    // Without replace_original: false, Slack's response_url replaces the source message.
     await respond({
       text,
       response_type: "ephemeral",
       replace_original: false,
     });
-  } catch {
-    // Best-effort feedback only.
-  }
+  } catch {}
 }
 
 async function updateSlackInteractionMessage(
@@ -143,9 +140,6 @@ async function authorizeSlackBlockAction(
     senderId: params.parsed.userId,
     channelId: params.parsed.channelId,
     channelType: params.parsed.channelId ? undefined : "im",
-    // Block action sender identity is verified by Slack's request signing.
-    // Pass the Slack-verified userId as expectedSenderId to satisfy the
-    // mandatory actor-binding requirement for interactive events.
     expectedSenderId: params.parsed.userId,
     interactiveEvent: true,
   });
@@ -174,9 +168,7 @@ async function handleSlackPluginBindingApproval(
       text: params.parsed.typedBody.message?.text ?? "",
       blocks: [],
     });
-  } catch {
-    // Best-effort cleanup only; continue with follow-up feedback.
-  }
+  } catch {}
   await respondEphemeral(params.respond, buildPluginBindingResolvedText(resolved));
   return true;
 }
@@ -256,9 +248,7 @@ async function handleSlackApprovalInteraction(
             return true;
           },
         );
-      } catch {
-        // Best-effort terminal presentation only; canonical Gateway state already won.
-      }
+      } catch {}
     }
     if (!terminalized || !result.applied) {
       await respondEphemeral(
@@ -272,8 +262,6 @@ async function handleSlackApprovalInteraction(
     params.ctx.runtime.log?.(
       `slack:interaction approval resolve failed id=${params.approval.approvalId}: ${String(error)}`,
     );
-    // The clicker must see an outcome: a not-found answer can mean expired,
-    // resolved, or refused, so it claims no cause (Discord's sibling matches).
     if (isApprovalNotFoundError(error)) {
       await respondEphemeral(
         params.respond,
@@ -338,9 +326,7 @@ async function handleSlackLegacyApprovalInteraction(
           text: params.parsed.typedBody.message?.text ?? "",
           blocks: [],
         });
-      } catch {
-        // Best-effort cleanup only for historical command-backed controls.
-      }
+      } catch {}
       return true;
     } catch (error) {
       if (index + 1 < resolveMethods.length && isApprovalNotFoundError(error)) {
@@ -484,7 +470,6 @@ export function registerSlackBlockActionHandler(params: {
     if (!parsed) {
       return;
     }
-    // Slack reports URL-button clicks too; navigation must not enqueue an agent interaction.
     if (isSlackReplyLinkAction(parsed)) {
       return;
     }
@@ -563,8 +548,6 @@ export function registerSlackBlockActionHandler(params: {
     const auth = await authorizeSlackBlockAction(actionContext);
     if (!auth.allowed) {
       if (agentText !== undefined) {
-        // The interactive gate admits plugin handlers only; the message owner still
-        // admits the tap as that person's typed text.
         await runAgentTap(auth, agentText);
         return;
       }

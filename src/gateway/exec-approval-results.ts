@@ -79,7 +79,6 @@ export function prepareExecApprovalSettlement(params: {
   ) {
     return null;
   }
-  // No delivery route is unanswered, even though storage records a fail-closed deny.
   const answered =
     record.status === "allowed" ||
     (record.status === "denied" && record.terminalReason !== "no-route");

@@ -11,8 +11,6 @@ import { jsonResult, readToolStringParam, ToolInputError } from "./common.js";
 import { withGatewayPersonalToolUser } from "./gateway-caller-context.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
 
-// The screen acknowledgement retains its wire contract; only this native tool can
-// attach the durable, invocation-bound review descriptor.
 const ScreenToolResultSchema = Type.Object(
   {
     ...UiCommandResultSchema.properties,

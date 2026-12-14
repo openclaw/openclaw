@@ -1,8 +1,3 @@
-/**
- *
- * It wires the Clack prompter to the setup wizard and restores terminal state
- * on every exit path so canceled setup cannot leave stdin paused.
- */
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
@@ -13,7 +8,6 @@ import {
 } from "./onboard-interactive-runner.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
-/** Runs the interactive setup wizard and maps user cancellation to exit code 1. */
 export async function runInteractiveSetup(
   opts: OnboardOptions,
   runtime: RuntimeEnv = defaultRuntime,
@@ -25,11 +19,6 @@ export async function runInteractiveSetup(
   );
 }
 
-/**
- * Opens the OpenClaw onboarding conversation used by the guided escape hatch.
- * The first-run greeting proposes a setup plan and keeps subsequent setup and
- * agent handoff in the same conversation.
- */
 export async function runConversationalOnboarding(
   opts: OnboardOptions,
   runtime: RuntimeEnv = defaultRuntime,

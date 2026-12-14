@@ -6,7 +6,6 @@ import {
   type SkillExperienceReviewParams,
 } from "./experience-review-scheduler.js";
 
-// Without register(api) the plugin logger is silent, so scheduler failures stay out of log sinks.
 const workshopPluginConfig = (settings: Record<string, unknown>) => ({
   plugins: { entries: { "skill-workshop": { config: settings } } },
 });

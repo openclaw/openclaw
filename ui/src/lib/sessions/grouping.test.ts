@@ -130,17 +130,14 @@ describe("groupSidebarSessionRows", () => {
         { ...row({ key: "z-1" }), workContext: { name: "zulu", path: "/repos/zulu" } },
         { ...row({ key: "oc-1" }), workContext: openclaw, workSession: true },
         row({ key: "thread" }),
-        // Same basename, different checkout: the path keeps the sections apart.
         { ...row({ key: "fork-1" }), workContext: { name: "openclaw", path: "/forks/openclaw" } },
         row({ key: "grp", kind: "group" }),
         { ...row({ key: "no-repo" }), workSession: true },
         { ...row({ key: "oc-2", category: "Ignored" }), workContext: openclaw },
-        // Worktree checkouts fold into their origin repo's section.
         {
           ...row({ key: "oc-wt" }),
           workContext: { name: "c7c338", path: "/repos/openclaw/.claude/worktrees/c7c338" },
         },
-        // A trailing separator must not mint a second identical section.
         {
           ...row({ key: "oc-slash" }),
           workContext: { name: "openclaw", path: "/repos/openclaw/" },
@@ -333,6 +330,57 @@ describe("normalizeSessionSectionOrder", () => {
       "work",
     ]);
   });
+
+  it("keeps reversed built-ins and saved interleaving while filling gaps in known order", () => {
+    expect(
+      normalizeSessionSectionOrder(
+        [
+          "catalog:old",
+          "category: Alpha ",
+          "category:stale",
+          "work",
+          "catalog:saved",
+          "groups",
+          "category:Alpha",
+          "category:Beta",
+          "catalog:stale",
+          "ungrouped",
+          "work",
+        ],
+        ["Delta", "Alpha", " Delta ", "Beta", "Gamma"],
+        ["new", "saved", "old", " new ", "extra"],
+      ),
+    ).toEqual([
+      "catalog:old",
+      "category:Alpha",
+      "category:Delta",
+      "category:Gamma",
+      "work",
+      "catalog:new",
+      "catalog:extra",
+      "catalog:saved",
+      "groups",
+      "category:Beta",
+      "ungrouped",
+    ]);
+  });
+
+  it("repairs missing built-ins next to their predecessor without moving saved sections", () => {
+    expect(
+      normalizeSessionSectionOrder(["groups", "catalog:saved"], ["A"], ["saved", "new"]),
+    ).toEqual(["category:A", "groups", "work", "catalog:new", "catalog:saved", "ungrouped"]);
+  });
+
+  it("appends missing categories after saved catalogs when no built-in was saved", () => {
+    expect(normalizeSessionSectionOrder(["catalog:saved"], ["A"], ["saved"])).toEqual([
+      "catalog:saved",
+      "category:A",
+      "ungrouped",
+      "groups",
+      "work",
+    ]);
+    expect(normalizeSessionSectionOrder([], [])).toEqual(["ungrouped", "groups", "work"]);
+  });
 });
 
 describe("moveSessionSection", () => {
@@ -404,8 +452,6 @@ describe("groupSessionRows", () => {
   it.each(["UTC", "America/Los_Angeles", "America/Santiago"])(
     "groups complete local calendar days in %s",
     (timeZone) => {
-      // Worker-thread TZ mutations do not reliably change V8's timezone. Start a
-      // process in the requested zone so real calendar/DST behavior owns the proof.
       const output = execFileSync(
         process.execPath,
         [

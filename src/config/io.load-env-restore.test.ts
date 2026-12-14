@@ -135,7 +135,6 @@ async function rejectedReader(change: string, native: boolean) {
     const configPath = await writeOpenClawConfig(home, cfg);
     const checkEnv = async (env: NodeJS.ProcessEnv) => {
       if (native) {
-        // Native aliases enumerate one spelling; equal bytes must still restore ownership.
         env[originalKey] = "same";
         expect(env[ownedKey]).toBe("same");
       }

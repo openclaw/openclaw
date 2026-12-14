@@ -1,13 +1,3 @@
-/**
- * Currency owner cost, excluding fixture construction, presentation and transport.
- * Run on each revision, alternating base/candidate; --allocation is a separate pass:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-currency.ts \
- *   --sessions 15000 --iterations 1000 [--allocation]
- * Repeat at 60000 rows; --mixed-case exercises opaque uppercase tail bytes.
- * Currency batch: 272 checks (16 recipients × 17 rows), not a complete publication.
- * List shape: one currency check per resident row (an upper bound, not RPC latency).
- * Accept identical decisions with lower CPU/allocation; whole-Gateway effects are unmeasured.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

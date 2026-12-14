@@ -1,4 +1,3 @@
-/** Repairs interrupted and finalized cron runs while the service starts. */
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
@@ -28,8 +27,6 @@ function resolveOneShotReplacementAtMs(job: CronJob, runningAtMs: number): numbe
   if (typeof nextRunAtMs !== "number" || nextRunAtMs <= runningAtMs) {
     return undefined;
   }
-  // Compare against the run's durable start, not the restart clock: a newer
-  // one-shot may already be overdue and must remain eligible for catch-up.
   return parseAbsoluteTimeMs(job.schedule.at) === nextRunAtMs ? nextRunAtMs : undefined;
 }
 
@@ -43,18 +40,15 @@ export function markInterruptedStartupRun(params: {
   nowMs: number;
 }): InterruptedStartupRun {
   const { job, runningAtMs, nowMs } = params;
-  // A committed recurring schedule edit owns its next slot across the interruption.
   const editedSlotAtMs =
     job.enabled && isRecurringTimeSchedule(job.schedule) && job.state.runningScheduleChangeId
       ? asDateTimestampMs(job.state.nextRunAtMs)
       : undefined;
-  // A paused one-shot keeps its borrowed occurrence private until resume.
-  const replacementAtMs =
+  const preservedAtMs =
     editedSlotAtMs ??
     (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
-    resolveOneShotReplacementAtMs(job, runningAtMs) ??
-    params.restartRetryAtMs;
-  // An interrupted run remains visible, but is not a failure of the job itself.
+    resolveOneShotReplacementAtMs(job, runningAtMs);
+  const replacementAtMs = preservedAtMs ?? params.restartRetryAtMs;
   params.state.deps.log.warn(
     { jobId: job.id, runningAtMs },
     "cron: marking interrupted running job failed on startup",
@@ -81,11 +75,16 @@ export function markInterruptedStartupRun(params: {
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
   job.state.nextRunAtMs = replacementAtMs;
-  job.state.startupCatchupAtMs =
-    params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
+  if (preservedAtMs === undefined) {
+    job.state.startupCatchupAtMs = params.restartRetryAtMs;
+    if (params.restartRetryAtMs !== undefined) {
+      job.state.restartRetryConsumed = true;
+    } else {
+      delete job.state.restartRetryConsumed;
+    }
+  }
   job.updatedAtMs = nowMs;
 
-  // An uncertain started one-shot is never replayed; a distinct replacement keeps its slot.
   if (job.schedule.kind === "at" && replacementAtMs === undefined) {
     if (job.enabled) {
       job.state.oneShotEnded = true;
@@ -129,8 +128,6 @@ export function restoreFinalizedStartupRun(params: {
       ? params.preservedOccurrenceAtMs
       : undefined) ?? resolveOneShotReplacementAtMs(job, startedAt);
   const persistedNextRunAtMs = asDateTimestampMs(job.state.nextRunAtMs);
-  // Committed edits own scheduling even if the clock repeats or moves back.
-  // Legacy split-write finalization can leave a newer retry deadline in the job row.
   const scheduleOwnership =
     typeof job.state.runningScheduleChangeId === "string" ||
     (job.schedule.kind === "at" &&
@@ -139,8 +136,6 @@ export function restoreFinalizedStartupRun(params: {
         (persistedNextRunAtMs !== undefined && persistedNextRunAtMs > startedAt)))
       ? "stale"
       : "current";
-  // A once result can record no next run before a later edit retires its
-  // state writer. That old absence cannot unschedule the replacement.
   const retiredTriggerStoppedSchedule =
     params.triggerStateRetired &&
     params.triggerEval?.fired === true &&
@@ -178,7 +173,6 @@ export function restoreFinalizedStartupRun(params: {
       ...entry,
       errorReason: entry.errorReason,
       completionStatus,
-      // Recovery uses the finished run's fact, never the job's possibly edited route.
       deliveryState: {
         delivered: entry.delivered,
         status: entry.deliveryStatus ?? "unknown",
@@ -200,7 +194,6 @@ export function restoreFinalizedStartupRun(params: {
     },
   );
 
-  // The finalized row captured post-run state before the stale cron store write.
   job.state.lastDurationMs = entry.durationMs ?? Math.max(0, endedAt - startedAt);
   job.state.lastErrorReason = entry.errorReason;
   if (entry.failureNotificationDelivery) {
@@ -208,7 +201,6 @@ export function restoreFinalizedStartupRun(params: {
     job.state.lastFailureNotificationDeliveryStatus = entry.failureNotificationDelivery.status;
     job.state.lastFailureNotificationDeliveryError = entry.failureNotificationDelivery.error;
     const lastAlert = job.state.lastFailureAlertAtMs;
-    // Failure alert intent owns its cooldown; a recorded recovery notice does not reopen it.
     if (
       entry.failureNotificationDelivery.status !== "not-requested" &&
       completionStatus !== "succeeded" &&
@@ -220,18 +212,11 @@ export function restoreFinalizedStartupRun(params: {
   if (params.triggerEval) {
     applyTriggerRunResult(
       job,
-      {
-        status: entry.status,
-        completionStatus,
-        endedAt,
-        triggerEval: params.triggerEval,
-      },
+      { completionStatus, endedAt, triggerEval: params.triggerEval },
       { ownsOnceDisarm: scheduleOwnership === "current", triggerOwnership },
     );
   }
   if (params.scriptResult) {
-    // The payload script is the final writer when a trigger and payload both
-    // update their shared state during the same successful run.
     applyScriptRunResult(job, { completionStatus, ...params.scriptResult }, { triggerOwnership });
   }
   state.deps.log.info(

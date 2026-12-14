@@ -167,13 +167,11 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     client = params.client;
     connected = params.connected;
     clientRevision = params.clientRevision;
-    // Hello permissions are authoritative even while the profile identity is unresolved.
     if (params.permissionsReady) {
       statusReadable = params.statusReadable;
       configurable = nextConfigurable;
       authorizable = params.authorizable;
     }
-    // An unavailable config is not evidence that the selected identity was removed.
     const nextTarget =
       params.target?.kind === "shared" &&
       params.target.config === null &&
@@ -346,13 +344,11 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     let succeeded = false;
     const result = Promise.race([run(), retirement.promise.then(() => false)]);
     mutationCompletion = result.then(() => undefined);
-    // Imperative callers keep their admission API; the native boundary owns failures.
     void mutationCompletion.catch(() => {});
     publish();
     try {
       succeeded = await result;
     } catch {
-      // The actual completion receipt preserves the current failure for the renderer.
     } finally {
       finishMutation(owner, succeeded);
     }
@@ -422,7 +418,6 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
           "users.github.status",
           {},
         );
-        // Status may restore a pending user code only while its exact profile and socket still own this view.
         if (!isCurrent(owner)) {
           return;
         }

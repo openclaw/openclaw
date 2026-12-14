@@ -104,7 +104,6 @@ function resolveSlackAttachmentTableTexts(
   return texts;
 }
 
-/** Resolve agent-visible Slack text while admitting only native tables from attachments. */
 export function resolveSlackMessageText(
   message: SlackMessageTextSource,
   options: { preserveMessageTextWhitespace?: boolean } = {},

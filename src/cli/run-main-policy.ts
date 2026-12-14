@@ -196,7 +196,6 @@ export function shouldStartProxyForCli(argv: string[]): boolean {
   return resolveCliNetworkProxyPolicy(policyArgv) === "default";
 }
 
-/** Bare `openclaw` has no command path, so its launch target decides the TTY rule and proxy routing. */
 export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
   ttyMessage: string;
   startProxy: boolean;
@@ -209,7 +208,6 @@ export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
     };
   }
   if (target.kind === "onboarding") {
-    // Onboarding probes providers from this process, like `openclaw onboard`.
     return {
       ttyMessage: target.classic
         ? "OpenClaw config is invalid. Run `openclaw doctor --fix` before onboarding."
@@ -217,8 +215,6 @@ export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
       startProxy: true,
     };
   }
-  // The local TUI runs the agent here, like `tui --local`; a Gateway-bound TUI keeps
-  // its direct control-plane connection.
   return { ttyMessage: TUI_REQUIRES_TTY, startProxy: target.local };
 }
 
@@ -316,17 +312,10 @@ export function resolveMissingPluginCommandMessage(
     config,
   });
   if (toolOwner) {
-    // Availability metadata does not override the owning plugin's allowlist or disablement.
     const ownerEnabled =
       config?.plugins?.entries?.[toolOwner.pluginId]?.enabled !== false &&
       (allow.length === 0 || allow.includes(toolOwner.pluginId));
     if (ownerEnabled) {
-      // Per-account / per-tool runtime gates (e.g. Feishu's
-      // channels.feishu.enabled / tools.<x> toggles) are not declarable as
-      // manifest configSignals, so a positive manifest-availability signal
-      // proves "could be loaded if config permits", not "currently registered".
-      // Soften the wording when the runtime resolver could only prove
-      // manifest-level ownership.
       if (toolOwner.availability === "manifest-only") {
         return (
           `"${normalizedPluginId}" may be provided by the "${toolOwner.pluginId}" plugin ` +

@@ -10,6 +10,7 @@ public enum OpenClawChatImageVariant: Int, Sendable {
 public enum OpenClawChatImageUpdate: Sendable {
     case image(CGImage, replacing: Bool = false), removed, unavailable
 
+    @concurrent
     public static func decoded(
         _ media: OpenClawChatMediaData,
         for variant: OpenClawChatImageVariant,
@@ -20,12 +21,10 @@ public enum OpenClawChatImageUpdate: Sendable {
         case .intermediate: ChatMediaImageDecoder.maximumThumbnailPixels
         case .original: ChatImageViewerItem.maximumPixelSize
         }
-        return await Task.detached(priority: .userInitiated) {
-            guard let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize) else {
-                return Self.unavailable
-            }
-            return Self.image(pixels, replacing: replacing)
-        }.value
+        guard !Task.isCancelled,
+              let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize)
+        else { return .unavailable }
+        return .image(pixels, replacing: replacing)
     }
 }
 
@@ -261,7 +260,7 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
             }
             try db.execute(sql: """
             INSERT INTO cached_media(gateway_id, scope, artifact_id, variant, bytes, mime, etag, last_used)
-            SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(last_used), 0) + 1 FROM cached_media
+            VALUES(?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(last_used), 0) + 1 FROM cached_media))
             """, arguments: key.arguments + [image.data, image.mimeType, image.etag])
         }
     }

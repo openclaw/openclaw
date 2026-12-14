@@ -230,16 +230,23 @@ export async function collectRuntimeToolSchemaFindings(
         });
         return findings;
       }
-      for (const plugin of inspection.registry?.plugins ?? []) {
+      const registry = inspection.registry;
+      for (const plugin of registry?.plugins ?? []) {
         if (plugin.status === "error") {
+          const migration = registry?.diagnostics.find(
+            (diagnostic) =>
+              diagnostic.pluginId === plugin.id && diagnostic.code === "plugin-state-migration",
+          );
           findings.push({
             checkId: "core/doctor/runtime-tool-schemas",
             severity: "warning",
-            message: `Plugin ${plugin.id} tool schemas were not inspected because registration failed.`,
+            message: migration
+              ? `Plugin ${plugin.id} tool schemas were not inspected because its data/settings upgrade is unfinished.`
+              : `Plugin ${plugin.id} tool schemas were not inspected because registration failed.`,
             path: `plugins.entries.${plugin.id}`,
             target: plugin.id,
-            requirement: plugin.error ?? "plugin-registration-failed",
-            fixHint: "Fix or disable the plugin, then rerun doctor.",
+            requirement: migration?.code ?? plugin.error ?? "plugin-registration-failed",
+            fixHint: migration?.message ?? "Fix or disable the plugin, then rerun doctor.",
           });
         }
       }
@@ -302,9 +309,6 @@ export async function collectRuntimeToolSchemaFindings(
           if (excludeServerNames.has(serverName) || server.auth !== "oauth") {
             continue;
           }
-          // A private database cannot isolate refresh-token rotation at the server.
-          // Discarding its replacement would strand the live owner on a spent token.
-          // This also covers refresh-capable auth profiles, not just MCP-native OAuth.
           excludeServerNames.add(serverName);
           const diagnostic: McpToolCatalogDiagnostic = {
             serverName,
@@ -334,7 +338,6 @@ export async function collectRuntimeToolSchemaFindings(
           excludeServerNames,
           safeServerNamesByServer,
         });
-        // Equivalent non-OAuth catalogs share one probe; refresh-capable profiles are deferred.
         const runtimeContext = staticMcpConfig.fingerprint;
         if (
           !bundleRuntimeByContext.has(runtimeContext) &&
@@ -428,7 +431,6 @@ export async function collectRuntimeToolSchemaFindings(
     }
     if (inspection && options.deferInspectionDisposal) {
       const resource = inspection;
-      // The deferred inspection retains the metadata that admitted its plugin callbacks.
       resources.defer(() => resource.release());
       const deferredResources = resources.move();
       let disposalDeferred = false;

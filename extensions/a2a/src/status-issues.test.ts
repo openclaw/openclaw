@@ -7,7 +7,6 @@ if (!collectA2aStatusIssues) {
   throw new Error("expected A2A status issue collector");
 }
 
-/** Extras such as the withheld-peer lists ride on the snapshot but are not in its declared type. */
 function snapshot(fields: Record<string, unknown>): ChannelAccountSnapshot {
   return { accountId: "default", enabled: true, configured: true, ...fields };
 }

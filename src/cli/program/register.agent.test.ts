@@ -123,7 +123,6 @@ describe("agent command registration", () => {
     ["agent --timeout 30 exec fix", "30"],
   ])("resolves agent exec's deadline for %s", async (args, timeout) => {
     await runCli(args.split(" "));
-    // No leaf default: the run's deadline owner decides unless a parent flag supplies one.
     expect(exec).toHaveBeenCalledWith("fix", expect.objectContaining({ timeout }), runtime);
   });
 

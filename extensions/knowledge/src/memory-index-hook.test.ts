@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
 import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
@@ -10,7 +11,6 @@ import { afterTest, operatorContext, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-// before_prompt_build context for the fixture's owner-private session.
 const hookContext = (f: Awaited<ReturnType<typeof memoryFixture>>, overrides = {}) => ({
   agentId: "main",
   sessionKey: f.context.authority.sessionKey,
@@ -28,7 +28,6 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   const messages = [{ role: "user", timestamp: Date.now(), content: "hi" }];
   const first = await hook({ prompt: "hi", messages }, hookContext(f));
   expect(first.appendSystemContext).toContain("- note: Brightpath analysis playbook");
-  // Neither a new record nor renaming a listed one changes the index mid-session.
   await f.save("Saved during the session");
   const current = (await f.service.record_detail({ id: saved.id }, f.tool)).record!;
   await f.service.save_page(
@@ -45,7 +44,6 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   );
   const second = await hook({ prompt: "again", messages }, hookContext(f));
   expect(second.appendSystemContext).toBe(first.appendSystemContext);
-  // A new session or compaction moves the first retained message, refreshing the index.
   const refreshed = await hook(
     { prompt: "new", messages: [{ role: "compactionSummary", timestamp: Date.now() + 1 }] },
     hookContext(f),
@@ -159,7 +157,6 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       return operation();
     },
   };
-  // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {
     async ensure() {},
     grantFor: () => undefined,
@@ -188,10 +185,42 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
 });
 
+it("shares a cold registry load without keeping expired prompts or sharing private context", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Private release procedure");
+  const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const load = stores.registry.load.bind(stores.registry);
+  const release = Promise.withResolvers<void>();
+  const snapshots = vi.spyOn(stores.registry, "load").mockRejectedValueOnce(new Error("busy"));
+  const owner = hookContext(f);
+  const asOf = Date.now();
+  await expect(readMemoryIndex(stores, owner, asOf)).rejects.toThrow("busy");
+  snapshots.mockClear().mockImplementation(async () => {
+    await release.promise;
+    return load();
+  });
+  const controller = new AbortController();
+  const expired = readMemoryIndex(
+    stores,
+    { ...owner, hookInvocation: { signal: controller.signal, assertActive() {} } },
+    asOf,
+  ).catch((error: unknown) => error);
+  const live = readMemoryIndex(stores, owner, asOf);
+  const denied = readMemoryIndex(stores, hookContext(f, { memoryAudience: f.conversation }), asOf);
+  const reason = new Error("prompt expired");
+  controller.abort(reason);
+  const beforeRelease = await Promise.race([expired, setImmediate()]);
+  release.resolve();
+  expect(await live).toContain("Private release procedure");
+  expect(await denied).toBe("");
+  expect(snapshots).toHaveBeenCalledOnce();
+  expect(beforeRelease).toBe(reason);
+});
+
 it("a grant revoked while the store opens never releases the pinned private index", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Private page title");
-  // Real Stores, registry and storage workers over the fixture's host.
   const stores = new Stores(
     f.api,
     parsePolicy({ operatorRead: true, writesEnabled: true }),
@@ -203,7 +232,11 @@ it("a grant revoked while the store opens never releases the pinned private inde
   const ctx = hookContext(f, { memoryAudience: f.conversation }),
     asOf = Date.now();
   expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
-  // Revoke exactly while the next index read opens its store.
+  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow(
+    "project memory budget exhausted; no pinned Knowledge index",
+  );
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
     await stores.registry.call(
@@ -215,6 +248,7 @@ it("a grant revoked while the store opens never releases the pinned private inde
     return open(...args);
   };
   expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {

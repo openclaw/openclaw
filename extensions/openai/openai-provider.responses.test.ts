@@ -290,7 +290,6 @@ describe("configured speed defaults", () => {
       apiKey: "synthetic-test-key",
       onPayload: async (payload) => {
         fastMode = false;
-        // Async callers can replace a payload; the in-flight speed must not change.
         await Promise.resolve();
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
           throw new Error("Expected a Responses request object");

@@ -195,7 +195,6 @@ describe("subagent announce seam flow", () => {
       };
       subagentRuns.set(full.runId, compactSubagentRunForMemory(full));
       const readResult = announceOutput.readSubagentRunAnnounceResult;
-      // The worker-selected payload is independent of the compact resident row.
       using _ = vi
         .spyOn(announceOutput, "readSubagentRunAnnounceResult")
         .mockImplementation((observed) => readResult(observed, () => full));

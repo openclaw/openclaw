@@ -21,7 +21,6 @@ import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { updateWorkspaceResultRefs } from "./workspace-result-git.js";
 import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
 
-/** Caller owns the existing session reservation/result claim; transport joins its workspace commands. */
 export async function captureRepositoryDiskCheckpoint<T>(
   params: {
     identity: WorkerSessionPlacementIdentity;
@@ -65,7 +64,6 @@ export async function captureRepositoryDiskCheckpoint<T>(
       stagedResultRef: checkpointRef,
     }))
   ) {
-    // The immutable artifact can precede its receipt binding after a lost reply. Never recapture it.
     const retained = await readSessionRepositoryArtifacts({
       workspaceId: repository.workspaceId,
       checkpointRef,
@@ -118,7 +116,6 @@ export async function captureRepositoryDiskCheckpoint<T>(
     }
   };
   assertCurrent();
-  // Move prepares before quiescing. Refresh here could stop its admitted native owner.
   if (
     !params.quiescence &&
     !isWorkerRetainedWindowOpen(environments.get(authority.environmentId))
@@ -150,7 +147,6 @@ export async function captureRepositoryDiskCheckpoint<T>(
   try {
     assertCurrent();
     if (params.purpose === "gateway-move") {
-      // Existing checkpoint restoration preserves HEAD and files, not partial index contents.
       const index = await tunnel.runWorkspaceCommand({
         argv: workerGitInspectionArgv(
           placement.remoteWorkspaceDir,
@@ -230,8 +226,6 @@ export async function captureRepositoryDiskCheckpoint<T>(
         }
       } finally {
         if (cleanupSource) {
-          // The child copied these unique temporary refs. Neither success nor failure
-          // may retain a second reachable snapshot in the parent for its lifetime.
           await updateWorkspaceResultRefs(
             store.artifactPath(repository.workspaceId),
             [{ ref: checkpointRef }, { ref: publicationRef(checkpointRef) }],

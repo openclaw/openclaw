@@ -175,7 +175,6 @@ it.each<IdentityScenario>([
       await replaceSessionEntry(row, {
         sessionId: row.sessionId,
         lifecycleRevision: "original",
-        // Identity assertions require live rows, not fixtures eligible for age-retention archiving.
         updatedAt: Date.now(),
         status: "done",
       });
@@ -222,7 +221,6 @@ it.each<IdentityScenario>([
     });
     let before = await snapshot();
     if (scenario.replaceDatabase) {
-      // The synchronous selection hook replaces files after fixture readers have drained.
       await closeOpenClawAgentDatabasesAsync(state.root);
     }
     const runId = `global-identity-${scenario.name}`;
@@ -400,7 +398,6 @@ it.each<IdentityScenario>([
         }
         const beforePersistence = await snapshot();
         const readPending = (databasePath: string) => {
-          // The display reader repairs stale disposition; observe the stored row without repair.
           const read = withOpenClawAgentDatabaseReadOnly(
             (database) => readSessionPendingInputByKey(database, selected, `${runId}:user`),
             { agentId: physicalAgentId, path: databasePath },

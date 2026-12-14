@@ -20,7 +20,6 @@ export type { ToolAccessDiagnostics };
 type ToolAccess = ToolAccessDiagnostics["tools"][number];
 type Reason = ToolAccess["reasons"][number];
 
-/** Observe the same expanded policies that filter tools, including later blockers. */
 export function createToolAccessDiagnostics(params: {
   profiles: ToolAccessDiagnostics["profiles"];
   toolNames?: readonly string[];
@@ -84,7 +83,6 @@ export function createToolAccessDiagnostics(params: {
         checked: available ? "live-session" : "local-config",
         profiles: params.profiles,
         tools: [...candidates].map(([id, candidate]): ToolAccess => {
-          // Final presence wins: host-owned tools can intentionally survive policy filtering.
           if (available?.has(id)) {
             return { id, status: "available", reasons: [] };
           }
@@ -112,7 +110,6 @@ export function createToolAccessDiagnostics(params: {
   };
 }
 
-/** Local policy can prove exclusion; it cannot prove a live tool was constructed. */
 export function resolveConfiguredToolAccess(params: {
   config: OpenClawConfig;
   agentId: string;

@@ -296,7 +296,6 @@ describe("manifest profile default source", () => {
       received.metadataProfileDefaultBindings!,
     );
     const metadata = restorePluginMetadataSnapshot(received.pluginMetadataSnapshot);
-    // An aliased target can be restored again after the shared metadata payload is frozen.
     restoreProfileDefaultBindings(
       received.profileDefaultSources!,
       received.metadataProfileDefaultBindings!,

@@ -11,6 +11,7 @@ import {
   isRpcSourceQueued,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { isSessionControllerInputBehindStuckRun } from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -27,11 +28,8 @@ import {
 import type { GatewayContextResolver } from "./types.js";
 
 const PENDING_INPUT_DISPLAY_MAX_BYTES = 128 * 1024;
-// Correlation is useful for browser UUIDs, but arbitrary external run IDs must
-// not turn a bounded display page into an unbounded payload. Never truncate IDs.
 const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
-/** Capture follow-up queue correlation within the selected Gateway and the chat's owner. */
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
@@ -57,7 +55,6 @@ export function projectPendingInputMessage(
   resolveCronJobName?: (jobId: string) => string | undefined,
 ) {
   if (input.state === "cancelled" && input.message.display === false) {
-    // Retire retained client copies without returning a withdrawn prompt's content.
     return {
       role: "user",
       content: [],
@@ -172,6 +169,9 @@ export async function readChatPendingInputs(
           display.steerNow = readSessionControllerSteerNow(source.input);
           if (display.queued && !source.input.injection) {
             display.steerOutcome = source.input.steerOutcome;
+          }
+          if (display.queued && isSessionControllerInputBehindStuckRun(source.input)) {
+            display.stuck = true;
           }
         }
       }

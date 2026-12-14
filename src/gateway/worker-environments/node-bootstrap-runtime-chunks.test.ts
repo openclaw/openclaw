@@ -32,7 +32,6 @@ String("."); String(".sqlite");`,
   for (const [file, contents] of Object.entries(sources)) {
     write(file, contents);
   }
-  // An unrelated on-disk manifest must not change the declared package graph.
   write("dist/unlisted/package.json", '{"main":"../hidden.mjs"}');
   write(
     "dist/runtime-dependency-ownership.json",

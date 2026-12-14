@@ -41,7 +41,6 @@ vi.mock("node:child_process", async () => {
 });
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
-  // Foreground fixtures must not inherit the runner's systemd service or filesystem timing.
   const readFile = (...args: Parameters<typeof actual.readFile>) =>
     args[0] === "/proc/self/cgroup" ? readCgroup() : actual.readFile(...args);
   return { ...actual, readFile, default: { ...actual, readFile } };
@@ -161,7 +160,6 @@ async function drainedCronWork(_timeoutMs?: number) {
   return { drained: true, active: 0 };
 }
 
-// Delay registry access until invocation: hoisted module factories can run before m initializes.
 function forward<A extends unknown[], R>(get: () => (...args: A) => R) {
   return (...args: A) => get()(...args);
 }
@@ -243,6 +241,8 @@ vi.mock("../../infra/process-respawn.js", async (original) => ({
 vi.mock("../../infra/restart-sentinel.js", () => ({
   markUpdateRestartSentinelFailure: forward(() => m.markUpdateRestartSentinelFailure),
 }));
+// mock-isolation: Update restart fences must not write the runner's update ledger.
+vi.mock("../../infra/update-run-trial.js", () => ({ recordUpdateRestartFence: async () => {} }));
 vi.mock("../../infra/restart-handoff.js", async (original) => ({
   ...(await original<typeof import("../../infra/restart-handoff.js")>()),
   writeGatewayRestartHandoff: forward(() => m.writeGatewayRestartHandoff),
@@ -354,7 +354,6 @@ let supervisorEnvSnapshot: ReturnType<typeof captureEnv> | undefined;
 beforeEach(async () => {
   vi.useRealTimers();
   vi.clearAllMocks();
-  // mockReset restores vi.fn's initial implementation and drops queued one-shot results.
   Object.values(resettableMocks).forEach((mock) => mock.mockReset());
   spawnProcess
     .mockReset()

@@ -16,7 +16,6 @@ import { transcriptSessionSelector, type TranscriptsStore } from "./store.js";
 
 type ProviderStatus = TranscriptsStatusResult["providers"][number];
 
-/** Reads lifecycle snapshots only; status must not discover/import providers or probe audio. */
 export async function readTranscriptLibraryStatus(
   store: TranscriptsStore,
   cfg: OpenClawConfig,
@@ -92,7 +91,6 @@ export async function readTranscriptLibraryStatus(
       providers.set(providerId, {
         providerId,
         name: providerId,
-        // A projected runtime inventory cannot establish Gateway-wide absence.
         availability: metadata && metadata.pluginIds === undefined ? "unavailable" : "unknown",
       });
     }
@@ -109,7 +107,6 @@ export async function readTranscriptLibraryStatus(
     .slice(0, TRANSCRIPTS_PAGE_MAX);
   const active: TranscriptsStatusResult["active"] = [];
   let activeBytes = 0;
-  // Project each bounded row before reading the next to avoid retaining private descriptors.
   for (const capture of selectedCaptures) {
     const entry = await store.readEntry(transcriptSessionSelector(capture.session));
     if (entry) {
@@ -127,8 +124,6 @@ export async function readTranscriptLibraryStatus(
       const requestedId = configured.providerId;
       const providerId = aliases.get(requestedId.toLowerCase()) ?? requestedId;
       const matches = captures.flatMap((capture) => {
-        // An exact service attempt distinguishes duplicate entries and full URL
-        // requests. Display matching below remains uncertain, never authority.
         if (start) {
           return capture.lifecycleToken === start.lifecycleToken ? [{ capture, exact: true }] : [];
         }
@@ -146,8 +141,6 @@ export async function readTranscriptLibraryStatus(
         ) {
           return [];
         }
-        // Configured intent proves omissions. Manual captures cannot establish
-        // whether a missing locator was resolved to an unrelated source.
         let exact = !configured.meetingUrl && !source.meetingUrl;
         for (const key of ["accountId", "guildId", "channelId"] as const) {
           if (configured[key] === source[key]) {
@@ -163,8 +156,6 @@ export async function readTranscriptLibraryStatus(
         }
         return [{ capture, exact }];
       });
-      // Capture ownership retains sanitized URLs, not the invitation identity.
-      // Even an equal origin/path cannot prove which configured URL started it.
       const activeSelectors = matches
         .filter(({ capture, exact }) => exact && capture.state === "armed")
         .slice(0, TRANSCRIPTS_PAGE_MAX)

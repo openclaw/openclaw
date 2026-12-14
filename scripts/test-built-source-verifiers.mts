@@ -1,4 +1,3 @@
-// Run the producer's parallel source checks with one full compiled-worker owner.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +11,6 @@ import { getVitestWorkerDescriptor } from "./lib/vitest-worker-descriptor.mts";
 import { createVitestWorkerRun } from "./lib/vitest-worker-run.mts";
 
 async function runBuiltSourceVerifiers(env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  // The caller retains the independent path when compiler environments differ.
   if (env.CHANNEL_NODE_OPTIONS !== "--max-old-space-size=8192") {
     throw new Error("Shared built source verifiers require matching compiler Node options");
   }
@@ -45,7 +43,6 @@ async function runBuiltSourceVerifiers(env: NodeJS.ProcessEnv = process.env): Pr
       OPENCLAW_VITEST_MAX_WORKERS: check.maxWorkers,
     }),
   }));
-  // Tests retain their individual limits; only compiler preparation shares the intersection.
   const compilerEnv = resolveSharedVitestCompilerEnv(checks.map((check) => check.env));
   const workers = createVitestWorkerRun(compilerEnv, getVitestWorkerDescriptor(), "full");
   process.on("SIGINT", onSignal);

@@ -3,7 +3,6 @@ import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/in
 import type { SessionEntry } from "../config/sessions.js";
 import { applySessionPermissionSelection } from "../config/sessions/permission-selection.js";
 
-/** Projects validated execution preferences; admission and commit guards remain with the patch owner. */
 export function applySessionExecutionSettings(
   next: SessionEntry,
   patch: SessionsPatchParams,
@@ -21,7 +20,6 @@ export function applySessionExecutionSettings(
       return "invalid execNode: empty";
     }
     if (trimmed !== next.execNode) {
-      // A cwd belongs to one node's filesystem; never carry it across node bindings.
       delete next.execCwd;
     }
     next.execNode = trimmed;

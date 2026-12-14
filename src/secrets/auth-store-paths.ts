@@ -16,8 +16,6 @@ export function listAuthProfileStoreTargets(
   env: NodeJS.ProcessEnv = process.env,
 ): AuthProfileStoreTarget[] {
   const targets = new Map<string, AuthProfileStoreTarget>();
-  // Scope default auth store discovery to the provided stateDir instead of
-  // ambient process env, so scans do not include unrelated host-global stores.
   const scopedEnv = {
     ...env,
     OPENCLAW_STATE_DIR: stateDir,
@@ -48,7 +46,6 @@ export function listAuthProfileStoreTargets(
     }
   }
 
-  // Configured agent dirs may live outside stateDir; include them after state-dir discovery.
   for (const agentId of listAgentIds(config)) {
     const agentDir = resolveUserPath(resolveAgentDir(config, agentId, scopedEnv), scopedEnv);
     addTarget({ kind: "agent", agentDir, path: resolveAuthProfileDatabasePath(agentDir) });

@@ -50,7 +50,6 @@ import {
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
 
-// Bind at dispatch: child followup custody installs its context after tool construction.
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
 ): Promise<T> => await bindAgentToolGatewayRequest({ forwardAbortSignal: false })<T>(request);
@@ -69,7 +68,6 @@ export function buildSessionsSendAgentParams(params: {
     sessionKey: params.sessionKey,
     idempotencyKey: params.idempotencyKey,
     deliver: false,
-    // Native children return through their completion owner, without a message tool.
     sourceReplyDeliveryMode: params.nativeChild
       ? ("automatic" as const)
       : ("message_tool_only" as const),
@@ -163,15 +161,12 @@ type SessionsSendDeliveryParams = {
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   allowActiveRunQueueDelivery?: boolean;
   expectedSessionId?: string;
-  /** Communication binds an incarnation without claiming result ownership or forbidding Cron fallback. */
   preparedTargetSessionId?: string;
   retainAcceptance?: boolean;
   assertDispatchCurrent?: () => void;
-  // Destination policy fences input commit, not an already accepted acknowledgment.
   assertSendCurrent?: () => void;
   sourceOrigin?: DeliveryContext;
   currentConversationOrigin?: McpCurrentConversationOrigin;
-  /** A Cron fallback is another exact recipient and needs its own admission. */
   prepareFallback?: (sessionKey: string) => Promise<{
     callGateway: AgentToolGatewayRequestCaller;
     assertCurrent: () => void;
@@ -194,7 +189,6 @@ export type SessionsSendStart =
       selfHeld?: ReturnType<typeof readAgentSelfHeldRefusal>;
     };
 
-/** Rejections that leave a Cron run-scoped target to its durable parent session. */
 const FALLBACK_STEER_REJECTIONS = new Set<
   Extract<SessionControllerSteerResult, { status: "rejected" }>["reason"]
 >([
@@ -205,7 +199,6 @@ const FALLBACK_STEER_REJECTIONS = new Set<
   "guarded_injection_unsupported",
 ]);
 
-/** Decide steering before preparing custody for a new turn. */
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
@@ -215,7 +208,6 @@ export async function trySessionsSendActiveRunDelivery(
     const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selection.assertCurrent();
     let fallbackSessionKey: string | undefined;
-    // Mail to a busy session joins its running turn at the next step boundary.
     const activeOperation =
       params.mode === "steer" || (params.mode !== "followup" && params.allowActiveRunQueueDelivery)
         ? getSessionControllerOperation(
@@ -244,7 +236,6 @@ export async function trySessionsSendActiveRunDelivery(
       }
       let accepted = false;
       let assertSessionWrite: (() => void) | undefined;
-      // The sender is checked only until the receiver accepts; accepted mail is the receiver's.
       const assertInputCurrent = () => {
         if (!accepted) {
           selection.assertCurrent();
@@ -256,24 +247,19 @@ export async function trySessionsSendActiveRunDelivery(
         selection.operatorAuthority || admittedCaller || params.assertSendCurrent,
       );
       assertInputCurrent();
-      // Mail is labelled data under the receiving turn's authority; it carries none of its own.
       const queue = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
           text: messageText,
-          // A status-only inter-session input cannot abort the receiving turn.
           abortOnUnconfirmedTranscript: false,
           options: {
             steeringMode: "all",
             debounceMs: 0,
             onQueueAccepted: (value) => {
-              // Accepted guidance belongs to the receiver, not the sender's later policy.
               accepted ||= value;
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
-            // Admission is the receipt; the receiving run owns commit or withdrawal.
             waitForTranscriptCommit: false,
-            // The receiving runtime owns transcript writes to this exact incarnation.
             userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
               assertOriginalInputCommit: assertInputCurrent,
               input: {
@@ -295,7 +281,6 @@ export async function trySessionsSendActiveRunDelivery(
             }),
           },
         });
-      // An operator must be allowed to write to the target session before mail joins its run.
       const steer = selection.operatorAuthority
         ? await runWithInProcessGatewaySessionMutation(
             { sessionKey: params.sessionKey, agentId: params.sendParams.agentId },
@@ -315,11 +300,8 @@ export async function trySessionsSendActiveRunDelivery(
         };
       }
       if (steer.status === "indeterminate") {
-        // Consumed without a confirmed commit: never replay it as a new turn.
         throw new Error(steer.errorMessage);
       }
-      // A definite capability refusal leaves ordinary input on its captured
-      // conversation. Revocation and uncertain native commitment never retry.
       if (
         params.allowActiveRunQueueDelivery &&
         !isCronRunSessionKey(params.sessionKey) &&
@@ -348,11 +330,6 @@ export async function trySessionsSendActiveRunDelivery(
 
 const REQUESTER_MESSAGE_CUSTOM_TYPE = "sessions-send-child-message";
 
-/**
- * A child's message to its own requester is data for the parent, never a parent turn: it joins an
- * active parent run, otherwise it is appended to the parent's history for its next turn. Only the
- * child's end state wakes the parent.
- */
 export async function recordSessionsSendForRequester(
   params: SessionsSendDeliveryParams & { displayKey: string },
 ) {
@@ -403,7 +380,6 @@ function resolveSendMutationGuards(
   params: Pick<SessionsSendDeliveryParams, "assertDispatchCurrent" | "assertSendCurrent">,
 ) {
   if (params.assertSendCurrent && !hasInProcessGatewayToolContext()) {
-    // Standalone operator clients can fence wire submission, not attach a host-only commit callback.
     return {
       assertDispatchCurrent: () => {
         params.assertDispatchCurrent?.();
@@ -430,7 +406,6 @@ export async function startSessionsSendAgentRun(
     if (fallbackSessionKey) {
       fallback = await params.prepareFallback?.(fallbackSessionKey);
     }
-    // Self-sends retain the captured conversation; a distinct Cron parent uses its own route.
     const sourceOrigin = fallbackSessionKey ? undefined : params.sourceOrigin;
     const sendParams = sourceOrigin
       ? {
@@ -486,7 +461,6 @@ export async function startSessionsSendAgentRun(
           }
         : {}),
     });
-    // The admission receipt survives a later final-response failure; the registry owns the result.
     const response = await (accepted
       ? Promise.race([accepted.promise, responsePromise])
       : responsePromise);
@@ -512,7 +486,6 @@ export async function startSessionsSendAgentRun(
     };
   } catch (err) {
     const failure = deliveryFailure(params, err);
-    // A separately selected fallback has another operation identity; never retain it as this send.
     return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
   } finally {
     fallback?.close();
@@ -596,8 +569,6 @@ export async function createConfiguredAgentMainSession(params: {
       params.requesterSessionKey &&
       hasInProcessGatewayToolContext()
     ) {
-      // sessions.create serializes keyed creation and adopts an existing row,
-      // so concurrent first sends can safely race after the missing resolution.
       await callInProcessGatewayToolWithCreation(
         "sessions.create",
         createParams,

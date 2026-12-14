@@ -1,4 +1,3 @@
-// Qa Lab tests cover Gateway port reservation behavior.
 import { once } from "node:events";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";

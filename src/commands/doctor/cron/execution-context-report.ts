@@ -1,5 +1,3 @@
-// Classifies stored automations by how the scheduled-run execution context
-// changes what they may access, and formats Doctor's read-only report. Pure.
 import { formatCliCommand } from "../../../cli/command-format.js";
 import {
   compareScheduledDecisions,
@@ -16,7 +14,6 @@ type JobRef = Readonly<{ id: string; name: string; enabled: boolean }>;
 
 type LostField = ScheduledDivergence["changes"][number];
 
-/** How the requester's current owner status was established for this report. */
 export type ScheduledOwnerCheck = "checked" | "unverified" | "not-needed";
 
 export type ScheduledContextReport = {
@@ -44,15 +41,12 @@ export function emptyScheduledContextReport(): ScheduledContextReport {
   };
 }
 
-/** What the collector read for one job; every field is a stored or config fact. */
 export type ScheduledJobObservation = {
   job: CronStoredJob;
   facts: ScheduledAdmissionFacts;
   result: ScheduledExecutionContextResult;
   ownerCheck: ScheduledOwnerCheck;
-  /** The parent row's chat-type facts, when the job names a parent that exists. */
   parentChat?: Readonly<{ chatType?: string; spawned: boolean }>;
-  /** The CLI backend the job's model resolves to, when it runs on one. */
   cliBackend?: string;
 };
 
@@ -60,20 +54,13 @@ function jobRef(job: CronStoredJob): JobRef {
   return { id: job.id, name: job.name?.trim() || job.id, enabled: job.enabled };
 }
 
-/**
- * Adds one job's findings to the report. A job can appear in several
- * categories, for example a CLI job whose parent has no chat type.
- */
 export function classifyScheduledJob(
   report: ScheduledContextReport,
   observation: ScheduledJobObservation,
 ): void {
   const { job, facts, result } = observation;
   const ref = jobRef(job);
-  // Command payloads run host commands without the parent's access and never pause.
   const runsCommand = job.payload.kind === "command";
-  // Only a trigger script or a detached/custom-session run executes under the minted context;
-  // a main-target job runs in the agent's own session, though a missing parent still pauses it.
   const usesContext = Boolean(job.trigger) || (!runsCommand && job.sessionTarget !== "main");
   if (result.status === "pause") {
     if (!runsCommand) {
@@ -103,12 +90,9 @@ export function classifyScheduledJob(
   if (lost.length > 0) {
     report.losses.push({ job: ref, fields: lost, ownerCheck: observation.ownerCheck });
   }
-  // Scheduled CLI runs used to coerce the absent owner bit to false; an owner context now
-  // gives them the owner-only tools their embedded runs already had.
   if (observation.cliBackend && authority.owner) {
     report.runtimeOwner.push({ job: ref, cliBackend: observation.cliBackend });
   }
-  // Memory lineage reads the chat type from the root row; a spawned parent is not a root.
   const parentChat = observation.parentChat;
   const { memory } = result.facts.resources;
   if (memory.source === "parent" && parentChat && !parentChat.spawned && !parentChat.chatType) {
@@ -145,12 +129,10 @@ const PAUSE_CAUSE: Record<ScheduledContextReport["pauses"][number]["cause"], str
   "worktree-missing": "has a missing worktree",
 };
 
-// Each section is a heading line followed by one bullet per job.
 function section(heading: string, lines: string[], footer?: string): string[] {
   return lines.length === 0 ? [] : [heading, ...lines, ...(footer ? [footer] : [])];
 }
 
-/** Doctor's note text for the report, or null when no job changes. */
 export function formatScheduledContextReport(report: ScheduledContextReport): string | null {
   const lines = [
     ...section(

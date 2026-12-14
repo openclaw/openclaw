@@ -44,7 +44,6 @@ export function isSessionMutationScopeCurrent(
   );
 }
 
-/** Destructive confirmations follow request epochs; editable drafts follow identity. */
 export class SessionMutationOwner {
   private epoch = 0;
   private scopeAbort = new AbortController();
@@ -58,7 +57,6 @@ export class SessionMutationOwner {
 
   retireScope(): void {
     this.epoch += 1;
-    // A confirm opened under the old epoch must dismiss before another can open.
     this.scopeAbort.abort();
     this.scopeAbort = new AbortController();
   }

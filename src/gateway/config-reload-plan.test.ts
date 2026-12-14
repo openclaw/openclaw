@@ -55,7 +55,6 @@ describe("Gateway core reload policy", () => {
       expect(plan.disposeMcpRuntimes).toBe(false);
       expect(plan.restartGateway).toBe(false);
     }
-    // Activation, code replacement, and undeclared settings still own normal settlement.
     expect(
       buildGatewayReloadPlan([keyPath + ".source", "plugins.entries.deepseek.enabled"])
         .reloadPlugins,
@@ -341,7 +340,6 @@ describe("Gateway core reload policy", () => {
   });
 
   it("restarts loaded channels or the gateway when channel-owned env credentials change", () => {
-    // Unloaded channel env credentials still require a Gateway restart.
     for (const path of [
       "env.vars.TELEGRAM_BOT_TOKEN",
       "env.vars.DISCORD_BOT_TOKEN",
@@ -357,7 +355,6 @@ describe("Gateway core reload policy", () => {
       });
     }
 
-    // Loaded channels route their implicit env credentials through channel replacement.
     const registry = createEmptyPluginRegistry();
     for (const id of [
       "telegram",
@@ -498,3 +495,23 @@ it("hot-applies the publication-reader opt-in without restarting", () => {
   expect(plan.restartGateway).toBe(false);
   expect(plan.reloadPlugins).toBe(false);
 });
+
+it.each([{ mcp: { apps: {} } }, {}] satisfies OpenClawConfig[])(
+  "reconciles the managed sandbox route when the explicit origin changes without restarting (%j)",
+  (after) => {
+    const before: OpenClawConfig = {
+      mcp: { apps: { sandboxOrigin: "https://sandbox.example.test" } },
+    };
+    const transitions: Array<[OpenClawConfig, OpenClawConfig]> = [
+      [before, after],
+      [after, before],
+    ];
+    for (const [previous, next] of transitions) {
+      const plan = buildGatewayReloadPlan(
+        diffGatewayReloadPaths(previous, next, listConfigReloadRefinementPrefixes()),
+      );
+      expect(plan.restartGateway).toBe(false);
+      expect(plan.reconcileTailscaleSandbox).toBe(true);
+    }
+  },
+);

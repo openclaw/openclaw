@@ -13,7 +13,6 @@ import {
   trackConnectChallengeNonce,
 } from "./test-helpers.js";
 
-// The public artifact crosses the plugin boundary without importing its compiler graph.
 type QaGatewayFixture = {
   baseUrl: string;
   pid: number | null;
@@ -108,7 +107,6 @@ beforeAll(async () => {
   trackConnectChallengeNonce(observer);
   await once(observer, "open");
   await connectOk(observer, { token, scopes: ["operator.admin"] });
-  // Family loading is fixture preparation, not the RPC's behavior deadline.
   await rpcReq(observer, "sessions.create", { displayName: "QA replay setup" }, 30_000);
   await rpcReq(observer, "sessions.describe", { key: "main" }, 30_000);
 }, 180_000);

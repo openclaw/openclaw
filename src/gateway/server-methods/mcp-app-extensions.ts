@@ -121,7 +121,6 @@ async function launch(
   if (result.isError) {
     return { toolResult: result };
   }
-  // The retained authority is released by the view's existing runtime lease owner.
   const viewTools = appToolsFor(active, tool.serverName);
   const retained = active.retainViewAuthority(viewTools);
   let transferred = false;

@@ -1,4 +1,3 @@
-// Session store discovery covers configured, retired, and recovery targets.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";

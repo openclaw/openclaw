@@ -1,4 +1,3 @@
-/** node --expose-gc --import ./scripts/tsx.mjs scripts/perf/read-tool-decode-measure.ts --baseline <sha> --mode timing|allocation */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

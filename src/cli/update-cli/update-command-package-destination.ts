@@ -30,7 +30,6 @@ import {
   readManagedGatewayServiceForUpdate,
 } from "./update-command-service-plan.js";
 
-/** Inspect the same destination the package transaction will write after a Node switch. */
 export async function inspectNpmGlobalDestination(
   root: string,
   installTarget: ResolvedGlobalInstallTarget,
@@ -72,7 +71,6 @@ export async function inspectNpmGlobalDestination(
     destination.destinationKind = "npm-global";
     destination.prefix = prefix;
     destination.packageRoot = packageRoot;
-    // An update killed while replacing this checkout's npm link left the path empty.
     const interruptedLink = (await pathEntryExists(packageRoot))
       ? undefined
       : await restoreInterruptedNpmPackageRootLink(
@@ -82,7 +80,6 @@ export async function inspectNpmGlobalDestination(
           dryRun,
         );
     if (interruptedLink && dryRun) {
-      // A dry run moves nothing; the real run inspects the launcher once the link is back.
       return { kind: "owned" as const, interruptedLink };
     }
     const { launcher, launcherTarget } = await inspectNpmLauncher(destinationLayout);
@@ -101,7 +98,6 @@ export async function inspectNpmGlobalDestination(
       ? await readManagedGatewayServiceForUpdate(process.env)
       : null;
     const command = serviceInspection?.command ?? null;
-    // A Git release install leaves the package forwarding to its launcher (exact text only).
     const forwardsToThisInstall =
       packageRootReal !== null &&
       isGitReleaseForwardingPackage(packageRootReal, resolveGitReleasePrefix());
@@ -115,10 +111,6 @@ export async function inspectNpmGlobalDestination(
       (packageRootReal !== null &&
         launcherTarget !== null &&
         isPathStrictlyInside(packageRootReal, launcherTarget));
-    // A service started by a release's real path would keep running that release after
-    // the link moves; published updaters write such paths when run through the link.
-    // Replace that release in place, as they do. The restart's service refresh then
-    // installs the service from the package path, and the next update switches releases.
     const releaseSlot =
       ownsPackage && ownsLauncher ? readPackageReleaseSlotSync(packageRoot) : null;
     const releaseLayout = releaseSlot ? await summarizeGatewayServiceLayout(command) : undefined;

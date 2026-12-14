@@ -99,7 +99,6 @@ it("hands a workspace lease to a waiting sandbox call before later checkpoints",
     bind({ provision: (run, signal) => withLocalWorkspaceStore({ ...params, signal }, run) });
     const tool = backend.runShellCommand({ script: "true" });
     try {
-      // A different workspace drains earlier worker commands without sharing this lease.
       await withLocalWorkspaceStore({ ...params, worktreeId: "other-worktree" }, async () => {});
       release.resolve();
       await holder;

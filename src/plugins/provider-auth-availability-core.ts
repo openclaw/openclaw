@@ -24,19 +24,12 @@ import {
 import { warnPluginSdkDeprecation } from "./sdk-deprecation.js";
 
 type ProviderAuthProfileLookup = {
-  /** Provider id whose usable auth profiles should be resolved. */
   provider: string;
-  /** Runtime config used to resolve profile order, secret refs, and the default agent dir. */
   cfg?: OpenClawConfig;
-  /** Agent directory containing auth profiles. */
   agentDir?: string;
-  /** Optional allowed profile credential types. */
   profileTypes?: readonly AuthProfileCredential["type"][];
-  /** Provider capability the credential must authorize. */
   capability?: string;
-  /** Whether profile store reads may prompt for keychain-backed credentials. */
   allowKeychainPrompt?: boolean;
-  /** Whether external CLI auth profiles may be discovered and included. */
   includeExternalCliAuth?: boolean;
 };
 
@@ -94,15 +87,11 @@ export function createProviderAuthAvailability(
     loadAuthProfileStoreWithoutExternalProfiles,
   } = authStore;
 
-  /**
-   * Checks whether a provider has usable config/env auth or matching local auth profiles.
-   */
   function isProviderApiKeyConfiguredFromStore(
     params: Pick<
       ProviderAuthProfileLookup,
       "provider" | "cfg" | "agentDir" | "profileTypes" | "capability"
     > & {
-      /** Optional provider-owned acceptance predicate for a known selected credential. */
       acceptsApiKey?: (apiKey: string) => boolean;
       store?: AuthProfileStore;
     },
@@ -166,7 +155,6 @@ export function createProviderAuthAvailability(
                 (profile.tokenRef?.source === "env" ? process.env[profile.tokenRef.id] : undefined))
               : (profile.key ??
                 (profile.keyRef?.source === "env" ? process.env[profile.keyRef.id] : undefined));
-        // Opaque managed profile refs are validated after canonical async auth resolution.
         return credential === undefined || acceptsApiKey(credential);
       }
 
@@ -183,8 +171,6 @@ export function createProviderAuthAvailability(
     }
 
     if (params.cfg) {
-      // Capability discovery must reject synthetic auth markers and unresolved
-      // SecretRefs that the provider's runtime cannot actually authenticate with.
       const allowsCredentialMode = (
         mode: ReturnType<typeof profileTypeToAuthMode>,
         authFlow?: string,
@@ -304,7 +290,6 @@ export function createProviderAuthAvailability(
         ? ((await findPersistedAuthProfileCredentialAsync({ agentDir, profileId })) ?? null)
         : null;
     let store = params.store;
-    // A selected local profile takes precedence over env auth for key predicates.
     if (
       params.acceptsApiKey &&
       !store &&
@@ -314,7 +299,6 @@ export function createProviderAuthAvailability(
     ) {
       store = await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false });
     }
-    // Plain availability and explicit config credentials can still avoid full-store reads.
     const prepared = { ...params, store: store ?? { version: 1, profiles: {} } };
     const configured = isProviderApiKeyConfiguredFromStore(prepared, persistedCredential);
     if (configured || store || !agentDir || persistedCredential) {
@@ -370,9 +354,6 @@ export function createProviderAuthAvailability(
     }
   }
 
-  /**
-   * Resolves the first usable auth-profile API key for a provider in configured profile order.
-   */
   async function resolveProviderAuthProfileApiKey(
     params: ProviderAuthProfileLookup,
   ): Promise<string | undefined> {

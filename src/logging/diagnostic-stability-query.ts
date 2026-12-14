@@ -9,8 +9,6 @@ function parseOptionalNonNegativeInteger(value: unknown, field: string): number 
     return undefined;
   }
   if (typeof value === "string") {
-    // Gate on strict decimal digits before parsing so non-decimal forms such as
-    // "0x2", "1e2", "0b101", "+5", or " 5 " are rejected instead of coerced.
     if (!/^\d+$/.test(value)) {
       throw new Error(`${field} must be a non-negative integer`);
     }
@@ -43,7 +41,6 @@ function normalizeLimit(limit: unknown, defaultLimit = DEFAULT_DIAGNOSTIC_STABIL
   return parsed;
 }
 
-/** Normalizes user-facing snapshot query options. */
 export function normalizeDiagnosticStabilityQuery(
   input: {
     limit?: unknown;

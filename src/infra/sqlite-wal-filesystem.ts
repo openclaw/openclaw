@@ -1,4 +1,3 @@
-// Filesystem policy for SQLite creation and journaling.
 import fs from "node:fs";
 import path from "node:path";
 import { probeTreeClone } from "@openclaw/fs-safe/copy";
@@ -7,20 +6,12 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasErrnoCode } from "./errno.js";
 
-const NETWORK_FILESYSTEM_MAGIC = new Set([
-  0x6969, // NFS
-  0x517b, // SMB
-  0xff534d42, // CIFS
-  0xfe534d42, // SMB2
-]);
-const ROLLBACK_FILESYSTEM_MAGIC = new Set([...NETWORK_FILESYSTEM_MAGIC, 0x01021997]); // 9p (V9FS)
+const NETWORK_FILESYSTEM_MAGIC = new Set([0x6969, 0x517b, 0xff534d42, 0xfe534d42]);
+const ROLLBACK_FILESYSTEM_MAGIC = new Set([...NETWORK_FILESYSTEM_MAGIC, 0x01021997]);
 const LINUX_BTRFS_SUPER_MAGIC = 0x9123683e;
 const PROC_MOUNTINFO_PATH = "/proc/self/mountinfo";
-// Filesystem classification runs during database open, so never let the fallback probe stall it.
 const MOUNT_COMMAND_TIMEOUT_MS = 1_000;
 const NETWORK_FILESYSTEM_TYPES = new Set(["cifs", "smbfs", "smb2", "smb3"]);
-// Cross-VM filesystems (virtiofs, 9p) cannot provide the shared-memory
-// coherence SQLite WAL requires; fall back to rollback journaling.
 const CROSS_VM_FILESYSTEM_TYPES = new Set(["virtiofs", "fuse.virtiofs", "9p", "9p2000.l"]);
 
 const log = createSubsystemLogger("infra/sqlite-wal");
@@ -96,10 +87,7 @@ function readMountEntries(): Result<MountEntry[], "timeout"> {
       ok: true,
       value: parseProcMountInfoEntries(fs.readFileSync(PROC_MOUNTINFO_PATH, "utf8")),
     };
-  } catch {
-    // macOS/BSD expose filesystem type names in `mount` output instead of
-    // Linux superblock magic, so keep this fallback for named filesystem types.
-  }
+  } catch {}
   try {
     return {
       ok: true,
@@ -180,7 +168,6 @@ function resolveMountEntryJournalPolicy(
   return mountEntry ? resolveMountTypeJournalPolicy(mountEntry) : "wal";
 }
 
-/** Classify the physical store location, including a not-yet-created database. */
 export function isSqlitePathOnBtrfs(targetPath: string): boolean {
   if (process.platform !== "linux") {
     return false;
@@ -200,7 +187,6 @@ export function isSqlitePathOnBtrfs(targetPath: string): boolean {
   }
 }
 
-/** Doctor requires failure to abort publication; never apply attributes to data files. */
 export function setSqliteDirectoryNoCow(directory: string): void {
   if (!fs.statSync(directory).isDirectory()) {
     throw new Error(`SQLite NOCOW target is not a directory: ${directory}`);
@@ -221,7 +207,6 @@ export function setSqliteDirectoryNoCow(directory: string): void {
   }
 }
 
-/** Called after directory permissions are established, before SQLite creates any files. */
 export function prepareSqliteDatabaseDirectory(databasePath: string): void {
   if (process.platform !== "linux" || fs.existsSync(databasePath)) {
     return;
@@ -247,15 +232,10 @@ function combineMountEntryJournalPolicies(
   const [originalPath, canonicalPath] = targetPaths;
   if (process.platform === "darwin" && originalPath === canonicalPath) {
     try {
-      // This read-only probe identifies APFS by its native name, not a numeric type,
-      // so local stores skip forking `mount` on every connection open.
-      // Aliased paths still require mount metadata for both original and real locations.
       if (probeTreeClone(canonicalPath) === "apfs") {
         return "wal";
       }
-    } catch {
-      // Failed native inspection falls through to mount metadata.
-    }
+    } catch {}
   }
   const mountResult = readMountEntries();
   if (!mountResult.ok) {
@@ -281,7 +261,6 @@ function isWindowsDrivePath(targetPath: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(targetPath) || /^\\\\\?\\[A-Za-z]:[\\/]/i.test(targetPath);
 }
 
-/** Advisory inspection: share mount metadata across stores and never infer network storage on failure. */
 export function findSqlitePathsOnNetworkFilesystems(targetPaths: readonly string[]): string[] {
   let mounts: ReturnType<typeof readMountEntries> | undefined;
   return targetPaths.filter((targetPath) => {
@@ -302,9 +281,7 @@ export function findSqlitePathsOnNetworkFilesystems(targetPaths: readonly string
         if (NETWORK_FILESYSTEM_MAGIC.has(fs.statfsSync(checkedPaths.canonicalPath).type)) {
           return true;
         }
-      } catch {
-        // A missing native type can still be classified by mount metadata.
-      }
+      } catch {}
       const mountResult = (mounts ??= readMountEntries());
       return (
         mountResult.ok &&
@@ -314,7 +291,6 @@ export function findSqlitePathsOnNetworkFilesystems(targetPaths: readonly string
         })
       );
     } catch {
-      // Unreadable paths and failed metadata probes are unknown, not evidence of a network mount.
       return false;
     }
   });
@@ -332,8 +308,6 @@ export function resolvePathJournalPolicy(targetPath: string): SqliteFilesystemJo
           ? "rollback"
           : "wal";
       } catch {
-        // Windows can deny SMB path normalization when parent components are
-        // unreadable. Treat an unclassifiable opened database as network-backed.
         return "rollback";
       }
     }
@@ -347,8 +321,6 @@ export function resolvePathJournalPolicy(targetPath: string): SqliteFilesystemJo
     if (ROLLBACK_FILESYSTEM_MAGIC.has(fs.statfsSync(checkedPaths.canonicalPath).type)) {
       return "rollback";
     }
-  } catch {
-    // Missing native metadata falls through to the same mount policy lookup.
-  }
+  } catch {}
   return combineMountEntryJournalPolicies(mountLookupPaths);
 }

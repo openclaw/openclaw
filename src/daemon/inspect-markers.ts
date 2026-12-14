@@ -1,4 +1,3 @@
-/** Classify captured service commands without treating display names as execution evidence. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -10,6 +9,8 @@ import {
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { readPackageName } from "../infra/package-json.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -33,7 +34,7 @@ export type Marker = (typeof EXTRA_MARKERS)[number];
 
 type SystemdExecution = { path: string; programArguments: readonly string[] };
 
-function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+function resolveGatewayCommand(programArguments: string[]) {
   let args = resolveCarrierCommandArgv(programArguments) ?? programArguments;
   if (POSIX_SHELL_WRAPPERS.has(path.posix.basename(args[0] ?? "").toLowerCase())) {
     const { command } = resolveInlineCommandMatch(args, POSIX_INLINE_COMMAND_FLAGS, {
@@ -41,7 +42,7 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
     });
     const inner = command ? splitShellArgs(command) : null;
     if (!inner) {
-      return "unknown";
+      return undefined;
     }
     while (inner.length > 0 && isEnvAssignmentToken(inner[0]!)) {
       inner.shift();
@@ -49,25 +50,37 @@ function classifyGatewayCommand(programArguments: string[]): "run" | "maintenanc
     args = resolveCarrierCommandArgv(inner) ?? inner;
   }
   args = resolveCarrierCommandArgv(args) ?? args;
-  const { position } = resolveRuntimeScriptPosition(args);
+  const { position, runtimeCwd } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
-    return "unknown";
+    return undefined;
   }
   const entryIndex = typeof position === "number" ? position : 0;
   const argv = ["node", ...args.slice(entryIndex)];
   if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
-    return "unknown";
+    return undefined;
   }
   const subcommand = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
     maxPositionals: 1,
     mode: "command-path",
   })?.[0];
-  // Unknown option roles and wrapper identities stay conservative: their values
-  // may look like OpenClaw commands without following its CLI contract.
-  if (subcommand === undefined || subcommand === "run") {
+  return {
+    args,
+    entryIndex,
+    runtimeCwd,
+    runsGateway: subcommand === undefined || subcommand === "run",
+  };
+}
+
+function classifyGatewayCommand(programArguments: string[]): "run" | "maintenance" | "unknown" {
+  const command = resolveGatewayCommand(programArguments);
+  if (!command) {
+    return "unknown";
+  }
+  if (command.runsGateway) {
     return "run";
   }
+  const { args, entryIndex } = command;
   const identity = classifyOpenClawArgv(args, { command: "gateway" });
   return identity.kind === "openclaw" && identity.entryIndex === entryIndex ? "maintenance" : "run";
 }
@@ -77,8 +90,6 @@ export function hasGatewaySubcommandArg(programArguments: string[]): boolean {
 }
 
 export function detectMarkerLineWithGateway(contents: string): Marker | null {
-  // Use the same physical-comment rules as service rewrites; comments must not
-  // hide a runnable extra service from diagnostics.
   for (const line of splitSystemdLogicalLines(contents)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
@@ -118,7 +129,6 @@ export function hasGatewayServiceMarker(value: unknown): boolean {
 export function detectSystemdGatewayExecutionMarker(
   commands: readonly SystemdExecution[],
 ): Marker | null {
-  // Text is only a conservative discovery hint; exclusion uses typed commands.
   const commandText = commands
     .map((command) => `${command.path} ${command.programArguments.join(" ")}`)
     .join(" ")
@@ -129,7 +139,6 @@ export function detectSystemdGatewayExecutionMarker(
 }
 
 export function areSystemdCommandsMaintenance(commands: readonly SystemdExecution[]): boolean {
-  // ExecStart can override argv[0]; every actual executable must prove maintenance.
   return commands.every(
     (command) =>
       classifyGatewayCommand([command.path, ...command.programArguments.slice(1)]) ===
@@ -137,7 +146,9 @@ export function areSystemdCommandsMaintenance(commands: readonly SystemdExecutio
   );
 }
 
-export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknown>): Marker | null {
+export async function detectLaunchdGatewayExecutionMarker(
+  plist: Record<string, unknown>,
+): Promise<Marker | "unverified" | null> {
   const args = plist.ProgramArguments;
   if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
     return null;
@@ -148,28 +159,60 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
   const programArguments =
     typeof plist.Program === "string" ? [plist.Program, ...args.slice(1)] : args;
   const layout = resolveGeneratedEnvWrapperLayout(programArguments);
-  const command = layout ? programArguments.slice(layout.commandStartIndex) : programArguments;
-  if (!hasGatewaySubcommandArg(command)) {
+  return detectGatewayLauncherMarker(
+    "darwin",
+    layout ? programArguments.slice(layout.commandStartIndex) : programArguments,
+    plist.WorkingDirectory,
+  );
+}
+
+export async function detectGatewayLauncherMarker(
+  platform: "darwin" | "linux",
+  programArguments: string[],
+  workingDirectory?: unknown,
+): Promise<Marker | "unverified" | null> {
+  const command = resolveGatewayCommand(programArguments);
+  if (!command?.runsGateway) {
     return null;
   }
-  // Only execution command fields identify gateway jobs; labels alone catch too
-  // many unrelated helper jobs.
-  const launchCommand = normalizeLowercaseStringOrEmpty(command.join("\n"));
-  return EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ?? null;
+  const raw = command.args[command.entryIndex]!;
+  const rawEntry = normalizeLowercaseStringOrEmpty(raw);
+  const cwd =
+    command.args === programArguments && (command.entryIndex > 0 || raw.includes("/"))
+      ? command.runtimeCwd === undefined
+        ? workingDirectory
+        : command.runtimeCwd
+      : undefined;
+  const script = path.isAbsolute(raw)
+    ? await realpathOrResolve(raw)
+    : typeof cwd === "string" && path.isAbsolute(cwd)
+      ? await fs.realpath(path.resolve(cwd, raw)).catch(() => undefined)
+      : undefined;
+  const entry = normalizeLowercaseStringOrEmpty(script);
+  const dist = /\/dist\/(?:entry|index)\.m?js$/u.test(entry);
+  const launcher = path.posix.basename(entry);
+  if (script && (dist || launcher === "clawdbot" || launcher === "clawdbot.mjs")) {
+    const root = dist ? path.dirname(path.dirname(script)) : path.dirname(script);
+    const name = await readPackageName(root);
+    if (name) {
+      return name === "openclaw" || name === "clawdbot" ? name : null;
+    }
+    if (platform === "darwin" && dist && root.endsWith("/node_modules/clawdbot")) {
+      return "clawdbot";
+    }
+  }
+  if (rawEntry.includes("openclaw") || entry.includes("openclaw")) {
+    return "openclaw";
+  }
+  return rawEntry.includes("clawdbot") || entry.includes("clawdbot") ? "unverified" : null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {
-  // Task Scheduler prefixes root-folder task names with a backslash.
   const stripped = normalizeLowercaseStringOrEmpty(name).replace(/^\\+/, "");
   const defaultName = normalizeLowercaseStringOrEmpty(resolveGatewayWindowsTaskName());
   return stripped === defaultName || /^openclaw gateway \(.+\)$/.test(stripped);
 }
 
-/**
- * WindowsApps recovery launcher. It has no gateway argv, so command markers miss it.
- * Packaging also renames the alias for a side-by-side patch:
- * openclaw-gateway-recovery-<1-15 letters, digits, or hyphens>.exe.
- */
 const WINDOWS_GATEWAY_RECOVERY_ALIAS =
   /^openclaw-gateway-recovery(?:-[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?)?\.exe$/i;
 
@@ -186,7 +229,6 @@ export type WindowsRecoveryTaskInspection =
   | { status: "deadline" }
   | { status: "none" };
 
-// Drive paths and root-relative paths only; UNC hosts and env/relative forms stay unresolved.
 function isLocalAbsolutePath(executable: string): boolean {
   if (/[%\r\n"]/.test(executable) || executable.startsWith("\\\\") || executable.startsWith("//")) {
     return false;
@@ -194,10 +236,6 @@ function isLocalAbsolutePath(executable: string): boolean {
   return /^[a-z]:[\\/]/i.test(executable) || path.posix.isAbsolute(executable);
 }
 
-/**
- * A present recovery executable still belongs to the Windows package.
- * Without the task account, environment variables cannot be resolved reliably.
- */
 export async function classifyWindowsRecoveryTask(
   actions: readonly { path: string }[] | undefined,
   options: { deadline?: number } = {},

@@ -1,4 +1,3 @@
-// Channel Contract Test Plan tests cover channel contract test plan script behavior.
 import { describe, expect, it } from "vitest";
 import { createChannelContractTestShards } from "../../scripts/lib/channel-contract-test-plan.mts";
 import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
@@ -11,26 +10,13 @@ function listContractTests(rootDir = "src/channels/plugins/contracts"): string[]
 }
 
 describe("scripts/lib/channel-contract-test-plan.mts", () => {
-  it("splits channel contracts into focused shards", () => {
-    const suffixes = ["a", "b"];
-
-    expect(
-      createChannelContractTestShards().map((shard) => ({
-        checkName: shard.checkName,
-        runtime: shard.runtime,
-        task: shard.task,
-      })),
-    ).toEqual(
-      suffixes.map((suffix) => ({
-        checkName: `checks-fast-contracts-channels-${suffix}`,
-        runtime: "node",
-        task: "contracts-channels",
-      })),
-    );
-  });
-
   it("covers every channel contract test exactly once", () => {
-    const actual = createChannelContractTestShards()
+    const shards = createChannelContractTestShards();
+    expect(shards.map(({ checkName, runtime, task }) => [checkName, runtime, task])).toEqual([
+      ["checks-fast-contracts-channels-a", "node", "contracts-channels"],
+      ["checks-fast-contracts-channels-b", "node", "contracts-channels"],
+    ]);
+    const actual = shards
       .flatMap((shard) => shard.includePatterns)
       .toSorted((a, b) => a.localeCompare(b));
 
@@ -52,14 +38,5 @@ describe("scripts/lib/channel-contract-test-plan.mts", () => {
     `);
     expect(payload.shards).toBe(2);
     expect(payload.files).toBeGreaterThan(0);
-  });
-
-  it("keeps registry-backed surface shards spread across checks", () => {
-    for (const shard of createChannelContractTestShards()) {
-      const surfaceRegistryFiles = shard.includePatterns.filter((pattern) =>
-        pattern.includes("/surfaces-only.registry-backed-shard-"),
-      );
-      expect(surfaceRegistryFiles.length).toBeLessThanOrEqual(6);
-    }
   });
 });

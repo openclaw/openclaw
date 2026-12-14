@@ -1,11 +1,3 @@
-/**
- * Explains whether named tools reach a run, and which stage removes them.
- *
- * Policy stages replay the final effective tool-policy composition that agent
- * sessions use, with probe tools that carry plugin ownership metadata. Run stages
- * (harness, model, sandbox) explain session-level gates around that policy. This
- * owner reports facts and generic remedies; callers word feature-specific advice.
- */
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
@@ -29,7 +21,6 @@ import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** The stage that removed a tool, in the order an operator should address them. */
 export type ToolAvailabilityStage =
   | "deny"
   | "harness"
@@ -42,7 +33,6 @@ export type ToolAvailabilityStage =
 
 export type ToolAvailabilityBlock = {
   stage: ToolAvailabilityStage;
-  /** The config path (or session policy label) that removed the tool, when one exists. */
   source?: string;
   detail: string;
   fix: string;
@@ -54,9 +44,7 @@ export type ToolAvailability =
 
 export type ToolAvailabilitySandbox = {
   mode: "off" | "non-main" | "all";
-  /** Config path that sets the agent's sandbox mode. */
   source: string;
-  /** Present for session queries: whether that session runs sandboxed. */
   sandboxed?: boolean;
 };
 
@@ -69,10 +57,8 @@ export type ToolAvailabilityReport = {
 export type ExplainToolAvailabilityParams = {
   config: OpenClawConfig;
   agentId?: string;
-  /** Adds session gates: the session's model, harness and sandbox. */
   sessionKey?: string;
   toolNames: readonly string[];
-  /** Owner of the tools, so plugin-ID and group:plugins entries match; omit for core tools. */
   pluginId?: string;
 };
 
@@ -83,7 +69,6 @@ function findAgentPath(config: OpenClawConfig, agentId: string): string | undefi
   if (!listed) {
     return undefined;
   }
-  // An id-less legacy list row keeps its indexed path so remedies never name agents.entries.undefined.
   return listed.source.kind === "entries"
     ? `agents.entries.${listed.source.key}`
     : typeof listed.entry.id === "string" && listed.entry.id.length > 0
@@ -114,8 +99,6 @@ function probeTool(name: string, pluginId: string | undefined): AnyAgentTool {
   return probe;
 }
 
-// A profile grant goes to the narrowest scope that already owns an alsoAllow list
-// (an agent list replaces the inherited one), else next to the profile itself.
 function profileGrantOwner(
   config: OpenClawConfig,
   profile: ResolvedConversationCapabilityProfile,
@@ -164,7 +147,6 @@ function describePolicyBlock(params: {
   const tool = JSON.stringify(params.toolName);
   const source = step.source;
   if (params.denied) {
-    // Session layers have no config path; name the deny side of the layer, not its allow list.
     const path =
       source?.kind === "config" && source.path
         ? `${source.path}.deny`
@@ -207,10 +189,6 @@ function describePolicyBlock(params: {
   };
 }
 
-/**
- * Replays the final tool-policy composition for `toolNames`. An explicit deny wins
- * over an earlier profile exclusion: it records an intentional opt-out.
- */
 export function explainToolPolicyAvailability(params: {
   config: OpenClawConfig;
   conversationCapabilityProfile: ResolvedConversationCapabilityProfile;
@@ -255,11 +233,6 @@ export function explainToolPolicyAvailability(params: {
   });
 }
 
-/**
- * Explains tool availability for an agent, or for one session when `sessionKey` is set.
- * Agent queries cover configured policy; session queries add the session's model,
- * harness and sandbox gates.
- */
 export async function explainToolAvailability(
   params: ExplainToolAvailabilityParams,
 ): Promise<ToolAvailabilityReport> {
@@ -270,8 +243,6 @@ export async function explainToolAvailability(
       : (params.agentId ?? resolveDefaultAgentId(config)),
   );
   const sandbox = describeSandbox(config, agentId);
-  // Session gates load harness, CLI-backend and sandbox runtime modules; agent
-  // (config-only) queries such as Doctor never import them.
   const gates = sessionKey
     ? await (
         await import("./tool-availability-session-gates.runtime.js")
@@ -288,7 +259,6 @@ export async function explainToolAvailability(
     ...gates?.conversation,
     modelProvider: model?.provider,
     modelId: model?.model,
-    // Manifest tool-profile grants come from the process-stable plugin metadata.
     pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({ config }),
   });
   const policy = explainToolPolicyAvailability({

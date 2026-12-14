@@ -127,7 +127,6 @@ it("cancels a resumed Code Mode cell during real SDK session.error cleanup befor
       userTurnTranscriptRecorder: makeUserTurnRecorder(userMessage),
       onAgentToolResult: (event) => void observed.push(event),
     } satisfies AgentHarnessAttemptParamsV2 & { auth: { useLoggedInUser: true } };
-    // Gateway runs reach the harness inside an admitted session turn.
     attempt = runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
       harness.runAttempt(admitted),
     ).finally(() => {

@@ -1,4 +1,3 @@
-/** Verifies a bound conversation's ownership check runs again before a reloaded plugin receives its claim. */
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -32,7 +31,6 @@ const ownerBinding: SessionBindingRecord = {
 };
 const adapters: SessionBindingAdapter[] = [];
 
-// The conversation binding owner, whose current record a test changes mid-reload.
 function registerBindingOwner(initial: SessionBindingRecord) {
   let current: SessionBindingRecord | null = initial;
   const lookup = () => current;
@@ -54,8 +52,6 @@ function registerBindingOwner(initial: SessionBindingRecord) {
   };
 }
 
-// Starts a targeted inbound claim, as ingress does for a plugin-owned binding,
-// while a reload holds the owning plugin quiesced; publish() swaps in the replacement.
 function startClaimDuringReload() {
   const previous = new PluginInstance("claim-owner");
   const replacement = new PluginInstance("claim-owner");
