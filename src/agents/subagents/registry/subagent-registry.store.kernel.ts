@@ -1,6 +1,6 @@
 import { getPostgresPhysicalFacts } from "../../../infra/database-engine/physical-facts.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../../infra/sqlite-schema-facts.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { recordSessionStateEventsInDatabase } from "../../../sessions/session-state-events.kernel.js";
@@ -44,32 +44,72 @@ export function writeSubagentRunValuesInDatabase(
     ensureColumn(db, "subagent_runs", "requester_store_path TEXT");
     ensureColumn(db, "subagent_runs", "controller_store_path TEXT");
   }
-  if (values.length > 0 && !hasMaintenanceProtectedColumn(db)) {
+  let includeMaintenanceProtected = hasMaintenanceProtectedColumn(db);
+  if (values.length > 0 && !includeMaintenanceProtected && !isPostgresSqlConnection(db)) {
     ensureColumn(db, "subagent_runs", "maintenance_protected INTEGER");
+    includeMaintenanceProtected = true;
   }
   for (let offset = 0; offset < values.length; offset += MAX_SUBAGENT_UPSERT_ROWS) {
-    const batch = values.slice(offset, offset + MAX_SUBAGENT_UPSERT_ROWS).map((row) => ({
-      ...row,
-      maintenance_protected: row.maintenance_protected ?? null,
-    }));
-    executeSqliteQuerySync(
-      db,
-      stateDb
-        .insertInto("subagent_runs")
-        .values(batch)
-        .onConflict((conflict) =>
-          conflict.column("run_id").doUpdateSet((eb) => ({
-            child_session_key: eb.ref("excluded.child_session_key"),
-            controller_session_key: eb.ref("excluded.controller_session_key"),
-            requester_session_key: eb.ref("excluded.requester_session_key"),
-            requester_store_path: eb.ref("excluded.requester_store_path"),
-            controller_store_path: eb.ref("excluded.controller_store_path"),
-            maintenance_protected: eb.ref("excluded.maintenance_protected"),
-            created_at: eb.ref("excluded.created_at"),
-            payload_json: eb.ref("excluded.payload_json"),
-          })),
-        ),
-    );
+    const slice = values.slice(offset, offset + MAX_SUBAGENT_UPSERT_ROWS);
+    if (includeMaintenanceProtected) {
+      const batch = slice.map((row) => ({
+        run_id: row.run_id,
+        child_session_key: row.child_session_key,
+        controller_session_key: row.controller_session_key,
+        requester_session_key: row.requester_session_key,
+        requester_store_path: row.requester_store_path,
+        controller_store_path: row.controller_store_path,
+        maintenance_protected: row.maintenance_protected ?? null,
+        created_at: row.created_at,
+        payload_json: row.payload_json,
+      }));
+      executeSqliteQuerySync(
+        db,
+        stateDb
+          .insertInto("subagent_runs")
+          .values(batch)
+          .onConflict((conflict) =>
+            conflict.column("run_id").doUpdateSet((eb) => ({
+              child_session_key: eb.ref("excluded.child_session_key"),
+              controller_session_key: eb.ref("excluded.controller_session_key"),
+              requester_session_key: eb.ref("excluded.requester_session_key"),
+              requester_store_path: eb.ref("excluded.requester_store_path"),
+              controller_store_path: eb.ref("excluded.controller_store_path"),
+              maintenance_protected: eb.ref("excluded.maintenance_protected"),
+              created_at: eb.ref("excluded.created_at"),
+              payload_json: eb.ref("excluded.payload_json"),
+            })),
+          ),
+      );
+    } else {
+      const batch = slice.map((row) => ({
+        run_id: row.run_id,
+        child_session_key: row.child_session_key,
+        controller_session_key: row.controller_session_key,
+        requester_session_key: row.requester_session_key,
+        requester_store_path: row.requester_store_path,
+        controller_store_path: row.controller_store_path,
+        created_at: row.created_at,
+        payload_json: row.payload_json,
+      }));
+      executeSqliteQuerySync(
+        db,
+        stateDb
+          .insertInto("subagent_runs")
+          .values(batch)
+          .onConflict((conflict) =>
+            conflict.column("run_id").doUpdateSet((eb) => ({
+              child_session_key: eb.ref("excluded.child_session_key"),
+              controller_session_key: eb.ref("excluded.controller_session_key"),
+              requester_session_key: eb.ref("excluded.requester_session_key"),
+              requester_store_path: eb.ref("excluded.requester_store_path"),
+              controller_store_path: eb.ref("excluded.controller_store_path"),
+              created_at: eb.ref("excluded.created_at"),
+              payload_json: eb.ref("excluded.payload_json"),
+            })),
+          ),
+      );
+    }
   }
   const now = Date.now();
   for (let offset = 0; offset < deleteRunIds.length; offset += MAX_SUBAGENT_DELETE_ROWS) {

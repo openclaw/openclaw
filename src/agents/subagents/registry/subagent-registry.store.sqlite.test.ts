@@ -870,17 +870,20 @@ describe("subagent registry sqlite store", () => {
     expect(plan).toContain("USING INDEX idx_subagent_runs_maintenance_protected");
     expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
 
-    saveRuns({
+    const finishedActiveRun = {
       ...activeRun,
       cleanupCompletedAt: 200,
       execution: {
-        status: "terminal",
+        status: "terminal" as const,
         startedAt: 100,
         endedAt: 190,
-        outcome: { status: "ok" },
+        outcome: { status: "ok" as const },
       },
-      delivery: { status: "delivered" },
-    });
+      delivery: { status: "delivered" as const },
+    };
+    saveSubagentRegistryChangesToSqlite(new Map([[activeRun.runId, finishedActiveRun]]), [
+      activeRun.runId,
+    ]);
     expect(
       database.db
         .prepare("SELECT maintenance_protected FROM subagent_runs WHERE run_id = ?")
@@ -888,6 +891,35 @@ describe("subagent registry sqlite store", () => {
     ).toEqual({ maintenance_protected: 0 });
     expect([...loadSubagentMaintenanceRunsInDatabase(database).keys()]).toEqual([
       "legacy-null-run",
+    ]);
+  });
+
+  it("installs maintenance_protected and its partial index during automatic v42 startup", () => {
+    const legacyRun = createRun({ runId: "pre-upgrade-run", createdAt: 100 });
+    saveRuns(legacyRun);
+    const dbPath = openOpenClawStateDatabase().path;
+    closeOpenClawStateDatabaseForTest();
+
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec(`
+        DROP INDEX IF EXISTS idx_subagent_runs_maintenance_protected;
+        ALTER TABLE subagent_runs DROP COLUMN maintenance_protected;
+      `);
+    } finally {
+      raw.close();
+    }
+
+    const upgraded = openOpenClawStateDatabase();
+    expect(
+      upgraded.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_subagent_runs_maintenance_protected'",
+        )
+        .get(),
+    ).toEqual({ name: "idx_subagent_runs_maintenance_protected" });
+    expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
+      "pre-upgrade-run",
     ]);
   });
 });
