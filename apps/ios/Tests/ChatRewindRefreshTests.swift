@@ -130,6 +130,44 @@ final class ChatRewindRefreshTests: XCTestCase {
         XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "second")
     }
 
+    func testRejectedSecondRewindDoesNotRetireTheFirstRequest() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let older = OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "older")
+        let echo = try self.change("local")
+        transport.rejectTarget = "older"
+        transport.beforeRewind = { [weak model, weak transport] in
+            transport?.beforeRewind = nil
+            await model?.rewindToMessage(older)
+            model?.handleTransportEvent(echo)
+        }
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(transport.targets, ["target", "older"])
+        XCTAssertEqual(transport.requests.filter { $0 == .branches }.count, 1)
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "local")
+    }
+
+    func testRejectedRewindCannotDiscardAnInterruptedRemoteRead() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let older = OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "older")
+        let remote = try self.change("remote")
+        transport.rejectTarget = "older"
+        transport.observe = { [weak transport, weak model] step in
+            if step == .branches {
+                transport?.revision = "remote"
+                model?.handleTransportEvent(remote)
+                transport?.beforeNextHistory = { [weak model] in await model?.rewindToMessage(older) }
+            }
+        }
+        await model.rewindToMessage(self.target)
+        XCTAssertEqual(transport.targets, ["target", "older"])
+        XCTAssertEqual(model.messages.last?.rawText, "remote")
+        XCTAssertEqual(model.sessionBranches.first?.leafEntryId, "remote")
+    }
+
     func testForegroundReadCannotConfirmFailedRewind() async throws {
         let transport = Transport()
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -255,6 +293,8 @@ final class ChatRewindRefreshTests: XCTestCase {
         var beforeRewind: (() async -> Void)?
         var beforeFirstBranchResponse: (() async -> Void)?
         var targets: [String] = []
+        var rejectTarget: String?
+        var beforeNextHistory: (() async -> Void)?
         var emptyPath = false
 
         func record(_ step: Phase) throws {
@@ -269,6 +309,7 @@ final class ChatRewindRefreshTests: XCTestCase {
 
         func rewindSession(sessionKey _: String, entryId: String) async throws -> OpenClawChatRewindResponse {
             self.targets.append(entryId)
+            if entryId == self.rejectTarget { throw URLError(.badServerResponse) }
             await self.beforeRewind?()
             try self.record(.rewind)
             return .init(editorText: "returned", editorAttachments: nil)
@@ -281,6 +322,10 @@ final class ChatRewindRefreshTests: XCTestCase {
             {"sessionKey":"\#(sessionKey)","sessionId":"id","messages":[\#(message)],"sessionInfo":\#(row)}
             """#
             try record(.history)
+            if let beforeNextHistory = self.beforeNextHistory {
+                self.beforeNextHistory = nil
+                await beforeNextHistory()
+            }
             return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(json.utf8))
         }
 

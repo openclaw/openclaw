@@ -638,8 +638,8 @@ extension OpenClawChatViewModel {
             return
         }
         #if os(iOS)
-        let rewind = PendingRewind()
-        rewind.revisions = self.pendingRewind?.revisions ?? []
+        let rewind = self.pendingRewind ?? PendingRewind()
+        rewind.inFlight += 1
         if let applied = self.appliedRewindRevision { rewind.revisions.remove(applied) }
         self.pendingRewind = rewind
         #endif
@@ -683,13 +683,20 @@ extension OpenClawChatViewModel {
                 "sessions.rewind failed \(error.localizedDescription, privacy: .public)")
         }
         #if os(iOS)
-        while self.isCurrentSession(initiatingSession), self.pendingRewind === rewind {
+        rewind.inFlight -= 1
+        while rewind.inFlight == 0, self.isCurrentSession(initiatingSession), self.pendingRewind === rewind {
             guard rewind.revisions.contains(where: { $0 != self.appliedRewindRevision }) else {
                 self.pendingRewind = nil
                 return
             }
+            let revisions = rewind.revisions
             rewind.revisions.removeAll()
-            await self.refreshAfterSessionCut(branchSwitch: false).value
+            rewind.inFlight += 1
+            let refresh = self.refreshAfterSessionCut(branchSwitch: false)
+            let generation = self.historyCursorGeneration
+            await refresh.value
+            rewind.inFlight -= 1
+            if self.historyCursorGeneration != generation { rewind.revisions.formUnion(revisions) }
         }
         #endif
     }

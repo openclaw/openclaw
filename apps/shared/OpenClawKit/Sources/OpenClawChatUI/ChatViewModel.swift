@@ -23,6 +23,7 @@ public final class OpenClawChatViewModel {
     #if os(iOS)
     let inlineVideos = ChatInlineVideos()
     final class PendingRewind {
+        var inFlight = 0
         var revisions: Set<String> = []
     }
 
