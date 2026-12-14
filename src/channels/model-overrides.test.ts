@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from "vitest";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
-import { resolveChannelModelOverride } from "./model-overrides.js";
+import { hasChannelModelRoutes, resolveChannelModelOverride } from "./model-overrides.js";
 import type { ChannelPlugin } from "./plugins/types.public.js";
 type Input = Parameters<typeof resolveChannelModelOverride>[0];
 type Match = Partial<NonNullable<ReturnType<typeof resolveChannelModelOverride>>>;
@@ -100,4 +100,16 @@ it("does not leak directUserId match into non-direct conversations", () => {
   );
 
   expect(resolved).toBeNull();
+});
+
+it.each([
+  ["no routes", undefined, "telegram", false],
+  ["a route for another channel", { slack: { "*": "demo/model" } }, "telegram", false],
+  ["a route that names no model", { telegram: { "-100123": " " } }, "telegram", false],
+  ["a route for one conversation", { telegram: { "-100123": "demo/model" } }, "telegram", true],
+  ["a channel key written differently", { Telegram: { "*": "demo/model" } }, "telegram", true],
+  ["a route for the app's own channel", { webchat: { "*": "demo/model" } }, "webchat", true],
+] as const)("tells whether a channel has model routes: %s", (_name, routes, channel, expected) => {
+  const cfg = routes ? { channels: { modelByChannel: routes } } : {};
+  expect(hasChannelModelRoutes(cfg, channel)).toBe(expected);
 });

@@ -1,5 +1,4 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { emitAgentEvent } from "../infra/agent-events.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
@@ -43,6 +42,7 @@ import {
   GatewayDrainingError,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import {
   resolveGatewayExecApprovalDrift,
@@ -929,29 +929,17 @@ export async function processGatewayAllowlist(
       });
 
     if (unavailableReason === null && params.approvalFollowupMode === undefined) {
-      const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
-        if (params.runId) {
-          emitAgentEvent({
-            runId: params.runId,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            stream: "lifecycle",
-            data: {
-              phase,
-              approvalId,
-              toolCallId: params.toolCallId,
-              ...(phase === "waiting-approval" ? { command: params.command, host: "gateway" } : {}),
-            },
-          });
-        }
-      };
-      emitApprovalLifecycle("waiting-approval");
-      let approvalDecision: Awaited<ReturnType<typeof resolveApprovalForExecution>>;
-      try {
-        approvalDecision = await resolveApprovalForExecution(() => undefined);
-      } finally {
-        emitApprovalLifecycle("approval-resolved");
-      }
+      const approvalDecision = await waitForAgentRunApproval(
+        {
+          runId: params.runId,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          approvalId,
+          toolCallId: params.toolCallId,
+          waiting: { command: params.command, host: "gateway" },
+        },
+        () => resolveApprovalForExecution(() => undefined),
+      );
       if (approvalDecision.runAborted) {
         params.signal?.throwIfAborted();
       }
