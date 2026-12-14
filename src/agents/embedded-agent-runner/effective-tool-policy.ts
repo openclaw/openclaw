@@ -11,6 +11,7 @@ import {
   createDelegatedToolExecutionAssertion,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
+import { gateParticipationTool } from "../participation-ceiling.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";
@@ -35,22 +36,20 @@ export function applyFinalEffectiveToolPolicy(
   }
   const capabilityProfile = params.conversationCapabilityProfile;
   const policies = resolveConversationToolPolicies({ capabilityProfile });
-  const applyPolicies = (
-    pipelinePolicies: typeof policies,
-    warn?: (message: string) => void,
-    onFilter?: (event: ToolPolicyFilterEvent) => void,
-  ) => {
+  const participationCeiling = capabilityProfile.policy.operatorAuthority?.participationCeiling;
+  const applyPolicies = (pipelinePolicies: typeof policies, scope: "turn" | "listing") => {
     const pipelineSteps = buildConversationToolPolicyPipelineSteps({
       capabilityProfile,
       policies: pipelinePolicies,
       includeRuntimeToolPolicy: false,
+      includeParticipation: scope === "turn",
     }).map((step) => Object.assign({}, step, { suppressUnavailableCoreToolWarning: true }));
     return applyToolPolicyPipeline({
       tools: params.bundledTools,
       toolMeta: getPluginToolMeta,
-      warn,
+      warn: scope === "turn" ? params.warn : undefined,
       steps: pipelineSteps,
-      onFilter,
+      onFilter: scope === "turn" ? params.onFilter : undefined,
       declaredToolAllowlist: buildDeclaredToolAllowlistContext({
         config: params.config,
         workspaceDir: params.workspaceDir,
@@ -59,17 +58,22 @@ export function applyFinalEffectiveToolPolicy(
       }),
     });
   };
-  const turnTools = applyPolicies(policies, params.warn, params.onFilter);
+  const turnTools = applyPolicies(policies, "turn");
   const selected = params.fixedListing
     ? resolveTurnToolSurface({
         turnTools,
-        sessionTools: applyPolicies({
-          ...policies,
-          groupPolicy: undefined,
-          senderPolicy: undefined,
-        }),
+        sessionTools: applyPolicies(
+          { ...policies, groupPolicy: undefined, senderPolicy: undefined },
+          "listing",
+        ),
         outsideTurnReason: (name) =>
           `${name} is outside the tools this run allows. Do not retry ${name}.`,
+        participation: participationCeiling
+          ? {
+              toolsBeforeParticipation: applyPolicies(policies, "listing"),
+              gate: (tool) => gateParticipationTool(tool, participationCeiling),
+            }
+          : undefined,
         ownerOnlyDenied: new Set(),
       }).tools
     : turnTools;

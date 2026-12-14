@@ -182,8 +182,45 @@ func chatErrorPresentation(
     return ("Something went wrong", error, "exclamationmark.triangle.fill", .orange)
 }
 
+/// A failed history read, kept with the text it put in `errorText` so the empty chat can tell it from a later
+/// error, and with the reason the app recognized while it still had the error itself.
+struct ChatLoadFailure: Equatable {
+    enum Reason: Equatable {
+        case timedOut
+        case unrecognized
+    }
+
+    let errorText: String
+    let reason: Reason
+
+    init(errorText: String, error: any Error) {
+        self.errorText = errorText
+        self.reason = Self.timedOut(error) ? .timedOut : .unrecognized
+    }
+
+    private static func timedOut(_ error: any Error) -> Bool {
+        let native = error as NSError
+        if native.domain == NSURLErrorDomain, native.code == URLError.timedOut.rawValue { return true }
+        return native.localizedDescription.lowercased().contains("timed out")
+    }
+}
+
+/// What an empty iPhone chat says when its history couldn't load: the title names what failed, and the line
+/// under it is a reason the app recognizes, in words. An unrecognized error has no line; its raw text never shows.
+func chatLoadFailurePresentation(
+    for reason: ChatLoadFailure.Reason) -> (title: String, message: String?, systemImage: String)
+{
+    let title = String(localized: "Couldn’t load this chat")
+    switch reason {
+    case .timedOut:
+        return (title, String(localized: "The gateway took too long to respond."), "exclamationmark.bubble")
+    case .unrecognized:
+        return (title, nil, "exclamationmark.bubble")
+    }
+}
+
 /// What a toast says for the chat's failure text, or nil when it belongs somewhere else: an empty
-/// transcript shows it in place with Refresh, a lost connection has its own notice, and an outdated
+/// transcript shows it in place with its own action, a lost connection has its own notice, and an outdated
 /// Gateway's missing plans are not something the person just did.
 func chatErrorToastText(_ errorText: String?, transcriptHasContent: Bool) -> String? {
     guard transcriptHasContent,
