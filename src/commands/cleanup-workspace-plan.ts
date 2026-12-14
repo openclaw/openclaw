@@ -1,0 +1,195 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { isPathInside } from "@openclaw/fs-safe/path";
+import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { listSqliteTargetCandidatePathsForSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isMissingPathError } from "../infra/errors.js";
+import { realpathViaExistingPrefix } from "../infra/path-containment.js";
+import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
+import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { shortenHomeInString } from "../utils.js";
+
+export type RetainedWorkspaceState = {
+  stateDir: string;
+  configPath: string;
+  oauthDir: string;
+  cfg: OpenClawConfig;
+};
+
+async function resolvePath(target: string): Promise<string> {
+  const resolved = await realpathViaExistingPrefix(target);
+  if (!resolved) {
+    throw new Error(`Cannot verify ${shortenHomeInString(target)} before workspace removal.`);
+  }
+  return resolved;
+}
+
+async function capturePath(target: string) {
+  const requested = path.resolve(target);
+  const parent = await resolvePath(path.dirname(requested));
+  const entry = path.join(parent, path.basename(requested));
+  const stat = await fs.lstat(entry, { bigint: true }).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      return undefined;
+    }
+    throw error;
+  });
+  return { requested, parent, entry, stat };
+}
+
+type WorkspacePath = Awaited<ReturnType<typeof capturePath>>;
+
+async function assertPathCurrent(previous: WorkspacePath, retained = false): Promise<void> {
+  const current = await capturePath(retained ? previous.requested : previous.entry);
+  // Approved metadata writes may create or checkpoint ordinary SQLite sidecars.
+  // Directory and link identities still bind the protected path's resolution.
+  const bindIdentity =
+    !retained ||
+    previous.stat?.isDirectory() ||
+    previous.stat?.isSymbolicLink() ||
+    current.stat?.isSymbolicLink();
+  if (
+    current.entry !== previous.entry ||
+    (bindIdentity &&
+      (current.stat?.dev !== previous.stat?.dev ||
+        current.stat?.ino !== previous.stat?.ino ||
+        current.stat?.mode !== previous.stat?.mode))
+  ) {
+    throw new Error(
+      `Workspace cleanup path changed: ${shortenHomeInString(previous.requested)}. Retry after other filesystem operations finish.`,
+    );
+  }
+}
+
+async function retainedPaths(state: RetainedWorkspaceState) {
+  const env = {
+    ...process.env,
+    OPENCLAW_STATE_DIR: state.stateDir,
+    OPENCLAW_CONFIG_PATH: state.configPath,
+  };
+  const cfg = state.cfg;
+  const agentDirs = listAgentIds(cfg).map((id) => resolveEffectiveAgentDir(cfg, id, { env }));
+  const registered = await inspectOpenClawRegisteredAgentDatabases({
+    env,
+    includeIncompatibleSchemaVersions: true,
+  });
+  const databases = [
+    resolveOpenClawStateSqlitePath(env),
+    ...registered.map((entry) => entry.path),
+    ...listConfiguredSessionStoreAgentIds(cfg).flatMap((agentId) =>
+      listSqliteTargetCandidatePathsForSessionStorePath(
+        resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
+        agentId,
+      ),
+    ),
+  ];
+  return [
+    { target: state.stateDir, subtree: false },
+    { target: state.configPath, subtree: false },
+    ...[
+      state.oauthDir,
+      path.dirname(resolveOpenClawStateSqlitePath(env)),
+      path.join(state.stateDir, "agents"),
+      ...agentDirs,
+    ].map((target) => ({
+      target,
+      subtree: true,
+    })),
+    ...databases.flatMap(resolveSqliteDatabaseFilePaths).map((target) => ({
+      target,
+      subtree: false,
+    })),
+  ];
+}
+
+export async function prepareWorkspaceRemoval(
+  workspaceDirs: readonly string[],
+  retainedState: RetainedWorkspaceState,
+) {
+  const protectedEntries = new Set<string>();
+  const protectedSubtrees = new Set<string>();
+  const retainedIdentities = new Map<string, WorkspacePath>();
+  const pending = await retainedPaths(retainedState);
+  const visited = new Set<string>();
+  for (const { target, subtree } of pending) {
+    const key = `${subtree}:${path.resolve(target)}`;
+    if (visited.has(key)) {
+      continue;
+    }
+    visited.add(key);
+    const identity = await capturePath(target);
+    const resolved = await resolvePath(target);
+    protectedEntries.add(resolved);
+    if (subtree) {
+      protectedSubtrees.add(identity.entry);
+      protectedSubtrees.add(resolved);
+    }
+    // A retained path can depend on intermediate aliases even when its final
+    // referent is elsewhere. Deleting one of those entries breaks the path.
+    for (let current = identity.requested; ; current = path.dirname(current)) {
+      const dependency = await capturePath(current);
+      protectedEntries.add(dependency.entry);
+      retainedIdentities.set(dependency.requested, dependency);
+      if (dependency.stat?.isSymbolicLink()) {
+        pending.push({
+          target: path.resolve(path.dirname(dependency.entry), await fs.readlink(dependency.entry)),
+          subtree: false,
+        });
+      }
+      if (current === path.dirname(current)) {
+        break;
+      }
+    }
+  }
+  const workspaces = await Promise.all(workspaceDirs.map(capturePath));
+  for (const workspace of workspaces) {
+    const containsRetained = [...protectedEntries].some((target) =>
+      isPathInside(workspace.entry, target),
+    );
+    const removesRetainedSubtree = [...protectedSubtrees].some((target) =>
+      isPathInside(target, workspace.entry),
+    );
+    if (containsRetained || removesRetainedSubtree) {
+      throw new Error(
+        `Cannot remove workspace ${shortenHomeInString(workspace.requested)} because it contains retained OpenClaw state or is part of retained agent data. Move the workspace outside the retained data before retrying.`,
+      );
+    }
+  }
+  return {
+    selectedWorkspaces: workspaces.filter(
+      (workspace, index) =>
+        workspaces.findIndex((other) => other.entry === workspace.entry) === index,
+    ),
+    // A real directory already covers selected descendants; a link does not.
+    workspaces: workspaces.filter(
+      (workspace, index) =>
+        !workspaces.some(
+          (other, otherIndex) =>
+            otherIndex !== index &&
+            ((other.entry === workspace.entry && otherIndex < index) ||
+              (other.entry !== workspace.entry &&
+                other.stat?.isDirectory() &&
+                isPathInside(other.entry, workspace.entry))),
+        ),
+    ),
+    async assertCurrent(workspace?: WorkspacePath) {
+      const selected = workspace
+        ? workspaces.filter(
+            (candidate) =>
+              candidate.entry === workspace.entry ||
+              (workspace.stat?.isDirectory() && isPathInside(workspace.entry, candidate.entry)),
+          )
+        : workspaces;
+      for (const identity of retainedIdentities.values()) {
+        await assertPathCurrent(identity, true);
+      }
+      for (const identity of selected) {
+        await assertPathCurrent(identity);
+      }
+    },
+  };
+}

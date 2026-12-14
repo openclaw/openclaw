@@ -35,6 +35,7 @@ import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
 import { removeAgentSessionStores } from "./cleanup-session-stores.js";
+import { prepareWorkspaceRemoval, type RetainedWorkspaceState } from "./cleanup-workspace-plan.js";
 
 type RemovalResult = {
   ok: boolean;
@@ -589,7 +590,7 @@ type WorkspaceRemovalOptions = {
   preserveWorkspace?: boolean;
   removeStateRows?: boolean;
   removeWorkspace?: (workspace: string) => Promise<boolean>;
-  retainedState?: Pick<CleanupResolvedPaths, "configPath" | "stateDir" | "oauthDir">;
+  retainedState?: RetainedWorkspaceState;
 };
 
 export async function removeWorkspaceDirs(
@@ -613,29 +614,16 @@ async function removeWorkspaceEntries(
   runtime: RuntimeEnv,
   opts?: WorkspaceRemovalOptions,
 ): Promise<string[]> {
-  if (opts?.retainedState && !opts.preserveWorkspace) {
-    const { stateDir, configPath, oauthDir } = opts.retainedState;
-    const retainedPaths = [stateDir, configPath, oauthDir];
-    const resolvePath = async (target: string) => {
-      const resolved = await realpathViaExistingPrefix(target);
-      if (!resolved) {
-        throw new Error(`Cannot verify ${shortenHomeInString(target)} before workspace removal.`);
-      }
-      return resolved;
-    };
-    const resolvedPaths = await Promise.all(retainedPaths.map(resolvePath));
-    for (const workspace of workspaceDirs) {
-      const resolved = await resolvePath(workspace);
-      if (
-        retainedPaths.some((target) => isPathInside(workspace, target)) ||
-        resolvedPaths.some((target) => isPathInside(resolved, target))
-      ) {
-        throw new Error(
-          `Cannot remove workspace ${shortenHomeInString(workspace)} because it contains retained OpenClaw state. Move the state outside the workspace before retrying.`,
-        );
-      }
-    }
+  const plan =
+    opts?.retainedState && !opts.preserveWorkspace
+      ? await prepareWorkspaceRemoval(workspaceDirs, opts.retainedState)
+      : undefined;
+  if (plan?.workspaces.some(({ entry }) => isUnsafeRemovalTarget(entry))) {
+    throw new Error(
+      "Cannot remove an unsafe workspace path. Choose a dedicated workspace directory.",
+    );
   }
+  await plan?.assertCurrent();
   const failures = new Set<string>();
   const attempt = async <T>(label: string, action: () => T | Promise<T>) => {
     try {
@@ -646,42 +634,71 @@ async function removeWorkspaceEntries(
       return undefined;
     }
   };
-  for (const workspace of workspaceDirs) {
-    const legacyLabel = `${workspace} (retired workspace state)`;
-    const stateLabel = `${workspace} (workspace state)`;
-    const legacyPlan = await attempt(legacyLabel, () =>
-      prepareLegacyWorkspaceStateReset(workspace),
-    );
-    const statePlan = opts?.removeStateRows
-      ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace))
-      : undefined;
+  const workspaces = plan ? plan.workspaces.map(({ requested }) => requested) : workspaceDirs;
+  for (const [index, workspace] of workspaces.entries()) {
+    const prepared = plan?.workspaces[index];
+    const entry = prepared?.entry ?? workspace;
+    // Unlinking a workspace alias keeps its target alive, including the
+    // target's legacy artifacts and database rows.
+    await plan?.assertCurrent(prepared);
+    const selected = plan
+      ? plan.selectedWorkspaces.filter(
+          (candidate) =>
+            candidate.entry === entry ||
+            (prepared?.stat?.isDirectory() && isPathInside(entry, candidate.entry)),
+        )
+      : [{ requested: workspace, entry, stat: undefined }];
+    const metadata = [];
+    for (const candidate of selected) {
+      if (candidate.stat?.isSymbolicLink()) {
+        continue;
+      }
+      const legacyLabel = `${candidate.requested} (retired workspace state)`;
+      const stateLabel = `${candidate.requested} (workspace state)`;
+      metadata.push({
+        legacyLabel,
+        stateLabel,
+        legacyPlan: await attempt(legacyLabel, () =>
+          prepareLegacyWorkspaceStateReset(candidate.entry),
+        ),
+        statePlan: opts?.removeStateRows
+          ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(candidate.entry))
+          : undefined,
+      });
+    }
+    await plan?.assertCurrent(prepared);
     const result = opts?.preserveWorkspace
       ? { ok: true }
       : opts?.removeWorkspace
-        ? { ok: (await attempt(workspace, () => opts.removeWorkspace!(workspace))) === true }
-        : await removePath(workspace, runtime, { dryRun: opts?.dryRun, label: workspace });
+        ? { ok: (await attempt(workspace, () => opts.removeWorkspace!(entry))) === true }
+        : await removePath(entry, runtime, { dryRun: opts?.dryRun, label: workspace });
     if (!result.ok) {
       failures.add(workspace);
       continue;
     }
-    if (legacyPlan) {
-      const legacyCleanup = await attempt(legacyLabel, () =>
-        removeLegacyWorkspaceStateForReset(legacyPlan, opts?.dryRun ? { dryRun: true } : undefined),
-      );
-      if (legacyCleanup) {
-        if (opts?.dryRun) {
-          for (const removedPath of legacyCleanup.removedPaths) {
-            runtime.log(`[dry-run] remove ${shortenHomeInString(removedPath)}`);
+    for (const { legacyLabel, stateLabel, legacyPlan, statePlan } of metadata) {
+      if (legacyPlan) {
+        const legacyCleanup = await attempt(legacyLabel, () =>
+          removeLegacyWorkspaceStateForReset(
+            legacyPlan,
+            opts?.dryRun ? { dryRun: true } : undefined,
+          ),
+        );
+        if (legacyCleanup) {
+          if (opts?.dryRun) {
+            for (const removedPath of legacyCleanup.removedPaths) {
+              runtime.log(`[dry-run] remove ${shortenHomeInString(removedPath)}`);
+            }
+          }
+          for (const warning of legacyCleanup.warnings) {
+            (opts?.removeWorkspace ? runtime.log : runtime.error)(warning);
+            failures.add(warning);
           }
         }
-        for (const warning of legacyCleanup.warnings) {
-          (opts?.removeWorkspace ? runtime.log : runtime.error)(warning);
-          failures.add(warning);
-        }
       }
-    }
-    if (!opts?.dryRun && statePlan) {
-      await attempt(stateLabel, () => deleteWorkspaceState(statePlan));
+      if (!opts?.dryRun && statePlan) {
+        await attempt(stateLabel, () => deleteWorkspaceState(statePlan));
+      }
     }
   }
   return [...failures];

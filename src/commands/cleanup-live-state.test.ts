@@ -5,6 +5,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  mergeWorkspaceSetupState,
+  readWorkspaceStateSnapshot,
+} from "../agents/workspace-state-store.js";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
 import {
   loadSessionEntry,
@@ -13,6 +17,7 @@ import {
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -327,6 +332,101 @@ it("preserves config, credentials, and sessions when combined reset cannot acqui
   await expect(fs.access(path.dirname(credentials))).rejects.toMatchObject({ code: "ENOENT" });
   expect(loadSessionEntry(session)).toBeUndefined();
 });
+
+it.each(["nested-state", "agent-subtree", "registered-external", "configured-session"] as const)(
+  "workspace-only uninstall preserves real session state (%s)",
+  async (layout) => {
+    const state = await makeState();
+    const workspace =
+      layout === "nested-state"
+        ? state.root
+        : layout === "agent-subtree"
+          ? state.agentDir()
+          : state.path("external-data");
+    const storePath =
+      layout === "registered-external" || layout === "configured-session"
+        ? path.join(workspace, "sessions.sqlite")
+        : path.join(state.agentDir(), "openclaw-agent.sqlite");
+    const agentId = layout === "registered-external" ? "retired" : "main";
+    const session = { agentId, sessionKey: `agent:${agentId}:retained`, storePath };
+    const entry = { sessionId: "retained-session", updatedAt: Date.now() };
+    await fs.mkdir(workspace, { recursive: true });
+    await replaceSessionEntry(session, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(storePath, agentId);
+    if (layout === "registered-external") {
+      registerOpenClawAgentDatabase({ agentId, path: storePath, env: state.env, schemaVersion: 1 });
+    }
+    await state.writeConfig({
+      agents: { entries: { main: { workspace } } },
+      ...(layout === "configured-session" ? { session: { store: storePath } } : {}),
+    });
+    const marker = path.join(workspace, "user-content.txt");
+    await fs.writeFile(marker, "retain user content");
+    const files = [state.configPath, storePath, marker];
+    const before = await readFiles(files);
+    for (const dryRun of [true, false]) {
+      const runtime = quietRuntime();
+      await expect(
+        uninstallCommand(runtime, {
+          workspace: true,
+          dryRun,
+          yes: true,
+          nonInteractive: true,
+        }),
+      ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining("retained OpenClaw state"),
+      );
+      expect(await readFiles(files)).toEqual(before);
+      expect(loadSessionEntry(session)).toMatchObject(entry);
+      await closeOpenClawAgentDatabaseByPathAsync(storePath, agentId);
+    }
+  },
+);
+
+it("settles both workspace identities when selected directories overlap", async () => {
+  const state = await makeState();
+  const parent = state.path("workspace");
+  const child = path.join(parent, "nested");
+  await fs.mkdir(child, { recursive: true });
+  for (const workspace of [parent, child]) {
+    await mergeWorkspaceSetupState(workspace, { bootstrapSeededAt: "2026-01-01T00:00:00.000Z" });
+    expect((await readWorkspaceStateSnapshot(workspace, { readOnly: true })).setupExists).toBe(
+      true,
+    );
+  }
+  await state.writeConfig({
+    agents: { entries: { main: { workspace: parent }, other: { workspace: child } } },
+  });
+  await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+  await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+  for (const workspace of [parent, child]) {
+    expect((await readWorkspaceStateSnapshot(workspace, { readOnly: true })).setupExists).toBe(
+      false,
+    );
+  }
+  expect(await fs.readFile(state.configPath, "utf8")).toContain(parent);
+});
+
+it.runIf(process.platform !== "win32")(
+  "unlinks a selected workspace alias while preserving its target's setup row",
+  async () => {
+    const state = await makeState();
+    const target = state.path("real-workspace");
+    const alias = state.path("workspace-link");
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, "AGENTS.md"), "retained instructions");
+    await fs.symlink(target, alias, "dir");
+    await mergeWorkspaceSetupState(target, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
+    await state.writeConfig({ agents: { entries: { main: { workspace: alias } } } });
+    await uninstallCommand(quietRuntime(), { workspace: true, yes: true, nonInteractive: true });
+    await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(target, "AGENTS.md"), "utf8")).toBe("retained instructions");
+    expect(
+      (await readWorkspaceStateSnapshot(target, { readOnly: true })).setup.setupCompletedAt,
+    ).toBe("2026-01-01T00:00:00.000Z");
+  },
+);
 
 it("preserves a live unmanaged Gateway workspace when uninstall selects service and workspace only", async () => {
   const state = await makeState();
