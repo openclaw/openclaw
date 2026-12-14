@@ -1618,7 +1618,7 @@ src/daemon/schtasks-process.ts	1
 src/daemon/schtasks-runtime.ts	4
 src/daemon/systemd-exec.ts	2
 src/daemon/systemd-install.ts	1
-src/daemon/systemd-lifecycle.ts	2
+src/daemon/systemd-lifecycle.ts	1
 src/daemon/systemd-runtime.ts	1
 src/flows/channel-setup.status.ts	2
 src/flows/channel-setup.ts	3

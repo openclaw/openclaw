@@ -17,7 +17,9 @@ type LookupIdentity = RunIdentity &
   > &
   Pick<SubagentRunRecord, "requesterTurnRunId">;
 
-function buildChildren(runGroups: readonly Iterable<RunIdentity>[]) {
+export function buildSubagentSessionChildren(
+  ...runGroups: Iterable<RunIdentity>[]
+): Map<string, Set<string>> {
   const children = new Map<string, Set<string>>();
   for (const runs of runGroups) {
     for (const run of runs) {
@@ -52,7 +54,7 @@ export function collectSubagentSessionReadKeys(
   sessionKeys: readonly string[],
   ...runGroups: Iterable<RunIdentity>[]
 ): Set<string> {
-  const children = buildChildren(runGroups);
+  const children = buildSubagentSessionChildren(...runGroups);
   return collectKeys(sessionKeys, (requester) => children.get(requester) ?? []);
 }
 

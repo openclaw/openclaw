@@ -105,6 +105,8 @@ export const ChatPendingInputsPageSchema = closedObject({
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
       queued: Type.Optional(Type.Literal(true)),
       steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
+      /** Queued behind a turn whose forced cleanup is exhausted; it runs only if that turn clears. */
+      stuck: Type.Optional(Type.Literal(true)),
       endCause: Type.Optional(
         Type.String({
           enum: [

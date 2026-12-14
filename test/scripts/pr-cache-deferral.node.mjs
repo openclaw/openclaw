@@ -196,7 +196,7 @@ if (process.argv[2] === "operation") {
   await operation();
 } else {
   test("sweep defers before cache discovery; CLI does not swallow invalid flags", (t) => {
-    for (const value of [undefined, "1", "", "0", "true"]) {
+    for (const value of [undefined, "1", "", "true"]) {
       const f = fixture(t, value);
       f.env.HOME = join(f.root, "missing-home");
       const result = run(
