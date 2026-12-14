@@ -437,7 +437,11 @@ function selectMemoryReport(
   });
   const { index, result } = answer;
   if (!result) {
-    return { ...answer, state: memoryImportState(session, history), needsOlder: false };
+    return {
+      ...answer,
+      state: memoryImportState(session, history),
+      needsOlder: canReadOlder && visible && unconfirmed,
+    };
   }
   const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   const at = messageTime(messages[index]);

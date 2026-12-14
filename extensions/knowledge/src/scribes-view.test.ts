@@ -1073,7 +1073,7 @@ it("keeps an untagged Memory result when a question quotes a failure", async () 
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
-it.each(["same", "split"])("keeps the retry after a question on %s pages", async (cut) => {
+it.each([0, 2, 3])("keeps the retry after a question with %i older messages", async (cut) => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
   const retry = userText(
@@ -1085,10 +1085,11 @@ it.each(["same", "split"])("keeps the retry after a question on %s pages", async
     { ...userText("What changed?"), idempotencyKey: "question" },
     { role: "assistant", content: "Nothing else." },
   ];
+  const messages = [...previous, ...latest];
   const { ui, render } = fixture({
     sessions: { [label]: session },
-    history: { memory: cut === "same" ? [...previous, ...latest] : latest },
-    olderHistory: cut === "same" ? undefined : { messages: previous },
+    history: { memory: messages.slice(cut) },
+    olderHistory: cut ? { messages: messages.slice(0, cut) } : undefined,
   });
   ui.s.scribe = "memory";
   const card = await render();
