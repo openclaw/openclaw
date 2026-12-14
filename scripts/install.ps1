@@ -2673,7 +2673,7 @@ function Switch-OpenClawToGit {
                         $restoreNpm = $LASTEXITCODE -eq 0
                     } catch { }
                 }
-                if ($restoreNpm -or ($hasLauncher -and -not $hasShim -and -not $shared)) {
+                if ($restoreNpm) {
                     foreach ($backup in $backups) { Restore-NpmShimBackup -Backup $backup }
                 } elseif ($hasShim -and -not $shared) {
                     $backups.Add((Start-NpmShimBackup -Path $oldShim))

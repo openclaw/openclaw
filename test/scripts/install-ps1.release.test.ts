@@ -366,7 +366,7 @@ function Invoke-NpmCommand {
             if ($script:DryUninstall) { return }
             if ($script:UninstallFails) {
                 if ($layout -eq 'broken') { [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
-                if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim }
+                if ($layout -eq 'separate') { Remove-Item -LiteralPath $npmShim; [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
                 $global:LASTEXITCODE = 17
                 return
             }
@@ -495,13 +495,23 @@ try {
             $script:InstallExitCode = 0
             $script:UninstallFails = $true
             $script:ForcedRefresh = $false
-            $null = Main
+            $companions = @($npmShellShim, $npmPowerShellShim)
+            $hashes = @{}
+            foreach ($file in $companions) { $hashes[(Get-FileHash -LiteralPath $file).Hash] = $file }
+            $output = Main 6>&1 | Out-String -Width 4096
             if (!$script:ForcedRefresh) { throw 'Startup still bound to npm skipped service refresh' }
             if ($script:InstallExitCode -ne 1 -or (Get-OpenClawCommandPath) -ne $gitWrapper -or !(Test-Path $npmEntry)) { throw 'Partial uninstall did not retain Git and the separate npm package' }
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
+            $env:Path = $script:SavedPath
+            if ((Get-Command openclaw).Source -ne $gitWrapper) { throw 'Partial removal restored unverified npm' }
+            foreach ($backup in Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*') {
+                $file = $hashes[(Get-FileHash -LiteralPath $backup.FullName).Hash]
+                if (!$file -or !$output.Contains($backup.FullName)) { throw 'Missing original npm launcher or backup path' }
+                Move-Item -LiteralPath $backup.FullName -Destination $file
+            }
             $script:SavedPath = "$gitBin;$script:NpmPrefix"
-            foreach ($file in @($npmShellShim, $npmPowerShellShim)) {
+            foreach ($file in $companions) {
                 $hash = (Get-FileHash -LiteralPath $file).Hash
                 $output = Main 6>&1 | Out-String -Width 4096
                 if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($file)) { throw 'Retry hid an incomplete npm command set' }
