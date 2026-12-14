@@ -449,6 +449,7 @@ function tempTableExists(db: DatabaseSync, name: string): boolean {
 
 function cachedTemporaryCorpus(
   db: DatabaseSync,
+  cache: Map<string, string>,
   kind: "records" | "history",
   binding: string,
   snapshot: string,
@@ -457,11 +458,6 @@ function cachedTemporaryCorpus(
   const key = digest(
     JSON.stringify([kind, binding, snapshot, records.map((r) => [r.id, r.revision, r.hash])]),
   );
-  let cache = tempCorpusCaches.get(db);
-  if (!cache) {
-    cache = new Map();
-    tempCorpusCaches.set(db, cache);
-  }
   const cached = cache.get(key);
   if (cached) {
     if (tempTableExists(db, cached)) {
@@ -527,17 +523,20 @@ export function keywordSearch(
       binding,
       generation,
     );
-    return runSqliteDeferredTransactionSync(
+    const existingCache = tempCorpusCaches.get(db);
+    let stagedCache: Map<string, string> | undefined;
+    const tempCache = () => (stagedCache ??= new Map(existingCache));
+    const output = runSqliteDeferredTransactionSync(
       db,
       (): SearchOutput => {
         const corpus =
             selected.length === records.length
               ? table
-              : cachedTemporaryCorpus(db, "records", binding, snapshot, selected),
+              : cachedTemporaryCorpus(db, tempCache(), "records", binding, snapshot, selected),
           historyCorpus =
             !current || ranked.length === 0 || ranked.length === history.length
               ? historyTable
-              : cachedTemporaryCorpus(db, "history", binding, snapshot, ranked);
+              : cachedTemporaryCorpus(db, tempCache(), "history", binding, snapshot, ranked);
         let marker: string;
         do {
           marker = randomUUID();
@@ -646,6 +645,10 @@ export function keywordSearch(
       },
       { operationLabel: "knowledge.keyword.search" },
     );
+    if (stagedCache) {
+      tempCorpusCaches.set(db, stagedCache);
+    }
+    return output;
   } catch {
     return {
       ...base,

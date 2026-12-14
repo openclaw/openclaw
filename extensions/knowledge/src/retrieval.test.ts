@@ -992,6 +992,37 @@ it("filtered temp FTS cache reuses across repeated queries, isolates bindings, b
     expect(evictedMiss.tempInserts).toBeGreaterThan(0);
     expect(tempVirtualTables().length).toBe(4);
 
+    // A rolled-back filtered search after eviction preserves the committed cache map and temp cap.
+    db.setAuthorizer((action, table, _column, schema) => {
+      if (
+        schema === "temp" &&
+        action === constants.SQLITE_READ &&
+        table?.startsWith("keyword_query_v2_")
+      ) {
+        return constants.SQLITE_DENY;
+      }
+      return constants.SQLITE_OK;
+    });
+    let rolledBack: ReturnType<typeof keywordSearch>;
+    try {
+      rolledBack = keywordSearch(db, before, { query: "orchid", tag: "tag_2" }, "scope-a", "1");
+    } finally {
+      db.setAuthorizer(null);
+    }
+    expect(rolledBack.index.state).toBe("unavailable");
+    expect(tempVirtualTables().length).toBe(4);
+    // tag_3 was the oldest committed entry before the rollback and must still be cached.
+    const survivingOldest = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_3" }, "scope-a", "1"),
+    );
+    expect(survivingOldest.tempCreates).toBe(0);
+    expect(survivingOldest.tempInserts).toBe(0);
+    // Subsequent distinct searches displace entries without leaking untracked temp tables.
+    for (const tag of ["tag_2", "tag_4", "tag_5", "tag_1"]) {
+      keywordSearch(db, before, { query: "orchid", tag }, "scope-a", "1");
+      expect(tempVirtualTables().length).toBe(4);
+    }
+
     // Editing a record changes the snapshot and rebuilds the cached temp table with new content.
     const rebuilt = measure(() =>
       keywordSearch(db, after, { query: "sunflower_5", tag: "tag_5" }, "scope-a", "1"),
@@ -999,5 +1030,6 @@ it("filtered temp FTS cache reuses across repeated queries, isolates bindings, b
     expect(rebuilt.tempCreates).toBe(1);
     expect(rebuilt.tempInserts).toBeGreaterThan(0);
     expect(ids(rebuilt.result)).toStrictEqual(["cached_5"]);
+    expect(tempVirtualTables().length).toBe(4);
   });
 });
