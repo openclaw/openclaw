@@ -149,7 +149,8 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     if (shouldWriteWorkspace && !writeInheritedWorkspaceOverride) {
       const roster = listAgentEntries(next);
       const entries = roster.length > 0 ? toAgentEntriesRecord(roster) : undefined;
-      if (snapshot.exists && defaultEntryWorkspace && entries) {
+      const movesOwnOverride = Boolean(snapshot.exists && defaultEntryWorkspace && entries);
+      if (movesOwnOverride && entries) {
         for (const [id, entry] of Object.entries(entries)) {
           if (normalizeAgentId(id) === selectedAgentId) {
             entry.workspace = workspace;
@@ -160,7 +161,7 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
         ...next,
         agents: {
           ...next.agents,
-          defaults: { ...next.agents?.defaults, workspace },
+          ...(movesOwnOverride ? {} : { defaults: { ...next.agents?.defaults, workspace } }),
           ...(entries ? { entries } : {}),
         },
       };

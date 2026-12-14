@@ -242,6 +242,29 @@ describe("setupCommand", () => {
     },
   );
 
+  it("keeps the shared workspace root when moving a pinned agent with its own override", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const sharedRoot = path.join(home, "teams");
+      const opsWorkspace = path.join(home, "ops");
+      const nextWorkspace = path.join(home, "ops-v2");
+      await writeConfig({
+        agents: {
+          ownership: "explicit",
+          defaults: { systemAgent: { agentId: "ops" }, workspace: sharedRoot },
+          entries: { ops: { workspace: opsWorkspace }, support: {} },
+        },
+        gateway: { mode: "local" },
+      });
+
+      await setupCommand({ workspace: nextWorkspace }, runtime);
+
+      const config = JSON.parse(await readConfig());
+      expect(config.agents.entries.ops.workspace).toBe(nextWorkspace);
+      expect(config.agents.defaults.workspace).toBe(sharedRoot);
+      expect(config.agents.entries.support).toEqual({});
+    });
+  });
+
   it("persists a roster when existing setup settings already match", async () => {
     await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
       const workspace = path.join(home, "workspace");
