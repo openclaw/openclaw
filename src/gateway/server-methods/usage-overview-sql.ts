@@ -125,10 +125,12 @@ export function selectUsageOverviewSqlSessions(params: {
   const selected: UsageSessionSelection[] = [];
   for (const { agentId, report } of params.agents) {
     const files = new Map(report.page.map((row) => [row.sessionId, row.sessionFile]));
+    const seen = new Set<string>();
     for (const row of report.page) {
-      if (!params.keeps(agentId, row.sessionKey)) {
+      if (seen.has(row.sessionKey) || !params.keeps(agentId, row.sessionKey)) {
         continue;
       }
+      seen.add(row.sessionKey);
       const owned = report.entries[row.sessionKey];
       if (!owned) {
         const instance = { sessionId: row.sessionId, sessionFile: row.sessionFile };
