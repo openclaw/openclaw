@@ -6,6 +6,7 @@ defineDiscordVoiceTests(
     expect,
     it,
     vi,
+    expectDefined,
     requireRecord,
     mockCall,
     joinVoiceChannelMock,
@@ -127,13 +128,14 @@ defineDiscordVoiceTests(
           autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
         }),
         client,
-        {},
+        undefined,
         "default",
         "bot-user",
       );
 
       await manager.autoJoin();
       expect(manager.status()).toEqual([]);
+      expect(joinVoiceChannelMock).not.toHaveBeenCalled();
 
       voiceStates = [
         {
@@ -145,9 +147,12 @@ defineDiscordVoiceTests(
       ];
       const { DiscordVoiceGuildCreateListener } = listenersModule;
       const listener = new DiscordVoiceGuildCreateListener(manager);
+      const reconcile = vi.spyOn(manager, "reconcileAutoJoinGuild");
       await listener.handle({ id: "g1", unavailable: false } as never, client as never);
 
-      await vi.waitFor(() => expectConnectedStatus(manager, "1001"));
+      // The listener starts reconciliation without waiting for the join.
+      await expectDefined(reconcile.mock.results[0]?.value, "guild snapshot reconciliation");
+      expectConnectedStatus(manager, "1001");
     });
 
     it.each(["1002"])(
@@ -167,7 +172,7 @@ defineDiscordVoiceTests(
             autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
           }),
           client,
-          {},
+          undefined,
           "default",
           "bot-user",
         );
@@ -203,7 +208,7 @@ defineDiscordVoiceTests(
           autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
         }),
         client,
-        {},
+        undefined,
         "default",
         "bot-user",
       );
