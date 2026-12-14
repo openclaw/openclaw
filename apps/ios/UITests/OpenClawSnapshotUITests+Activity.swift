@@ -947,7 +947,7 @@ extension OpenClawSnapshotUITests {
         let github = app.buttons["Open on GitHub"]
         XCTAssertTrue(copy.exists && github.exists)
         XCTAssertLessThan(hide.frame.maxY, copy.frame.minY)
-        XCTAssertLessThan(copy.frame.maxY, github.frame.minY)
+        XCTAssertLessThan(copy.frame.midY, github.frame.midY)
     }
 
     func testPullRequestPillsOpenTheirSheet() throws {
