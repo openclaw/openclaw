@@ -1,5 +1,6 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
+import { isUsageCostCommand } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -341,7 +342,7 @@ export function createTelegramMessagePipeline({
         spooledReplay &&
         callback &&
         params.onTurnDeferred &&
-        /^\/usage\s+costs?$/i.test(params.msg.text?.trim() ?? "")
+        isUsageCostCommand(params.msg.text ?? "", params.ctx.me?.username)
       ) {
         const botUserId = params.ctx.me?.id ?? opts.botInfo?.id;
         if (botUserId == null || !callback.id) {

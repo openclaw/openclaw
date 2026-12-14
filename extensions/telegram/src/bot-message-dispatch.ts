@@ -1,5 +1,4 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { readReplyInputLane } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
   formatMediaPlaceholderText,
   isChannelPartialDeliveryError,
@@ -13,6 +12,7 @@ import {
   hasReplyRestartResume,
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";

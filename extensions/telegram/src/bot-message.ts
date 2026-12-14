@@ -1,12 +1,10 @@
-import {
-  bindReplyInputLane,
-  recordChannelActivity,
-} from "openclaw/plugin-sdk/channel-activity-runtime";
+import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
+import { bindReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
