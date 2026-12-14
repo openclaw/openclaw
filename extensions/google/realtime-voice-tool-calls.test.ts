@@ -1,5 +1,6 @@
 import { type LiveConnectParameters, LiveServerMessage, VoiceActivityType } from "@google/genai";
 import {
+  buildRealtimeVoiceAgentCancelProviderResult,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -71,6 +72,9 @@ async function connectBridge(model = "gemini-3.8-live") {
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
     final: (callId: string, text = ANSWER) => void bridge.submitToolResult(callId, { text }),
+    /** The host cancelled the consult, for example along with the Talk turn. */
+    cancelByHost: (callId: string) =>
+      void bridge.submitToolResult(callId, buildRealtimeVoiceAgentCancelProviderResult()),
     sendUserTurn: (text: string) => bridge.sendUserMessage?.(text),
   };
 }
@@ -625,6 +629,23 @@ describe("Google Live consult call repeated after its answer", () => {
     expect(answers()).toEqual([FIRST_ANSWER]);
   });
 
+  it("ends a consult the host cancelled for every waiting call and runs the next one", async () => {
+    vi.useFakeTimers();
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    callConsult("joined", ASKED);
+    results.cancelByHost("first");
+    // A cancellation is not an answer: the model asking again gets a consult of its own.
+    callConsult("second", ASKED);
+
+    expect(results.started()).toEqual(["first", "second"]);
+    expect(sent().slice(2)).toEqual([
+      ["first", "WHEN_IDLE", undefined],
+      ["joined", "SILENT", undefined],
+    ]);
+  });
+
   it("runs a consult of its own for another question or another tool", async () => {
     const results = await connectAnswered();
     callConsult("other-question", "How many legs does an ant have?");
@@ -651,6 +672,7 @@ describe("Google Live consult call repeated after its answer", () => {
     ["the tool calls of the session were reset", {}, { text: ANSWER }, true],
     ["no connection is known for the calls", null, { text: ANSWER }, false],
     ["the consult failed", {}, { error: "The agent run failed." }, false],
+    ["the host cancelled the consult", {}, buildRealtimeVoiceAgentCancelProviderResult(), false],
   ] as const)("does not answer a repeat when %s", (_case, connection, response, reset) => {
     const calls = new GoogleLivePendingCalls(() => true);
     calls.receive("first", CONSULT, { question: ASKED }, connection);
@@ -666,6 +688,11 @@ describe("Google Live consult call repeated after its answer", () => {
   it.each([
     ["the answer of the consult that finished last", { text: "Eight." }, true],
     ["no answer when the consult that finished last failed", { error: "The run failed." }, false],
+    [
+      "no answer when the consult that finished last was cancelled by the host",
+      buildRealtimeVoiceAgentCancelProviderResult(),
+      false,
+    ],
   ] as const)("gives a repeat of two consults for one question %s", (_case, last, answered) => {
     const connection = {};
     const send = vi.fn((_response: { response?: unknown }) => true);

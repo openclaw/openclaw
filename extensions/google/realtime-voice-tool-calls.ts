@@ -86,9 +86,14 @@ function answersCall(
   );
 }
 
-/** The Live API reads an `error` key in a function response as a failure, not as an answer. */
-function isFailure(response: ToolResponse): boolean {
-  return response.response !== undefined && Object.hasOwn(response.response, "error");
+/**
+ * Whether a final result is an answer a repeat may be given again. Two kinds are not: a failure,
+ * which the Live API reads from an `error` key, and a consult the host cancelled, for example
+ * along with the Talk turn, which it ends with `status: "cancelled"`.
+ */
+function isAnswer(response: ToolResponse): boolean {
+  const result = response.response;
+  return !result || (!Object.hasOwn(result, "error") && result.status !== "cancelled");
 }
 
 export class GoogleLivePendingCalls {
@@ -211,10 +216,11 @@ export class GoogleLivePendingCalls {
     }
     this.calls.delete(hostCallId);
     const { name, args, connection, ids } = call;
-    // The newest result for a call replaces what was remembered for it. A failure is not
-    // remembered: the model may ask again on purpose, and that call starts normally.
+    // The newest result for a call replaces what was remembered for it. A failure or a
+    // cancellation is not remembered: the model may ask again on purpose, and that call starts
+    // normally.
     this.answered = this.answered.filter((answer) => !answersCall(answer, name, args, connection));
-    if (repeatable && connection && !isFailure(response)) {
+    if (repeatable && connection && isAnswer(response)) {
       this.answered.push({ name, args, response, sentAtMs: Date.now(), connection, ids });
     }
   }
