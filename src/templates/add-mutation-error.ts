@@ -13,6 +13,15 @@ export class TemplateAddMutationError extends Error {
   }
 }
 
+export function throwIfTemplateSessionConflict(existingSessionConflict?: boolean): void {
+  if (existingSessionConflict) {
+    throw new TemplateAddMutationError(
+      TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+      TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+    );
+  }
+}
+
 export function isTemplateExistingSessionConflictError(
   error: unknown,
 ): error is TemplateAddMutationError {

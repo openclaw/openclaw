@@ -520,15 +520,22 @@ describe("createAgent", () => {
     expect(rollback).toHaveBeenCalledOnce();
   });
 
-  const conflict = TEMPLATE_EXISTING_SESSION_CONFLICT_CODE;
+  const conflict = {
+    code: TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+    deferred: true,
+    dirCreated: true,
+    expireAuthority: false,
+  };
   it.each([
-    { deferred: true, dirCreated: true, code: conflict, remove: true },
-    { deferred: true, dirCreated: false, code: conflict, remove: false },
-    { deferred: false, dirCreated: true, code: conflict, remove: false },
-    { deferred: true, dirCreated: true, code: "agent_session_outcome_uncertain", remove: false },
+    { ...conflict, remove: true },
+    { ...conflict, expireAuthority: true, remove: false },
+    { ...conflict, dirCreated: false, remove: false },
+    { ...conflict, deferred: false, remove: false },
+    { ...conflict, code: "agent_session_outcome_uncertain", remove: false },
   ])(
-    "handles $code under the config lock (deferred=$deferred, created=$dirCreated)",
-    async ({ deferred, dirCreated, code, remove }) => {
+    "handles $code under the config lock (deferred=$deferred, created=$dirCreated, expired=$expireAuthority)",
+    async ({ deferred, dirCreated, code, expireAuthority, remove }) => {
+      let authorityLost = false;
       let insideExclusive = false;
       let rmdirInsideExclusive = false;
       mocks.withConfigMutationExclusive.mockImplementationOnce(
@@ -545,9 +552,9 @@ describe("createAgent", () => {
         rmdirInsideExclusive = insideExclusive;
       });
       mocks.ensureAgentWorkspace.mockImplementationOnce(
-        async (params?: { onDirCreated?: (dir: string) => void }) => {
+        async (_params: unknown, onDirCreated: (dir: string) => void) => {
           if (dirCreated) {
-            params?.onDirCreated?.("/tmp/default-researcher");
+            onDirCreated("/tmp/default-researcher");
           }
           return { dir: "/tmp/default-researcher", bootstrapPending: false };
         },
@@ -556,7 +563,13 @@ describe("createAgent", () => {
         createAgent({
           name: "researcher",
           deferInitialization: deferred ? true : undefined,
+          beforePersistentApply: () => {
+            if (authorityLost) {
+              throw new Error("creation lease expired");
+            }
+          },
           prepareConfigCommit: async () => {
+            authorityLost = expireAuthority;
             throw new TemplateAddMutationError(code, "session preparation failed");
           },
         }),
@@ -570,33 +583,6 @@ describe("createAgent", () => {
       }
     },
   );
-
-  it("skips empty-workspace removal when creation authority is lost before rollback", async () => {
-    let authorityLost = false;
-    mocks.ensureAgentWorkspace.mockImplementationOnce(
-      async (params?: { onDirCreated?: (dir: string) => void }) => {
-        params?.onDirCreated?.("/tmp/default-researcher");
-        return { dir: "/tmp/default-researcher", bootstrapPending: false };
-      },
-    );
-    await expect(
-      createAgent({
-        name: "researcher",
-        deferInitialization: true,
-        prepareConfigCommit: async () => {
-          authorityLost = true;
-          throw new TemplateAddMutationError(conflict, "session conflict");
-        },
-        beforePersistentApply: () => {
-          if (authorityLost) {
-            throw new Error("creation lease expired");
-          }
-        },
-      }),
-    ).rejects.toMatchObject({ code: conflict });
-
-    expect(mocks.rmdir).not.toHaveBeenCalled();
-  });
 
   it("does not publish config when identity setup is unsafe", async () => {
     mocks.ensureAgentWorkspace.mockImplementation(async ({ dir }: { dir: string }) => ({

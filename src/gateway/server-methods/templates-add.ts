@@ -35,9 +35,9 @@ import { listManagedPlugins } from "../../plugins/management-service.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import {
   isTemplateExistingSessionConflictError,
-  TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
   TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
   TemplateAddMutationError,
+  throwIfTemplateSessionConflict,
 } from "../../templates/add-mutation-error.js";
 import { assertTemplatesEnabled, TemplatesDisabledError } from "../../templates/availability.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source.js";
@@ -488,12 +488,7 @@ export async function applyTemplateAddForRequest(
                 : "Ordinary session preparation outcome is uncertain",
             );
           }
-          if (onboarding.existingSessionConflict) {
-            throw new TemplateAddMutationError(
-              TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
-              TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
-            );
-          }
+          throwIfTemplateSessionConflict(onboarding.existingSessionConflict);
           if (onboarding.status !== "completed" || !onboarding.rollback) {
             throw new Error(
               onboarding.status === "error"

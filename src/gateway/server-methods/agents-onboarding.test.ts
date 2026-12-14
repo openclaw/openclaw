@@ -370,24 +370,19 @@ it("classifies an existing main session conflict without modifying history", asy
     snapshots.setRuntimeConfigSnapshot(cfg);
     const targetAgentId = "existing-chat-agent";
     const sessionKey = `agent:${targetAgentId}:home`;
-    const existingSessionId = "saved-main-session";
-    await upsertSessionEntryCore(
-      { agentId: targetAgentId, sessionKey },
-      { sessionId: existingSessionId, updatedAt: 1780000000000, label: "Saved history" },
-    );
-    await appendTranscriptMessage(
-      { agentId: targetAgentId, sessionKey, sessionId: existingSessionId },
-      {
-        eventId: "saved-turn",
-        message: { role: "user", content: "Preserve saved history." },
-      },
-    );
-    const originalEntry = loadSessionEntryReadOnly({ agentId: targetAgentId, sessionKey });
-    const originalTranscript = await loadTranscriptEvents({
-      agentId: targetAgentId,
-      sessionKey,
-      sessionId: existingSessionId,
+    const session = { agentId: targetAgentId, sessionKey };
+    const transcript = { ...session, sessionId: "saved-main-session" };
+    await upsertSessionEntryCore(session, {
+      sessionId: transcript.sessionId,
+      updatedAt: 1780000000000,
+      label: "Saved history",
     });
+    await appendTranscriptMessage(transcript, {
+      eventId: "saved-turn",
+      message: { role: "user", content: "Preserve saved history." },
+    });
+    const originalEntry = loadSessionEntryReadOnly(session);
+    const originalTranscript = await loadTranscriptEvents(transcript);
 
     const prospective: OpenClawConfig = {
       ...cfg,
@@ -402,14 +397,8 @@ it("classifies an existing main session conflict without modifying history", asy
       sessionKey,
       existingSessionConflict: true,
     });
-    expect(loadSessionEntryReadOnly({ agentId: targetAgentId, sessionKey })).toEqual(originalEntry);
-    expect(
-      await loadTranscriptEvents({
-        agentId: targetAgentId,
-        sessionKey,
-        sessionId: existingSessionId,
-      }),
-    ).toEqual(originalTranscript);
+    expect(loadSessionEntryReadOnly(session)).toEqual(originalEntry);
+    expect(await loadTranscriptEvents(transcript)).toEqual(originalTranscript);
   });
 });
 

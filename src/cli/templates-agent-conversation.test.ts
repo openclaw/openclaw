@@ -6,7 +6,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import {
   TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
   TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
-} from "../templates/add.js";
+} from "../templates/add-mutation-error.js";
 import { createLocalTemplateConversationAdapters } from "./templates-agent-conversation.js";
 
 const mocks = vi.hoisted(() => ({

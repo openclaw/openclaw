@@ -562,7 +562,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             throw new UnfinishedRoleBootstrapError();
           }
           beforePersistentApply();
-          const workspace = await ensureAgentWorkspace({
+          const workspaceOptions = {
             dir: workspaceDir,
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
@@ -585,9 +585,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
               ? []
               : (params.skipOptionalBootstrapFiles ??
                 nextConfig.agents?.defaults?.skipOptionalBootstrapFiles),
-            onDirCreated: (dir) => {
-              createdWorkspaceDir = dir;
-            },
+          };
+          const workspace = await ensureAgentWorkspace(workspaceOptions, (dir) => {
+            createdWorkspaceDir = dir;
           });
           if (workspace.dir !== workspaceDir) {
             const entries = listAgentEntries(nextConfig);
