@@ -181,7 +181,6 @@ export async function prepareCooldownProbeAttempt(params: {
   }
 
   if (decision.markProbe) {
-    // Reserve with the cooldown decision before observers can yield to another turn.
     const reservation = markProbeAttempt(now, probeThrottleKey);
     state.probeReservation = reservation;
     state.runOptions = {
