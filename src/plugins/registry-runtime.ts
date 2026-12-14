@@ -18,7 +18,6 @@ import {
   getPluginRecordRegistry,
   getPluginRegistryResourceOwner,
   isPluginRecordActive,
-  isPluginRegistryActivated,
 } from "./registry-lifecycle.js";
 import {
   createRegisteredChannelRuntimeResolver,
@@ -125,12 +124,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       }
     };
     const assertStateRuntimeCurrent = () => {
-      const owner = currentRegistry();
       if (
-        !capturePluginLifecycleAuthority(owner, record, {
-          scopedRuntime:
-            registryParams.activateGlobalSideEffects === false && !isPluginRegistryActivated(owner),
+        !capturePluginLifecycleAuthority(currentRegistry(), record, {
+          scopedRuntime: registryParams.activateGlobalSideEffects === false,
           registration: true,
+          currentRegistry: true,
         })?.()
       ) {
         throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
