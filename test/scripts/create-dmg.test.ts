@@ -194,7 +194,6 @@ function expectPrivateDmgMount(log: string): string {
   if (!runRoot || !mountPoint) {
     throw new Error("Expected a DMG attach command with image and mount paths");
   }
-  // TMPDIR may itself live under /Volumes; ownership comes from the per-run root.
   expect(path.relative(tmpdir(), runRoot)).toMatch(/^openclaw-dmg\.[^/]+$/);
   expect(mountPoint).toBe(path.join(runRoot, "mount"));
   const detachTargets = Array.from(
@@ -255,8 +254,6 @@ describe.runIf(process.platform === "darwin")("create-dmg ownership boundaries",
       }
       const log = readFileSync(tools.hdiutilLog, "utf8");
       expectPrivateDmgMount(log);
-      // hdiutil sizes -srcfolder images with filesystem overhead; an explicit
-      // byte estimate underallocates bundles containing many small files.
       const create = log.split("\n").find((line) => line.startsWith("create "));
       expect(create).toContain("-srcfolder ");
       expect(create).not.toMatch(/\s-(?:size|megabytes|sectors)\s/);

@@ -135,7 +135,6 @@ fi
     )
     .replaceAll("/opt/openclaw-untrusted-corepack", corepack)
     .replaceAll("/opt/crabbox/toolchain-archives", image);
-  // Only the trusted fixture's anchors change; candidate/image state never supplies them.
   script = script
     .replace(productionSpec, spec)
     .replaceAll("6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6", hashes.node)
