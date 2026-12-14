@@ -194,14 +194,11 @@ describe("ModelRegistry", () => {
     });
   });
 
-  /** Reads effort tiers off the runtime model's provider-specific compat union. */
   const effortTiers = (model: { compat?: unknown } | undefined) =>
     (model?.compat as { supportedReasoningEfforts?: readonly string[] } | undefined)
       ?.supportedReasoningEfforts;
 
   it("loads stored catalogs without effort provenance and keeps discovered provenance", () => {
-    // Data written by earlier releases has no provenance field: it must still
-    // validate and load, keeping its authored effort metadata unchanged.
     const stored = createRegistry(
       writeRoot({
         openrouter: providerConfig([
@@ -222,8 +219,6 @@ describe("ModelRegistry", () => {
     expect(effortTiers(storedModel)).toEqual(["high", "low"]);
     expect(storedModel?.catalogReasoningEfforts).toBeUndefined();
 
-    // Discovered rows keep their catalog provenance on the published runtime
-    // model so thinking resolution can follow a capability refresh (#160758).
     const discovered = ModelRegistry.inMemory(AuthStorage.inMemory());
     discovered.registerProvider("openrouter", {
       baseUrl: "https://openrouter.ai/api/v1",

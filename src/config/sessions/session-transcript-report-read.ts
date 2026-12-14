@@ -110,6 +110,8 @@ export function buildTranscriptReportNavigation(
             ? compressedFacts(row.report_json)
             : projectSessionTranscriptReportFacts(event);
         if (customSelection && facts.kind === "canonical" && facts.entry.type === "custom") {
+          // The payload writer keeps Unicode escapes inline. Parse the whole stored hint
+          // so duplicate customType keys resolve as they do in the original event.
           const identity: unknown =
             row.event_json === null && row.custom_navigation
               ? JSON.parse(row.custom_navigation)

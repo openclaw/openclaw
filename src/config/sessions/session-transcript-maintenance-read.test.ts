@@ -169,11 +169,14 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     const first = entry("first", null, customType, "first");
     const compressed = entry("compressed", "first", customType, body);
     const leaf = entry("last", "compressed", other, body);
+    const escapedType = "plugin-\ud800";
+    const escaped = entry("escaped", "first", escapedType, body);
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
       first,
       compressed,
       leaf,
+      escaped,
     ]);
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
     const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
@@ -190,13 +193,14 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     );
     expect(unrelated.event_zstd).not.toBeNull();
     update({ ...unrelated, event_zstd: Buffer.from([1, 2, 3]), seq: 3 });
-    const read = (type: string) =>
+    const read = (type: string, leafEntryId = leaf.id) =>
       readSessionTranscriptMaintenance(database, scope, {
         operation: "custom-branch",
         customType: type,
-        leafEntryId: leaf.id,
+        leafEntryId,
       }).events;
     expect(read(customType)).toEqual([first, compressed]);
+    expect(read(escapedType, escaped.id)).toEqual([escaped]);
     expect(() => read(other)).toThrow();
     const replay = () =>
       readSessionTranscriptMaintenance(database, scope, {

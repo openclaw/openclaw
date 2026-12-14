@@ -16,6 +16,13 @@ export type AgentRunEventState = { seq: number; terminalPublication?: symbol };
 export type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 
 export type AgentRunContext = {
+  iosCompletion?: Readonly<{
+    deviceId: string;
+    profileId?: string;
+    peerKey?: string;
+    currentVersion: () => number | undefined;
+    claim: () => boolean;
+  }>;
   execSourceRunId?: string;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
@@ -40,6 +47,7 @@ export type AgentRunContext = {
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
   projectSessionMessages?: boolean;
+  replyOwnedByPeerSession?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;

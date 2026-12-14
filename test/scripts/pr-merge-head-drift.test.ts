@@ -13,6 +13,15 @@ function mergedAfterPush(variant = "") {
     mode: variant === "unaccepted" ? "pending-error" : immediate ? "unapplied" : "pending",
     pr: { mergeStateStatus: immediate ? "CLEAN" : "BEHIND" },
   });
+  const fork = variant === "fork" ? f.fork() : undefined;
+  if (fork) {
+    proof.configureMerge(f, {
+      retentionForkRepository: {
+        ...f.state().retentionForkRepository,
+        delete_branch_on_merge: false,
+      },
+    });
+  }
   const push = (...args: string[]) => f.git(["push", "-q", ...args]);
   const first = proof.expectExit(f.run(!immediate), accepted ? 0 : 1);
   expect(f.record()).toMatchObject({
@@ -39,7 +48,12 @@ function mergedAfterPush(variant = "") {
     variant === "non-descendant" ? [main1] : [f.head, main1],
     variant === "non-descendant" ? "Rebased\n" : "Merge main\n",
   );
-  push("--force", "origin", `${pushed}:refs/heads/topic`, `${pushed}:refs/pull/123/head`);
+  if (fork) {
+    push(fork, `${pushed}:refs/heads/topic`);
+    push("origin", `${pushed}:refs/pull/123/head`);
+  } else {
+    push("--force", "origin", `${pushed}:refs/heads/topic`, `${pushed}:refs/pull/123/head`);
+  }
   const landed = f.commit(
     variant === "tree"
       ? f.tree("partial\n", "main-advanced\n")
@@ -59,7 +73,7 @@ function mergedAfterPush(variant = "") {
       isInMergeQueue: false,
     },
   });
-  return { f, oid, pushed, landed };
+  return { f, oid, pushed, landed, fork };
 }
 
 describePosix("native merged head-drift receipt", () => {
@@ -120,6 +134,20 @@ describePosix("native merged head-drift receipt", () => {
     ]) {
       expect(body).toContain(text);
     }
+  });
+
+  it("finishes a verified pushed fork head without changing the admitted source branch", () => {
+    const { f, oid, pushed, landed, fork } = mergedAfterPush("fork");
+    proof.expectExit(f.acceptHeadDrift(oid, pushed));
+    const receipt = f.git(["rev-parse", outcomeRef]);
+    expect(f.record()).toMatchObject({ head: f.head, landed, headDrift: { mergedHead: pushed } });
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+    proof.expectExit(f.complete(receipt));
+    expect(f.record().phase).toBe("complete");
+    expect(f.git(["--git-dir=" + fork, "rev-parse", "refs/heads/topic"])).toBe(pushed);
+    expect(f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
   });
 
   it.each([

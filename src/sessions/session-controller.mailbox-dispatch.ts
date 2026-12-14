@@ -48,6 +48,55 @@ type MailboxSelection = {
   prepareDelivery: boolean;
 };
 
+function readSelectionRefusal(
+  mailbox: SessionControllerMailbox,
+  first: SessionControllerInput,
+  eligible: readonly SessionControllerInput[],
+  admission: ReturnType<typeof evaluateTurnAdmission>,
+): string | undefined {
+  if (!admission.admitted) {
+    return admission.reason;
+  }
+  if (first.retirementRequested) {
+    return "retirement-requested";
+  }
+  if (first.phase !== "waiting") {
+    return `input-${first.phase}`;
+  }
+  if (first.injection) {
+    return "injection-pending";
+  }
+  if (first.withdrawalHolds > 0) {
+    return "withdrawal-hold";
+  }
+  // Settled predecessors yield to the next steer before fallback dispatch;
+  // an unresolved raw reservation still needs its earlier turn selected.
+  if (eligible.find((input) => !input.claim && !input.injectionOrder.resolved)?.injection) {
+    return "earlier-injection-pending";
+  }
+  if (
+    eligible.some(
+      (input) =>
+        input.injection?.admitted || (input.policy.mode === "interrupt" && input.injection),
+    )
+  ) {
+    return "injection-admitted";
+  }
+  if (first.ready || first.task) {
+    return undefined;
+  }
+  if (first.payload === "unbound") {
+    return "unbound-payload";
+  }
+  if (!mailbox.dispatchEnabled) {
+    return "dispatch-disabled";
+  }
+  if (!mailbox.dispatch) {
+    return "no-dispatch";
+  }
+  return first.source ? undefined : "no-source";
+}
+
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
@@ -58,40 +107,24 @@ function selectSessionControllerMailbox(
   );
   const first =
     eligible.find((input) => isMutationOwnedTurn(owner, input)) ?? priority ?? eligible[0];
+  mailbox.selectionRefusal = undefined;
   if (!first) {
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
     mailbox.dispatchEnabled = false;
+    mailbox.selectionRefusal = { reason: "gateway-draining", input: first };
     return undefined;
   }
-  const pendingInjection = eligible.find(
-    (input) => !input.claim && !input.injectionOrder.resolved,
-  )?.injection;
   const admission = evaluateTurnAdmission(owner, {
     kind: first.taskTurnKind ?? (first.custody.enqueued ? "queued_followup" : "visible"),
     sessionKey: owner.key,
     registeredEntry: sessionControllers.get(owner.id),
     selectedInput: first,
   });
-  if (
-    !admission.admitted ||
-    first.retirementRequested ||
-    first.phase !== "waiting" ||
-    first.injection ||
-    first.withdrawalHolds > 0 ||
-    pendingInjection ||
-    eligible.some(
-      (input) =>
-        input.injection?.admitted || (input.policy.mode === "interrupt" && input.injection),
-    ) ||
-    (!first.ready &&
-      !first.task &&
-      (first.payload === "unbound" ||
-        !mailbox.dispatchEnabled ||
-        !mailbox.dispatch ||
-        !first.source))
-  ) {
+  const refusal = readSelectionRefusal(mailbox, first, eligible, admission);
+  if (refusal) {
+    mailbox.selectionRefusal = { reason: refusal, input: first };
     return undefined;
   }
   let sources = first.source ? [first.source] : [];

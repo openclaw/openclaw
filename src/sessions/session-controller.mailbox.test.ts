@@ -159,8 +159,6 @@ describe("controller mailbox scheduling", () => {
   });
 
   describe("queued turn whose dispatcher's work scope closes while it waits", () => {
-    // A turn queued behind a long-running turn can outlive the work scope that queued it:
-    // the dispatching turn's cleanup or a plugin replacement drains that scope first.
     function blockBehindYieldingTurn(sessionId: string) {
       const active = activeOperation(sessionId);
       const released = createDeferredCore();
@@ -205,7 +203,6 @@ describe("controller mailbox scheduling", () => {
       const release = blockBehindYieldingTurn(`${sessionId}-active`);
       const dispatcherWork = new AsyncWorkScope();
       const { turn, ran } = queueTurnIn(dispatcherWork, sessionId);
-      // Both shutdowns use AsyncWorkScope.drain(), which aborts without a reason.
       void dispatcherWork.drain();
       release();
       await expect(turn).resolves.toBe("delivered");

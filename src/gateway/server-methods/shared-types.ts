@@ -614,6 +614,9 @@ type GatewayBroadcastStateVersion = {
 };
 
 export type NotificationRunFacts = Readonly<{
+  iosCompletion?: NonNullable<
+    import("../../infra/agent-run-registry.types.js").AgentRunContext["iosCompletion"]
+  > & { sessionId: string; sessionKey: string; agentId?: string };
   automation: boolean;
   replied?: true;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;

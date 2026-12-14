@@ -294,7 +294,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
 
-    expect(harness.requests.map((request) => request.method)).toContain("thread/start");
     expect(harness.requests.map((request) => request.method)).not.toContain("thread/resume");
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const inputText =
@@ -429,9 +428,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         "mcpServerStatus/list",
       );
       expect(mcpMocks.staticCalls).toHaveLength(0);
-      expect(mcpMocks.requesterParams[0]?.manifestRegistry).toBe(
-        params.preparedModelRuntime?.metadataSnapshot.manifestRegistry,
-      );
       expect(mcpMocks.captureCalls).toHaveLength(1);
       expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
     },

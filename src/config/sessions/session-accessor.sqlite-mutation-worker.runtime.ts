@@ -138,6 +138,7 @@ async function runColdMutationWorker(
     mutateSessionColdTranscriptInWorker,
     assertSessionColdSourceCurrent,
     prepareColdBatchCommit,
+    prepareColdSweepNavigation,
   } = await import("./session-cold-storage-worker.js");
   const { prepareSessionColdSourceGuard, SessionColdSourceRefusedError } =
     await import("./session-cold-storage-source-guard.worker.js");
@@ -161,6 +162,7 @@ async function runColdMutationWorker(
     data.sourceMatches,
   );
   const commitGate = data.commitGate;
+  const assertPending = () => assertSqliteReclamationAuthority(commitGate, () => undefined);
   let result: SessionColdMutationResult;
   let validation: OpenClawAgentDatabaseValidation | undefined;
   let transactionDatabase: EngineConnection | undefined;
@@ -214,9 +216,11 @@ async function runColdMutationWorker(
       } else {
         const batch =
           data.plan.kind === "cold-batch"
-            ? prepareColdBatchCommit(data.plan, () =>
-                assertSqliteReclamationAuthority(commitGate, () => undefined),
-              )
+            ? prepareColdBatchCommit(data.plan, assertPending)
+            : undefined;
+        const preparedSweep =
+          data.plan.kind === "cold-sweep" && data.plan.afterSeq !== undefined
+            ? prepareColdSweepNavigation(data.plan, assertPending)
             : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
@@ -225,8 +229,10 @@ async function runColdMutationWorker(
               ).prepareColdDetachmentInWorker(
                 { ...data.plan.databaseOptions, path: data.plan.storePath },
                 data.plan.candidate,
+                assertPending,
               )
             : undefined;
+        assertPending();
         result = await admit(() =>
           mutateSessionColdTranscriptInWorker(
             data.plan,
@@ -235,6 +241,8 @@ async function runColdMutationWorker(
             sourceGuard,
             preparedDetach,
             batch,
+            assertPending,
+            preparedSweep,
           ),
         );
       }
