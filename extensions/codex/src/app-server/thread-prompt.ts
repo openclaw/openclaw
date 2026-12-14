@@ -44,6 +44,7 @@ export function prepareCodexThreadPrompt(
   }
   const plan = buildAgentRuntimePlan({
     config: params.config,
+    agentId: params.agentId,
     workspaceDir: params.workspaceDir,
     provider: identity.provider,
     modelId: identity.modelId,
@@ -140,6 +141,7 @@ function buildCodexBaseInstructions(
         (options.nativeModelProvider
           ? buildAgentRuntimePlan({
               config: params.config,
+              agentId: params.agentId,
               workspaceDir: params.workspaceDir,
               provider: options.nativeModelProvider,
               modelId: params.modelId,

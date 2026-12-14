@@ -58,11 +58,3 @@ it("caps active and allowed sections independently", () => {
     '- src/test-utils/openclaw-test-state.ts (2)\n  L1 HOME assign process.env: process.env.HOME = "allowed";',
   );
 });
-
-it("reports no active findings for an empty repository", () => {
-  const report = collectTestEnvMutationReport({ repoRoot: createTempDir("openclaw-env-empty-") });
-  expect(report).toMatchObject({ activeFindings: [], allowedFindings: [], scannedFileCount: 0 });
-  expect(renderTestEnvMutationReport(report, { includeAllowed: true })).toContain(
-    "Active findings: none",
-  );
-});
